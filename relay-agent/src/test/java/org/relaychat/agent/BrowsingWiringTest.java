@@ -277,6 +277,29 @@ public class BrowsingWiringTest {
         assertEquals("Agent", a.session.drivingBotName());
     }
 
+    @Test
+    public void theCoverIsUpForTheFirstCommandOnABrowserTheSessionDidNotKnow() {
+        // Lead's review: the first command on a browser the person opened had no cover (and isBotDriving was the
+        // only sign of it acting), because the cover was decided before the session adopted the browser.
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device a = device(plugin);
+        a.openPage();
+        final FakePlugin.Record wait = plugin.send(id(), "wait", Fakes.args("{\"seconds\":2}"), 8_000);
+        assertTrue("the cover is up while the first command acts", Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return a.ui.cover;
+            }
+        }, 1_500));
+        assertTrue(a.session.debugState().get("coverVisible").getAsBoolean());
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return wait.result != null && !a.ui.cover;
+            }
+        }, 5_000));
+    }
+
     // MARK: The hand-over bar (phase 2 polish)
 
     @Test

@@ -1087,6 +1087,18 @@ def context(r):
             time.sleep(1.0)
         return None
 
+    def selection_told_before(turn, selection):
+        """Whether an earlier turn of the same Hermes session already quoted `selection` in its note."""
+        if not turn or not os.path.exists(state_db):
+            return False
+        db = sqlite3.connect("file:" + state_db + "?mode=ro", uri=True, timeout=5)
+        try:
+            rows = db.execute("select api_content from messages where session_id = ? and role = 'user' and api_content like ?",
+                              (turn["session_id"], "%Selected on that page: “" + selection + "”%")).fetchall()
+        finally:
+            db.close()
+        return any(r[0] != turn.get("api_content") for r in rows)
+
     def turn_tools(post_id):
         """The tools the bot called in the turn of `post_id` (state.db, read-only)."""
         if not post_id or not os.path.exists(state_db):
@@ -1203,8 +1215,12 @@ def context(r):
     r.check("the post says the page is minimized, with the selection",
             (ctx3.get("page") or {}).get("state") == "minimized" and (ctx3.get("page") or {}).get("selection") == "Kettle $41", ctx3)
     turn3 = api_content(post3.get("id"))
-    r.check("the turn's note says minimized and quotes the selection",
-            turn3 and "minimized" in (turn3.get("api_content") or "") and "Kettle $41" in (turn3.get("api_content") or ""), ((turn3 or {}).get("api_content") or "")[:600] if turn3 else None)
+    note3 = (turn3 or {}).get("api_content") or ""
+    # Hermes (frozen) quotes a selection once per session: a session that heard "Kettle $41" in an earlier run of
+    # this suite is not told it again (context.py format_note: selection != told["selection"]).
+    told_before = selection_told_before(turn3, "Kettle $41")
+    r.check("the turn's note says minimized and quotes the selection (or the session was told it before)",
+            turn3 and "minimized" in note3 and ("Kettle $41" in note3 or told_before), {"note": note3[:600], "selection_told_before_in_session": told_before})
     final3 = (replies3[-1] if replies3 else "").lower()
     r.check("the bot answers from the minimized live page ($41; Spoon is the cheapest)", "41" in final3 and "spoon" in final3, replies3[-1:] if replies3 else None)
     ev = page_text_events()[before:]

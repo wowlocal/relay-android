@@ -918,8 +918,10 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                         removeBar();
                     }
                     browser = p;
-                    refreshDriving();
                     showBar();
+                    // The command acts on this browser now: the cover too (it went up at the start only when the
+                    // browser was already known, so the first command on a new browser had none).
+                    updateCover();
                 }
             });
             PageRuntime runtime = page.runtime();
@@ -953,6 +955,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                     @Override
                     public void run() {
                         showBar();
+                        updateCover();
                     }
                 });
                 return runtime;
