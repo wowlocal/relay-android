@@ -352,6 +352,9 @@ public final class Executor {
                 return AgentResult.failure("unknown_action", "unknown action " + command.action);
         }
 
+        if (runtime.isGone()) {
+            return closedItself(command, ok, outcome, extra);
+        }
         if (page.isFrozen()) {
             return frozenResult("the page stopped responding during " + command.action + " (its JavaScript is stuck)");
         }
@@ -363,6 +366,9 @@ public final class Executor {
         result.extra = extra;
         if (includeObservation) {
             PageSnapshot after = observe(page, fullObservation, result);
+            if (runtime.isGone()) {
+                return closedItself(command, ok, outcome, extra);
+            }
             if (page.isFrozen()) {
                 return frozenResult("the page stopped responding during " + command.action + " (its JavaScript is stuck)");
             }
@@ -401,7 +407,7 @@ public final class Executor {
         }
         page.waitForSettle();
         boolean retryable = info != null && AgentPage.isTrue(info.get("retryable"));
-        if (mode == InputMode.AUTO && canNative && retryable && !page.isFrozen()) {
+        if (mode == InputMode.AUTO && canNative && retryable && !page.isFrozen() && !runtime.isGone()) {
             int changesAfter = page.changes();
             if (changesBefore >= 0 && changesAfter == changesBefore && nz(runtime.url()).equals(urlBefore) && !runtime.isLoading()) {
                 // Nothing on the page reacted (a handler that wants a trusted event): a real finger.
@@ -710,6 +716,21 @@ public final class Executor {
         result.url = runtime.url();
         result.title = runtime.title();
         return result;
+    }
+
+    /**
+     * The page closed its own window while the command acted (a sign-in popup after "Continue": the provider posts to
+     * its opener and calls window.close()). Not frozen: the result says so and observes the page now on top (the
+     * opener), which the session drives from here (docs/relay/AGENT-BROWSER.md §15).
+     */
+    private AgentResult closedItself(AgentCommand command, boolean ok, String outcome, JsonObject extra) {
+        forgetObservation();
+        AgentResult result = new AgentResult(ok, outcome + " The window closed itself (a popup that finished); the page that opened it is on top now.",
+                ok ? null : "action_failed");
+        result.extra = extra;
+        result.extra.addProperty("window_closed", true);
+        host.activity("");
+        return attachObservation(result);
     }
 
     /** A page whose JavaScript is stuck blocks every later call: the browser is closed so a new one can be opened. */

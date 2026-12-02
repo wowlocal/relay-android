@@ -179,6 +179,40 @@ public class PopupTest {
     }
 
     @Test
+    public void aClickThatClosesThePopupIsNotAFrozenPage() {
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device a = device(plugin);
+        final Fakes.Page opener = a.openPage();
+        run(plugin, "snapshot", null);
+        final Fakes.Page popup = a.openPopup();
+        run(plugin, "snapshot", null);
+        // Continue: the provider posts to its opener and closes its window; the WebView is destroyed under the command.
+        popup.runtime.onClick = new java.lang.Runnable() {
+            @Override
+            public void run() {
+                popup.runtime.gone = true;
+                a.closePopup(popup);
+            }
+        };
+        JsonObject r = run(plugin, "click", "{\"index\":0}");
+        assertTrue(r.toString(), r.get("ok").getAsBoolean());
+        assertTrue(r.toString(), r.get("outcome").getAsString().contains("The window closed itself"));
+        assertTrue(r.toString(), r.get("window_closed").getAsBoolean());
+        assertTrue("observed the opener", r.toString().contains("shop.example"));
+        assertEquals("the opener is not closed", 0, opener.closed);
+        assertTrue(opener.alive);
+        assertEquals(1, a.ui.asked.get());
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return a.ui.barPage == opener;
+            }
+        }, 2_000));
+        r = run(plugin, "snapshot", null);
+        assertTrue(r.toString(), r.get("ok").getAsBoolean());
+    }
+
+    @Test
     public void thePageMayOpenWindowsOnlyWhileACommandActs() {
         FakePlugin plugin = new FakePlugin();
         Fakes.Device a = device(plugin);

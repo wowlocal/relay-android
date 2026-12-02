@@ -34,10 +34,13 @@ final class Fakes {
         volatile boolean frozen;
         final List<String> calls = Collections.synchronizedList(new ArrayList<String>());
         final AtomicInteger changes = new AtomicInteger();
+        /** Runs when the page is clicked (a popup's Continue that closes its window). */
+        volatile java.lang.Runnable onClick;
 
         @Override
         public JsonElement call(String function, JsonElement... args) throws PageFrozenException {
             calls.add(function);
+            if (gone && !function.equals("click")) return com.google.gson.JsonNull.INSTANCE;
             if (frozen) throw new PageFrozenException("frozen");
             if (freezeNext) {
                 frozen = true;
@@ -64,6 +67,7 @@ final class Fakes {
                     return JsonParser.parseString("{\"ok\":true,\"x\":10,\"y\":10,\"onScreen\":false}");
                 case "click":
                     changes.incrementAndGet();
+                    if (onClick != null) onClick.run();
                     return JsonParser.parseString("{\"ok\":true,\"text\":\"Buy\",\"handled\":\"click\"}");
                 default:
                     return JsonParser.parseString("{\"ok\":true}");
@@ -123,6 +127,10 @@ final class Fakes {
 
         @Override public void setActing(boolean acting) { this.acting.add(acting); }
         @Override public boolean isOnScreen() { return false; }
+        /** The page closed itself (a popup's window.close()). */
+        volatile boolean gone;
+
+        @Override public boolean isGone() { return gone; }
     }
 
     static class Page implements AgentHost.BrowserPage {

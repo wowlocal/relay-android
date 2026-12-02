@@ -170,13 +170,32 @@ public final class RelayAgentHooks {
         } catch (Throwable t) {
             Log.e(TAG, "popup closed", t);
         }
+        boolean waits = false;
         try {
             if (viewer == null || viewer.sheet == null) return false;
             RelayAgentCoordinator c = RelayAgentCoordinator.forViewer(viewer);
-            return c != null && c.browsing.beforeDestroy(viewer);
+            waits = c != null && c.browsing.beforeDestroy(viewer);
+            return waits;
         } catch (Throwable t) {
             Log.e(TAG, "browser destroy", t);
             return false;
+        } finally {
+            if (!waits) markPagesGone(viewer);
+        }
+    }
+
+    /**
+     * The browser's WebViews are destroyed now: a destroyed WebView never answers, so the agent's calls into them end
+     * at once (the page is gone, not frozen: a popup that closed itself after an agent's click, B8).
+     */
+    private static void markPagesGone(org.telegram.ui.ArticleViewer viewer) {
+        try {
+            if (viewer == null || viewer.pages == null) return;
+            for (org.telegram.ui.ArticleViewer.PageLayout page : viewer.pages) {
+                if (page != null && page.isWeb()) ScriptRuntime.markGone(page.getWebView());
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "pages gone", t);
         }
     }
 

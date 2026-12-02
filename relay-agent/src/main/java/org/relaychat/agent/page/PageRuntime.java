@@ -75,4 +75,10 @@ public interface PageRuntime {
 
     /** Whether a WebView of the page is shown to the person (attached and visible), for native input. */
     boolean isOnScreen();
+
+    /**
+     * The page's web view was destroyed (its browser closed, e.g. a sign-in popup that closed itself after a click):
+     * calls answer at once with nothing; the page is gone, not frozen.
+     */
+    boolean isGone();
 }
