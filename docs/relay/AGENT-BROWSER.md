@@ -2214,7 +2214,7 @@ the regression runs in `report-shots/android/p8-regression/`.
   (Telegram makes the popup a visible sheet over the chat; nothing special is done); a popup of a popup (the opener
   chain is walked, JVM only through `openerOf`).
 - **The bot's `close` on a popup closes the popup only**, and, as any `close`, ends the bot's permission: its next
-  command asks again (on the opener). iOS closes its top browser the same way.
+  command asks again (on the opener). Not compared with iOS.
 - **A popup navigating to an internal (t.me-style) link** still runs Telegram's `onCloseToTabs` on the opener, which
   minimizes it and would be recorded as the person's; unchanged, not reachable from a Relay sign-in.
 - `onCreateWindow` with the in-app browser off (the bare-WebView path) is unchanged: Relay always has it on (B0).
