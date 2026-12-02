@@ -545,13 +545,14 @@ final class RelayAgentUi implements AgentHost.Ui {
     /** The bar's text (debug state). */
     String barText() {
         AgentBar b = bar;
-        return b != null && b.getParent() != null ? b.debugText() : "";
+        return b != null && b.getParent() != null && b.isAttachedToWindow() ? b.debugText() : "";
     }
 
     /** What is on screen now, with rects (px on the display) for real taps (debug state). Main thread. */
     void debugViews(JsonObject out) {
         AgentBar b = bar;
-        boolean barUp = b != null && b.getParent() != null;
+        // A bar left on a closed browser's (detached) window view is not on screen: not reported.
+        boolean barUp = b != null && b.getParent() != null && b.isAttachedToWindow();
         out.addProperty("barView", barUp ? b.debugText() : "");
         if (barUp) {
             JsonObject rects = new JsonObject();

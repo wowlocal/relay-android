@@ -1164,21 +1164,36 @@ def context(r):
     r.shot("ctx-2a-dynamic-selected.png", "A page built by JavaScript (prices), “Kettle $41” selected", "select")
     # The bot works on that page (a wait) and the person minimizes it meanwhile: kept minimized for the bot's task
     # (phase 2's rule) until the person writes to the bot — verified here with the real post below.
-    pending = background(lambda: r.step("wait", {"seconds": 3}, timeout=60))
-    st = r.wait_state(lambda s: s.get("consentVisible") or s.get("barView"), 15)
-    if st.get("consentVisible"):
-        d.remote("allow")
-        r.wait_state(lambda s: "is using this page" in (s.get("barView") or ""), 10)
-    time.sleep(0.8)
+    # Minimize only once the wait really acts on this browser (the cover is up: executing, the browser known, no
+    # hand-over): a minimize while the permission sheet still waits is not during the bot's task, and the command
+    # then brings the browser back on top (iOS's rule too). The first version waited for any bar text, which a bar
+    # left on an earlier, closed browser satisfied (lead's review run: kept minimized False).
+    pending = background(lambda: r.step("wait", {"seconds": 5}, timeout=60))
+    acting = {}
+    end = time.time() + 30
+    while time.time() < end and pending.alive():
+        acting = d.state()
+        if acting.get("consentVisible"):
+            d.remote("allow")
+        elif acting.get("runningAction") == "wait" and acting.get("coverVisible"):
+            break
+        time.sleep(0.3)
+    r.check("the bot's wait acts on the page (the cover is up) before the person minimizes", acting.get("coverVisible"),
+            {k: acting.get(k) for k in ("runningAction", "coverVisible", "consentVisible", "topHosting")})
     d.remote("minimize")  # as the person's swipe down (Sheet.dismiss(true))
     pending.join(30)
     time.sleep(1.0)
     st = d.state()
-    r.check("the person minimized it while the bot worked on it: kept minimized for the task", st.get("personMinimized"), st.get("personMinimized"))
+    r.check("the person minimized it while the bot worked on it: kept minimized for the task",
+            st.get("personMinimized") and st.get("topHosting") == "minimized" and st.get("browsersShown") == 0,
+            {k: st.get(k) for k in ("personMinimized", "topHosting", "browsersShown", "browsersMinimized")})
     r.shot("ctx-2b-minimized.png", "The person minimized the browser (it stays in the tab strip)", "minimize")
     b = browsing()
     r.check("minimizing keeps the page (reason minimize) with the selection; the browser counts as minimized",
             b.get("liveState") == "minimized" and any("/dynamic" in s["url"] and s["reason"] == "minimize" and s["selection"] == "Kettle $41" for s in b.get("snapshots") or []), b)
+    st = d.state()
+    r.check("still minimized when the person writes (nothing brought it back)", st.get("topHosting") == "minimized" and st.get("browsersShown") == 0,
+            {k: st.get(k) for k in ("topHosting", "browsersShown", "consentVisible", "runningAction")})
     before = len(page_text_events())
     post3, replies3 = ask("How much is the thing I selected, and which item on that page is the cheapest?", "2-minimized")
     ctx3 = (post3.get("props") or {}).get("relay_context") or {}
