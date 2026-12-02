@@ -198,7 +198,12 @@ public final class RelayAgentDebug {
                 return value.isJsonObject() && value.getAsJsonObject().has("ok") && value.getAsJsonObject().get("ok").getAsBoolean();
             }
             case "ws-reconnect":
-                RelayHooks.debugReconnect(account, true);
+                // fresh=1: forget the resume state first (a new connection instead of a resumed one).
+                RelayHooks.debugReconnect(account, !"1".equals(intent.getStringExtra("fresh")));
+                extra.addProperty("live", RelayHooks.debugLiveState(account));
+                return true;
+            case "live":
+                extra.addProperty("live", RelayHooks.debugLiveState(account));
                 return true;
             case "input": {
                 String mode = intent.getStringExtra("mode") != null ? intent.getStringExtra("mode") : "auto";
