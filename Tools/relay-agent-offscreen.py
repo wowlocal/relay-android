@@ -8,6 +8,8 @@ person; screenshots of what the person sees. Any signed-in account works (no com
 
     RELAY_BROWSER_MM_TOKEN_FILE=<bot token file> Tools/relay-agent-offscreen.py headless --user <person> --channel <DM>
         --dm <DM> --shots DIR      # O1: every row of §3.6 + review B5 on headless.html, the chat on top
+    ... ime-handover (same arguments)  # 1b after a real hand_over Done (review Important 4)
+    Tools/relay-agent-offscreen.py selfcheck   # offline: harness flags, test pages, extras.js (no device)
 
 Needs Tools/relay-agent-testpage/serve.py on the page's port and `adb reverse` of that port. Writes o0-results.json and
 index.json ([{file, caption, step}]) to --shots. Leaves offscreen as it found it.
@@ -396,9 +398,120 @@ def headless(a):
     return failed
 
 
+def ime_handover(a):
+    """1b after a real hand-over Done (review Important 4): the session gives the person focus and takes it back."""
+    r = Run(a)
+    d = r.d
+    base, token = os.environ.get("RELAY_BROWSER_MM_URL", "http://127.0.0.1:8065"), smoke.token_from_env()
+
+    def cmd(action, args=None, timeout=60):
+        res = smoke.command(base, token, a.user, a.channel, action, args, timeout)
+        print("  %s -> ok=%s %s" % (action, res.get("ok"), (res.get("outcome") or res.get("error") or "")[:100]))
+        return res
+
+    before = r.remote("offscreen").get("extra", {}).get("offscreen")
+    r.remote("offscreen", on="1")
+    r.remote("stage-close")
+    d.adb("shell", "am broadcast -a org.relaychat.DEBUG_OPEN_CHAT -p %s --es channel %s" % (PKG, a.dm or a.channel))
+    time.sleep(2.5)
+    with smoke.ConsentAnswerer(d):
+        res = cmd("open", {"url": a.page}, 90)
+    r.check("open offscreen.html staged", res.get("ok") and d.state().get("placement") == "staged", res.get("outcome"))
+    res = cmd("hand_over", {"reason": "Please type something on the page, then tap Done."})
+    st = d.state()
+    entry = (st.get("stage") or {}).get("entries", [{}])[0]
+    r.check("hand_over: the session gave the person focus (staged: still blocked by the holder)", st.get("handedOver") and entry.get("personFocus") is True and not entry.get("hasFocus"),
+            {k: entry.get(k) for k in ("personFocus", "focusable", "hasFocus")})
+    r.check("watch the handed-over page", r.remote("watch").get("ok"))
+    time.sleep(1.5)
+    rect = r.remote("screen-rect").get("extra") or {}
+    pos = r.field_center()
+    vw = r.js("return innerWidth")
+    if rect.get("width") and isinstance(pos, dict) and vw:
+        scale = rect["width"] / vw
+        d.tap(rect["x"] + pos["x"] * scale, rect["y"] + pos["y"] * scale)
+        time.sleep(1.0)
+        d.adb("shell", "input text handed")
+        time.sleep(0.8)
+    typed = r.js("return document.getElementById('field').value")
+    r.check("hand-over: the person typed into the watched page with their keyboard", isinstance(typed, str) and "handed" in typed, typed)
+    r.shot("o0-07-hand-over-typed.png", "1b set-up: during a real hand_over the person typed 'handed' into the watched page", "hand-over")
+    r.check("Done (debug remote, as the bar's Done)", r.remote("done").get("ok"))
+    time.sleep(1.0)
+    entry = (r.stage().get("entries") or [{}])[0]
+    r.check("after Done: the agent page is non-focusable again", entry.get("personFocus") is False and entry.get("focusable") is False, entry)
+    r.remote("unwatch")
+    time.sleep(1.2)
+    r.data["imeAfterHandOverDone"] = ime_check(r, "after hand-over Done")
+    cmd("close")
+    r.remote("offscreen", on="1" if before else "0")
+    json.dump({"checks": r.checks, "data": r.data}, open(os.path.join(a.shots, "o0-ime-handover-%s.json" % a.serial), "w"), indent=1, ensure_ascii=False)
+    smoke.merge_index(a.shots, r.index)
+    failed = [c for c in r.checks if not c["ok"]]
+    print("\n%d/%d checks passed" % (len(r.checks) - len(failed), len(r.checks)))
+    return failed
+
+
+def selfcheck(a):
+    """Offline (no device): the harnesses import, their flags exist, the test pages serve and hold every element and
+    text the device modes look for, extras.js still parses."""
+    import socket, subprocess, urllib.request
+    problems = []
+
+    def ok(label, cond, detail=""):
+        print(("  ok   " if cond else "  FAIL ") + label + ("" if cond else ": " + str(detail)[:300]))
+        if not cond:
+            problems.append(label)
+
+    for name in ("relay-agent-browser-smoke.py", "relay-agent-pointer-probe.py"):
+        out = subprocess.run([sys.executable, os.path.join(HERE, name), "--help"], capture_output=True, text=True)
+        ok(name + " --help lists --offscreen", out.returncode == 0 and "--offscreen" in out.stdout, out.stderr[-300:])
+    for mod in ("relay_agent_modes.py", "relay_agent_popups.py"):
+        sp = importlib.util.spec_from_file_location(mod[:-3], os.path.join(HERE, mod))
+        m = importlib.util.module_from_spec(sp)
+        try:
+            sp.loader.exec_module(m)
+            ok(mod + " imports", True)
+        except Exception as e:
+            ok(mod + " imports", False, e)
+    popups_src = open(os.path.join(HERE, "relay_agent_popups.py")).read()
+    ok("popups: offscreen agent cases wired", "agent_offscreen_case if" in popups_src and "agent_handover_offscreen_case if" in popups_src)
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    server = subprocess.Popen([sys.executable, os.path.join(HERE, "relay-agent-testpage", "serve.py"), "--port", str(port)],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(1.0)
+        get = lambda path: urllib.request.urlopen("http://127.0.0.1:%d/%s" % (port, path), timeout=5)
+        headless_html = get("headless.html").read().decode()
+        offscreen_html = get("offscreen.html").read().decode()
+        dl = get("headless-download.bin")
+        ok("headless-download.bin is served as a download (application/octet-stream)", dl.headers.get("Content-Type") == "application/octet-stream", dl.headers.get("Content-Type"))
+        for needle in ("Alert", "Confirm", "Prompt", "Call +1", "Mail someone", "Store link", "no fallback", "web fallback", "app claims",
+                       "Where am I", "Camera", "Download a file", "Open a window", "Apple", "type=\"date\"", "type=\"time\"",
+                       "type=\"color\"", "type=\"file\"", "User name", "Password", "id=\"arm\"", "Saved for the agent",
+                       "Delete everything?", "Your name?"):
+            ok("headless.html has " + needle, needle in headless_html)
+        ok("headless.html's intent fallback points at the page port 8899", "127.0.0.1%3A8899%2Foffscreen.html" in headless_html)
+        for needle in ("probeCount", "probeViewport", "__loadId", "id=\"field\"", "__ev"):
+            ok("offscreen.html has " + needle, needle in offscreen_html)
+    finally:
+        server.terminate()
+    extras = os.path.join(HERE, "..", "relay-agent-android", "src", "main", "assets", "relay-agent", "extras.js")
+    node = subprocess.run(["node", "--check", extras], capture_output=True, text=True)
+    ok("extras.js parses (node --check)", node.returncode == 0, node.stderr[-300:])
+    src = open(extras).read()
+    for fn in ("NS.prepareNativeText", "NS.fieldValue", "picker: picker"):
+        ok("extras.js has " + fn, fn in src)
+    print("\nselfcheck: %s" % ("ok" if not problems else "%d problem(s)" % len(problems)))
+    return problems
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["o0", "headless"])
+    ap.add_argument("mode", choices=["o0", "headless", "ime-handover", "selfcheck"])
     ap.add_argument("--user")
     ap.add_argument("--channel")
     ap.add_argument("--serial", default="emulator-5554")
@@ -407,7 +520,9 @@ def main():
     ap.add_argument("--shots", default=".")
     ap.add_argument("--skip-background", action="store_true")
     a = ap.parse_args()
-    failed = o0(a) if a.mode == "o0" else headless(a)
+    if a.mode == "selfcheck":
+        sys.exit(1 if selfcheck(a) else 0)
+    failed = {"o0": o0, "headless": headless, "ime-handover": ime_handover}[a.mode](a)
     sys.exit(1 if failed else 0)
 
 
