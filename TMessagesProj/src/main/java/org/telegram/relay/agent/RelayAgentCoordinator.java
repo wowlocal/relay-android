@@ -212,6 +212,7 @@ public final class RelayAgentCoordinator {
             if (c != null) {
                 c.session.browsersGone(why);
                 c.ui.forgetViews();
+                c.screens.forgetViews();
             }
         }
     }

@@ -1,6 +1,6 @@
 # Relay for Android — Agent Browser (design)
 
-Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Nothing is built yet.
+Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Phase 1 (B0, B1) is built on `relay-ab-p1`: §9.
 This is the build spec for the port of iOS's Relay Agent Browser. The iOS reference is
 `~/Developer/relay-calls-integration/ios-device` on branch `relay/agent-browser` at `d19e9cfb58`, which is read-only from
 here. Its complete design, wire contract and test record is `docs/relay-agent-browser.md` there (cited below as
@@ -405,7 +405,7 @@ owns the view and has a third way: `webView.dispatchTouchEvent(MotionEvent…)` 
   - **CDP is not in v1** (measured feasible, §4.0): it would need `setWebContentsDebuggingEnabled(true)` in release
     builds. The driver talks to the page through a `PageRuntime` interface (evaluate, async call, input) so a
     `CdpRuntime` with a real isolated world can replace `ScriptRuntime` later if the owner accepts that exposure.
-- **Touch order on Android Chrome differs from iOS WebKit and must be measured. [pending probe]** Run
+- **Touch order on Android Chrome differs from iOS WebKit and must be measured.** Measured in B1 with a real finger: §9.3 (the table, the order). Run
   `ios:tools/relay-agent-browser-testpage/pointer-probe.html` on the emulator with a real finger
   (`adb shell input tap`, which goes through InputDispatcher) and log the event sequence and `pointerType`. Expected
   differences from iOS:
@@ -569,8 +569,8 @@ cannot use iOS's `POST /__relay/*` to the scheme handler.
   - Telegram's "Chrome crashed" alert (BWVC:4263-4288) must be suppressed for an agent-initiated terminate (a Relay
     flag checked there).
   - `WebViewRenderProcessClient.onRenderProcessUnresponsive` (API 29) is an earlier signal.
-  - **[pending probe: one renderer for all WebViews on the emulator; does a busy loop block other
-    WebViews; terminate() behaviour]**
+  - Measured in B1 (§9.5): one renderer for all WebViews; a busy loop stalls the others; terminate() kills it and
+    the app survives.
 - **Background:** `RelayKeepAlive` can keep the socket up in the background, so Android may receive a command while
   Relay is not in front. iOS never does: its socket is gone.
   - **Recommended:** do not ack page commands while `Foreground` is false. The ack window lapses, the bot gets
@@ -982,3 +982,156 @@ them. Phase owners mark each one done in their phase report.
 - Assert page state through the debug `js` op, not uiautomator (WebView nodes need accessibility on and uiautomator
   fails to idle on animating pages). IME screenshots need `show_ime_with_hard_keyboard`.
 - `--agent` flips the shared Hermes profile's config: serialize it with iOS runs (ask the lead first).
+
+## 9. Phase 1 as built: B0 ground work, B1 driver and contract v2 (2026-12-02)
+
+Branch `relay-ab-p1`. Measured on emulator-5554 (API 35, WebView 124, `wm size 750x1536`), mmdev, plugin 0.7.0, bob.
+
+### 9.1 What is where
+
+| Piece | Files |
+|---|---|
+| Core (pure Java, JVM tests) | `relay-agent/`: `wire.AgentCommand`, `AgentResult` (serialized once, re-posted as the same bytes), `PluginTransport`, `PluginEvents`; `store.CommandStore` (device id app-wide, phases, person waits, the last 500 ids, all as kv JSON), `KeyValueStore`; `policy.Permissions`; `observe.PageSnapshot` (port of Gepetto's, golden-tested); `page.PageRuntime` (the interface a `CdpRuntime` could implement), `AgentPage` (port of `AgentPage.swift`), `ForegroundWatchdog`; `session.AgentSession` (port of `AgentBrowserSession.swift`'s contract, queue, consent, hand-over/take-over core, relaunch report), `Executor` (port of `AgentBrowserExecutor.swift`), `AgentHost` (host interfaces: `Screens`, `BrowserPage`, `Ui`, `AppState`) |
+| Android library (Telegram-free) | `relay-agent-android/`: `page.ScriptRuntime`, `ui.ConsentCard`, `ui.AgentBar`, `ui.SheetTheme`; assets `page-script.js` (Gepetto verbatim), `extras.js` (Android changes marked), `prelude.js`, licenses, `NOTICE` |
+| Relay adapters | `TMessagesProj/…/org/telegram/relay/agent/`: `RelayAgentCoordinator` (per account, from `RelayLive.start/stop`), `RelayBrowserHost` (ArticleViewer/BottomSheetTabs as `Screens`), `RelayAgentUi` (consent in a Telegram `BottomSheet`, the bar on `Sheet.windowView`), `RelayAgentHooks`, `RelayAgentDebug`, `RelayMain` |
+| Telegram/Relay patches (`// Relay`, one call each) | `RelayStubs` (a real `TL_webBrowserSettings`: in-app on), `RelayLive` (start/stop, the early `custom_org.relaychat.browser_*` branch on the socket thread, `onConnected`), BWVC `setupWebView` (prelude for browser WebViews) and both `onRenderProcessGone` (no alert for the agent's terminate; a dead page is closed, not left), `onRenderProcessGone` handlers added to `WebInstantView`, `PhotoViewerWebView`, `WebPlayerView` (had no client), `WebviewActivity`, `LaunchActivity.onDestroy` (§8.4), `MattermostClient.pluginRaw` (raw bytes, per-call read timeout) |
+| Debug remote | `TMessagesProj_App/src/afatDebug/…/RelayAgentDebugHooks.java` + manifest: `org.relaychat.DEBUG_AGENT --es op <op> --es rid <id>` → `files/relay-agent-<rid>.json`, logcat `DEBUG_AGENT <op> ok rid=<id>`. Ops: `state`, `allow`, `allow-always`, `deny`, `done`, `stop`, `forget`, `takeover`, `giveback`, `browse url=`, `minimize`, `maximize`, `close-browser`, `js code= which=top|minimized [resume=1] [timeout=]`, `ws-reconnect`, `input mode=auto|synthetic|native`, `screen-rect`, `renderer`, `trust` |
+| Tools | `Tools/relay-agent-check.sh`, `relay-agent-browser-smoke.py` (default mode, `--one`, `--v1`), `relay-agent-device-contract.py`, `relay-agent-pointer-probe.py`, `relay-agent-renderer-probe.py`, `relay-agent-page-checks.py` + `Tools/relay-agent-testpage/` (strict CSP, tamper, iframes; `serve.py` on 8895), `relay-agent-goldens.py`, `relay-agent-device-setup.py` |
+
+Package deviation: the page layer's core half is `org.relaychat.agent.page` (not listed in §3); the host interfaces the
+session calls (`Screens`, `Ui`) are core interfaces without Android types, implemented by the Relay adapter (§3 put
+`Screens`/`Presenting` in the Android lib; the core session must call them, so they live in the core). OkHttp is not a
+dependency yet (B5 needs it).
+
+### 9.2 Threads and transport (§8.8)
+
+Session state is confined to one thread (`agent-session-<n>`); a command's page work runs on `agent-run-<n>` and reaches
+state only through `onSession` (blocking submits; the main thread never waits on the session). Plugin requests use
+their own lanes: `agent-ack` (3 threads, 5 s read timeout per try, retried 300 ms → 2 s within the 8 s window),
+`agent-result` (results re-posted 0.5 → 4 s until the deadline, scheduled, not sleeping threads), `agent-handover`. The
+deadline is `elapsedRealtime() + remaining_ms`; the wall clock is used only for the saved relaunch report. Claims are
+gated (§8.9): only for the selected account; in the background only `page_text` and `app_report`.
+
+### 9.3 Input: the pointer-probe table on Android (§4.2)
+
+`Tools/relay-agent-pointer-probe.py` on `pointer-probe.html` (synthetic and native through the agent's `click` with the
+debug remote's `input mode=`, the finger through `adb shell input tap` via InputDispatcher; states read with the `js` op):
+
+| Pattern | synthetic (extras, Android order) | native MotionEvent | auto (chosen) | real finger |
+| --- | --- | --- | --- | --- |
+| p1 plain click | ✓ | ✓ | ✓ | ✓ |
+| p2 opens on pointerenter for a mouse, click toggles | ✓ | ✓ | ✓ | ✓ |
+| p3 touchend + preventDefault, click as fallback | ✓ | ✓ | ✓ | ✓ |
+| p4 touchstart only | ✓ | ✓ | ✓ | ✓ |
+| p5 select-like: pointerdown for mouse, click for touch | ✓ | ✓ | ✓ | ✓ |
+| p6 mouseenter opens, click toggles | ✗ | ✗ | ✗ | ✗ |
+| p7 press on pointerup after pointerdown (react-aria) | ✓ | ✓ | ✓ | not tapped (under the agent bar, as on iOS) |
+
+The same as iOS's table. Real-finger order on p1 (Chrome 124, logged with capture listeners; `*` = untrusted):
+`pointerover, pointerdown, touchstart, pointerup, pointerout, touchend, mouseover, mousemove, mousedown, focus,
+mouseup, click(pointerType touch)`. This corrects §4.0 (from CDP): `pointerout` comes before `touchend`, and the
+compatibility events include `mousemove`. The synthetic tap now sends exactly this order (plus the enter/leave events,
+which capture listeners do not see for trusted input) with a `touch` click; the native MotionEvent gives the trusted
+order. Chosen strategy: synthetic for every pattern; a native MotionEvent when the target needs activation (a file
+input), and once more after a synthetic tap that changed nothing **only** where the browser's own default action was
+expected (a link, a submit button, a summary). Deviation from §4.2 "or after a synthetic click that changed nothing":
+measured on the iframe test, a generic retry ran a script handler twice (a handler that only sends a request would
+too). Keys: synthetic; a native KeyEvent only in `input mode=native` (same double-action reason). Popups follow D2 after
+review: `setJavaScriptCanOpenWindowsAutomatically(true)` while a command acts (`PageRuntime.setActing`). Not done: the
+`InputConnection` typing fallback (the strict editor works with execCommand, as on iOS).
+
+### 9.4 The page runtime (§4.1, §8.6)
+
+- The prelude is installed once per WebView instance (a `WeakHashMap` guard; `setupWebView(replaceWith)` re-runs) with
+  `addDocumentStartJavaScript(…, {"*"})`. It captures 69 built-ins and global constructors in a frozen,
+  non-configurable, non-enumerable `<ns>_p`. Gepetto stays verbatim apart from the namespace; it is evaluated inside a
+  function whose parameters shadow the global constructors, and every entry call runs through `pristine`, which puts
+  the captured originals back for the call where the page replaced them and gives the page its own back afterwards. The
+  namespace itself is not left on `window`: the prelude's closure holds it. Measured on `tamper.html` (getBoundingClientRect,
+  querySelectorAll, dispatchEvent, click, JSON.stringify and Array.map replaced before and after load): the agent lists,
+  taps and types; `trust` reports `{captured: 69, early: true, restored: 30, locked: 0}`; the page still sees its
+  `"TAMPERED"` stringify afterwards.
+- No page-reachable native channel: async results (the `js` op; eval later) wait in a prelude slot and are polled every
+  50 ms. A trivial evaluation costs 1–7 ms (shown or minimized), so the WebMessageListener variant (b) is not needed.
+- `:hover` emulation uses an adopted constructed style sheet; on `csp.html` (`style-src 'self'`) hover opened the CSS
+  menu and the revealed link was tapped (`adoptedStyleSheets.length == 1`, no `<style>` element).
+- Iframes: the document-start prelude runs in the same-origin iframe (`frames.html`: one `<ns>_p` in the top and one in
+  the frame), the iframe's button is listed and tapped. (Gepetto itself is still evaluated in the top frame only.)
+- Watchdog: 10 s of foreground time per call; then a trivial `evaluateJavascript("1")` with 3 s more; only when that
+  fails too (or `onRenderProcessUnresponsive` fired) is the page frozen (§8.2's second signal). Frozen is bound to the
+  renderer instance: a WebView that gets a new renderer answers again.
+
+### 9.5 Shared renderer, terminate, minimized browsers (§4.10, §8.2, §8.3)
+
+`Tools/relay-agent-renderer-probe.py`:
+
+- **One renderer for all WebViews:** two browsers (one minimized, one on top) report the same `WebViewRenderProcess`
+  and there is one `com.google.android.webview:sandboxed_process0` for the app.
+- **A busy loop in one page stalls the others:** with B looping, a trivial call into minimized A got no answer
+  (13 s: watchdog + probe).
+- **Terminate:** the agent's `snapshot` on B answered `page_frozen` after 13.2 s (10 s + the 3 s probe); the
+  renderer was terminated, B's handler ran (no "Chrome crashed" alert: the agent's terminate), the app process survived
+  (same pid), the sandboxed process was gone and a new one started for the next page; the next `open` + `snapshot`
+  worked. The minimized A died with the renderer but is not told while detached (no `onRenderProcessGone` for it); it is
+  now closed after the terminate (its tab would restore a dead page).
+- **Minimized = detached + paused** (`release()`): `evaluateJavascript` still answers (1–4 ms) and Gepetto's snapshot
+  works, but 10 ms timers fire 3 times and rAF once in 2 s (shown: 200 and 121). `WebView.onResume()` alone gives 5 and
+  1 while detached. So while a bot drives a minimized browser (read-only commands; the person-minimized rule later),
+  its `Sheet.windowView` goes into a 1 px holder (alpha 0.01, clipped, no touches, hidden from accessibility) in the
+  activity's content view and the page resumes: 200 timer ticks and 120 frames in 2 s. Restoring the tab takes the
+  window view out of the holder (`attachInternal` removes it from its parent).
+- **Screenshot of a minimized browser:** `draw()` of the WebView (PixelCopy is used only for a WebView that is really on
+  screen; the holder's alpha excludes it): the page as last laid out (`renderer-02-minimized-screenshot.jpg`).
+- MULTI_PROFILE renderers: not measured (B4).
+
+### 9.6 Hosting (§8.5)
+
+The consent answer reaches the session only after the sheet's window detached; `openBrowser` also waits (≤ 1.5 s) while
+`hasDialogOnTop` is true. `state` reports `hosting`/`topHosting` (`activity`, `dialog`, `minimized`, `none`) and the
+last open's inputs (`lastOpen`: windows on top). The very first smoke run (before that wait) reported `dialog` on the
+phone layout; every run since reports `activity` with `waited=0ms`, so the cause was not pinned down. Dialog hosting
+itself was run with `wm size reset` (tablet): the smoke passed 13/13 with `hosting: dialog`, the bar in the dialog
+window, the screenshot from the dialog's window (`smoke-tablet-dialog/`).
+
+### 9.7 Tests and results
+
+| Test | Command | Result |
+|---|---|---|
+| Check script | `Tools/relay-agent-check.sh` | no Telegram references; JVM 31 tests, 0 failed; lib assembles; lint (NewApi fatal) clean, and it fails on a `CompletableFuture` put into the shared core (checked) |
+| JVM: contract | `SessionContractTest` (22) | two devices / 409, late ack, ack retries, cancel before claim, queued, running, late, from the ack, duplicate and replayed ids (also across a new session), result retry with the same bytes, deadline during delivery, refused result, relaunch phases (consent, executing, hand-over app_lost), v1, one at a time, no_browser without a prompt, consent once per open browser, denied, background claims, hand-over refusal + Done, take-over id format, frozen page |
+| JVM: goldens | `GoldenTest` (4), `Tools/relay-agent-goldens.py` regenerates `expected.json` with iOS's Swift (PageSnapshot.swift, the executor's `receipt`, AgentPage's SIDEWAYS lines) | 22 descriptions, 65 receipts, 5 SIDEWAYS lines, 15 labels byte-identical |
+| Smoke (phone layout) | `RELAY_BROWSER_MM_TOKEN_FILE=… Tools/relay-agent-browser-smoke.py --user b4e4o4h1obfwtkep68bfxehb5w --channel gncnx4cobbfhzmfxaz9qbj46da --shots DIR` | 13/13: open 3.2 s, type+Enter 0.55 s, click 0.56 s, snapshot 0.05 s, type 0.11 s, annotated screenshot 0.17 s, close 0.04 s; cart and e-mail checked with `js` |
+| Smoke (tablet, dialog hosting) | same after `adb shell wm size reset` (restored to 750x1536 after) | 13/13, `hosting: dialog` |
+| `--one` | `… --one status` | JSON result (also used as the child process in the relaunch case) |
+| Device contract | `Tools/relay-agent-device-contract.py` | 15/16: no_browser and status without a prompt; cancel running (stopped after 0.1 s) and queued (answered at once); app killed mid-wait → `app_restarted`, phase `executing`; background → snapshot not claimed (`client_unavailable`), `page_text` claimed; a wait across a forced reconnect answers. Failing: a command sent right after a forced reconnect, refused by the plugin (409 "the person has no Relay client online"): §9.9 |
+| Page checks | `Tools/relay-agent-page-checks.py` | 13/13 (strict CSP, tamper, iframes) |
+| B0 link | `DEBUG_OPEN_URL` of the article, `state` | opens in Relay's in-app browser (`topHosting: activity`), not Chrome (`b0-link-opens-in-app.png`) |
+
+Screenshots and logs: session scratchpad `report-shots/android/p1-driver/` (`index.json`).
+
+### 9.8 Review items (§8) in phase 1
+
+| Item | Status |
+|---|---|
+| 8.2 render-gone handlers, measure, second signal | done (all four WebViews + BWVC's dead page; measured §9.5; probe + unresponsive) |
+| 8.3 minimized: measure, resume while driven, screenshot | done (§9.5); `page_text` is B3 (answers `unknown_page` now, never `page_frozen`) |
+| 8.4 activity destroyed | done: `browsersGone` clears allowed bots, ends hand-overs `browser_closed`, fails the running command `no_browser`, drops the bar view; not exercised on the device (needs an activity recreate while the keep-alive service holds the process) |
+| 8.5 dialog hosting | done (§9.6); sheets use their own `show()` |
+| 8.6 honesty, no WebMessageListener on browser pages, prelude once, adoptedStyleSheets, strict-CSP page | done (§9.4) |
+| 8.8 per-call timeout, lanes, one thread, elapsedRealtime, same bytes | done (§9.2) |
+| 8.9 background claims; take-over id | done; the id is `pc-` + 36 + `-` + 8 (JVM-checked) |
+| 8.1 presence only from the foreground | nothing posts presence yet (B6); `onConnected` only notes `hello` |
+| Minor: real-finger order, NewApi fatal, goldens, `js` op for page state | done |
+
+### 9.9 Known gaps and findings
+
+- **Presence after a reconnect (not agent code):** after a forced WebSocket reconnect (`ws-reconnect`, or `DEBUG_WS
+  reset`), Mattermost keeps bob `offline` (checked with `GET /users/<bob>/status` for 10 s) until the app process
+  restarts; the plugin then refuses new commands with 409 "the person has no Relay client online". A command already
+  claimed finishes. Relay's own presence after reconnects needs a fix (outside B1); a real network change probably hits
+  the same path.
+- Not in B1 by the plan: eval (answers `not_supported`), `app_*` (`not_supported`), `page_text` (always
+  `unknown_page`), the person UX (Always Allow menu, Take over / Give back / Stop on the bar, the cover, IME placement),
+  HTTP sign-in, popups (B8). The hand-over and take-over core is in and JVM-tested; the bar has Done for a hand-over.
+- `InputConnection` typing fallback not built; a native KeyEvent only in `input mode=native`.
+- §8.4 not exercised on the device; MULTI_PROFILE renderers not measured.

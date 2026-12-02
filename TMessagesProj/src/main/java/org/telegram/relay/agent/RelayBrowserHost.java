@@ -387,6 +387,21 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
         }
     }
 
+    /** The activity went (§8.4): no view of it is kept. */
+    void forgetViews() {
+        RelayMain.post(new Runnable() {
+            @Override
+            public void run() {
+                if (holder != null) {
+                    holder.removeAllViews();
+                    org.telegram.messenger.AndroidUtilities.removeFromParent(holder);
+                }
+                holder = null;
+                resumed.clear();
+            }
+        });
+    }
+
     /** Whether a minimized browser is in the holder now (debug state). */
     boolean inHolder() {
         Boolean b = RelayMain.call(new Callable<Boolean>() {

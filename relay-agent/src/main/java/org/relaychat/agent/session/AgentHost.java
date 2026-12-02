@@ -6,7 +6,7 @@ import org.relaychat.agent.wire.AgentResult;
 
 /**
  * What the session needs from the app that hosts it (iOS {@code AgentSessionHost.swift}): its screens, how to show the
- * session's views, and the app's state. No Android types: Relay's adapter ({@code org.telegram.relay.agent}) implements
+ * session's views, and the app's state. No Android types: Relay's adapter (the app's relay.agent package) implements
  * these over ArticleViewer, BottomSheetTabs and the library's views. Every method may block the calling thread (the
  * session or runner thread, never the main thread) while the host does the work on the main thread.
  */

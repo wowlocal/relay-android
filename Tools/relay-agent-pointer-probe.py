@@ -130,6 +130,7 @@ def main():
         time.sleep(0.4)
         orders[mode] = device.js("return window.__probeLog")
     device.remote("input", mode="auto")
+    cmd("close")
 
     lines = ["| Pattern | synthetic (extras, Android order) | native MotionEvent | auto (chosen) | real finger (`adb shell input tap`) |",
              "| --- | --- | --- | --- | --- |"]
