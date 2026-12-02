@@ -2316,8 +2316,8 @@ All 24 pass on the final runs. Off-phone tools were only arithmetic (`execute_co
 
 Reruns and why: 2d–2f and 3 (their requests went through the `compose` fallback while the shade was open; 3's `/new`
 never reached the server), 1 (the harness's sign-in), 4 (the setup left 1's Onesie in the cart), 5 (after the fix), 6a
-(the v2 storage read was hit by a heads-up). No run showed a plugin reload (no failed command, no gap in the bot's turns); no model or website
-flake needed a rerun.
+(the v2 storage read was hit by a heads-up). No run showed a plugin reload (no failed command, no gap in the bot's
+turns); no model or website flake needed a rerun.
 
 ### 16.4 Not fixed, for the lead
 
