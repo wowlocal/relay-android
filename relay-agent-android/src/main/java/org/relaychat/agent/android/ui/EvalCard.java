@@ -11,6 +11,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -37,6 +38,8 @@ public final class EvalCard extends LinearLayout {
     private final String code;
     private final MaxHeightScroll header;
     private final MaxHeightScroll codeScroll;
+    private final TextView codeView;
+    private final HorizontalScrollView codeHorizontal;
     private final TextView deny;
     private final TextView once;
     private final TextView site;
@@ -97,22 +100,29 @@ public final class EvalCard extends LinearLayout {
         cp.leftMargin = SheetTheme.dp(context, 2);
         addView(caption, cp);
 
-        TextView codeView = new TextView(context);
+        // The code as written: monospaced lines that never wrap (a wrap inside a token misreads code), in a box that
+        // scrolls both ways (vertical outside, horizontal inside).
+        codeView = new TextView(context);
         codeView.setText(code);
         codeView.setTypeface(Typeface.MONOSPACE);
         codeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         codeView.setTextColor(theme.inputText);
         codeView.setTextIsSelectable(true);
+        codeView.setHorizontallyScrolling(true);
         int cpad = SheetTheme.dp(context, 8);
         codeView.setPadding(cpad, cpad, cpad, cpad);
         codeView.setContentDescription("relay-agent-eval-code");
+        codeHorizontal = new HorizontalScrollView(context);
+        codeHorizontal.setFillViewport(true);
+        codeHorizontal.setHorizontalScrollBarEnabled(true);
+        codeHorizontal.addView(codeView, new HorizontalScrollView.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
         codeScroll = new MaxHeightScroll(context, 0.30f);
         GradientDrawable codeBg = new GradientDrawable();
         codeBg.setCornerRadius(SheetTheme.dp(context, 10));
         codeBg.setColor(theme.inputBackground);
         codeScroll.setBackground(codeBg);
         codeScroll.setMinimumHeight(SheetTheme.dp(context, 64));
-        codeScroll.addView(codeView);
+        codeScroll.addView(codeHorizontal);
         LayoutParams sp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         sp.topMargin = SheetTheme.dp(context, 6);
         addView(codeScroll, sp);
@@ -153,6 +163,16 @@ public final class EvalCard extends LinearLayout {
     /** The code box scrolls (its content is taller than the box). */
     public boolean codeScrolls() {
         return codeScroll.getChildCount() > 0 && codeScroll.getChildAt(0).getHeight() > codeScroll.getHeight();
+    }
+
+    /** The code's lines are wider than the box (it scrolls sideways). */
+    public boolean codeScrollsSideways() {
+        return codeView.getWidth() > codeHorizontal.getWidth();
+    }
+
+    /** The lines the code box lays out (one per line of code: nothing wraps). */
+    public int codeLayoutLines() {
+        return codeView.getLayout() != null ? codeView.getLayout().getLineCount() : -1;
     }
 
     /** The sheet's text (debug state), iOS's format. */

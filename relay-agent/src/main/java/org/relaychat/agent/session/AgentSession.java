@@ -99,7 +99,12 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     private final ScheduledExecutorService ackLane;
     private final ScheduledExecutorService resultLane;
     private final ScheduledExecutorService handoverLane;
+    /** page_text reads (live, with a wall-clock timeout) beside the queue, never on the session thread. */
+    private final ExecutorService textLane;
     private volatile Thread sessionThread;
+    /** The browser a bot's command acts on now (iOS isBotDriving), for the browsing context's feeds on the main thread. */
+    private volatile AgentHost.BrowserPage drivingPage;
+    private volatile String drivingBot;
     private volatile boolean stopped;
 
     // Session-thread state.
@@ -161,6 +166,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         this.ackLane = Executors.newScheduledThreadPool(3, factory("agent-ack-" + name, false));
         this.resultLane = Executors.newScheduledThreadPool(2, factory("agent-result-" + name, false));
         this.handoverLane = Executors.newScheduledThreadPool(1, factory("agent-handover-" + name, false));
+        this.textLane = Executors.newCachedThreadPool(factory("agent-text-" + name, false));
     }
 
     private ThreadFactory factory(final String name, final boolean isSession) {
@@ -200,6 +206,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         ackLane.shutdownNow();
         resultLane.shutdownNow();
         handoverLane.shutdownNow();
+        textLane.shutdownNow();
     }
 
     public String deviceId() {
@@ -239,6 +246,16 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             public Void call() {
                 body.run();
                 return null;
+            }
+        });
+    }
+
+    /** A debug event from the host (the browsing context's feeds), in the session's event list. Any thread. */
+    public void noteFromOutside(final String event) {
+        post(new Runnable() {
+            @Override
+            public void run() {
+                note(event);
             }
         });
     }
@@ -412,13 +429,35 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         if (command.action.equals("page_text")) {
             // Reads only what the person already looked at: no permission, no queue, no bar, also while the person
             // has the page.
+            // The live read waits for the page (a wall-clock timeout, then the kept copy): on its own lane, so the
+            // session thread and the queue go on meanwhile.
             store.setPhase(CommandStore.Phase.EXECUTING, command);
-            AgentResult result = screens.pageText(command);
-            if (result == null) {
-                result = AgentResult.failure("unknown_page", "the person's phone has no page to read (no browser open, nothing kept)");
+            try {
+                textLane.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        AgentResult r;
+                        try {
+                            r = screens.pageText(command);
+                        } catch (Throwable t) {
+                            r = AgentResult.failure("action_failed", "the device failed to read the page: " + t);
+                        }
+                        if (r == null) {
+                            r = AgentResult.failure("unknown_page", "the person's phone has no page to read (no browser open, nothing kept)");
+                        }
+                        final AgentResult result = r;
+                        post(new Runnable() {
+                            @Override
+                            public void run() {
+                                note("page_text " + command.botUsername + ": " + (result.ok ? result.extraString("source") : result.error));
+                                deliver(result, command);
+                            }
+                        });
+                    }
+                });
+            } catch (RuntimeException ignore) {
+                // shut down
             }
-            note("page_text " + command.botUsername + ": " + (result.ok ? result.extraString("source") : result.error));
-            deliver(result, command);
             return;
         }
         store.setPhase(CommandStore.Phase.QUEUED, command);
@@ -879,6 +918,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                         removeBar();
                     }
                     browser = p;
+                    refreshDriving();
                     showBar();
                 }
             });
@@ -901,6 +941,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                     removeBar();
                 }
                 browser = opened;
+                refreshDriving();
             }
         });
         long started = clock.elapsedMs();
@@ -1126,11 +1167,19 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     /** Up while a command acts on the page, except while the person has it (Take over, a hand-over). */
     private void updateCover() {
         boolean wanted = executing && takenOverSince < 0 && handOverId == null && browser != null;
+        refreshDriving();
         if (wanted == coverUp) {
             return;
         }
         coverUp = wanted;
         ui.setCover(browser, wanted, activeBot != null ? activeBot.botName() : "Agent");
+    }
+
+    /** Session thread: what {@link #isBotDriving} answers (the cover's condition, without touching the cover). */
+    private void refreshDriving() {
+        boolean driving = executing && takenOverSince < 0 && handOverId == null && browser != null;
+        drivingPage = driving ? browser : null;
+        drivingBot = driving && activeBot != null ? activeBot.botName() : null;
     }
 
     private void removeCover() {
@@ -1399,6 +1448,21 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 note("browsers gone: " + why);
             }
         });
+    }
+
+    /**
+     * Whether a bot's command acts on {@code page} now (iOS {@code isBotDriving}): not during a hand-over or while the
+     * person has the page (the trail they browse then is theirs). Any thread.
+     */
+    public boolean isBotDriving(AgentHost.BrowserPage page) {
+        AgentHost.BrowserPage p = drivingPage;
+        return p != null && page != null && p.equals(page);
+    }
+
+    /** The name of the bot driving now (with {@link #isBotDriving}), else "Agent". Any thread. */
+    public String drivingBotName() {
+        String b = drivingBot;
+        return b != null ? b : "Agent";
     }
 
     /** The person minimized the browser while a bot drove it: its next commands leave it minimized. */

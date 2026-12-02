@@ -286,6 +286,10 @@ public final class ScriptRuntime implements PageRuntime {
         if (isFrozen()) {
             throw new PageFrozenException("frozen: " + lastFrozenReason);
         }
+        Long quietUntil = QUIET_UNTIL.get();
+        if (quietUntil != null) {
+            return evaluateQuietly(script, quietUntil);
+        }
         long started = SystemClock.elapsedRealtime();
         try {
             String raw = evaluateRaw(script, ANSWER_TIMEOUT_MS);
@@ -305,6 +309,192 @@ public final class ScriptRuntime implements PageRuntime {
             Thread.currentThread().interrupt();
             return JsonNull.INSTANCE;
         } catch (IllegalStateException e) {
+            return JsonNull.INSTANCE;
+        }
+    }
+
+    // MARK: Quiet reads (page_text, the kept text: docs/relay/AGENT-BROWSER.md §8.3, §8.10)
+
+    /** This thread's quiet deadline (elapsedRealtime), while a {@link #quiet} runtime's call runs. */
+    private static final ThreadLocal<Long> QUIET_UNTIL = new ThreadLocal<Long>();
+
+    /**
+     * An evaluation bounded by wall time (not foreground time: a read may run while Relay is in the background) that
+     * never marks the page frozen: no answer by {@code untilElapsed} throws, and the page stays as it was.
+     */
+    private JsonElement evaluateQuietly(String script, long untilElapsed) throws PageFrozenException {
+        long remaining = untilElapsed - SystemClock.elapsedRealtime();
+        if (remaining <= 0) {
+            throw new PageFrozenException("a quiet read ran out of time (the page is not marked frozen)");
+        }
+        try {
+            String raw = evaluateRawWall(script, remaining);
+            if (raw == null) {
+                throw new PageFrozenException("no answer within the read's time (the page is not marked frozen)");
+            }
+            return parse(raw);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new PageFrozenException("interrupted");
+        } catch (IllegalStateException e) {
+            throw new PageFrozenException("the web view is gone");
+        }
+    }
+
+    /** evaluateJavascript's raw answer within {@code limitMs} of wall time; null when none came. */
+    private String evaluateRawWall(final String script, long limitMs) throws InterruptedException {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            throw new IllegalStateException("ScriptRuntime blocks: never call it on the main thread");
+        }
+        final String[] out = new String[1];
+        final CountDownLatch latch = new CountDownLatch(1);
+        final boolean[] posted = {false};
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                WebView w = ref.get();
+                if (w == null) {
+                    latch.countDown();
+                    return;
+                }
+                posted[0] = true;
+                w.evaluateJavascript(script, new ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String value) {
+                        out[0] = value;
+                        latch.countDown();
+                    }
+                });
+            }
+        });
+        if (!latch.await(limitMs, TimeUnit.MILLISECONDS)) {
+            return null;
+        }
+        if (!posted[0]) {
+            throw new IllegalStateException("the web view is gone");
+        }
+        return out[0] != null ? out[0] : "null";
+    }
+
+    /**
+     * A view of this page for reads that must never answer {@code page_frozen} (§8.3): its {@link PageRuntime#call}s
+     * (and the Gepetto install they may need) wait wall time until {@code untilElapsed} ({@code elapsedRealtime}),
+     * then throw {@link PageFrozenException} without marking the page frozen. The other methods are this runtime's.
+     */
+    public PageRuntime quiet(final long untilElapsed) {
+        final ScriptRuntime self = this;
+        return new PageRuntime() {
+            @Override
+            public JsonElement call(String function, JsonElement... args) throws PageFrozenException {
+                Long before = QUIET_UNTIL.get();
+                QUIET_UNTIL.set(untilElapsed);
+                try {
+                    return self.call(function, args);
+                } finally {
+                    if (before != null) QUIET_UNTIL.set(before);
+                    else QUIET_UNTIL.remove();
+                }
+            }
+
+            @Override
+            public JsonElement evalAsync(String functionBody, long timeoutMs, String expectedOrigin) throws PageFrozenException {
+                throw new PageFrozenException("not available on a quiet read");
+            }
+
+            @Override
+            public JsonElement evalAsync(String functionBody, long timeoutMs) throws PageFrozenException {
+                throw new PageFrozenException("not available on a quiet read");
+            }
+
+            @Override
+            public boolean isFrozen() {
+                return self.isFrozen();
+            }
+
+            @Override
+            public String url() {
+                return self.url();
+            }
+
+            @Override
+            public String title() {
+                return self.title();
+            }
+
+            @Override
+            public boolean isLoading() {
+                return self.isLoading();
+            }
+
+            @Override
+            public void load(String url) {
+                throw new UnsupportedOperationException("a quiet read changes nothing");
+            }
+
+            @Override
+            public boolean canGoBack() {
+                return self.canGoBack();
+            }
+
+            @Override
+            public boolean canGoForward() {
+                return self.canGoForward();
+            }
+
+            @Override
+            public void goBack() {
+                throw new UnsupportedOperationException("a quiet read changes nothing");
+            }
+
+            @Override
+            public void goForward() {
+                throw new UnsupportedOperationException("a quiet read changes nothing");
+            }
+
+            @Override
+            public void reload() {
+                throw new UnsupportedOperationException("a quiet read changes nothing");
+            }
+
+            @Override
+            public byte[] screenshotJpeg(int maxWidth, int quality) {
+                return null;
+            }
+
+            @Override
+            public boolean nativeTap(double x, double y, double vvLeft, double vvTop, double vvWidth) {
+                return false;
+            }
+
+            @Override
+            public boolean nativeKey(String key) {
+                return false;
+            }
+
+            @Override
+            public String[] console() {
+                return null;
+            }
+
+            @Override
+            public void setActing(boolean acting) {
+            }
+
+            @Override
+            public boolean isOnScreen() {
+                return self.isOnScreen();
+            }
+        };
+    }
+
+    /**
+     * A plain expression in the page's world within wall time ({@link #quiet}'s rules: never marks the page frozen);
+     * its JSON value, or JsonNull when it did not answer in time or failed.
+     */
+    public JsonElement expressionQuietly(String expression, long untilElapsed) {
+        try {
+            return evaluateQuietly("(function () { try { return (" + expression + "); } catch (e) { return null; } })()", untilElapsed);
+        } catch (PageFrozenException e) {
             return JsonNull.INSTANCE;
         }
     }

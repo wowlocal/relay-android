@@ -4829,6 +4829,10 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
                 if (lastFragment != null) {
                     lastFragment.showAsSheet(new BookmarksFragment(sheet == null ? null : () -> sheet.dismiss(true), ArticleViewer.this::openBookmark), params);
                 }
+            } else if (id == WebActionBar.relay_clear_history_item) { // Relay: the browsing context and Telegram's history
+                org.telegram.relay.agent.RelayAgentHooks.onClearBrowsingHistory(ArticleViewer.this);
+                BulletinFactory.of(pages[0].isWeb() ? pages[0].webViewContainer : pages[0], getResourcesProvider())
+                        .createSimpleBulletin(R.raw.chats_infotip, "Browsing history cleared. Bots no longer see the pages you visited.").show();
             } else if (id == WebActionBar.history_item) {
                 BaseFragment.BottomSheetParams params = new BaseFragment.BottomSheetParams();
                 params.transitionFromLeft = true;
@@ -14971,6 +14975,7 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
     }
 
     public void updateTitle(boolean animated) {
+        org.telegram.relay.agent.RelayAgentHooks.onBrowserPage(this); // Relay: the browsing context (address, title)
         actionBar.setTitle(0, pages[0].getTitle(), animated);
         actionBar.setSubtitle(0, pages[0].getSubtitle(), false);
         actionBar.setIsDangerous(0, pages[0].isWeb() && pages[0].getWebView() != null && pages[0].getWebView().isUrlDangerous(), false);
@@ -16726,7 +16731,24 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
         }
     }
 
+    // Relay: the page a browser shows, for the browsing context: {address, title, kind web|instant}, or null.
+    public String[] relayPage() {
+        if (pages == null || pages[0] == null) return null;
+        PageLayout page = pages[0];
+        if (page.isWeb()) {
+            BotWebViewContainer.MyWebView webView = page.getWebView();
+            if (webView == null || webView.getUrl() == null) return null;
+            return new String[]{webView.getUrl(), webView.getTitle() != null ? webView.getTitle() : "", "web"};
+        }
+        if (page.isArticle() && page.adapter != null && page.adapter.currentPage != null && page.adapter.currentPage.url != null) {
+            TLRPC.WebPage webPage = page.adapter.currentPage;
+            return new String[]{webPage.url, webPage.title != null ? webPage.title : webPage.site_name != null ? webPage.site_name : "", "instant"};
+        }
+        return null;
+    }
+
     public void destroy() {
+        if (org.telegram.relay.agent.RelayAgentHooks.beforeBrowserDestroy(this)) return; // Relay: keep the page's text first (§8.10)
         for (int i = 0; i < pagesStack.size(); ++i) {
             Object obj = pagesStack.get(i);
             if (obj instanceof CachedWeb) {

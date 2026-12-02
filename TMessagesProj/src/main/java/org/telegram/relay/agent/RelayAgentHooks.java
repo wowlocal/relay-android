@@ -97,6 +97,8 @@ public final class RelayAgentHooks {
      */
     public static void onBrowserMinimized(org.telegram.ui.ArticleViewer viewer) {
         try {
+            RelayAgentCoordinator c = RelayAgentCoordinator.forViewer(viewer);
+            if (c != null) c.browsing.minimized(viewer);
             RelayAgentCoordinator.browserMinimized(viewer, true);
         } catch (Throwable t) {
             Log.e(TAG, "minimized", t);
@@ -106,6 +108,8 @@ public final class RelayAgentHooks {
     /** BottomSheetTabs.openTab of a browser: it comes back on top. */
     public static void onBrowserRestored(org.telegram.ui.ArticleViewer viewer) {
         try {
+            RelayAgentCoordinator c = RelayAgentCoordinator.forViewer(viewer);
+            if (c != null) c.browsing.restored(viewer);
             RelayAgentCoordinator.browserMinimized(viewer, false);
         } catch (Throwable t) {
             Log.e(TAG, "restored", t);
@@ -117,6 +121,78 @@ public final class RelayAgentHooks {
      * is gone with the activity (docs/relay/AGENT-BROWSER.md §8.4).
      */
     public static void onActivityDestroyed() {
+        try {
+            RelayAgentCoordinator c = RelayAgentCoordinator.of(org.telegram.messenger.UserConfig.selectedAccount);
+            if (c != null) c.browsing.activityDestroyed();
+        } catch (Throwable t) {
+            Log.e(TAG, "browsing on destroy", t);
+        }
         RelayAgentCoordinator.browsersGone("the activity was destroyed");
+    }
+
+    // MARK: Browsing context (docs/relay/AGENT-BROWSER.md §5 B3, §11)
+
+    /** ArticleViewer.updateTitle: the browser's address or title may have changed (main thread). */
+    public static void onBrowserPage(org.telegram.ui.ArticleViewer viewer) {
+        try {
+            if (viewer == null || viewer.sheet == null) return;
+            RelayAgentCoordinator c = RelayAgentCoordinator.forViewer(viewer);
+            if (c != null) c.browsing.pageChanged(viewer);
+        } catch (Throwable t) {
+            Log.e(TAG, "browser page", t);
+        }
+    }
+
+    /**
+     * ArticleViewer.destroy() (every way a browser closes ends there): true when the destroy waits for the page's text
+     * to be kept and will run again by itself (at most 2.5 s later); the caller returns at once.
+     */
+    public static boolean beforeBrowserDestroy(org.telegram.ui.ArticleViewer viewer) {
+        try {
+            if (viewer == null || viewer.sheet == null) return false;
+            RelayAgentCoordinator c = RelayAgentCoordinator.forViewer(viewer);
+            return c != null && c.browsing.beforeDestroy(viewer);
+        } catch (Throwable t) {
+            Log.e(TAG, "browser destroy", t);
+            return false;
+        }
+    }
+
+    /** LaunchActivity.onPause: the person leaves Relay; the live browser's text is kept. */
+    public static void onAppPaused() {
+        try {
+            RelayAgentCoordinator c = RelayAgentCoordinator.of(org.telegram.messenger.UserConfig.selectedAccount);
+            if (c != null) c.browsing.appPaused();
+        } catch (Throwable t) {
+            Log.e(TAG, "browsing on pause", t);
+        }
+    }
+
+    /** "Clear Browsing History" in the browser's menu (WebActionBar): what bots could learn, and Telegram's history. */
+    public static void onClearBrowsingHistory(org.telegram.ui.ArticleViewer viewer) {
+        try {
+            RelayAgentCoordinator c = RelayAgentCoordinator.forViewer(viewer);
+            if (c != null) {
+                c.browsing.clear();
+            } else {
+                org.telegram.ui.web.BrowserHistory.clearHistory();
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "clear browsing history", t);
+        }
+    }
+
+    /** Logout: the account's browsing context file goes (the coordinator stopped with RelayLive). */
+    public static void onLoggedOut(String userId) {
+        try {
+            RelayBrowsing.deleteFor(userId);
+        } catch (Throwable t) {
+            Log.e(TAG, "browsing context delete", t);
+        }
+    }
+
+    /** The menu item exists only where an agent session runs (always in Relay; false keeps Telegram's menu). */
+    public static boolean hasBrowsingHistory() {
+        return RelayAgentCoordinator.of(org.telegram.messenger.UserConfig.selectedAccount) != null;
     }
 }

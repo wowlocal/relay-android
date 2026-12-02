@@ -152,7 +152,18 @@ final class Fakes {
         @Override public boolean isMinimized(AgentHost.BrowserPage page) { return ((Page) page).minimized; }
         @Override public void maximize(AgentHost.BrowserPage page) { ((Page) page).minimized = false; maximized.incrementAndGet(); }
         @Override public String pendingHttpAuth(AgentHost.BrowserPage page) { return null; }
-        @Override public AgentResult pageText(AgentCommand command) { return null; }
+        /** page_text's answer (null: the host keeps none). */
+        volatile java.util.concurrent.Callable<AgentResult> pageText;
+
+        @Override
+        public AgentResult pageText(AgentCommand command) {
+            java.util.concurrent.Callable<AgentResult> c = pageText;
+            try {
+                return c != null ? c.call() : null;
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
         @Override public void driving(AgentHost.BrowserPage page, boolean driving) { }
         @Override public String hosting(AgentHost.BrowserPage page) { return page == null ? "none" : "activity"; }
     }

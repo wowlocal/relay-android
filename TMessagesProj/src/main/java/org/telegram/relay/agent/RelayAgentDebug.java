@@ -38,7 +38,10 @@ import java.util.concurrent.Callable;
  * top page's WebView on screen, for real taps), {@code renderer} (which WebViews share a renderer), {@code trust} (the
  * prelude's report on the top page); phase 2: {@code ui} (bar, cover, sheets, menus, the sign-in dialog, with rects
  * for real taps), {@code eval-once}, {@code eval-site}, {@code eval-deny}, {@code hold-menu which=allow|stop},
- * {@code http-auth user= password= | cancel=1}, {@code person-request}, {@code ws-reconnect fresh=1}, {@code live}. Each answer is
+ * {@code http-auth user= password= | cancel=1}, {@code person-request}, {@code ws-reconnect fresh=1}, {@code live};
+ * phase 3: {@code context} (the browsing context: visits, kept pages, app, what each DM was told, the next descriptor),
+ * {@code clear-history}, {@code select text=}, {@code app-used id= name= bot= open=}, {@code composer} (the open chat's
+ * field and Send with rects, for real typing), {@code compose text= send=1}. Each answer is
  * {@code files/relay-agent-<rid>.json} ({@code {ok, op, error?, extra}}) and the logcat line
  * {@code DEBUG_AGENT <op> ok|failed rid=<rid>} (tag RelayDebug). Ops run off the main thread.
  */
@@ -95,6 +98,7 @@ public final class RelayAgentDebug {
                 for (Map.Entry<String, JsonElement> e : s.entrySet()) extra.add(e.getKey(), e.getValue());
                 extra.addProperty("barView", c.ui.barText());
                 extra.addProperty("browsersMinimized", c.screens.minimizedCount());
+                extra.addProperty("browsersShown", c.screens.shownCount());
                 extra.addProperty("renderGone", RelayAgentHooks.renderGoneCount());
                 extra.addProperty("lastRenderGone", RelayAgentHooks.lastRenderGone());
                 AgentHost.BrowserPage top = c.screens.topPage();
@@ -107,6 +111,89 @@ public final class RelayAgentDebug {
             case "ui":
                 uiState(c, extra);
                 return true;
+            // Phase 3: the browsing context.
+            case "context": {
+                // Visits, kept pages, app, what each DM was told, the next descriptor (not counted as told).
+                extra.add("browsing", c.browsing.debugState());
+                extra.addProperty("telegramHistory", org.telegram.ui.web.BrowserHistory.getHistory().size());
+                return true;
+            }
+            case "clear-history":
+                RelayMain.call(new Callable<Void>() {
+                    @Override
+                    public Void call() {
+                        c.browsing.clear();
+                        return null;
+                    }
+                }, null);
+                c.browsing.flush();
+                extra.add("browsing", c.browsing.debugState());
+                return true;
+            case "app-used": {
+                // Stands in for Phase 4's app screen (id=, name=, bot=, open=0|1).
+                c.browsing.appUsed(intent.getStringExtra("id"), intent.getStringExtra("name"), intent.getStringExtra("bot"),
+                        "1".equals(intent.getStringExtra("open")));
+                c.browsing.flush();
+                return true;
+            }
+            case "select": {
+                // Selects the first occurrence of text= on the live page (the one on top, else the minimized one).
+                final String text = intent.getStringExtra("text");
+                WebView w = RelayMain.call(new Callable<WebView>() {
+                    @Override
+                    public WebView call() {
+                        return RelayBrowserHost.webView(c.browsing.liveViewer());
+                    }
+                }, null);
+                if (w == null || text == null) {
+                    out.addProperty("error", "no live browser page (or no text)");
+                    return false;
+                }
+                String code = "const want = " + new com.google.gson.JsonPrimitive(text) + ";\n"
+                        + "const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);\n"
+                        + "let n; while ((n = walker.nextNode())) { const i = n.data.indexOf(want); if (i >= 0) {\n"
+                        + "  const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + want.length);\n"
+                        + "  const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); return String(s); } }\n"
+                        + "if (window.find && window.find(want)) return String(window.getSelection());\n"
+                        + "return null;";
+                JsonElement value = ScriptRuntime.of(w).evalAsync(code, 5_000);
+                extra.add("result", value);
+                return value.isJsonObject() && value.getAsJsonObject().has("value") && !value.getAsJsonObject().get("value").isJsonNull();
+            }
+            case "composer": {
+                // The open chat's composer, for real typing: the field's and Send's rects on screen, the text, the chat.
+                JsonObject o = RelayMain.call(new Callable<JsonObject>() {
+                    @Override
+                    public JsonObject call() {
+                        return composerState();
+                    }
+                }, null);
+                if (o == null) {
+                    out.addProperty("error", "no chat with a composer on top");
+                    return false;
+                }
+                for (Map.Entry<String, JsonElement> e : o.entrySet()) extra.add(e.getKey(), e.getValue());
+                return true;
+            }
+            case "compose": {
+                // Fallback for text adb cannot type: puts text= into the composer and, with send=1, taps its own Send
+                // (the composer's send path, as a tap does). The suites type with `adb shell input text` where they can.
+                final String text = intent.getStringExtra("text");
+                final boolean send = "1".equals(intent.getStringExtra("send"));
+                Boolean done = RelayMain.call(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        org.telegram.ui.ActionBar.BaseFragment f = LaunchActivity.getSafeLastFragment();
+                        if (!(f instanceof org.telegram.ui.ChatActivity)) return false;
+                        org.telegram.ui.Components.ChatActivityEnterView enter = ((org.telegram.ui.ChatActivity) f).getChatActivityEnterView();
+                        if (enter == null) return false;
+                        if (text != null) enter.setFieldText(text);
+                        if (send) enter.getSendButtonInternal().performClick();
+                        return true;
+                    }
+                }, Boolean.FALSE);
+                return done != null && done;
+            }
             case "eval-once":
                 return answerEval(c, AgentHost.EvalAnswer.ONCE, out);
             case "eval-site":
@@ -361,6 +448,37 @@ public final class RelayAgentDebug {
         boolean ok = c.session.answerConsent(a);
         if (!ok) out.addProperty("error", "no permission prompt is up");
         return ok;
+    }
+
+    /** Main thread: the open chat's composer (rects in display px for `adb shell input tap`). */
+    static JsonObject composerState() {
+        org.telegram.ui.ActionBar.BaseFragment f = LaunchActivity.getSafeLastFragment();
+        if (!(f instanceof org.telegram.ui.ChatActivity)) return null;
+        org.telegram.ui.ChatActivity chat = (org.telegram.ui.ChatActivity) f;
+        org.telegram.ui.Components.ChatActivityEnterView enter = chat.getChatActivityEnterView();
+        if (enter == null || enter.getEditField() == null) return null;
+        JsonObject o = new JsonObject();
+        o.addProperty("dialogId", chat.getDialogId());
+        o.addProperty("text", String.valueOf(enter.getEditField().getText()));
+        o.addProperty("focused", enter.getEditField().isFocused());
+        o.add("field", rect(enter.getEditField()));
+        android.view.View send = enter.getSendButtonInternal();
+        o.addProperty("sendVisible", send != null && send.isShown() && send.getAlpha() > 0.5f && send.getScaleX() > 0.5f);
+        if (send != null) o.add("send", rect(send));
+        return o;
+    }
+
+    static JsonObject rect(android.view.View v) {
+        int[] loc = new int[2];
+        v.getLocationOnScreen(loc);
+        JsonObject r = new JsonObject();
+        r.addProperty("x", loc[0]);
+        r.addProperty("y", loc[1]);
+        r.addProperty("width", v.getWidth());
+        r.addProperty("height", v.getHeight());
+        r.addProperty("cx", loc[0] + v.getWidth() / 2);
+        r.addProperty("cy", loc[1] + v.getHeight() / 2);
+        return r;
     }
 
     /** The selected account (the receiver's default). */

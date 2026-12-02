@@ -274,44 +274,57 @@ final class RelayWrite {
                 }
             }
         }
-        PostDraft draft = new PostDraft(channelId, message).rootId(rootId != null ? rootId : "").fileIds(fileIds != null ? fileIds : Collections.<String>emptyList());
+        final PostDraft draft = new PostDraft(channelId, message).rootId(rootId != null ? rootId : "").fileIds(fileIds != null ? fileIds : Collections.<String>emptyList());
         draft.pendingPostId(pendingPostId(randomId));
-        draft.props = props;
         live.pendingPostIds.add(draft.pendingPostId);
         try {
-            Post post = account.client.createPost(draft);
+            // Relay Agent Browser: a post to a bot's DM carries what the person looked at (props.relay_context) when it
+            // changed there, counted as told once the post went out; it is also a new request (personSentRequest).
+            Post post = org.telegram.relay.agent.RelayAgentCoordinator.sendPost(account.account, channelId, channelType(channelId),
+                    isDmWithBot(channelId), props, withProps -> {
+                        draft.props = withProps;
+                        return account.client.createPost(draft);
+                    });
             if (randomId != 0) {
                 account.db().putKv(key, post.id);
             }
-            noteRequestToBot(channelId); // Relay Agent Browser
             return post;
         } finally {
             live.pendingPostIds.remove(draft.pendingPostId);
         }
     }
 
-    /**
-     * Relay Agent Browser: the person wrote to a bot in its DM, a new request; a browser they minimized during the bot's
-     * last task comes back on top for the next one (iOS {@code personSentRequest}).
-     */
-    private void noteRequestToBot(String channelId) {
+    /** The channel's type ("O", "P", "D", "G"), "" when unknown. */
+    private String channelType(String channelId) {
         try {
             org.telegram.relay.mattermost.model.Channel channel = path.directory.channel(channelId);
-            if (channel == null || !channel.isDirect()) {
-                return;
+            return channel != null && channel.type != null ? channel.type : "";
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /**
+     * Relay Agent Browser: whether {@code channelId} is a direct message whose other member is a bot ({@code
+     * User.isBot}); group messages and DMs with people are not.
+     */
+    private boolean isDmWithBot(String channelId) {
+        try {
+            org.telegram.relay.mattermost.model.Channel channel = path.directory.channel(channelId);
+            if (channel == null || !channel.isDirect() || channel.name == null) {
+                return false;
             }
             String me = account.session.userId;
             for (String id : channel.name.split("__")) {
                 if (!id.equals(me)) {
                     org.telegram.relay.mattermost.model.User other = account.cachedUser(id);
-                    if (other != null && other.isBot) {
-                        org.telegram.relay.agent.RelayAgentCoordinator.onPersonSentRequest(account.account);
-                    }
+                    return other != null && other.isBot;
                 }
             }
         } catch (Throwable t) {
             // never fails a send
         }
+        return false;
     }
 
     /**

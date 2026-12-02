@@ -6918,6 +6918,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     @Override
     protected void onPause() {
         super.onPause();
+        org.telegram.relay.agent.RelayAgentHooks.onAppPaused(); // Relay: keep the live browser's text (browsing context)
         isResumed = false;
         WidgetMedia.onAppPaused(true);
         PipCoordinator.getInstance().onActivityPause(this);

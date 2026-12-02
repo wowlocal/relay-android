@@ -335,10 +335,49 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
         }, null);
     }
 
+    /** The account's browsing context (set by the coordinator). */
+    volatile RelayBrowsing browsing;
+
     @Override
     public AgentResult pageText(AgentCommand command) {
-        // Phase B3: the browsing context's kept pages and the live page's text.
-        return null;
+        RelayBrowsing b = browsing;
+        return b != null ? b.pageText(command) : null;
+    }
+
+    /** Minimized pages a page_text read resumed (counted; the session's own resume is {@link #resumed}). */
+    private final WeakHashMap<ArticleViewer, Integer> readers = new WeakHashMap<ArticleViewer, Integer>();
+
+    /**
+     * A page_text read on a minimized page that did not answer (§8.3): resumed in the 1 px holder while {@code on},
+     * as while a bot drives it; left alone when the session already resumed it.
+     */
+    void readerResume(final Page page, final boolean on) {
+        RelayMain.call(new Callable<Void>() {
+            @Override
+            public Void call() {
+                ArticleViewer v = page.viewer;
+                if (v.pages == null || v.pages[0] == null) return null;
+                Integer n = readers.get(v);
+                if (on) {
+                    readers.put(v, n == null ? 1 : n + 1);
+                    if (n == null && !resumed.containsKey(v) && !shown(v) && tab(v) != null) {
+                        attachToHolder(v);
+                        v.pages[0].resume();
+                    }
+                } else if (n != null) {
+                    if (n > 1) {
+                        readers.put(v, n - 1);
+                    } else {
+                        readers.remove(v);
+                        if (!resumed.containsKey(v)) {
+                            detachFromHolder(v);
+                            if (!shown(v)) v.pages[0].pause();
+                        }
+                    }
+                }
+                return null;
+            }
+        }, null);
     }
 
     /** The 1 px holder a minimized browser's window view is attached to while a bot drives it (§8.3). */
@@ -358,7 +397,7 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
                     attachToHolder(v);
                     v.pages[0].resume();
                     resumed.put(v, Boolean.TRUE);
-                } else if (!driving && resumed.remove(v) != null) {
+                } else if (!driving && resumed.remove(v) != null && !readers.containsKey(v)) {
                     detachFromHolder(v);
                     if (!shown(v)) v.pages[0].pause();
                 }
@@ -403,6 +442,7 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
                 }
                 holder = null;
                 resumed.clear();
+                readers.clear();
             }
         });
     }
@@ -448,6 +488,19 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
     public View[] overlays() {
         View bar = RelayAgentUi.currentBar();
         return bar != null ? new View[]{bar} : new View[0];
+    }
+
+    /** Browsers shown now (debug state; iOS browsersOnStack). */
+    int shownCount() {
+        Integer n = RelayMain.call(new Callable<Integer>() {
+            @Override
+            public Integer call() {
+                int count = 0;
+                for (ArticleViewer v : ArticleViewer.activeSheets) if (shown(v)) count++;
+                return count;
+            }
+        }, 0);
+        return n != null ? n : 0;
     }
 
     /** The minimized browsers of this account, newest last (debug state). */

@@ -56,6 +56,10 @@ final class RelayAgentUi implements AgentHost.Ui {
     private int keyboardDismissals;
     private ViewTreeObserver.OnPreDrawListener barPlacement;
     private int barMargin = -1;
+    /** The browser the bar is on, and the WebView whose visible area is inset above the bar while a keyboard is up. */
+    private WeakReference<ArticleViewer> barViewer = new WeakReference<ArticleViewer>(null);
+    private WeakReference<android.webkit.WebView> insetWebView = new WeakReference<android.webkit.WebView>(null);
+    private int webInset;
 
     static AgentBar currentBar() {
         AgentBar b = currentBar.get();
@@ -342,6 +346,7 @@ final class RelayAgentUi implements AgentHost.Ui {
                     barMargin = -1;
                     lp.bottomMargin = AndroidUtilities.dp(64) + AndroidUtilities.navigationBarHeight;
                     parent.addView(bar, lp);
+                    barViewer = new WeakReference<ArticleViewer>(viewer);
                     placeAboveKeyboard(parent);
                     currentBar = new WeakReference<AgentBar>(bar);
                 }
@@ -404,14 +409,86 @@ final class RelayAgentUi implements AgentHost.Ui {
                         return false;
                     }
                 }
-                return true;
+                // While the keyboard is up the bar sits on the page right above it: the page's visible area ends above
+                // the bar, so the field the person types into is scrolled into view above it, not under it.
+                int barTop = parentBottom - margin - b.getHeight();
+                return !insetWebView(ime > 0 && b.isShown() && b.getHeight() > 0 ? barTop - AndroidUtilities.dp(8) : -1);
             }
         };
         b.getViewTreeObserver().addOnPreDrawListener(barPlacement);
     }
 
+    /**
+     * Ends the browser's WebView at {@code limit} (a y in the window; -1: no limit) with a bottom margin, so Chrome
+     * keeps the focused field within what is left; true when the layout changed (the frame is skipped). Main thread.
+     */
+    private boolean insetWebView(int limit) {
+        ArticleViewer viewer = barViewer.get();
+        android.webkit.WebView w = viewer != null && viewer.pages != null && viewer.pages[0] != null && viewer.pages[0].isWeb()
+                ? viewer.pages[0].getWebView() : null;
+        android.webkit.WebView previous = insetWebView.get();
+        if (previous != null && previous != w) {
+            setWebInset(previous, 0);
+            insetWebView = new WeakReference<android.webkit.WebView>(null);
+            webInset = 0;
+        }
+        if (w == null || !(w.getParent() instanceof ViewGroup)) {
+            return false;
+        }
+        int inset = 0;
+        if (limit >= 0) {
+            ViewGroup container = (ViewGroup) w.getParent();
+            int[] loc = new int[2];
+            container.getLocationInWindow(loc);
+            int containerBottom = loc[1] + container.getHeight() - container.getPaddingBottom();
+            inset = Math.max(0, containerBottom - limit);
+            if (inset > container.getHeight() / 2) inset = container.getHeight() / 2;
+        }
+        if (inset == webInset && insetWebView.get() == w) {
+            return false;
+        }
+        boolean grew = inset > webInset;
+        webInset = inset;
+        insetWebView = new WeakReference<android.webkit.WebView>(w);
+        if (!setWebInset(w, inset)) {
+            return false;
+        }
+        if (grew) {
+            final android.webkit.WebView view = w;
+            AndroidUtilities.runOnUIThread(new Runnable() {
+                @Override
+                public void run() {
+                    // Chrome scrolls a focused field into view when its viewport shrinks for the keyboard; this one
+                    // shrank again for the bar, so the field is brought into the smaller viewport here.
+                    view.evaluateJavascript("(function(){var e=document.activeElement;if(e&&e!==document.body&&e.scrollIntoView)"
+                            + "e.scrollIntoView({block:'nearest',inline:'nearest'});})()", null);
+                }
+            }, 120);
+        }
+        return true;
+    }
+
+    private static boolean setWebInset(android.webkit.WebView w, int inset) {
+        ViewGroup.LayoutParams lp = w.getLayoutParams();
+        if (!(lp instanceof ViewGroup.MarginLayoutParams) || ((ViewGroup.MarginLayoutParams) lp).bottomMargin == inset) {
+            return false;
+        }
+        ((ViewGroup.MarginLayoutParams) lp).bottomMargin = inset;
+        w.setLayoutParams(lp);
+        return true;
+    }
+
+    /** The WebView's inset (debug state, px). */
+    int webInset() {
+        return insetWebView.get() != null ? webInset : 0;
+    }
+
     private void detachBar() {
         if (bar == null) return;
+        android.webkit.WebView inset = insetWebView.get();
+        if (inset != null) setWebInset(inset, 0);
+        insetWebView = new WeakReference<android.webkit.WebView>(null);
+        webInset = 0;
         if (barPlacement != null) {
             bar.getViewTreeObserver().removeOnPreDrawListener(barPlacement);
             barPlacement = null;
@@ -511,6 +588,8 @@ final class RelayAgentUi implements AgentHost.Ui {
                     if (r != null) rects.add(name, rect(r));
                 }
                 out.addProperty("evalCodeScrolls", ((EvalCard) s.card).codeScrolls());
+                out.addProperty("evalCodeScrollsSideways", ((EvalCard) s.card).codeScrollsSideways());
+                out.addProperty("evalCodeLayoutLines", ((EvalCard) s.card).codeLayoutLines());
             }
             out.add("sheetRects", rects);
             Rect card = HoldMenu.screenRect(s.card);
@@ -527,6 +606,9 @@ final class RelayAgentUi implements AgentHost.Ui {
         Activity activity = LaunchActivity.instance;
         out.addProperty("keyboardShown", keyboardShown(activity));
         out.addProperty("keyboardDismissals", keyboardDismissals);
+        out.addProperty("webInset", webInset());
+        android.webkit.WebView iw = insetWebView.get();
+        if (iw != null) out.add("webViewRect", RelayAgentDebug.rect(iw));
         if (activity != null) {
             WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(activity.getWindow().getDecorView());
             out.addProperty("imeHeight", insets != null ? insets.getInsets(WindowInsetsCompat.Type.ime()).bottom : 0);

@@ -15,6 +15,11 @@ Device screenshots, the agent's annotated image, smoke-log.json and index.json (
 
 --one <action> sends one command and prints its result as JSON (with --args, --id, --timeout).
 --v1 drives the plugin with contract v1 (one request held until the result).
+
+--context (phase 3) needs the real model: the relaybrowser Hermes profile answers the person in the bot's DM. It sends
+real DM posts from Relay's composer (real taps, `adb shell input text`), reads the posts back with REST (the person's
+own token for the shared channel and the DM with a person: --person-token-file) and the turns' api_content from the
+profile's state.db, read-only. See Tools/relay_agent_modes.py `context`.
 """
 import argparse, base64, importlib.util, json, os, subprocess, sys, threading, time, urllib.error, urllib.request, uuid
 
@@ -241,6 +246,12 @@ def main():
     ap.add_argument("--keyboard", action="store_true", help="sheets never under the keyboard, the draft kept, the bar above the keyboard")
     ap.add_argument("--tablet", action="store_true", help="--keyboard: the display is at its own size (wm size reset): dialog hosting")
     ap.add_argument("--minimized", action="store_true", help="the minimized-browser rules: kept minimized for the task, a DM to the bot, hand_over")
+    # Phase 3 (browsing context), Tools/relay_agent_modes.py.
+    ap.add_argument("--context", action="store_true", help="browsing context with the real model: DM posts from Relay's composer after browsing, page_text, Clear Browsing History")
+    ap.add_argument("--state-db", help="--context: the bot's Hermes state.db, read-only (default ~/.hermes/profiles/relaybrowser/state.db)")
+    ap.add_argument("--person-token-file", help="--context: the person's own token (their posts in a shared channel and a DM with a person); else RELAY_PERSON_MM_TOKEN_FILE")
+    ap.add_argument("--shared-channel", default="o7iiycoyqtdq5gmtux7cp4fz1w", help="--context: a shared channel the person is in (default: sandbox)")
+    ap.add_argument("--person-dm", default="jg4wm9pjr7nhjde1j1x5r1s7qw", help="--context: the person's DM with another person (default: bob and alice)")
     a = ap.parse_args()
     global USE_V1
     USE_V1 = a.v1
@@ -255,7 +266,7 @@ def main():
         return
     os.makedirs(a.shots, exist_ok=True)
     device = Device(a.serial)
-    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized") if getattr(a, m)]
+    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "context") if getattr(a, m)]
     if modes:
         spec = importlib.util.spec_from_file_location("relay_agent_modes", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_modes.py"))
         mods = importlib.util.module_from_spec(spec)

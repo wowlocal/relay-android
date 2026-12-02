@@ -126,6 +126,7 @@ public class WebActionBar extends FrameLayout {
     public static final int history_item = 8;
     public static final int forward_item = 9;
     public static final int instant_item = 10;
+    public static final int relay_clear_history_item = 101; // Relay: Clear Browsing History (browsing context)
 
     public WebActionBar(Context context, Theme.ResourcesProvider resourcesProvider) {
         super(context);
@@ -202,7 +203,7 @@ public class WebActionBar extends FrameLayout {
             o.setDimAlpha(0);
             o.setColors(menuTextColor, menuIconColor);
             o.translate(0, -dp(52));
-            o.setMinWidth(200);
+            o.setMinWidth(org.telegram.relay.agent.RelayAgentHooks.hasBrowsingHistory() ? 244 : 200); // Relay: room for "Clear Browsing History"
             o.setSelectorColor(Theme.blendOver(menuBackgroundColor, Theme.multAlpha(menuTextColor, .1f)));
             if (AndroidUtilities.computePerceivedBrightness(menuBackgroundColor) > .721f) {
                 o.setBackgroundColor(0xFFFFFFFF);
@@ -246,6 +247,13 @@ public class WebActionBar extends FrameLayout {
                 }
                 o.add(R.drawable.menu_browser_bookmarks, getString(R.string.WebBookmarks), click.run(bookmarks_item));
                 o.add(R.drawable.msg_settings_old, getString(R.string.Settings), click.run(settings_item));
+            }
+            if (org.telegram.relay.agent.RelayAgentHooks.hasBrowsingHistory()) { // Relay: forget what bots could learn
+                o.addGap();
+                o.add(R.drawable.msg_delete, "Clear Browsing History", true, click.run(relay_clear_history_item));
+                final int red = Theme.getColor(Theme.key_text_RedRegular);
+                o.getLast().setTextColor(red);
+                o.getLast().setIconColor(red);
             }
             o.setOnDismiss(() -> {
                 isMenuShown = false;

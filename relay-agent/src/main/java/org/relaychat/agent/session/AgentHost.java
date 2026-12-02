@@ -140,7 +140,7 @@ public final class AgentHost {
         /** The bar's second line (the activity, the request, or who waits), "" for none. */
         public String detail() {
             if ("hand_over".equals(mode)) {
-                return (reason != null ? reason : "") + "\nTap Done when you're finished.";
+                return handOverDetail(reason);
             }
             if ("person_has_page".equals(mode)) {
                 String requests = refused == 0 ? "" : " · it asked " + refused + " time" + (refused == 1 ? "" : "s");
@@ -148,6 +148,23 @@ public final class AgentHost {
             }
             return activity;
         }
+
+        /**
+         * The hand-over bar's request: the bot's reason, and "Tap Done when you're finished." only when the reason does
+         * not already say Done (iOS always adds it, so "…, then tap Done." read twice; Android phase 3 polish).
+         */
+        public static String handOverDetail(String reason) {
+            String r = reason != null ? reason.trim() : "";
+            if (r.isEmpty()) {
+                return "Tap Done when you're finished.";
+            }
+            if (MENTIONS_DONE.matcher(r).find()) {
+                return r;
+            }
+            return r + "\nTap Done when you're finished.";
+        }
+
+        private static final java.util.regex.Pattern MENTIONS_DONE = java.util.regex.Pattern.compile("\\bdone\\b", java.util.regex.Pattern.CASE_INSENSITIVE);
 
         public boolean showsTakeOver() {
             return "driving".equals(mode);

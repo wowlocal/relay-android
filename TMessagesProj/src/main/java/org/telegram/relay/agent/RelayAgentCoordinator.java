@@ -39,6 +39,8 @@ public final class RelayAgentCoordinator {
     final AgentSession session;
     final RelayBrowserHost screens;
     final RelayAgentUi ui;
+    /** What the person looked at (browsing context, B3). */
+    final RelayBrowsing browsing;
 
     private RelayAgentCoordinator(final RelayAccount relayAccount) {
         this.account = relayAccount.account;
@@ -125,6 +127,8 @@ public final class RelayAgentCoordinator {
                 Log.i(TAG, "[" + account + "] " + message);
             }
         }, String.valueOf(account));
+        this.browsing = new RelayBrowsing(this, relayAccount.session.userId, session.deviceId(), clock);
+        this.screens.browsing = browsing;
     }
 
     /** Once per process: the page runtime's assets, the foreground signal and the window lookup. */
@@ -155,6 +159,7 @@ public final class RelayAgentCoordinator {
             }
             if (current != null) {
                 current.session.stop();
+                current.browsing.stop();
             }
             created = new RelayAgentCoordinator(relayAccount);
             instances[relayAccount.account] = created;
@@ -171,6 +176,7 @@ public final class RelayAgentCoordinator {
         }
         if (current != null) {
             current.session.stop();
+            current.browsing.stop();
             current.ui.removeBar();
             Log.i(TAG, "[" + account + "] stopped");
         }
@@ -217,6 +223,36 @@ public final class RelayAgentCoordinator {
                 c.session.personMaximized(page);
             }
         }
+    }
+
+    // MARK: Browsing context (B3)
+
+    /** The coordinator of the account a browser belongs to (its ArticleViewer's account, else the selected one). */
+    static RelayAgentCoordinator forViewer(org.telegram.ui.ArticleViewer viewer) {
+        RelayAgentCoordinator c = viewer != null ? of(viewer.getCurrentAccount()) : null;
+        return c != null ? c : of(UserConfig.selectedAccount);
+    }
+
+    /**
+     * RelayWrite.createPost: sends the person's post with {@code props.relay_context} when it goes to a bot's DM and
+     * the context changed there; the DM counts as told only after {@code sender} returned (docs/relay/AGENT-BROWSER.md
+     * §11). Also a new request for the minimized-browser rule. Relay's write thread.
+     */
+    public static <T, E extends Exception> T sendPost(int account, String channelId, String channelType, boolean toBot,
+                                                      com.google.gson.JsonObject props,
+                                                      org.relaychat.agent.context.ContextPost.Sender<T, E> sender) throws E {
+        RelayAgentCoordinator c = of(account);
+        org.relaychat.agent.context.BrowsingContext context = null;
+        if (c != null && org.relaychat.agent.context.ContextPost.carries(channelType, toBot)) {
+            // The live state as the person writes, after the feeds queued before this post.
+            c.browsing.flush();
+            context = c.browsing.context;
+        }
+        T sent = org.relaychat.agent.context.ContextPost.send(context, channelId, channelType, toBot, props, sender);
+        if (c != null && org.relaychat.agent.context.ContextPost.carries(channelType, toBot)) {
+            c.session.personSentRequest();
+        }
+        return sent;
     }
 
     /** RelayWrite: the person wrote to a bot in its DM (a new request). */

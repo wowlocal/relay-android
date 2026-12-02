@@ -661,12 +661,17 @@ public final class BrowsingContext {
         }
     }
 
+    /** Serializes saves: the feeds come from several threads, and an older state must never be written last. */
+    private final Object saveLock = new Object();
+
     private void save() {
-        byte[] bytes;
-        synchronized (this) {
-            bytes = Util.toBytes(savedJson());
+        synchronized (saveLock) {
+            byte[] bytes;
+            synchronized (this) {
+                bytes = Util.toBytes(savedJson());
+            }
+            files.write(path, bytes);
         }
-        files.write(path, bytes);
     }
 
     private JsonObject savedJson() {

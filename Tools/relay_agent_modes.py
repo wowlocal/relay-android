@@ -836,12 +836,28 @@ def keyboard(r):
     time.sleep(1.5)
     d.adb("shell", "input text agent")
     st = r.wait_state(lambda s: s.get("keyboardShown"), 8)
+    time.sleep(1.0)
+    st = d.state()
     bar = (st.get("barRects") or {}).get("bar") or {}
     done = (st.get("barRects") or {}).get("done") or {}
     ime = st.get("imeHeight") or 0
     r.check("the keyboard is up for the page's e-mail field during the hand-over", st.get("keyboardShown"), ime)
     r.check("the bar (and Done) sit above the keyboard", bar and done and bar.get("y", 0) + bar.get("h", 0) <= height - ime and done.get("y", 0) + done.get("h", 0) <= height - ime,
             (bar, ime, height))
+    # Phase 3 polish: the page's visible area ends above the bar while the keyboard is up, so the field the person
+    # types into is above the bar, not under it; the bar says the bot's reason once (it already says Done).
+    web = st.get("webViewRect") or {}
+    field = d.js("const b = document.getElementById('email').getBoundingClientRect(); return {top: b.top, bottom: b.bottom, w: innerWidth, h: innerHeight};")
+    r.check("the WebView is inset above the bar while the keyboard is up", (st.get("webInset") or 0) > 0 and web and web.get("y", 0) + web.get("height", 0) <= bar.get("y", 0) + 2,
+            (st.get("webInset"), web, bar))
+    if isinstance(field, dict) and web.get("width"):
+        fscale = web["width"] / field["w"]
+        fbottom = web["y"] + field["bottom"] * fscale
+        r.check("the focused e-mail field is wholly visible above the bar", field["top"] >= 0 and fbottom <= bar.get("y", 0) and field["bottom"] <= field["h"] + 1,
+                {"field_bottom_px": round(fbottom), "bar_top_px": bar.get("y"), "field": field})
+    else:
+        r.check("the focused e-mail field is wholly visible above the bar", False, field)
+    r.check("the hand-over bar shows the bot's reason once (no second 'tap Done' line)", "Type your e-mail, then tap Done." in (st.get("barView") or "") and "finished" not in (st.get("barView") or ""), st.get("barView"))
     r.shot("kbd-%s-03-bar-above-keyboard.png" % tag, "%s: the person types on the page during a hand-over: the bar with Done sits above the keyboard" % tag, "hand_over")
     if done:
         d.tap_rect(done)
@@ -852,11 +868,15 @@ def keyboard(r):
         pass
     d.tap(int(rect["x"] + pos["x"] * scale), int(rect["y"] + pos["y"] * scale)) if isinstance(pos, dict) and rect.get("width") else None
     time.sleep(1.2)
-    pending = background(lambda: r.step("eval", {"purpose": "Read the e-mail field", "code": "return document.getElementById('email').value;"}, timeout=60))
+    code = ("const field = document.getElementById('email'); // one long line: the code sheet scrolls it sideways, it never wraps\n"
+            "return field.value;")
+    pending = background(lambda: r.step("eval", {"purpose": "Read the e-mail field", "code": code}, timeout=60))
     st = r.wait_state(lambda s: s.get("evalPromptVisible") and s.get("sheetCard"), 20)
     time.sleep(1.2)
     st = d.state()
     card = st.get("sheetCard") or {}
+    r.check("the code sheet shows the code's lines unwrapped (2 lines laid out as 2) and scrolls sideways",
+            st.get("evalCodeLayoutLines") == 2 and st.get("evalCodeScrollsSideways"), (st.get("evalCodeLayoutLines"), st.get("evalCodeScrollsSideways")))
     r.check("the code sheet put the keyboard away", st.get("evalPromptVisible") and not st.get("keyboardShown"), (st.get("keyboardShown"), st.get("imeHeight")))
     r.check("the code sheet's card is fully on screen", card and card.get("y", 0) >= 0 and card.get("y", 0) + card.get("h", 0) <= height + 2, card)
     r.shot("kbd-%s-04-code-sheet.png" % tag, "%s: the code sheet (scrollable monospaced code, the warning, three answers) came while the page had the keyboard" % tag, "eval")
@@ -929,3 +949,310 @@ def minimized(r):
     if not a.keep_open:
         r.step("close")
     return r.finish("minimized")
+
+
+# MARK: --context (phase 3: the browsing context, with the real model)
+
+ARTICLE = "http://127.0.0.1:8893/article.html"
+SHOP = "http://127.0.0.1:8893/index.html"
+SITE = "http://127.0.0.1:8894"
+# Hermes's status posts start with one of these (a tool's emoji, ⚙️ tool_describe, 💾 the self-improvement notice).
+STATUS_PREFIXES = ("💾", "⚙️", "📖", "🌐", "👀", "📸", "🧪", "🧾", "👆", "📄", "⌨️", "🤝", "✖️", "↕️", "🖱️", "☑️", "⏎", "⬅️",
+                   "📦", "🗂", "📥", "⏪", "✏", "📊", "📱", "💻", "📝", "🔧", "⏰", "✍", "🔍", "⏳")
+
+
+def context(r):
+    """Port of iOS --context (context_cases): real DM posts from Relay's composer (real taps and `adb shell input
+    text`) to the bot, a live model (the relaybrowser Hermes profile), after browsing in Relay; the posts are read back
+    with REST and the turns' api_content from the profile's state.db (read-only). Pages get a run-unique query: the
+    bot's session goes on, and a page it was told about is not told again."""
+    import re, sqlite3
+    a, d = r.a, r.d
+    pkg = r.smoke.PACKAGE
+    person_file = a.person_token_file or os.environ.get("RELAY_PERSON_MM_TOKEN_FILE")
+    ptoken = open(person_file).read().strip() if person_file else None
+    state_db = os.path.expanduser(a.state_db or "~/.hermes/profiles/relaybrowser/state.db")
+    status, me = r.http("GET", "/api/v4/users/me")
+    bot_id, bot_name = me.get("id"), me.get("username")
+    transcripts = []
+
+    def browsing():
+        return (d.remote("context").get("extra") or {}).get("browsing") or {}
+
+    def events():
+        return d.state().get("events", [])
+
+    def open_chat(channel):
+        d.adb("shell", "am broadcast -a org.relaychat.DEBUG_OPEN_CHAT -p %s --es channel %s" % (pkg, channel))
+        time.sleep(2.5)
+
+    def type_and_send(text):
+        """The person's send: a real tap on the composer, the text typed with `adb shell input text`, a real tap on
+        Send (the composer's own path). Falls back to the debug op `compose` (setFieldText + its Send) only when the
+        typed text did not arrive as written."""
+        comp = d.remote("composer").get("extra") or {}
+        if not comp.get("field"):
+            return "no composer"
+        if comp.get("text"):
+            d.remote("compose", text="")
+        d.tap_rect(comp["field"])
+        time.sleep(0.6)
+        typed = text.replace("%", "\\%").replace(" ", "%s").replace("'", "")
+        d.adb("shell", "input text '%s'" % typed)
+        time.sleep(0.8)
+        comp = d.remote("composer").get("extra") or {}
+        how = "typed"
+        if comp.get("text") != text.replace("'", ""):
+            d.remote("compose", text=text)
+            time.sleep(0.4)
+            comp = d.remote("composer").get("extra") or {}
+            how = "set by the debug op (typing gave %r)" % comp.get("text")
+        # Send is drawn at the right end of its (wider) view, which overlaps the field: tap the icon itself.
+        send = comp["send"]
+        d.tap(send["x"] + send["width"] - min(send["height"], send["width"]) // 2, send["cy"])
+        time.sleep(0.8)
+        if (d.remote("composer").get("extra") or {}).get("text"):
+            how += "; the tap on Send did not send: sent with the composer's own Send (debug op)"
+            d.remote("compose", send="1")
+            time.sleep(0.8)
+        return how
+
+    def latest_post(channel, user_id, token, since):
+        status, posts = r.smoke.http(r.base, token, "GET", f"/api/v4/channels/{channel}/posts?since={since}")
+        mine = [p for p in (posts.get("posts") or {}).values() if p.get("user_id") == user_id and p.get("create_at", 0) >= since]
+        return max(mine, key=lambda p: p["create_at"]) if mine else None
+
+    def bot_posts(since):
+        status, posts = r.http("GET", f"/api/v4/channels/{a.channel}/posts?since={since}")
+        return sorted((p for p in (posts.get("posts") or {}).values() if p.get("user_id") == bot_id), key=lambda p: p["create_at"])
+
+    def ask(text, label, quiet=25.0, limit=300.0):
+        """Sends `text` from the person's composer in the bot's DM and waits for the bot's answer: (post, replies).
+        While the turn runs, the person answers Hermes's approval questions ("/approve session") and a permission
+        sheet (Allow), as the iOS campaign does."""
+        open_chat(a.channel)
+        since = int(time.time() * 1000) - 500
+        how = type_and_send(text)
+        post = None
+        for _ in range(30):
+            post = latest_post(a.channel, a.user, r.token, since)
+            if post:
+                break
+            time.sleep(0.5)
+        if not post:
+            print(f"\n[{label}] bob: {text} ({how}): the post never reached the server")
+            transcripts.append({"label": label, "asked": text, "sent": how, "post_id": None})
+            return {}, []
+        seen, last_change, began, handled = {}, time.time(), time.time(), set()
+        while time.time() - began < limit:
+            for p in bot_posts(since):
+                if seen.get(p["id"]) != (p.get("update_at"), p["message"]):
+                    seen[p["id"]] = (p.get("update_at"), p["message"])
+                    last_change = time.time()
+                if "needs your OK" in p["message"] and p["id"] not in handled:
+                    handled.add(p["id"])
+                    print("  person: /approve session (Hermes asked before a local command)")
+                    open_chat(a.channel)
+                    type_and_send("/approve session")
+            st = d.state()
+            if st.get("consentVisible"):
+                print("  person: Allow (the bot asked for the browser)")
+                d.remote("allow")
+            answered = any(not m.lstrip().startswith(STATUS_PREFIXES) and "needs your OK" not in m for _, m in seen.values())
+            if answered and time.time() - last_change > quiet:
+                break
+            time.sleep(2.0)
+        replies = bot_posts(since)
+        answers = [p for p in replies if not p["message"].lstrip().startswith(STATUS_PREFIXES) and "needs your OK" not in p["message"]]
+        ctx = ((post or {}).get("props") or {}).get("relay_context")
+        transcripts.append({"label": label, "asked": text, "sent": how, "post_id": (post or {}).get("id"), "relay_context": ctx,
+                            "replies": [p["message"] for p in replies]})
+        print(f"\n[{label}] bob: {text} ({how})\n  relay_context: {json.dumps(ctx, ensure_ascii=False)[:700]}")
+        for p in replies:
+            print("  bot:", p["message"][:700].replace("\n", " / "))
+        return post or {}, [p["message"] for p in answers]
+
+    def api_content(post_id):
+        """The turn's user row in the bot's state.db (read-only): content and api_content (what the model got)."""
+        if not post_id or not os.path.exists(state_db):
+            return None
+        for _ in range(10):
+            db = sqlite3.connect("file:" + state_db + "?mode=ro", uri=True)
+            try:
+                row = db.execute("select session_id, content, api_content from messages where platform_message_id = ? and role = 'user' order by id desc limit 1", (post_id,)).fetchone()
+            finally:
+                db.close()
+            if row:
+                return {"session_id": row[0], "content": row[1], "api_content": row[2]}
+            time.sleep(1.0)
+        return None
+
+    def page_text_events():
+        return [e for e in events() if e.startswith("page_text")]
+
+    d.remote("close-browser")
+    time.sleep(1.0)
+    # 0. A clean start: no browsing history.
+    d.remote("clear-history")
+    run = "?run=%d" % int(time.time())
+    article, dynamic = ARTICLE + run, SITE + "/dynamic" + run
+    b = browsing()
+    r.check("Clear Browsing History empties the device's context (no visits, kept pages or descriptor)",
+            not b.get("visits") and not b.get("snapshots") and not b.get("descriptor"), b)
+
+    # 1. "What is this?" after browsing a page in Relay's browser (a link opens it, as a tapped link does; closed with
+    # a real tap on ✕).
+    d.remote("browse", url=article)
+    time.sleep(4.0)
+    r.shot("ctx-1a-browser-article.png", "The person browses a review article in Relay's browser", "browse")
+    b = browsing()
+    visits = b.get("visits") or []
+    r.check("the visit is recorded (address, title, driven by the person)",
+            visits and visits[-1]["url"].startswith(ARTICLE) and "Lumen" in visits[-1]["title"] and visits[-1]["driver"] == "person", visits[-1:])
+    d.tap(52, 104)  # the browser's close button (✕), a real tap
+    time.sleep(2.5)
+    b = browsing()
+    r.check("closing the browser (✕, a real tap) keeps the page's text (snapshot, reason close)",
+            any(s["url"].startswith(ARTICLE) and s["reason"] == "close" and s["chars"] > 300 for s in b.get("snapshots") or []), b.get("snapshots"))
+    r.check("…and the browser counts as closed", (b.get("descriptor") or {}).get("page", {}).get("state") == "closed", (b.get("descriptor") or {}).get("page"))
+    post, replies = ask("what is this?", "1-whats-this")
+    ctx = (post.get("props") or {}).get("relay_context") or {}
+    page = ctx.get("page") or {}
+    r.check("the DM post carries props.relay_context with the page (url, title, closed, the person)",
+            page.get("url", "").startswith(ARTICLE) and "Lumen" in page.get("title", "") and page.get("state") == "closed" and page.get("driver") == "person", ctx)
+    r.check("the descriptor is at most 2 KB", len(json.dumps(ctx, separators=(",", ":")).encode()) <= 2048, len(json.dumps(ctx)))
+    turn1 = api_content(post.get("id"))
+    r.check("the turn's api_content (state.db) has the <relay_context> note naming the page",
+            turn1 and "<relay_context" in (turn1.get("api_content") or "") and article in turn1["api_content"], (turn1 or {}).get("api_content", "")[:600] if turn1 else None)
+    final = (replies[-1] if replies else "").lower()
+    r.check("the bot answers about that page without being told the URL (Lumen K-7 kettle review)", "lumen" in final or "k-7" in final, replies[-1:] if replies else None)
+    r.shot("ctx-1b-chat-whats-this.png", "The DM: “what is this?” and the bot's answer about the page just browsed", "ask")
+
+    # 3. Delta only: a second question with no new browsing.
+    post2, replies2 = ask("who wrote it, and what is its one flaw?", "3-delta")
+    ctx2 = (post2.get("props") or {}).get("relay_context")
+    r.check("a second question with no new browsing carries no relay_context", post2.get("id") and ctx2 is None, ctx2)
+    turn2 = api_content(post2.get("id"))
+    r.check("…and its turn adds no note (no <relay_context> in api_content)",
+            turn2 is not None and "<relay_context" not in (turn2.get("api_content") or ""), (turn2 or {}).get("api_content", "")[:300] if turn2 else None)
+    final2 = (replies2[-1] if replies2 else "").lower()
+    r.check("the bot still answers from the page (Mira Okafor; the hinge)", "okafor" in final2 and "hinge" in final2, replies2[-1:] if replies2 else None)
+    r.shot("ctx-3-chat-delta.png", "The second question: no new context attached, the bot answers from the page it read", "ask")
+    json.dump({"turn1": turn1, "turn2": turn2}, open(os.path.join(a.shots, "ctx-api-content-delta.json"), "w"), indent=1, ensure_ascii=False)
+
+    # 2. A page built by JavaScript, text selected, minimized: the post says so; the bot reads the live page; then the
+    # bot's open reuses the minimized browser.
+    d.remote("browse", url=dynamic)
+    time.sleep(3.5)
+    sel = d.remote("select", text="Kettle $41")
+    r.check("the text is selected on the live page", sel.get("ok"), (sel.get("extra") or {}).get("result"))
+    r.shot("ctx-2a-dynamic-selected.png", "A page built by JavaScript (prices), “Kettle $41” selected", "select")
+    # The bot works on that page (a wait) and the person minimizes it meanwhile: kept minimized for the bot's task
+    # (phase 2's rule) until the person writes to the bot — verified here with the real post below.
+    pending = background(lambda: r.step("wait", {"seconds": 3}, timeout=60))
+    st = r.wait_state(lambda s: s.get("consentVisible") or s.get("barView"), 15)
+    if st.get("consentVisible"):
+        d.remote("allow")
+        r.wait_state(lambda s: "is using this page" in (s.get("barView") or ""), 10)
+    time.sleep(0.8)
+    d.remote("minimize")  # as the person's swipe down (Sheet.dismiss(true))
+    pending.join(30)
+    time.sleep(1.0)
+    st = d.state()
+    r.check("the person minimized it while the bot worked on it: kept minimized for the task", st.get("personMinimized"), st.get("personMinimized"))
+    r.shot("ctx-2b-minimized.png", "The person minimized the browser (it stays in the tab strip)", "minimize")
+    b = browsing()
+    r.check("minimizing keeps the page (reason minimize) with the selection; the browser counts as minimized",
+            b.get("liveState") == "minimized" and any("/dynamic" in s["url"] and s["reason"] == "minimize" and s["selection"] == "Kettle $41" for s in b.get("snapshots") or []), b)
+    before = len(page_text_events())
+    post3, replies3 = ask("How much is the thing I selected, and which item on that page is the cheapest?", "2-minimized")
+    ctx3 = (post3.get("props") or {}).get("relay_context") or {}
+    st = d.state()
+    r.check("the person's real post to the bot (composer → RelayWrite.createPost) was a new request: no longer kept minimized",
+            not st.get("personMinimized") and any("a new request from the person" in e for e in st.get("events", [])), (st.get("personMinimized"), [e for e in st.get("events", []) if "request" in e][-2:]))
+    r.check("the post says the page is minimized, with the selection",
+            (ctx3.get("page") or {}).get("state") == "minimized" and (ctx3.get("page") or {}).get("selection") == "Kettle $41", ctx3)
+    turn3 = api_content(post3.get("id"))
+    r.check("the turn's note says minimized and quotes the selection",
+            turn3 and "minimized" in (turn3.get("api_content") or "") and "Kettle $41" in (turn3.get("api_content") or ""), (turn3 or {}).get("api_content", "")[:600] if turn3 else None)
+    final3 = (replies3[-1] if replies3 else "").lower()
+    r.check("the bot answers from the minimized live page ($41; Spoon is the cheapest)", "41" in final3 and "spoon" in final3, replies3[-1:] if replies3 else None)
+    ev = page_text_events()[before:]
+    r.check("the bot read the live page with page_text (source live)", any(e.endswith(": live") for e in ev), ev)
+    r.shot("ctx-2c-chat-minimized.png", "The DM: the bot answers about the minimized page", "ask")
+    st = d.state()
+    prompted, res = r.open_page(url=SHOP, answer="allow", timeout=60)
+    st2 = d.state()
+    r.check("open reuses the minimized browser (it comes back on top; no second browser)",
+            res.get("ok") and st2.get("browsersShown") == 1 and st2.get("browsersMinimized") == 0
+            and any("maximized the minimized browser" in e for e in st2.get("events", [])),
+            {"before": {k: st.get(k) for k in ("browsersShown", "browsersMinimized")}, "after": {k: st2.get(k) for k in ("browsersShown", "browsersMinimized")}, "error": res.get("error")})
+    r.shot("ctx-2d-open-reused.png", "The bot's open on the minimized browser: the same browser back on top, now on the shop", "open")
+    b = browsing()
+    r.check("the bot's navigation is recorded as driven by the bot", (b.get("visits") or [{}])[-1].get("driver") == "bot" and (b.get("visits") or [{}])[-1].get("bot"),
+            (b.get("visits") or [])[-1:])
+    r.step("close", {})
+    time.sleep(1.5)
+
+    # 4. App context: Phase 4 (bot apps) is not built; the hook is there (debug op app-used) but no app screen exists.
+    print("\n  (case 4, the bot app used last, waits for Phase 4: no app screen on Android yet)")
+
+    # 5. A shared channel and a DM with a person get no browsing context (the descriptor has news: the shop).
+    if ptoken:
+        _, pme = r.smoke.http(r.base, ptoken, "GET", "/api/v4/users/me")
+        for channel, what in ((a.shared_channel, "a shared channel (sandbox)"), (a.person_dm, "a DM with a person (alice)")):
+            open_chat(channel)
+            since = int(time.time() * 1000) - 500
+            how = type_and_send("(browsing-context test: please ignore)")
+            time.sleep(1.5)
+            p = latest_post(channel, pme["id"], ptoken, since)
+            props = (p or {}).get("props") or {}
+            r.check(f"no relay_context in {what}", p is not None and "relay_context" not in props, {"post": (p or {}).get("id"), "props": props, "sent": how})
+            transcripts.append({"label": "5-" + channel, "post_id": (p or {}).get("id"), "props": props, "sent": how})
+            if channel == a.shared_channel:
+                r.shot("ctx-5-shared-channel.png", "A post in a shared channel: no browsing context attached", "post")
+        b = browsing()
+        r.check("…and those posts told nobody (only the bot's DM is in 'attached')", set((b.get("attached") or {}).keys()) <= {a.channel}, b.get("attached"))
+    else:
+        r.check("a person token for the shared-channel and DM-with-a-person cases (RELAY_PERSON_MM_TOKEN_FILE)", False)
+
+    # 6. Clear Browsing History from the browser's menu (real taps) and what the next post carries.
+    d.remote("browse", url=ARTICLE)
+    time.sleep(3.5)
+    b = browsing()
+    r.check("browsing again is recorded", any(v["url"].startswith(ARTICLE) for v in b.get("visits") or []), b.get("visits"))
+    d.tap(695, 104)  # the browser's ⋮
+    time.sleep(1.2)
+    xml = d.adb("shell", "uiautomator dump /sdcard/relay-ui.xml >/dev/null && cat /sdcard/relay-ui.xml")
+    m = re.search(r'text="Clear Browsing History"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
+    r.shot("ctx-6a-menu.png", "The browser's menu with “Clear Browsing History”", "menu")
+    used_menu = m is not None
+    if used_menu:
+        x1, y1, x2, y2 = map(int, m.groups())
+        d.tap((x1 + x2) // 2, (y1 + y2) // 2)
+    else:
+        print("  the menu item was not found in the view tree: clearing through the debug remote")
+        d.remote("clear-history")
+    time.sleep(1.0)
+    r.shot("ctx-6b-cleared.png", "After Clear Browsing History: the confirmation", "clear")
+    b = browsing()
+    r.check("Clear Browsing History (the menu, a real tap: %s) empties visits, kept pages and descriptor" % used_menu,
+            used_menu and not b.get("visits") and not b.get("snapshots") and not b.get("descriptor"), b)
+    hist = (d.remote("context").get("extra") or {}).get("telegramHistory")
+    r.check("Telegram's browser history (BrowserHistory) is cleared too", hist == 0, hist)
+    d.remote("minimize")
+    time.sleep(1.5)
+    d.remote("maximize")
+    time.sleep(1.5)
+    d.remote("close-browser")
+    time.sleep(2.0)
+    b = browsing()
+    r.check("a page open across the clear is not kept again (minimized, restored, closed: nothing)", not b.get("snapshots") and not b.get("visits"), b)
+    res = r.step("page_text", {}, timeout=30)
+    r.check("page_text then has nothing to read (unknown_page)", res.get("error") == "unknown_page", res.get("error"))
+    post6, replies6 = ask("Anything new I looked at?", "6-after-clear")
+    r.check("the next DM post carries no relay_context", post6.get("id") and "relay_context" not in (post6.get("props") or {}), post6.get("props"))
+    r.shot("ctx-6c-chat-after-clear.png", "The DM after the clear: nothing attached", "ask")
+    json.dump(transcripts, open(os.path.join(a.shots, "ctx-transcripts.json"), "w"), indent=1, ensure_ascii=False)
+    d.adb("shell", "input keyevent KEYCODE_BACK")
+    return r.finish("context")
