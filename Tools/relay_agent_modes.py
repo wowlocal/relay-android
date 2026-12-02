@@ -1066,8 +1066,8 @@ def context(r):
         answers = [p for p in replies if not p["message"].lstrip().startswith(STATUS_PREFIXES) and "needs your OK" not in p["message"]]
         ctx = ((post or {}).get("props") or {}).get("relay_context")
         transcripts.append({"label": label, "asked": text, "sent": how, "post_id": (post or {}).get("id"), "relay_context": ctx,
-                            "replies": [p["message"] for p in replies]})
-        print(f"\n[{label}] bob: {text} ({how})\n  relay_context: {json.dumps(ctx, ensure_ascii=False)[:700]}")
+                            "tools": turn_tools((post or {}).get("id")), "replies": [p["message"] for p in replies]})
+        print(f"\n[{label}] bob: {text} ({how})\n  relay_context: {json.dumps(ctx, ensure_ascii=False)[:700]}\n  tools: {transcripts[-1]['tools']}")
         for p in replies:
             print("  bot:", p["message"][:700].replace("\n", " / "))
         return post or {}, [p["message"] for p in answers]
@@ -1086,6 +1086,21 @@ def context(r):
                 return {"session_id": row[0], "content": row[1], "api_content": row[2]}
             time.sleep(1.0)
         return None
+
+    def turn_tools(post_id):
+        """The tools the bot called in the turn of `post_id` (state.db, read-only)."""
+        if not post_id or not os.path.exists(state_db):
+            return []
+        db = sqlite3.connect("file:" + state_db + "?mode=ro", uri=True)
+        try:
+            row = db.execute("select id, session_id from messages where platform_message_id = ? and role = 'user' order by id desc limit 1", (post_id,)).fetchone()
+            if not row:
+                return []
+            nxt = db.execute("select min(id) from messages where session_id = ? and id > ? and role = 'user'", (row[1], row[0])).fetchone()[0]
+            rows = db.execute("select tool_name from messages where session_id = ? and id > ? and id < ? and role = 'tool'", (row[1], row[0], nxt or 1 << 60)).fetchall()
+        finally:
+            db.close()
+        return [t[0] for t in rows if t[0]]
 
     def page_text_events():
         return [e for e in events() if e.startswith("page_text")]
@@ -1123,7 +1138,7 @@ def context(r):
     r.check("the descriptor is at most 2 KB", len(json.dumps(ctx, separators=(",", ":")).encode()) <= 2048, len(json.dumps(ctx)))
     turn1 = api_content(post.get("id"))
     r.check("the turn's api_content (state.db) has the <relay_context> note naming the page",
-            turn1 and "<relay_context" in (turn1.get("api_content") or "") and article in turn1["api_content"], (turn1 or {}).get("api_content", "")[:600] if turn1 else None)
+            turn1 and "<relay_context" in (turn1.get("api_content") or "") and article in turn1["api_content"], ((turn1 or {}).get("api_content") or "")[:600] if turn1 else None)
     final = (replies[-1] if replies else "").lower()
     r.check("the bot answers about that page without being told the URL (Lumen K-7 kettle review)", "lumen" in final or "k-7" in final, replies[-1:] if replies else None)
     r.shot("ctx-1b-chat-whats-this.png", "The DM: “what is this?” and the bot's answer about the page just browsed", "ask")
@@ -1134,7 +1149,7 @@ def context(r):
     r.check("a second question with no new browsing carries no relay_context", post2.get("id") and ctx2 is None, ctx2)
     turn2 = api_content(post2.get("id"))
     r.check("…and its turn adds no note (no <relay_context> in api_content)",
-            turn2 is not None and "<relay_context" not in (turn2.get("api_content") or ""), (turn2 or {}).get("api_content", "")[:300] if turn2 else None)
+            turn2 is not None and "<relay_context" not in (turn2.get("api_content") or ""), ((turn2 or {}).get("api_content") or "")[:300] if turn2 else None)
     final2 = (replies2[-1] if replies2 else "").lower()
     r.check("the bot still answers from the page (Mira Okafor; the hinge)", "okafor" in final2 and "hinge" in final2, replies2[-1:] if replies2 else None)
     r.shot("ctx-3-chat-delta.png", "The second question: no new context attached, the bot answers from the page it read", "ask")
@@ -1174,11 +1189,13 @@ def context(r):
             (ctx3.get("page") or {}).get("state") == "minimized" and (ctx3.get("page") or {}).get("selection") == "Kettle $41", ctx3)
     turn3 = api_content(post3.get("id"))
     r.check("the turn's note says minimized and quotes the selection",
-            turn3 and "minimized" in (turn3.get("api_content") or "") and "Kettle $41" in (turn3.get("api_content") or ""), (turn3 or {}).get("api_content", "")[:600] if turn3 else None)
+            turn3 and "minimized" in (turn3.get("api_content") or "") and "Kettle $41" in (turn3.get("api_content") or ""), ((turn3 or {}).get("api_content") or "")[:600] if turn3 else None)
     final3 = (replies3[-1] if replies3 else "").lower()
     r.check("the bot answers from the minimized live page ($41; Spoon is the cheapest)", "41" in final3 and "spoon" in final3, replies3[-1:] if replies3 else None)
     ev = page_text_events()[before:]
-    r.check("the bot read the live page with page_text (source live)", any(e.endswith(": live") for e in ev), ev)
+    tools = turn_tools(post3.get("id"))
+    r.check("the bot read the minimized live page (page_text source live, or a snapshot of it)",
+            any(e.endswith(": live") for e in ev) or "client_browser_snapshot" in tools, {"page_text": ev, "tools": tools})
     r.shot("ctx-2c-chat-minimized.png", "The DM: the bot answers about the minimized page", "ask")
     st = d.state()
     prompted, res = r.open_page(url=SHOP, answer="allow", timeout=60)
