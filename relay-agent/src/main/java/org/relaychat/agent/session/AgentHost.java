@@ -268,10 +268,19 @@ public final class AgentHost {
         AppPage show(String appId);
 
         /**
-         * The widgets {@code version} declares, each {@code {id, size, rendered, reason?, shown_in_tab}}, or null when
-         * it declares none ({@code background}: Relay is not in front, so nothing renders, §8.9).
+         * The report of every widget {@code version} declares (docs/relay-agent-browser.md "The agent": {@code {id, name,
+         * size, sizes, interactive, shown_in_tab, rendered_by, rendered, version, ready, ready_ms, errors, console,
+         * overflow, background}}), rendered by the live tile when it is on screen, else off screen, waiting at most
+         * {@code timeoutMs}; null when it declares none. {@code background}: Relay is not in front, so nothing renders
+         * ({@code rendered: false, reason: "relay in background"}, §8.9).
          */
-        com.google.gson.JsonArray widgetReports(String appId, String version, boolean background);
+        com.google.gson.JsonArray widgetReports(String appId, String version, boolean background, long timeoutMs);
+
+        /** One contact sheet of the head's widgets at their sizes, light and dark (JPEG), or null. */
+        byte[] widgetSheet(String appId);
+
+        /** The Apps tab is on screen (Relay in front) with one of the app's widgets: this device claims a report at once. */
+        boolean showsWidgetsOf(String appId);
     }
 
     /** The app's state, for what may be claimed now. */

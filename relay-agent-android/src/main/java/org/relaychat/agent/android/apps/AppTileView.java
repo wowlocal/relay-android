@@ -39,6 +39,7 @@ public final class AppTileView extends View {
     private String age = "";
     private String badge;
     private float pressed;
+    private boolean iconHidden;
 
     public AppTileView(Context context, GridItem item) {
         super(context);
@@ -182,19 +183,7 @@ public final class AppTileView extends View {
         super.onDraw(canvas);
         float w = getWidth();
         RectF icon = iconRect();
-        canvas.save();
-        float scale = 1f - 0.08f * pressed;
-        canvas.scale(scale, scale, icon.centerX(), icon.centerY());
-        iconPaint.setColor(iconColor);
-        iconPaint.setAlpha((int) (255 * (1f - 0.15f * pressed)));
-        canvas.drawRoundRect(icon, dp(14), dp(14), iconPaint);
-        if (emoji != null) {
-            Paint.FontMetrics fm = emojiPaint.getFontMetrics();
-            canvas.drawText(emoji, icon.centerX(), icon.centerY() - (fm.ascent + fm.descent) / 2f, emojiPaint);
-        } else {
-            drawGlobe(canvas, icon.centerX(), icon.centerY(), dp(15));
-        }
-        canvas.restore();
+        if (!iconHidden) drawIcon(canvas, icon, 1f - 0.08f * pressed, (int) (255 * (1f - 0.15f * pressed)));
         if (badge != null) {
             String text = badge.toUpperCase(java.util.Locale.ROOT);
             float tw = badgePaint.measureText(text) + dp(10);
@@ -214,6 +203,43 @@ public final class AppTileView extends View {
             CharSequence a = TextUtils.ellipsize(age, agePaint, w + dp(16), TextUtils.TruncateAt.END);
             canvas.drawText(a, 0, a.length(), w / 2f, ay - agePaint.getFontMetrics().ascent, agePaint);
         }
+    }
+
+    private void drawIcon(Canvas canvas, RectF icon, float scale, int alpha) {
+        canvas.save();
+        canvas.scale(scale, scale, icon.centerX(), icon.centerY());
+        iconPaint.setColor(iconColor);
+        iconPaint.setAlpha(alpha);
+        canvas.drawRoundRect(icon, dp(14), dp(14), iconPaint);
+        if (emoji != null) {
+            Paint.FontMetrics fm = emojiPaint.getFontMetrics();
+            canvas.drawText(emoji, icon.centerX(), icon.centerY() - (fm.ascent + fm.descent) / 2f, emojiPaint);
+        } else {
+            drawGlobe(canvas, icon.centerX(), icon.centerY(), dp(15));
+        }
+        canvas.restore();
+    }
+
+    /** The morph flies this icon's picture: the icon hides meanwhile (its name and status stay). */
+    public void setIconHidden(boolean hidden) {
+        if (iconHidden != hidden) {
+            iconHidden = hidden;
+            invalidate();
+        }
+    }
+
+    public boolean iconHidden() {
+        return iconHidden;
+    }
+
+    /** The icon alone as a picture (the morph's picture of it). */
+    public android.graphics.Bitmap iconPicture() {
+        RectF icon = iconRect();
+        android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(Math.max(1, Math.round(icon.width())), Math.max(1, Math.round(icon.height())), android.graphics.Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        c.translate(-icon.left, -icon.top);
+        drawIcon(c, icon, 1f, 255);
+        return b;
     }
 
     private void drawGlobe(Canvas canvas, float cx, float cy, float r) {

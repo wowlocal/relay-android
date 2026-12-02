@@ -1,0 +1,266 @@
+package org.relaychat.agent.android.apps;
+
+import android.content.Context;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.widget.FrameLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.relaychat.agent.apps.AppManifest;
+import org.relaychat.agent.apps.GridItem;
+import org.relaychat.agent.apps.GridPacker;
+
+/**
+ * A widget on the Apps tab (iOS {@code RelayWidgetCell}): its glass tile at the top of its 2- or 4-row slot, the app's
+ * name below, a NEW badge while the widget is fresh. A plain widget is tapped as a whole (its page takes no touches):
+ * the cell's click opens the app, touch and hold is the menu, touch-down prewarms the app. An interactive widget's
+ * touches go to its page (it opens the app itself for a tap outside its controls); touch and hold still opens the
+ * menu, and a vertical pan still scrolls the tab (the scroll view takes it past the touch slop).
+ */
+public final class WidgetCellView extends FrameLayout {
+    /** What the tab does for the cell. */
+    public interface Listener {
+        void onTouchDown(WidgetCellView cell);
+
+        void onTap(WidgetCellView cell);
+
+        void onLongPress(WidgetCellView cell);
+    }
+
+    public final GridItem item;
+    public final WidgetTileView tile;
+    private final TextView name;
+    private final TextView badge;
+    private final float density;
+    private float glassW, glassH;
+    private boolean interactive;
+    private Listener listener;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final int slop;
+    private float downX, downY;
+    private boolean longPressed;
+    /** An interactive widget's touch turned into a vertical pan: it belongs to the tab's scroll view. */
+    private boolean verticalPan;
+    private float lastRawY;
+    private android.view.VelocityTracker velocity;
+    private final Runnable longPress = new Runnable() {
+        @Override
+        public void run() {
+            longPressed = true;
+            setPressedScale(false);
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+            if (listener != null) listener.onLongPress(WidgetCellView.this);
+        }
+    };
+
+    public WidgetCellView(Context context, GridItem item) {
+        super(context);
+        this.item = item;
+        this.density = context.getResources().getDisplayMetrics().density;
+        this.slop = ViewConfiguration.get(context).getScaledTouchSlop();
+        setClipChildren(false);
+        setClipToPadding(false);
+        tile = new WidgetTileView(context);
+        addView(tile);
+        name = new TextView(context);
+        name.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+        name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        name.setGravity(Gravity.CENTER);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addView(name);
+        badge = new TextView(context);
+        badge.setText("NEW");
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 9);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setTextColor(0xFFFFFFFF);
+        badge.setGravity(Gravity.CENTER);
+        badge.setPadding(dp(5), 0, dp(5), 0);
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(0xFF34C759);
+        pill.setCornerRadius(dp(8));
+        badge.setBackground(pill);
+        badge.setVisibility(GONE);
+        badge.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addView(badge);
+        setClickable(true);
+    }
+
+    private int dp(float v) {
+        return Math.round(v * density);
+    }
+
+    public void setListener(Listener listener) {
+        this.listener = listener;
+    }
+
+    /** The widget's look: glass size (px), its app's name, fresh or not, interactive or not. */
+    public void configure(String appName, String widgetName, String placeholder, int textColor, float glassWidthPx, float glassHeightPx,
+                          boolean fresh, boolean interactive) {
+        this.glassW = glassWidthPx;
+        this.glassH = glassHeightPx;
+        this.interactive = interactive;
+        tile.setCornerRadius(GridPacker.Metrics.cornerRadius(item.size) * density);
+        tile.setPlaceholder(placeholder);
+        name.setText(appName);
+        name.setTextColor(textColor);
+        badge.setVisibility(fresh ? VISIBLE : GONE);
+        // A plain widget is one button (it opens the app); an interactive one leaves its page reachable.
+        setContentDescription(widgetName + ", " + appName + " widget");
+        setImportantForAccessibility(interactive ? IMPORTANT_FOR_ACCESSIBILITY_AUTO : IMPORTANT_FOR_ACCESSIBILITY_YES);
+        requestLayout();
+    }
+
+    public boolean isFresh() {
+        return badge.getVisibility() == VISIBLE;
+    }
+
+    public boolean isInteractive() {
+        return interactive;
+    }
+
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        int w = MeasureSpec.getSize(widthMeasureSpec);
+        int h = MeasureSpec.getSize(heightMeasureSpec);
+        int gw = glassW > 0 ? Math.round(glassW) : w;
+        int gh = glassH > 0 ? Math.round(glassH) : w;
+        tile.measure(MeasureSpec.makeMeasureSpec(gw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(gh, MeasureSpec.EXACTLY));
+        name.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(16), MeasureSpec.EXACTLY));
+        badge.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), MeasureSpec.makeMeasureSpec(dp(16), MeasureSpec.EXACTLY));
+        setMeasuredDimension(w, h);
+    }
+
+    @Override
+    protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        int w = r - l;
+        int gw = tile.getMeasuredWidth();
+        int left = (int) Math.floor((w - gw) / 2.0);
+        tile.layout(left, 0, left + gw, tile.getMeasuredHeight());
+        int ny = tile.getMeasuredHeight() + dp(5);
+        name.layout(0, ny, w, ny + name.getMeasuredHeight());
+        int bw = Math.max(dp(16), badge.getMeasuredWidth());
+        int bx = left + gw - bw + dp(6);
+        badge.layout(bx, -dp(6), bx + bw, -dp(6) + dp(16));
+    }
+
+    /** The glass's rect in this cell (the morph's source, taps). */
+    public android.graphics.Rect glassRect() {
+        return new android.graphics.Rect(tile.getLeft(), tile.getTop(), tile.getRight(), tile.getBottom());
+    }
+
+    private void setPressedScale(boolean pressed) {
+        if (interactive) return;
+        tile.animate().scaleX(pressed ? 0.96f : 1f).scaleY(pressed ? 0.96f : 1f).setDuration(pressed ? 80 : 220).start();
+    }
+
+    private ScrollView scrollParent() {
+        android.view.ViewParent p = getParent();
+        while (p != null && !(p instanceof ScrollView)) p = p.getParent();
+        return (ScrollView) p;
+    }
+
+    @Override
+    public boolean onInterceptTouchEvent(MotionEvent ev) {
+        // A plain widget's page takes no touches: the cell handles them all.
+        return !interactive || super.onInterceptTouchEvent(ev);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downX = ev.getX();
+                downY = ev.getY();
+                longPressed = false;
+                verticalPan = false;
+                main.removeCallbacks(longPress);
+                main.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
+                setPressedScale(true);
+                if (listener != null && !interactive) listener.onTouchDown(this);
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (Math.abs(ev.getX() - downX) > slop || Math.abs(ev.getY() - downY) > slop) {
+                    main.removeCallbacks(longPress);
+                    setPressedScale(false);
+                }
+                if (interactive && !verticalPan && Math.abs(ev.getY() - downY) > slop && Math.abs(ev.getY() - downY) > Math.abs(ev.getX() - downX)) {
+                    // The page's own scrolling is off: a vertical pan scrolls the tab. The web view keeps its parents from
+                    // intercepting (measured on the emulator: the tab's scroll view never took the pan), so the cell takes
+                    // the gesture itself: the page gets a cancel (no click) and the scroll view is moved and flung here.
+                    verticalPan = true;
+                    MotionEvent cancel = MotionEvent.obtain(ev);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    super.dispatchTouchEvent(cancel);
+                    cancel.recycle();
+                    lastRawY = ev.getRawY();
+                    velocity = android.view.VelocityTracker.obtain();
+                    velocity.addMovement(ev);
+                    return true;
+                }
+                if (verticalPan) {
+                    ScrollView sv = scrollParent();
+                    if (sv != null) sv.scrollBy(0, Math.round(lastRawY - ev.getRawY()));
+                    lastRawY = ev.getRawY();
+                    if (velocity != null) velocity.addMovement(ev);
+                    return true;
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+                main.removeCallbacks(longPress);
+                setPressedScale(false);
+                if (verticalPan) {
+                    ScrollView sv = scrollParent();
+                    if (velocity != null) {
+                        velocity.addMovement(ev);
+                        velocity.computeCurrentVelocity(1000);
+                        if (sv != null) sv.fling(-Math.round(velocity.getYVelocity()));
+                        velocity.recycle();
+                        velocity = null;
+                    }
+                    verticalPan = false;
+                    return true;
+                }
+                if (!longPressed && !interactive && Math.abs(ev.getX() - downX) <= slop && Math.abs(ev.getY() - downY) <= slop) {
+                    if (listener != null) listener.onTap(this);
+                }
+                if (longPressed && interactive) {
+                    // The page must not see the end of a touch and hold as a click.
+                    MotionEvent cancel = MotionEvent.obtain(ev);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    super.dispatchTouchEvent(cancel);
+                    cancel.recycle();
+                    return true;
+                }
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                main.removeCallbacks(longPress);
+                setPressedScale(false);
+                if (verticalPan) {
+                    verticalPan = false;
+                    if (velocity != null) {
+                        velocity.recycle();
+                        velocity = null;
+                    }
+                    return true;
+                }
+                break;
+            default:
+                break;
+        }
+        if (!interactive) {
+            return true; // the cell consumes the gesture; tap and hold are handled above
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+}

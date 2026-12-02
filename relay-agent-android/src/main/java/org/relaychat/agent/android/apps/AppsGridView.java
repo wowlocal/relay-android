@@ -31,12 +31,19 @@ public final class AppsGridView extends ViewGroup {
 
     /** The tiles, each with its item, in order. */
     public void setTiles(List<GridItem> items, List<View> views) {
-        removeAllViews();
+        // Views kept across rebuilds stay attached (a widget's web view in its tile must not leave the window).
+        for (View old : tiles) {
+            if (!views.contains(old)) removeView(old);
+        }
         this.items.clear();
         this.items.addAll(items);
         tiles.clear();
         tiles.addAll(views);
-        for (View v : views) addView(v);
+        for (View v : views) {
+            if (v.getParent() == this) continue;
+            if (v.getParent() instanceof ViewGroup) ((ViewGroup) v.getParent()).removeView(v);
+            addView(v);
+        }
         requestLayout();
     }
 
@@ -46,6 +53,53 @@ public final class AppsGridView extends ViewGroup {
 
     public int columns() {
         return metrics != null ? metrics.columns : 4;
+    }
+
+    public List<GridItem> items() {
+        return new ArrayList<GridItem>(items);
+    }
+
+    public int indexOf(GridItem item) {
+        return items.indexOf(item);
+    }
+
+    /** The metrics for a view of {@code widthPx} (the tab's grid before it is measured, the agent's sizes). */
+    public static GridPacker.Metrics metricsFor(int widthPx, float density) {
+        return new GridPacker.Metrics(Math.max(320f, widthPx / density) - GridPacker.Metrics.GUTTER * 2f);
+    }
+
+    public GridPacker.Metrics metrics() {
+        return metrics != null ? metrics : metricsFor(getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels, density);
+    }
+
+    /** A widget's glass size in px at {@code size} on this grid. */
+    public int[] glassSizePx(org.relaychat.agent.apps.AppManifest.Size size) {
+        float[] g = metrics().glassSize(size);
+        return new int[]{Math.round(g[0] * density), Math.round(g[1] * density)};
+    }
+
+    /** The slot of item {@code index} in this view's coordinates (px), or null. */
+    public android.graphics.Rect slotFrame(int index) {
+        if (metrics == null || index < 0 || index >= placements.size()) return null;
+        float[] f = metrics.frame(placements.get(index), getWidth() / density);
+        int x = Math.round(f[0] * density);
+        int y = Math.round(f[1] * density) + getPaddingTop();
+        return new android.graphics.Rect(x, y, x + Math.round(f[2] * density), y + Math.round(f[3] * density));
+    }
+
+    /** What the morph flies of item {@code index}: a widget's glass (top-centred in its slot), an icon's 60 dp icon. */
+    public android.graphics.Rect morphFrame(int index) {
+        android.graphics.Rect slot = slotFrame(index);
+        if (slot == null) return null;
+        GridItem item = items.get(index);
+        if (item.type == GridItem.Type.WIDGET) {
+            int[] g = glassSizePx(item.size);
+            int left = slot.left + (int) Math.floor((slot.width() - g[0]) / 2.0);
+            return new android.graphics.Rect(left, slot.top, left + g[0], slot.top + g[1]);
+        }
+        int icon = Math.round(GridPacker.Metrics.ICON_SIZE * density);
+        int left = slot.left + (slot.width() - icon) / 2;
+        return new android.graphics.Rect(left, slot.top, left + icon, slot.top + icon);
     }
 
     @Override
