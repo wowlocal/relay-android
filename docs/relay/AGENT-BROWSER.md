@@ -1,6 +1,6 @@
 # Relay for Android — Agent Browser (design)
 
-Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Phase 1 (B0, B1) is built on `relay-ab-p1`: §9. Phase 2 (B2, person UX) is built on `relay-ab-p2`: §10. Phase 3 (B3, browsing context) is built on `relay-ab-p3`: §11. Phase 4 (B4, bot apps and the Apps tab) is built on `relay-ab-p4`: §12.
+Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Phase 1 (B0, B1) is built on `relay-ab-p1`: §9. Phase 2 (B2, person UX) is built on `relay-ab-p2`: §10. Phase 3 (B3, browsing context) is built on `relay-ab-p3`: §11. Phase 4 (B4, bot apps and the Apps tab) is built on `relay-ab-p4`: §12. Phases 5 and 6 (B5 native helpers, B6 relay.agent) are built on `relay-ab-p5`: §13.
 This is the build spec for the port of iOS's Relay Agent Browser. The iOS reference is
 `~/Developer/relay-calls-integration/ios-device` on branch `relay/agent-browser` at `d19e9cfb58`, which is read-only from
 here. Its complete design, wire contract and test record is `docs/relay-agent-browser.md` there (cited below as
@@ -1718,3 +1718,181 @@ checks: session scratchpad `report-shots/android/p4-apps/`.
 - File choosers, downloads and permission requests (camera, geolocation) inside apps are not handled.
 - The tile shows "updated <age>" from the app's `updated_at` until data arrives (iOS's rule); the age refreshes every
   30 s while the tab shows.
+
+## 13. Phases 5 and 6 as built: B5 native helpers, B6 relay.agent (2026-12-02)
+
+Branch `relay-ab-p5` (from `relay-agent-browser` at `4f11647f1`). Measured on emulator-5554 (API 35, WebView 124, `wm size
+750x1536`), mmdev with the server plugin **0.8.0** (recorded by each run with `mmctl --local plugin list`), bob, the
+relaybrowser profile's live Hermes worker (Hermes plugin 0.10.0 per the lead; the `--agent` run below was before the
+18:40 `relay_widgets` toolset change).
+
+### 13.1 What is where
+
+| Piece | Files |
+|---|---|
+| Core (JVM) | `helpers.FetchRequest` (the `relay.fetch` descriptor, `Accept-Language`), `helpers.NativeFetch` (OkHttp 4.12.0, §8.7), `helpers.BrowserCookies` (the store interface), `helpers.BrowseRequest` (the `relay.browse` descriptor, the bar's reason), `helpers.HiddenPage` (page, factory and person interfaces), `helpers.NativeHelpers` (routing, the browse flow, the page pool, stats and log). `agentcalls/` (written before this phase) is used unchanged. `okhttp:4.12.0` added to `relay-agent/build.gradle` and `relay-agent-android/build.gradle` (the APK already had it through livekit). |
+| Android library | `apps.AppNative` (CookieManager as the store, hidden pages made on the main thread, the `relay-native-<n>-*` pool, the 30 s sweep), `apps.HiddenWebPage`, `page.BrowserUserAgent` (Telegram's transform, shared with the browser), `apps.AppWebPage` (`NativeHandler` / `NativeCall`: requests, ArrayBuffer bodies, cancel, document generations), asset `app-bridge.js` (the real `relay.fetch`, `relay.browse`, `relay.agent`) |
+| Relay adapters | `RelayAppAgent` (per account: `AgentCalls`, `TellOutbox`, `ResultCache`, `PresencePolicy`, the call pool and the agent lane), `RelayPersonPage` (the person page), `RelayBarPlacement` (its bar above the keyboard), `RelayApps` (`appNative`, `nativeHandler`, last screen closed → kept pages close), `RelayAppScreen` (sets the handler), `RelayAgentCoordinator` (`agent`, `appState`, triggers), `RelayAgentHooks` (`onAppPaused` → outbox, `onAccountSelected`, `onTrimMemory`), `RelayAppsTab` (tab → outbox + presence), `RelayAppsDebug` |
+| Telegram/Relay patches (`// Relay`) | `BotWebViewContainer.setupWebView` (the UA transform is `BrowserUserAgent.transform`, one line), `LaunchActivity.switchToAccount` (`onAccountSelected`), `LaunchActivity.onTrimMemory` (new override) and `onLowMemory` |
+| Debug remote | `DEBUG_APPS state` gains `native` (`pages`, `stats`, `log`, `userAgent`), `personPage` (`shown`, `text`, `rects` of Done / Stop / the bar, `barShown`) and `agent` (`outbox`, `holdOutbox`, `cacheEntries`, `stats`, `presence`, `log`, `outboxLog`, `foreground`, `selectedAccount`); ops `person-done`, `person-stop`, `agent-hold on=1\|0`, `agent-flush`, `agent-cache-clear`, `native-trim` |
+| Tools | `Tools/relay_agent_native.py` (`--native-helpers`, `--agent`); `relay_agent_apps.py`'s stub check now checks the helpers' own refusals |
+
+Wiring changes to the pre-written cores: none. `AgentCalls`, `TellOutbox`, `ResultCache` and `PresencePolicy` are used as
+they were; the adapter merges their debug states into iOS's shape.
+
+### 13.2 The channel (§4.4), as built
+
+- The page's requests are JSON strings `{op, rid, …}` on `__relayNative` (the bridge's correlation key is `rid`, not
+  `id`: `relay.agent`'s answers carry the call's own `id`). Answers are `{rid, ok, …}`; `{op: cancel, rid}` comes from an
+  `AbortSignal` (the page rejects at once with an `AbortError`; native cancels the OkHttp call or stops waiting).
+- Bodies both ways are ArrayBuffer messages `[uint32 rid][bytes]`: a request's goes just before its JSON, an answer's
+  just after its JSON (`body: <n>`), both posted from one main-thread runnable. Where `WEB_MESSAGE_ARRAY_BUFFER` is
+  missing, `body_b64` (not exercised: WebView 124 has it). Measured: a 4 MB upload in 195–243 ms, an 8 MB download in
+  285–315 ms in the page (256–259 ms of it native).
+- A new main document (`shouldInterceptRequest` of the app's host) or the page's end cancels every call of the document
+  before (iOS: WebKit's `stop`); a late answer to an old generation is dropped.
+- `relay.browse`'s value is the page's own `JSON.stringify` text, spliced into the answer unparsed (as iOS).
+
+### 13.3 relay.fetch, as built
+
+- OkHttp with `CookieJar.NO_COOKIES` and a **network interceptor** (§8.7), which runs per hop: `Cookie` =
+  `CookieManager.getCookie(hopUrl)` (+ the page's own `Cookie` header on the first hop only), every raw `Set-Cookie`
+  → `CookieManager.setCookie(hopUrl, raw)`, then `flush()` once at the end. Measured: `getCookie` includes the HttpOnly
+  `relay_session` cookie for `http://127.0.0.1:8894` (Relay's browser set it at the sign-in); the counter cookie the
+  site sets on every answer comes back incremented on the next call (`cookiesSaved` 1).
+- `redirect`: follow (OkHttp follows; the hops are listed in `relay.redirects`), manual (the 3xx itself), error
+  (`TypeError` `redirect`). `credentials: 'omit'`: no store at all. `timeout` default 60 s, 1–300 s (call, read and write
+  timeouts). 64 MB: refused before reading when declared, else while streaming (`too_large`). Errors: `invalid_url`,
+  `network` (unknown host, refused connection), `timeout`, `redirect`, `too_large`, `bridge`, `bad_args` (a header OkHttp
+  refuses); abort → `AbortError`.
+- Headers: the browser's user agent (`BrowserUserAgent`: WebView's default with Telegram's transform; measured equal
+  to the browser's `navigator.userAgent`: `Mozilla/5.0 (Linux; Android 15; K) AppleWebKit/537.36 (KHTML, like Gecko)
+  Chrome/124.0.6367.219 Mobile Safari/537.36`), `Accept: */*`, `Accept-Language` from `LocaleList` (q 1.0 / 0.8 / 0.6;
+  the emulator: `en, en-US;q=0.8`), unless the page set them; no `Origin`. The page's `Content-Type` is the request
+  body's media type as written (a multipart boundary is kept: OkHttp's bridge would otherwise replace it). `Set-Cookie`
+  is never in the page's `headers`.
+- The response is a real `Response` (`instanceof Response`), with own `url`, `redirected` and `relay {redirects,
+  cookiesSaved, ms}`.
+
+### 13.4 relay.browse and hidden pages, as built
+
+- The flow is iOS's (`NativeHelpers.browse`): load (a load still running at the timeout goes on with
+  `load_timed_out`), settle (350 ms quiet, ≤ 8 s), `waitFor` (selector or function, polled every 250 ms; every 6th poll
+  checks the blockers), Gepetto's blockers, the person (`show` or a blocker; `interactive: false` and Relay in the
+  background answer `needs_person` without showing), reload + settle after the person, `fn`, errors with iOS's codes
+  (`bad_args`, `invalid_url`, `load_failed`, `needs_person`, `cancelled`, `timeout`, `wait_timeout`, `script_error` with
+  `pageStack`, `not_serializable`, `page_crashed`, `page_frozen`). The person's time does not count against `timeout`.
+- **Worlds (§4.1):** both run in the page world. The answer (`detail: true`) says `world: "page"`, and for an isolated
+  request `world_requested: "isolated"` and `note: "Android has no isolated world: fn ran in the page world (it sees
+  the site's JavaScript)"`. Measured: the isolated call saw `window.__dynamicData` (iOS's isolated world does not).
+- `fn` runs through the page runtime's polled async evaluation (no page-reachable native channel on websites, §8.6),
+  with a page-side timer at the remaining time and a frozen check 3 s after it (a page whose JavaScript stopped is
+  closed: `timeout`).
+- **Hidden pages** (`HiddenWebPage`): a WebView on the default profile (the browser's cookies), the browser's UA,
+  third-party cookies on as in the browser, the content root's size, inside a 1 × 1 px `FrameLayout` (alpha 0.01, no
+  touches, no focus, hidden from accessibility) added to `android.R.id.content` of `LaunchActivity`; the document-start
+  prelude installed as on browser WebViews. Media needs a gesture (no autoplay), `shouldOverrideUrlLoading` cancels
+  every scheme but http(s), about, data, blob; `setSupportMultipleWindows(false)` opens new windows in the same page;
+  `onRenderProcessGone` is handled (the page is broken and closed, §8.2). At most 4 (busy and kept): a call beyond closes
+  the oldest idle kept page or waits within its timeout. Kept pages close after 5 minutes idle (a 30 s sweep while any
+  exist), with the app's last screen (`RelayApps.screenClosed`), on `onTrimMemory ≥ RUNNING_LOW` / `onLowMemory`, and when
+  broken. **Deviation:** a follow-up call on a kept page that is gone answers `bad_args` ("the kept page … is gone: pass
+  a url"); iOS answered a misleading `timeout`. No window (no activity) answers `load_failed`.
+- **Throttling, measured** (`session-server.py /throttle` in a hidden page): **121 animation frames and 200 10-ms timer
+  ticks in 2 s** (two runs, identical): not throttled (iOS: 121 and 158).
+- **The person page** (`RelayPersonPage`): Relay's browser opened on the page's current address (the session's
+  `openBrowser`, so the §8.5 wait applies), the agent bar in hand-over form ("Native Helpers handed you the page" /
+  "Sign in on 127.0.0.1 so Native Helpers can read the page." / Done / Stop), a check every 0.5 s that the browser is
+  still shown (gone → `closed`, which continues as Done does). Done closes the browser; Stop leaves it. One at a time.
+  **Android addition:** the bar sits 8 dp above the keyboard while the person types and the page ends above it
+  (`RelayBarPlacement`, the agent bar's §4.8 rule). The first run without it failed: the bar covered the form's Sign in
+  button and the real taps hit the bar.
+
+### 13.5 relay.agent, as built
+
+- `relay.agent.tools/call/ask/tell/status` → the bridge's `agent` request → `RelayAppAgent` → `AgentCalls.respond` on the
+  account's call pool (`agent-call-<n>-*`, cached: each long-poll holds its own thread, never the session's ack /
+  result / hand-over lanes, §8.8). The outbox's sends and presence run on `agent-lane-<n>`. `RelayAgentError` carries
+  `code`, `detail` (the whole answer) and `retryAfterMs`; `opts.detail` returns the whole answer; `signal` aborts.
+- Files: `files/relay-apps/<user>/agent-outbox.json` and `agent-cache.json`.
+- **Triggers.** Outbox flush: launch (coordinator start), foreground (`LaunchActivity.onResume`, posted so it runs after
+  `mainInterfacePaused` is cleared), every `onConnected`, the Apps tab, an account switch, and **background**
+  (`LaunchActivity.onPause`: every account's outbox). Presence (`POST /v2/presence {device_id}`): the same triggers but
+  only when `Foreground && selected account` (§8.1, `PresencePolicy`, checked again on the lane).
+- **§8.1 measured:** Relay in the background (HOME), a wake registered, `ws-reconnect` → the socket back (`online=true`),
+  `PresencePolicy` `{reason: connected, skipped: "in the background"}`, `posted` unchanged, the wake still `waiting`, no
+  wake turn in state.db; back in front → `{reason: foreground, posted +1}` and the wake `present`.
+- The hold (`agent-hold`) is in memory: a relaunch drops it, so a held tell is sent at the next launch (the outbox test).
+
+### 13.6 Tests and results
+
+Common: `RELAY_BROWSER_MM_TOKEN_FILE=<bot token file> Tools/relay-agent-browser-smoke.py --user
+b4e4o4h1obfwtkep68bfxehb5w --channel gncnx4cobbfhzmfxaz9qbj46da --shots <dir>`, emulator-5554, the APK of `relay-ab-p5`
+(`Tools/relay-build.sh --reverse -s emulator-5554 -l`), plugin 0.8.0.
+
+| Test | Command (plus the common arguments) | Result |
+|---|---|---|
+| Check script | `Tools/relay-agent-check.sh` | no Telegram references; JVM **166 tests, 0 failed** (`NativeFetchTest` 9 and `NativeHelpersTest` 13 new); library assembles; lint (NewApi fatal) clean |
+| `--native-helpers` | `… --native-helpers` | **44/44** (run 2); run 1: 41/43 (the person page's bar covered the sign-in form: fixed, §13.4) |
+| `--agent` (live worker) | `RELAY_PERSON_MM_TOKEN_FILE=<bob's token file> … --agent --state-db ~/.hermes/profiles/relaybrowser/state.db` | **35/35** (run 1) |
+| Smoke default | `…` | 13/13 |
+| `--apps` | `… --apps` | **51/51** (runs 2 and 3; the stub check now checks the helpers' own refusals); run 1: 49/51, the touch and hold on the Renamed Counter tile opened no menu (the screenshot shows the tile in place, no menu), so Delete did not run; not reproduced in runs 2 and 3: a timing flake of that case, not in code this phase touched |
+
+**Measured, Android vs iOS** (`native-state.json`, `agent-state.json` in the shots folders):
+
+| | Android (emulator) | iOS (simulator) |
+|---|---|---|
+| 8 MB binary, SHA-256 intact | 285–315 ms in the page (native 256–259) | 239 ms |
+| 3 MB JSON | 79–84 ms | 49 ms |
+| 2 MB browse value | 635–671 ms | 872 ms |
+| 4 MB upload (ArrayBuffer message) | 195–243 ms | — |
+| github.com/users/wowlocal/contributions | 224,887 bytes, 1,010–1,151 ms; **6,117** = the Mac's fetch | 224 KB, 273 ms; 6,117 |
+| browse of a JS-built page; a kept tab's second call | 834–867 ms; 455 ms | 1.1 s; 0.34 s |
+| browse that needed the person | 10.15 s, of which the person 8.73 s | 13.8 s, ~11 s |
+| hidden page, 2 s | 121 frames, 200 timer ticks | 121, 158 |
+| `tools()` | 53 tools (GitHub MCP + `vision_analyze`, `web_extract`, `web_search`), 284 ms | 53 |
+| `call(get_me)` | 1.01 s, `mcp_scope` …/profiles/relaybrowser, `mcp_adopted` true | 0.95–1.0 s |
+| `search_repositories user:wowlocal is:public fork:true` | 1.45 s, **121** = `gh api search/repositories` on the Mac | 1.2 s, 121 |
+| `web_search` | 0.97 s | 2.8 s |
+| `ask` with a schema over 30 repos (gpt-6.2-sol) | 2.4 s, grounded (recent ⊆ names, count 30, Swift) | 1.6–2.1 s |
+| `into` with the app closed at once | in the data after 2.0 s | 2 s |
+| `maxAge` repeat | 1 ms in the page (`cached`, same id) | 8 ms |
+| a tell while the device was offline | kept (attempts ≥ 1), delivered 5.6 s after the network came back | (iOS tested the worker offline) |
+| three tells in a burst | one injected turn with the three events (`coalesced` 3); the bot: "You reached your hydration goal today: **8 of 8 glasses**." | one turn of four |
+| a held tell across `am force-stop` | delivered and injected 6.0 s after the relaunch | 9.2 s |
+| a REST wake while closed | settled 2.5 s after the launch (`device: android-…`) | 2.5 s |
+| Hermes's own wake (a DM as bob while Relay was force-stopped) | `client_unavailable` + `wake_registered: true` (state.db tool row); the wake turn injected 4.2 s after the launch; the bot asked for the browser (allowed by the test), opened the page and answered "The heading is **Test Shop**." | 4.2 s |
+
+Screenshots (`index.json`: `[{file, caption, step}]`): session scratchpad `report-shots/android/p5-native-helpers/` and
+`report-shots/android/p6-agent/`; consoles in their `runs/`.
+
+### 13.7 Review items (§8) in phases 5 and 6
+
+| Item | Status |
+|---|---|
+| 8.1 presence only when Foreground && selected account | done (`PresencePolicy`); measured (§13.5) |
+| 8.7 relay.fetch cookies: NO_COOKIES + a network interceptor per hop, raw Set-Cookie, flush | done; JVM (`NativeFetchTest`: four hops, SameSite/Partitioned kept, Max-Age=0 deletes) and on the device (HttpOnly session, counter) |
+| 8.8 app-call long-polls never block the command lanes | done: their own cached pool per account; the outbox/presence lane separate |
+| 8.2 hidden pages handle `onRenderProcessGone` | done (broken, closed after the call); not provoked on the device |
+| 8.6 no page-reachable native channel on websites | kept: hidden pages are websites; `fn` and `waitFor` go through the polled async evaluation |
+
+### 13.8 Known gaps and findings
+
+- **The `app_worker: false` offline case is deferred** (it edits the relaybrowser profile's config: the lead runs it in a
+  quiet window). `--agent` does not contain it; it would be iOS's `agent_cases` "Mac offline" block.
+- The scope's negative control of iOS's `--agent` (github removed from the relaybrowser profile only) is not run: it
+  edits the profile's config (not allowed here). The positive check (`mcp_scope`, `profile`) is.
+- `world: 'isolated'` runs in the page world (§4.1): an app that relies on the isolated world to avoid a site's patched
+  globals gets the page's. Reported in the answer; the Hermes guidance still says otherwise (§7.2, frozen).
+- The hidden page's `status` is the main document's HTTP error code when there was one (`onReceivedHttpError`), else
+  200 (WebView reports no success status).
+- `body_b64` fallbacks (no `WEB_MESSAGE_ARRAY_BUFFER`) are written but not exercised on a device.
+- Hidden pages in the background (Relay not in front): the page runtime's watchdog counts foreground time only, so a
+  browse started just before the person leaves waits until Relay is back (iOS: the app is suspended).
+- The person page's 0.5 s check treats a minimized browser as closed (continues like Done).
+- `--apps` run 1 missed the tile's touch-and-hold menu once (§13.6); runs 2 and 3 passed. Not investigated further.
+- `--context` was not rerun: this phase does not touch the browsing-context path (only the coordinator's foreground and
+  connect hooks, which now also call `PresencePolicy`).
+- `RelayBarPlacement` repeats the agent bar's placement rules (RelayAgentUi was left untouched to keep phase 2's
+  `--keyboard` results valid); merging the two is a cleanup for later.
+

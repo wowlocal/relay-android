@@ -310,9 +310,11 @@ def apps(r):
     info = x.js(app_id, "const r = await fetch('/__relay/info.json'); return [await r.json(), r.headers.get('Referrer-Policy'), r.headers.get('Cache-Control')]")
     r.check("/__relay/info.json names the app and the version shown; responses are no-store and Referrer-Policy no-referrer",
             isinstance(info, list) and info[0].get("app") == app_id and info[0].get("version") == "v3" and info[1] == "no-referrer" and info[2] == "no-store", info)
-    stub = x.js(app_id, "const out = []; for (const f of [() => relay.fetch('https://example.com/'), () => relay.browse('https://example.com/', () => 1), () => relay.agent.status()]) { try { await f(); out.push('resolved'); } catch (e) { out.push(e.name + ':' + e.code); } } return out")
-    r.check("relay.fetch / relay.browse / relay.agent answer not_supported over the native channel (phases 5 and 6)",
-            stub == ["TypeError:not_supported", "RelayBrowseError:not_supported", "RelayAgentError:not_supported"], stub)
+    # Phases 5 and 6 replaced the not_supported stubs: the native channel answers each helper (refusals that need no
+    # network here; Tools/relay_agent_native.py covers them in full).
+    stub = x.js(app_id, "const out = []; for (const f of [() => relay.fetch('ftp://example.com/'), () => relay.browse('ftp://example.com/', () => 1), () => relay.agent.tell('')]) { try { await f(); out.push('resolved'); } catch (e) { out.push(e.name + ':' + e.code); } } return out")
+    r.check("relay.fetch / relay.browse / relay.agent answer over the native channel (their own refusals: invalid_url, invalid_url, bad_args)",
+            stub == ["TypeError:invalid_url", "RelayBrowseError:invalid_url", "RelayAgentError:bad_args"], stub)
     sw = x.js(app_id, "try { await navigator.serviceWorker.register('/sw.js'); return 'registered'; } catch (e) { return 'refused: ' + e.name; }")
     st = x.state()
     r.check("a service worker cannot register (the apps profile's worker client answers 404)", isinstance(sw, str) and sw.startswith("refused") and st.get("blockedWorkers", 0) >= 1,
