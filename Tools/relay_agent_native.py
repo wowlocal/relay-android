@@ -647,6 +647,9 @@ return {into: d.into, value: d.value, events: window.dataEvents, stored: stored}
     r.check("ask(…, {into}) writes the value into the app's data and the page gets relay:data",
             (into.get("into") or {}).get("written") is True and any("repo_summary" in e.get("keys", []) for e in into.get("events") or [])
             and (into.get("stored") or {}).get("value") == into.get("value"), {k: into.get(k) for k in ("into", "events")})
+    # The app keeps its data across runs: drop an earlier run's value, and accept only one written after this ask.
+    r.http("DELETE", PLUGIN + f"/v1/apps/{app_id}/data/late_summary")
+    asked_ms = int(time.time() * 1000)
     h.js("relay.agent.ask('In five words: what is this list?', {data: window.__repos, into: 'late_summary'}).catch(() => {}); return 1;")
     h.close()
     closed_at = time.time()
@@ -654,7 +657,9 @@ return {into: d.into, value: d.value, events: window.dataEvents, stored: stored}
     while time.time() - closed_at < 90 and late is None:
         time.sleep(2)
         _, data = r.http("GET", PLUGIN + f"/v1/apps/{app_id}/data")
-        late = (data.get("items") or {}).get("late_summary")
+        item = (data.get("items") or {}).get("late_summary")
+        if item and int(item.get("updated_at") or 0) >= asked_ms:
+            late = item
     measured["into_after_close_s"] = round(time.time() - closed_at, 1)
     r.check("into lands even after the page that asked is gone (the app was closed at once)", late is not None and late.get("value"),
             {"seconds": measured["into_after_close_s"], "item": late})
