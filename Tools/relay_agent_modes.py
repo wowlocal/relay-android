@@ -741,6 +741,14 @@ def http_auth(r):
     r.check("   blocker http_auth", "http_auth" in (res.get("blockers") or []), res.get("blockers"))
     r.check("   the observation starts SIGN-IN DIALOG: 127.0.0.1 …", (res.get("observation") or "").startswith("SIGN-IN DIALOG: 127.0.0.1 asks for a user name and password"), (res.get("observation") or "")[:120])
     st = d.state()
+    if getattr(a, "offscreen", False):
+        # Offscreen (AGENT-OFFSCREEN §3.6): the challenge waits; the dialog shows only when the person watches.
+        r.check("offscreen: no sign-in dialog over the person's chat while the page is staged", not st.get("httpAuthDialog") and st.get("placement") == "staged",
+                (st.get("httpAuthDialog"), st.get("placement")))
+        r.shot("http-00-chat-while-staged.png", "offscreen: the staged page waits for an HTTP sign-in; the person's chat shows no dialog", "open")
+        r.check("offscreen: watch", d.remote("watch").get("ok"))
+        time.sleep(1.5)
+        st = d.state()
     r.check("   the dialog is up for 127.0.0.1", st.get("httpAuthDialog") and st.get("httpAuthHost") == "127.0.0.1", st.get("httpAuthHost"))
     r.check("   the user name field neither capitalizes nor corrects (no CAP flags, NO_SUGGESTIONS)",
             (st.get("httpAuthUserInputType", 0) & 0x7000) == 0 and (st.get("httpAuthUserInputType", 0) & 0x80000) != 0, hex(st.get("httpAuthUserInputType", 0)))

@@ -333,6 +333,82 @@ class Popups:
         r.step("close")
 
 
+    # Offscreen (docs/relay/AGENT-OFFSCREEN.md §3.7): the agent's popups are staged over their opener.
+    def staged(self, st=None):
+        st = st or self.state()
+        entries = (st.get("stage") or {}).get("entries") or []
+        return {"staged": [e.get("placement") for e in entries], "popups": sum(1 for e in entries if e.get("popup")),
+                "shown": st.get("browsersShown"), "sessionOnPopup": st.get("browserIsPopup")}
+
+    def chat_on_top(self):
+        return bool((self.d.remote("composer").get("extra") or {}).get("field"))
+
+    def agent_offscreen_case(self):
+        r, d = self.r, self.d
+        smoke = r.smoke
+        with smoke.ConsentAnswerer(d) as person:
+            res = r.step("open", {"url": OPENER}, timeout=90)
+            r.check("agent (offscreen): open the client page on the stage", res.get("ok") and self.state().get("placement") == "staged", res.get("outcome"))
+            idx = smoke.find(res.get("observation"), "Sign in with Provider (popup)")
+            res = r.step("click", {"index": idx})
+            up = self.wait(lambda: self.staged()["popups"] == 1, 8)
+            time.sleep(0.8)
+            st = self.state()
+            r.check("agent (offscreen): the click opened the popup staged over the opener; nothing shown; the session on the popup",
+                    bool(up) and self.staged(st) == {"staged": ["staged", "staged"], "popups": 1, "shown": 0, "sessionOnPopup": True}, self.staged(st))
+            r.check("agent (offscreen): the person's chat stays on top", self.chat_on_top())
+            r.shot("agent-off-1-chat.png", "agent (offscreen): the bot's click opened the provider popup on the stage; the person's chat stays on top", "agent")
+            res = r.step("snapshot")
+            obs = res.get("observation") or ""
+            r.check("agent (offscreen): the next snapshot is the popup's", res.get("ok") and "Continue as Test User" in obs and "localhost:8893/oauth-provider" in obs, obs[:200])
+            res = r.step("click", {"index": smoke.find(obs, "Continue as Test User")})
+            r.check("agent (offscreen): click on Continue in the popup", res.get("ok"), res.get("outcome"))
+            self.wait(lambda: self.staged()["popups"] == 0, 8)
+            time.sleep(0.8)
+            res = r.step("snapshot")
+            obs = res.get("observation") or ""
+            st = self.state()
+            r.check("agent (offscreen): the opener got the code (postMessage, popup.closed poll ran staged)", res.get("ok") and "Signed in (popup)" in obs, obs[:200])
+            r.check("agent (offscreen): one staged page left, the session back on the opener", self.staged(st) == {"staged": ["staged"], "popups": 0, "shown": 0, "sessionOnPopup": False}, self.staged(st))
+        r.check("agent (offscreen): the person was asked once", person.answered == 1, person.answered)
+        r.step("close")
+
+    def agent_handover_offscreen_case(self):
+        r, d = self.r, self.d
+        smoke = r.smoke
+        with smoke.ConsentAnswerer(d):
+            res = r.step("open", {"url": OPENER}, timeout=90)
+            r.step("click", {"index": smoke.find(res.get("observation"), "Sign in with Provider (popup)")})
+            self.wait(lambda: self.staged()["popups"] == 1, 8)
+            time.sleep(0.8)
+            res = r.step("hand_over", {"reason": "Please sign in with the provider."})
+            hid = res.get("handover_id")
+            st = self.state()
+            r.check("agent-handover (offscreen): the bot hands the staged popup over", res.get("ok") and st.get("handedOver") and st.get("browserIsPopup"), {k: st.get(k) for k in ("handedOver", "browserIsPopup")})
+            r.check("agent-handover (offscreen): watch (the popup over its opener)", d.remote("watch").get("ok"))
+            time.sleep(1.5)
+            st = self.state()
+            r.check("agent-handover (offscreen): watched: two browsers shown, the popup on top", st.get("browsersShown") == 2 and st.get("topIsPopup"), self.staged(st))
+            r.shot("agent-handover-off-1-watched.png", "agent-handover (offscreen): the person watches the handed-over popup (over its opener)", "agent-handover")
+            self.tap("#continue", "Continue as Test User (the person, in the watched popup)")
+            self.wait(lambda: not self.state().get("topIsPopup"), 8)
+            time.sleep(1.0)
+            st = self.state()
+            r.check("agent-handover (offscreen): the popup closed; the opener is watched with the hand-over going on",
+                    st.get("handedOver") and not st.get("topIsPopup") and st.get("browsersShown") == 1 and "Done" in (st.get("barView") or ""),
+                    {k: st.get(k) for k in ("handedOver", "topIsPopup", "browsersShown", "barView")})
+            done = (d.ui().get("barRects") or {}).get("done")
+            r.check("agent-handover (offscreen): Done on the bar (a real tap)", bool(done), done)
+            if done:
+                d.tap_rect(done)
+            status, view = r.handover(hid or "missing", 20)
+            r.check("agent-handover (offscreen): the hand-over ended done", view.get("state") == "done", (status, view.get("state")))
+            d.remote("unwatch")
+            time.sleep(1.0)
+            r.check("agent-handover (offscreen): unwatched, back on the chat", self.chat_on_top() and self.state().get("placement") == "staged")
+        r.step("close")
+
+
 def ensure_cookie_server(d):
     """Tools/relay-agent-testpage/serve.py of this checkout on COOKIE_PORT (it serves popup-cookies.html), adb reverse."""
     try:
@@ -358,8 +434,8 @@ def popups(r, only=None):
         "cookies": p.cookies_case,
         "closed": p.closed_case,
         "redirect": p.redirect_case,
-        "agent": p.agent_case,
-        "agent-handover": p.agent_handover_case,
+        "agent": p.agent_offscreen_case if getattr(r.a, "offscreen", False) else p.agent_case,
+        "agent-handover": p.agent_handover_offscreen_case if getattr(r.a, "offscreen", False) else p.agent_handover_case,
     }
     for name in (only.split(",") if only else cases.keys()):
         print("\n== " + name)

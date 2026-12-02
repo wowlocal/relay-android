@@ -288,7 +288,8 @@ def main():
         return
     os.makedirs(a.shots, exist_ok=True)
     device = Device(a.serial)
-    person = offscreen_begin(device, a) if a.offscreen else None
+    # --popups opens and closes the person's own browsers itself (its person cases): no extra one kept there.
+    person = offscreen_begin(device, a, keep_person_page=not a.popups) if a.offscreen else None
     try:
         failed_count = run_all(a, device, base, token)
     finally:
@@ -299,10 +300,14 @@ def main():
     sys.exit(1 if failed_count else 0)
 
 
-def offscreen_begin(device, a):
+def offscreen_begin(device, a, keep_person_page=True):
     """Offscreen on; the person's own browser at --person-page, minimized; their chat on top."""
     print("offscreen:", device.remote("offscreen", on="1").get("extra"))
     device.remote("stage-close")
+    if not keep_person_page:
+        device.adb("shell", "am broadcast -a org.relaychat.DEBUG_OPEN_CHAT -p %s --es channel %s" % (PACKAGE, a.dm or a.channel))
+        time.sleep(2.5)
+        return None
     device.remote("browse", url=a.person_page)
     time.sleep(4)
     before = device.js("return window.probeViewport ? probeViewport() : location.href", which="top")
@@ -317,6 +322,10 @@ def offscreen_begin(device, a):
 
 def offscreen_end(device, a, person):
     """The person's own browser untouched (same load, address, still minimized); offscreen back off. Failed count."""
+    if person is None:
+        device.remote("stage-close")
+        print("offscreen:", device.remote("offscreen", on="0").get("extra"))
+        return 0
     st = device.remote("state").get("extra") or {}
     after = device.js("return window.probeViewport ? probeViewport() : location.href", which="minimized")
     b = (person or {}).get("before")
