@@ -1,0 +1,262 @@
+package org.relaychat.agent.apps;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * {@code relay.json} at the top of an app's folder: its widgets (docs/relay-agent-browser.md, "Widgets"; iOS
+ * {@code RelayAppManifest}). The plugin validates it on push ({@code widgets.go} {@code parseManifest}, 400
+ * {@code bad_manifest} on the first problem); the device skips what it cannot use instead of failing, so an old or
+ * hand-made version still opens. Every manifest the plugin accepts parses here to the same widgets (the plugin trims
+ * white space in entry, sizes, default and open; iOS did not, so a few plugin-accepted manifests lost a widget there).
+ */
+public final class AppManifest {
+    public static final String FILE_NAME = "relay.json";
+    public static final int MAX_WIDGETS = 4;
+    public static final AppManifest EMPTY = new AppManifest(Collections.<Widget>emptyList());
+
+    /** A widget's size on the 4-column grid: S 2×2 cells, M 4×2, L 4×4 (as on the iOS home screen). */
+    public enum Size {
+        S("s", "Small", 2, 2), M("m", "Medium", 4, 2), L("l", "Large", 4, 4);
+
+        public final String wire;
+        public final String title;
+        public final int columns;
+        public final int rows;
+
+        Size(String wire, String title, int columns, int rows) {
+            this.wire = wire;
+            this.title = title;
+            this.columns = columns;
+            this.rows = rows;
+        }
+
+        public static Size of(String wire) {
+            if (wire == null) return null;
+            String w = wire.toLowerCase(Locale.ROOT);
+            for (Size s : values()) {
+                if (s.wire.equals(w)) return s;
+            }
+            return null;
+        }
+    }
+
+    /** One widget: a page of the app (its own HTML entry, the app's origin and storage) shown on the Apps tab. */
+    public static final class Widget {
+        public final String id;
+        public final String name;
+        /** The HTML file in the app's folder that renders it. */
+        public final String entry;
+        /** Small to large. */
+        public final List<Size> sizes;
+        public final Size defaultSize;
+        /** The app route a tap opens ("/" by default). */
+        public final String open;
+        /** Taps go to the widget's page; other taps still open the app. */
+        public final boolean interactive;
+
+        public Widget(String id, String name, String entry, List<Size> sizes, Size defaultSize, String open, boolean interactive) {
+            this.id = id;
+            this.name = name;
+            this.entry = entry;
+            this.sizes = Collections.unmodifiableList(new ArrayList<Size>(sizes));
+            this.defaultSize = defaultSize;
+            this.open = open;
+            this.interactive = interactive;
+        }
+
+        public JsonObject toJson() {
+            JsonObject o = new JsonObject();
+            o.addProperty("id", id);
+            o.addProperty("name", name);
+            o.addProperty("entry", entry);
+            JsonArray s = new JsonArray();
+            for (Size size : sizes) s.add(size.wire);
+            o.add("sizes", s);
+            o.addProperty("default", defaultSize.wire);
+            o.addProperty("open", open);
+            o.addProperty("interactive", interactive);
+            return o;
+        }
+
+        /** The form {@link #toJson} writes (the layout file); null when it is not one. */
+        public static Widget fromJson(JsonObject o) {
+            String id = Util.str(o, "id");
+            String entry = Util.str(o, "entry");
+            Size def = Size.of(Util.str(o, "default"));
+            JsonElement s = o.get("sizes");
+            if (id == null || entry == null || def == null || s == null || !s.isJsonArray()) {
+                return null;
+            }
+            List<Size> sizes = new ArrayList<Size>();
+            for (JsonElement e : s.getAsJsonArray()) {
+                Size size = e.isJsonPrimitive() ? Size.of(e.getAsString()) : null;
+                if (size != null && !sizes.contains(size)) sizes.add(size);
+            }
+            Collections.sort(sizes);
+            String name = Util.str(o, "name");
+            String open = Util.str(o, "open");
+            return new Widget(id, name != null ? name : id, entry, sizes, def, open != null ? open : "/", Util.bool(o, "interactive", false));
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof Widget && Util.toJson(toJson()).equals(Util.toJson(((Widget) other).toJson()));
+        }
+
+        @Override
+        public int hashCode() {
+            return id.hashCode();
+        }
+    }
+
+    /** The manifest and what was wrong with it (each problem as iOS words it). */
+    public static final class Parsed {
+        public final AppManifest manifest;
+        public final List<String> problems;
+
+        Parsed(AppManifest manifest, List<String> problems) {
+            this.manifest = manifest;
+            this.problems = Collections.unmodifiableList(problems);
+        }
+    }
+
+    public final List<Widget> widgets;
+
+    public AppManifest(List<Widget> widgets) {
+        this.widgets = Collections.unmodifiableList(new ArrayList<Widget>(widgets));
+    }
+
+    public Widget widget(String id) {
+        for (Widget w : widgets) {
+            if (w.id.equals(id)) return w;
+        }
+        return null;
+    }
+
+    static boolean validId(String id) {
+        if (id == null || id.isEmpty() || id.length() > 30) {
+            return false;
+        }
+        for (int i = 0; i < id.length(); i++) {
+            char c = id.charAt(i);
+            if (!(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-')) return false;
+        }
+        return true;
+    }
+
+    /** {@code files}: the version's paths, so an entry that is not there is skipped (null: not checked). */
+    public static Parsed parse(byte[] data, Collection<String> files) {
+        List<String> problems = new ArrayList<String>();
+        JsonElement root;
+        try {
+            root = JsonParser.parseString(Util.string(data));
+        } catch (RuntimeException e) {
+            root = null;
+        }
+        if (root == null || !root.isJsonObject()) {
+            problems.add("relay.json is not a JSON object");
+            return new Parsed(EMPTY, problems);
+        }
+        JsonElement raw = root.getAsJsonObject().get("widgets");
+        if (raw == null) {
+            return new Parsed(EMPTY, problems);
+        }
+        if (!raw.isJsonArray()) {
+            problems.add("widgets must be a list");
+            return new Parsed(EMPTY, problems);
+        }
+        JsonArray list = raw.getAsJsonArray();
+        List<Widget> widgets = new ArrayList<Widget>();
+        for (int index = 0; index < list.size(); index++) {
+            String at = "widgets[" + index + "]";
+            JsonElement item = list.get(index);
+            if (!item.isJsonObject()) {
+                problems.add(at + " must be an object");
+                continue;
+            }
+            JsonObject w = item.getAsJsonObject();
+            String id = Util.str(w, "id");
+            if (!validId(id)) {
+                problems.add(at + ".id must be 1 to 30 of a-z, 0-9 and -");
+                continue;
+            }
+            boolean twice = false;
+            for (Widget have : widgets) twice |= have.id.equals(id);
+            if (twice) {
+                problems.add(at + ".id " + id + " is used twice");
+                continue;
+            }
+            String entry = Util.str(w, "entry");
+            entry = entry != null ? entry.trim() : "";
+            while (entry.startsWith("/")) entry = entry.substring(1);
+            if (entry.isEmpty()) {
+                problems.add(at + ".entry is required (the widget's HTML file)");
+                continue;
+            }
+            if (files != null && !files.contains(entry)) {
+                problems.add(at + ".entry " + entry + " is not in the files");
+                continue;
+            }
+            List<Size> sizes = new ArrayList<Size>();
+            JsonElement rawSizes = w.get("sizes");
+            if (rawSizes != null && rawSizes.isJsonArray()) {
+                for (JsonElement value : rawSizes.getAsJsonArray()) {
+                    Size size = value.isJsonPrimitive() && value.getAsJsonPrimitive().isString() ? Size.of(value.getAsString().trim()) : null;
+                    if (size != null && !sizes.contains(size)) {
+                        sizes.add(size);
+                    } else {
+                        problems.add(at + ".sizes must be among s, m, l");
+                    }
+                }
+            }
+            if (sizes.isEmpty()) {
+                problems.add(at + ".sizes needs at least one of s, m, l");
+                continue;
+            }
+            Size defaultSize = sizes.get(0);
+            String def = Util.str(w, "default");
+            if (def != null) {
+                Size size = Size.of(def.trim());
+                if (size != null && sizes.contains(size)) {
+                    defaultSize = size;
+                } else {
+                    problems.add(at + ".default must be one of its sizes");
+                }
+            }
+            String open = Util.str(w, "open");
+            open = open != null ? open.trim() : "";
+            if (!open.startsWith("/")) {
+                open = "/" + open;
+            }
+            String name = Util.str(w, "name");
+            name = name != null ? name.trim() : "";
+            Collections.sort(sizes);
+            widgets.add(new Widget(id, Util.prefix(name.isEmpty() ? id : name, 40), entry, sizes, defaultSize,
+                    Util.prefix(open, 200), Util.bool(w, "interactive", false)));
+            if (widgets.size() == MAX_WIDGETS && index < list.size() - 1) {
+                problems.add("an app has at most " + MAX_WIDGETS + " widgets");
+                break;
+            }
+        }
+        return new Parsed(new AppManifest(widgets), problems);
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        return other instanceof AppManifest && ((AppManifest) other).widgets.equals(widgets);
+    }
+
+    @Override
+    public int hashCode() {
+        return widgets.hashCode();
+    }
+}
