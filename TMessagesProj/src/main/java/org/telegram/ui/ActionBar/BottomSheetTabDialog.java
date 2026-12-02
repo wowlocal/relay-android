@@ -198,6 +198,7 @@ public class BottomSheetTabDialog extends Dialog {
 
     @Override
     public void dismiss() {
+        org.telegram.relay.agent.RelayAgentHooks.onDialogBack(sheet); // Relay: the dialog's Back unwatches an agent's page (review B2)
         sheet.dismiss(false);
     }
 

@@ -70,6 +70,47 @@ public final class AgentHost {
          * {@code page} is not a popup or no opener lives (docs/relay/AGENT-BROWSER.md §4.9).
          */
         BrowserPage openerOf(BrowserPage page);
+
+        // Offscreen (docs/relay/AGENT-OFFSCREEN.md §4.2): the account's own agent page, never the person's browser.
+
+        /** The account's agent page (staged or watched; the top of its popup stack), or null. */
+        default BrowserPage agentPage() {
+            return null;
+        }
+
+        /** Makes the account's agent page on the stage at {@code url} (never shown); null when none can be made now. */
+        default BrowserPage openAgentPage(String url) {
+            return null;
+        }
+
+        /** {@code staged}, {@code watched} or {@code closed} for an agent page; null for any other page. */
+        default String placement(BrowserPage page) {
+            return null;
+        }
+
+        /** Shows the agent page to the person (the same view, no reload). */
+        default void watch(BrowserPage page) {
+        }
+
+        /** Puts a watched agent page back on the stage. */
+        default void unwatch(BrowserPage page) {
+        }
+
+        /**
+         * The session no longer holds the agent page (the person's Stop): staged, it closes; watched, it stays as the
+         * person's ordinary browser.
+         */
+        default void releaseAgentPage(BrowserPage page) {
+        }
+
+        /** The person has the agent page now (Take over, a hand-over) or not: its native focus (§8 rules 3, 4). */
+        default void personFocus(BrowserPage page, boolean on) {
+        }
+
+        /** The address the person's own browser shows (shown or minimized), or null. */
+        default String personLiveUrl() {
+            return null;
+        }
     }
 
     /** The person's answer to the permission prompt. */

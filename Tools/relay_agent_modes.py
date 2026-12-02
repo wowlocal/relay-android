@@ -214,6 +214,11 @@ def extras(r):
     st = r.wait_state(lambda s: s.get("coverUp") and s.get("runningAction") == "wait", 10)
     r.check("the cover is up while a command runs", st.get("coverVisible") and st.get("coverUp"), {k: st.get(k) for k in ("coverVisible", "coverUp")})
     r.check("the bar offers Take over and Stop while the agent drives", "[Take over]" in st.get("barView", "") and "[Stop" in st.get("barView", ""), st.get("barView"))
+    if getattr(a, "offscreen", False):
+        # Offscreen: the person watches the staged page to tap it (AGENT-OFFSCREEN §10.2).
+        r.check("offscreen: watch while the command runs", d.remote("watch").get("ok"))
+        time.sleep(1.5)
+        st = d.state()
     r.shot("extras-04-driving-bar.png", "The agent bar while a command runs: \"" + st.get("barView", "") + "\"", "wait")
     rect = d.remote("screen-rect").get("extra") or {}
     cx, cy = rect.get("x", 0) + rect.get("width", 0) // 2, rect.get("y", 0) + rect.get("height", 0) // 3

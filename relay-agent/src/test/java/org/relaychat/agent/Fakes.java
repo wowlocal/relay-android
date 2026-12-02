@@ -190,6 +190,38 @@ final class Fakes {
             while (p != null && !p.alive) p = openers.get(p);
             return p;
         }
+
+        // Offscreen (AGENT-OFFSCREEN §4): the account's agent page on the stage.
+        volatile Page agent;
+        final AtomicInteger agentOpened = new AtomicInteger();
+        final List<String> agentUrls = Collections.synchronizedList(new ArrayList<String>());
+        final java.util.Set<Page> agentPages = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<Page, Boolean>());
+        final List<Page> released = Collections.synchronizedList(new ArrayList<Page>());
+        final List<String> focus = Collections.synchronizedList(new ArrayList<String>());
+        volatile String personLive;
+
+        @Override public AgentHost.BrowserPage agentPage() { Page p = agent; return p != null && p.alive ? p : null; }
+
+        @Override
+        public AgentHost.BrowserPage openAgentPage(String url) {
+            agentOpened.incrementAndGet();
+            agentUrls.add(url);
+            Page p = new Page();
+            p.runtime.url = url;
+            agentPages.add(p);
+            agent = p;
+            return p;
+        }
+
+        @Override
+        public String placement(AgentHost.BrowserPage page) {
+            if (!(page instanceof Page) || !agentPages.contains(page)) return null;
+            return ((Page) page).alive ? "staged" : "closed";
+        }
+
+        @Override public void releaseAgentPage(AgentHost.BrowserPage page) { released.add((Page) page); ((Page) page).alive = false; }
+        @Override public void personFocus(AgentHost.BrowserPage page, boolean on) { focus.add(on ? "on" : "off"); }
+        @Override public String personLiveUrl() { return personLive; }
     }
 
     /** answer: what the person taps (null: never answers). */

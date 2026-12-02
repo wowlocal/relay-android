@@ -81,4 +81,28 @@ public interface PageRuntime {
      * calls answer at once with nothing; the page is gone, not frozen.
      */
     boolean isGone();
+
+    /**
+     * The page is an agent's offscreen page (docs/relay/AGENT-OFFSCREEN.md §3.3): native input reaches it while it is
+     * staged, and its WebView never takes the person's focus.
+     */
+    default boolean isAgentPage() {
+        return false;
+    }
+
+    /**
+     * The agent's page is on the stage now (not watched): nothing on it may present UI, and native taps never go to
+     * elements that open Chromium's own pickers (review B5).
+     */
+    default boolean isHeadless() {
+        return false;
+    }
+
+    /**
+     * Types {@code text} into the page's focused field as a keyboard would (§8): KeyEvents for printable ASCII and
+     * Enter, the WebView's own {@code InputConnection.commitText} for any other text. False when it cannot.
+     */
+    default boolean nativeText(String text) {
+        return false;
+    }
 }

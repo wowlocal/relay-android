@@ -189,7 +189,12 @@ public final class Executor {
                 host.activity("Typing into " + label(index));
                 page.reveal(index);
                 page.highlight(index);
-                AgentPage.ActionResult r = page.type(index, text, submit);
+                boolean tryNative = runtime.isAgentPage() && inputMode != InputMode.SYNTHETIC;
+                AgentPage.ActionResult r = tryNative ? nativeType(page, runtime, index, text, submit) : null;
+                if (r == null) {
+                    if (tryNative) lastInput = lastInput.isEmpty() ? "synthetic" : lastInput + "+synthetic";
+                    r = page.type(index, text, submit);
+                }
                 ok = r.ok;
                 if (r.ok && submit) {
                     page.waitForSettle();
@@ -389,6 +394,11 @@ public final class Executor {
     private AgentPage.ActionResult tap(AgentPage page, PageRuntime runtime, int index, PageSnapshot before) {
         JsonObject info = page.tapInfo(index);
         boolean canNative = info != null && AgentPage.isTrue(info.get("onScreen")) && runtime.isOnScreen();
+        if (canNative && AgentPage.isTrue(info.get("picker")) && runtime.isHeadless()) {
+            // Review B5: a trusted tap on a staged page would open Chromium's own picker (select, date, colour, file)
+            // where nobody sees it; only plain elements get native taps offscreen.
+            canNative = false;
+        }
         boolean activation = info != null && AgentPage.isTrue(info.get("activation"));
         InputMode mode = inputMode;
         if (canNative && (mode == InputMode.NATIVE || (mode == InputMode.AUTO && activation))) {
@@ -419,6 +429,45 @@ public final class Executor {
             }
         }
         return r;
+    }
+
+    /**
+     * Text into a plain field of an agent's offscreen page as a keyboard types it (docs/relay/AGENT-OFFSCREEN.md §8): a
+     * native tap on the field (focus moves inside the page, never the person's), its text selected, then KeyEvents and
+     * {@code commitText}; null when the field is not plain (a rich editor, a picker), cannot be reached natively, or
+     * did not end up holding the text: the synthetic path then types it.
+     */
+    private AgentPage.ActionResult nativeType(AgentPage page, PageRuntime runtime, int index, String text, boolean submit) {
+        lastInput = "";
+        JsonObject info = page.tapInfo(index);
+        if (info == null || !AgentPage.isTrue(info.get("onScreen")) || AgentPage.isTrue(info.get("picker")) || !runtime.isOnScreen()) {
+            return null;
+        }
+        com.google.gson.JsonElement prep = page.call("prepareNativeText", index);
+        if (!prep.isJsonObject() || !AgentPage.isTrue(prep.getAsJsonObject().get("plain"))) {
+            return null;
+        }
+        if (!nativeTap(runtime, info)) {
+            return null;
+        }
+        sleep(60);
+        page.call("prepareNativeText", index);
+        if (!runtime.nativeText(text)) {
+            lastInput = "native-text-failed";
+            return null;
+        }
+        sleep(120);
+        com.google.gson.JsonElement value = page.call("fieldValue", index);
+        String now = value != null && value.isJsonPrimitive() ? value.getAsString() : null;
+        if (now == null || !now.equals(text)) {
+            lastInput = "native-text-mismatch";
+            return null;
+        }
+        lastInput = "native-text";
+        if (submit) {
+            runtime.nativeKey("Enter");
+        }
+        return new AgentPage.ActionResult(true, "", null, info);
     }
 
     private static boolean nativeTap(PageRuntime runtime, JsonObject info) {

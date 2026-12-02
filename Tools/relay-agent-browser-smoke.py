@@ -18,6 +18,11 @@ Device screenshots, the agent's annotated image, smoke-log.json and index.json (
 
 --popups (phase 8): sign-in popups with real taps and the agent's click into a popup (Tools/relay_agent_popups.py).
 
+--offscreen (docs/relay/AGENT-OFFSCREEN.md O1) runs the default smoke or any mode with offscreen on: the debug switch
+on first (and back off at the end), the person's own browser opened at offscreen.html and minimized before (it must be
+untouched after: same load, same address, still minimized), and the person's chat (--dm, default the bot's DM) on top
+while the bot works; the bot's pages are staged. Modes that tap the page watch it first (`op=watch`).
+
 --context (phase 3) needs the real model: the relaybrowser Hermes profile answers the person in the bot's DM. It sends
 real DM posts from Relay's composer (real taps, `adb shell input text`), reads the posts back with REST (the person's
 own token for the shared channel and the DM with a person: --person-token-file) and the turns' api_content from the
@@ -265,6 +270,10 @@ def main():
     # Phase 8 (sign-in popups), Tools/relay_agent_popups.py.
     ap.add_argument("--popups", action="store_true", help="sign-in popups: popup, blank-first, written, post, cookies, closed (Back), redirect (real taps), the agent's click into a popup and back, a hand-over on a popup")
     ap.add_argument("--popup-cases", help="--popups: only these cases (comma list)")
+    # Offscreen O1 (docs/relay/AGENT-OFFSCREEN.md §10.3).
+    ap.add_argument("--offscreen", action="store_true", help="offscreen on: the bot's pages are staged, the person's chat stays on top, the person's own browser is untouched")
+    ap.add_argument("--dm", help="--offscreen: the chat the person keeps open (default --channel)")
+    ap.add_argument("--person-page", default="http://127.0.0.1:8899/offscreen.html?person=1", help="--offscreen: the person's own minimized browser")
     a = ap.parse_args()
     global USE_V1
     USE_V1 = a.v1
@@ -279,6 +288,50 @@ def main():
         return
     os.makedirs(a.shots, exist_ok=True)
     device = Device(a.serial)
+    person = offscreen_begin(device, a) if a.offscreen else None
+    try:
+        failed_count = run_all(a, device, base, token)
+    finally:
+        if a.offscreen:
+            failed_count_end = offscreen_end(device, a, person)
+    if a.offscreen:
+        failed_count += failed_count_end
+    sys.exit(1 if failed_count else 0)
+
+
+def offscreen_begin(device, a):
+    """Offscreen on; the person's own browser at --person-page, minimized; their chat on top."""
+    print("offscreen:", device.remote("offscreen", on="1").get("extra"))
+    device.remote("stage-close")
+    device.remote("browse", url=a.person_page)
+    time.sleep(4)
+    before = device.js("return window.probeViewport ? probeViewport() : location.href", which="top")
+    device.remote("minimize")
+    time.sleep(1.5)
+    device.adb("shell", "am broadcast -a org.relaychat.DEBUG_OPEN_CHAT -p %s --es channel %s" % (PACKAGE, a.dm or a.channel))
+    time.sleep(2.5)
+    st = device.remote("state").get("extra") or {}
+    print("person's browser:", before, "minimized:", st.get("browsersMinimized"))
+    return {"before": before, "minimized": st.get("browsersMinimized")}
+
+
+def offscreen_end(device, a, person):
+    """The person's own browser untouched (same load, address, still minimized); offscreen back off. Failed count."""
+    st = device.remote("state").get("extra") or {}
+    after = device.js("return window.probeViewport ? probeViewport() : location.href", which="minimized")
+    b = (person or {}).get("before")
+    ok = isinstance(b, dict) and isinstance(after, dict) and after.get("loadId") == b.get("loadId") \
+        and st.get("browsersMinimized", 0) >= 1 and (person or {}).get("minimized", 0) >= 1
+    print(("  PASS " if ok else "  FAIL ") + "offscreen: the person's own browser is untouched (same load, still minimized)",
+          {"before": b, "after": after, "minimized": st.get("browsersMinimized")})
+    comp = device.remote("composer").get("extra") or {}
+    print("offscreen: chat on top at the end:", bool(comp.get("field")), comp.get("dialogId"))
+    device.remote("stage-close")
+    print("offscreen:", device.remote("offscreen", on="0").get("extra"))
+    return 0 if ok else 1
+
+
+def run_all(a, device, base, token):
     modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "context", "apps", "native_helpers", "agent", "widgets", "scrollbench", "popups") if getattr(a, m)]
     if modes:
         spec = importlib.util.spec_from_file_location("relay_agent_modes", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_modes.py"))
@@ -311,7 +364,7 @@ def main():
             fn = (mods.eval_mode if m == "eval" else apps_mod.apps if m == "apps" else native_mod.native_helpers if m == "native_helpers"
                   else native_mod.agent if m == "agent" else getattr(mods, m))
             failed += fn(run)
-        sys.exit(1 if failed else 0)
+        return len(failed)
     log, index, checks = [], [], []
 
     def check(label, ok, detail=""):
@@ -347,11 +400,17 @@ def main():
     check("the person was asked once and allowed", person.answered == 1, person.answered)
     if not r.get("ok"):
         json.dump(log, open(os.path.join(a.shots, "smoke-log.json"), "w"), indent=1, ensure_ascii=False)
-        sys.exit(1)
+        return 1
     state = device.remote("state").get("extra") or {}
     check("the bar shows who drives", "is using this page" in (state.get("barView") or ""), state.get("barView"))
-    check("hosting reported", state.get("hosting") in ("activity", "dialog"), state.get("hosting"))
-    shot("01-open-bar.png", "open: the test shop in Relay's in-app browser with the agent bar (" + str(state.get("hosting")) + " hosting)", "open")
+    if a.offscreen:
+        comp = device.remote("composer").get("extra") or {}
+        check("offscreen: the shop is staged, the person's chat stays on top",
+              state.get("hosting") == "staged" and state.get("placement") == "staged" and bool(comp.get("field")), (state.get("hosting"), comp.get("dialogId")))
+        shot("01-open-staged-chat.png", "offscreen: the bot opened the test shop on the stage; the person's chat stays on top", "open")
+    else:
+        check("hosting reported", state.get("hosting") in ("activity", "dialog"), state.get("hosting"))
+        shot("01-open-bar.png", "open: the test shop in Relay's in-app browser with the agent bar (" + str(state.get("hosting")) + " hosting)", "open")
     q = find(r.get("observation"), "search products") or find(r.get("observation"), "type=search")
     r = step("type", {"index": q, "text": "mug", "submit": True})
     check("type + Enter searched", r.get("ok") and "Blue mug" in (r.get("observation") or ""), r.get("outcome"))
@@ -360,7 +419,16 @@ def main():
     r = step("click", {"index": add})
     cart = device.js("return document.getElementById('cart').textContent")
     check("click added the first mug to the cart (page state via js)", cart == "Cart: Blue mug", cart)
-    shot("02-added-to-cart.png", "click: 'Add to cart' tapped, the cart line says " + str(cart), "click")
+    shot("02-added-to-cart.png", ("offscreen: the person's chat while the bot added a mug to the cart (cart: %s)" if a.offscreen else "click: 'Add to cart' tapped, the cart line says %s") % cart, "click")
+    if a.offscreen:
+        device.remote("watch")
+        time.sleep(1.5)
+        shot("02b-watched.png", "offscreen: the person tapped to watch: the same page (cart: %s), no reload" % cart, "watch")
+        again = device.js("return document.getElementById('cart').textContent")
+        check("offscreen: watched, the page kept its state (no reload)", again == cart, again)
+        device.remote("unwatch")
+        time.sleep(1.2)
+        shot("02c-unwatched.png", "offscreen: unwatched: back to the chat; the bot goes on", "unwatch")
     r = step("snapshot", {"full": True})
     email = find(r.get("observation"), "email")
     check("the full snapshot lists the e-mail field", email is not None)
@@ -377,14 +445,18 @@ def main():
         check("close", r.get("ok"), r.get("outcome"))
         time.sleep(1.0)
         state = device.remote("state").get("extra") or {}
-        check("no browser after close", not state.get("browserOpen") and state.get("topHosting") == "none", state.get("topHosting"))
+        if a.offscreen:
+            entries = (state.get("stage") or {}).get("entries")
+            check("no agent page after close", not state.get("browserOpen") and not entries, entries)
+        else:
+            check("no browser after close", not state.get("browserOpen") and state.get("topHosting") == "none", state.get("topHosting"))
         shot("03-closed.png", "close: the browser is gone, back to the chat", "close")
     json.dump(log, open(os.path.join(a.shots, "smoke-log.json"), "w"), indent=1, ensure_ascii=False)
     json.dump(checks, open(os.path.join(a.shots, "smoke-checks.json"), "w"), indent=1, ensure_ascii=False)
     merge_index(a.shots, index)
     failed = [c for c in checks if not c["ok"]]
     print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed; log: {os.path.join(a.shots, 'smoke-log.json')}")
-    sys.exit(1 if failed else 0)
+    return len(failed)
 
 
 def merge_index(shots, entries):

@@ -119,6 +119,156 @@ public final class RelayAgentDebug {
                 extra.addProperty("minimizedInHolder", c.screens.inHolder());
                 popupState(c, extra);
                 uiState(c, extra);
+                extra.add("stage", RelayMain.call(new Callable<JsonObject>() {
+                    @Override
+                    public JsonObject call() {
+                        return RelayAgentStage.debugState();
+                    }
+                }, new JsonObject()));
+                return true;
+            }
+            // Offscreen O0/O1 (docs/relay/AGENT-OFFSCREEN.md §10.3).
+            case "offscreen": {
+                String on = intent.getStringExtra("on");
+                if (on != null) c.session.setOffscreen("1".equals(on) || "true".equals(on));
+                extra.addProperty("offscreen", c.session.isOffscreen());
+                return true;
+            }
+            case "stage":
+                extra.addProperty("offscreen", c.session.isOffscreen());
+                extra.add("stage", RelayMain.call(new Callable<JsonObject>() {
+                    @Override
+                    public JsonObject call() {
+                        return RelayAgentStage.debugState();
+                    }
+                }, new JsonObject()));
+                return true;
+            case "stage-open": {
+                // An agent page on the stage without a bot (the O0 measurements).
+                final String url = intent.getStringExtra("url") != null ? intent.getStringExtra("url") : "about:blank";
+                Boolean done = RelayMain.call(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        return RelayAgentStage.open(account, url) != null;
+                    }
+                }, Boolean.FALSE);
+                return done != null && done;
+            }
+            case "watch":
+            case "unwatch":
+            case "stage-close": {
+                Boolean done = RelayMain.call(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        RelayAgentStage.Entry e = RelayAgentStage.top(account);
+                        if (e == null) return false;
+                        if (op.equals("watch")) return RelayAgentStage.watch(e);
+                        if (op.equals("unwatch")) {
+                            // The root page when only it is watched; the top of the stack otherwise.
+                            while (e.placement != RelayAgentStage.Placement.WATCHED && e.opener != null) e = e.opener;
+                            return RelayAgentStage.unwatch(e);
+                        }
+                        while (e.opener != null) e = e.opener;
+                        RelayAgentStage.close(e);
+                        return true;
+                    }
+                }, Boolean.FALSE);
+                if (done == null || !done) out.addProperty("error", "no agent page to " + op);
+                return done != null && done;
+            }
+            case "force-visible":
+            case "person-focus": {
+                final boolean on = "1".equals(intent.getStringExtra("on"));
+                RelayMain.call(new Callable<Void>() {
+                    @Override
+                    public Void call() {
+                        if (op.equals("force-visible")) {
+                            RelayAgentStage.forceVisible(account, on);
+                        } else {
+                            RelayAgentStage.Entry e = RelayAgentStage.top(account);
+                            if (e != null) RelayAgentStage.personFocus(e.viewer, on);
+                        }
+                        return null;
+                    }
+                }, null);
+                return true;
+            }
+            case "native-tap":
+            case "native-text":
+            case "native-key": {
+                // Native input into the agent's page as the agent sends it (the IME/focus check 1b).
+                WebView w = RelayMain.call(new Callable<WebView>() {
+                    @Override
+                    public WebView call() {
+                        return RelayBrowserHost.webView(viewer(c, "agent"));
+                    }
+                }, null);
+                if (w == null) {
+                    out.addProperty("error", "no agent page");
+                    return false;
+                }
+                ScriptRuntime r = ScriptRuntime.of(w);
+                boolean ok;
+                if (op.equals("native-tap")) {
+                    JsonElement vw = r.evalAsync("return window.visualViewport ? [visualViewport.offsetLeft, visualViewport.offsetTop, visualViewport.width] : [0, 0, innerWidth];", 3_000);
+                    JsonElement raw = vw.isJsonObject() ? vw.getAsJsonObject().get("value") : null;
+                    com.google.gson.JsonArray v = raw != null && raw.isJsonArray() ? raw.getAsJsonArray() : null;
+                    double x = Double.parseDouble(intent.getStringExtra("x")), y = Double.parseDouble(intent.getStringExtra("y"));
+                    ok = v != null && r.nativeTap(x, y, v.get(0).getAsDouble(), v.get(1).getAsDouble(), v.get(2).getAsDouble());
+                } else if (op.equals("native-text")) {
+                    ok = r.nativeText(intent.getStringExtra("text"));
+                } else {
+                    ok = r.nativeKey(intent.getStringExtra("key"));
+                }
+                extra.addProperty("isOnScreen", r.isOnScreen());
+                extra.addProperty("isHeadless", r.isHeadless());
+                return ok;
+            }
+            case "thumb": {
+                // The pill's thumbnail cost (§5.2, review minor): draw() of the agent's WebView into a 90 px wide
+                // bitmap on the main thread, n times; and one full-size draw (the staged screenshot).
+                final int n = intent.getStringExtra("n") != null ? Integer.parseInt(intent.getStringExtra("n")) : 10;
+                JsonObject o = RelayMain.call(new Callable<JsonObject>() {
+                    @Override
+                    public JsonObject call() {
+                        WebView w = RelayBrowserHost.webView(viewer(c, "agent"));
+                        if (w == null || w.getWidth() <= 0) return null;
+                        JsonObject t = new JsonObject();
+                        float scale = 90f / w.getWidth();
+                        int th = Math.max(1, Math.round(w.getHeight() * scale));
+                        long total = 0, max = 0;
+                        for (int i = 0; i < n; i++) {
+                            long s0 = System.nanoTime();
+                            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(90, th, android.graphics.Bitmap.Config.ARGB_8888);
+                            android.graphics.Canvas canvas = new android.graphics.Canvas(b);
+                            canvas.scale(scale, scale);
+                            canvas.translate(-w.getScrollX(), -w.getScrollY());
+                            w.draw(canvas);
+                            long us = (System.nanoTime() - s0) / 1000;
+                            total += us;
+                            max = Math.max(max, us);
+                            b.recycle();
+                        }
+                        long s1 = System.nanoTime();
+                        android.graphics.Bitmap full = android.graphics.Bitmap.createBitmap(w.getWidth(), w.getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
+                        android.graphics.Canvas fc = new android.graphics.Canvas(full);
+                        fc.translate(-w.getScrollX(), -w.getScrollY());
+                        w.draw(fc);
+                        long fullUs = (System.nanoTime() - s1) / 1000;
+                        full.recycle();
+                        t.addProperty("n", n);
+                        t.addProperty("thumbAvgMs", total / 1000.0 / n);
+                        t.addProperty("thumbMaxMs", max / 1000.0);
+                        t.addProperty("fullDrawMs", fullUs / 1000.0);
+                        t.addProperty("size", w.getWidth() + "x" + w.getHeight());
+                        return t;
+                    }
+                }, null);
+                if (o == null) {
+                    out.addProperty("error", "no agent page");
+                    return false;
+                }
+                for (Map.Entry<String, JsonElement> e : o.entrySet()) extra.add(e.getKey(), e.getValue());
                 return true;
             }
             case "ui":
@@ -443,7 +593,17 @@ public final class RelayAgentDebug {
      */
     static ArticleViewer viewer(RelayAgentCoordinator c, String which) {
         ArticleViewer top = c.screens.shownViewer();
+        if (top == null && c.session.isOffscreen()) {
+            // Offscreen: with nothing shown, "top" is the agent's page (staged), as the agent sees it.
+            RelayAgentStage.Entry staged = RelayAgentStage.top(c.account);
+            top = staged != null ? staged.viewer : null;
+        }
         switch (which) {
+            case "agent": {
+                // The agent's offscreen page (the top of its stack), staged or watched.
+                RelayAgentStage.Entry e = RelayAgentStage.top(c.account);
+                return e != null ? e.viewer : null;
+            }
             case "minimized":
                 return c.screens.minimizedViewer();
             case "popup":

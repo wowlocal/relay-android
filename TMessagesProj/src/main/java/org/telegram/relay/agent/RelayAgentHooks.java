@@ -6,6 +6,8 @@ import android.view.ViewGroup;
 import android.webkit.WebView;
 
 import org.relaychat.agent.android.page.ScriptRuntime;
+import org.telegram.ui.ArticleViewer;
+import org.telegram.ui.web.BotWebViewContainer;
 
 /**
  * The calls Telegram's code makes into the agent browser (each patch site is marked {@code // Relay} and stays one
@@ -27,6 +29,11 @@ public final class RelayAgentHooks {
         try {
             RelayAgentCoordinator.configureRuntime();
             ScriptRuntime.onBrowserWebView(webView);
+            if (webView instanceof RelayAgentWebView) {
+                // An agent's offscreen page: native input on the stage, never requestFocus; no autoplay while staged.
+                ScriptRuntime.of(webView).setAgentPage(true);
+                webView.getSettings().setMediaPlaybackRequiresUserGesture(true);
+            }
         } catch (Throwable t) {
             Log.e(TAG, "prelude", t);
         }
@@ -122,6 +129,12 @@ public final class RelayAgentHooks {
      */
     public static void onActivityDestroyed() {
         try {
+            // Every staged and watched agent page closes with the activity (AGENT-OFFSCREEN §3.5).
+            RelayAgentStage.activityDestroyed();
+        } catch (Throwable t) {
+            Log.e(TAG, "stage on destroy", t);
+        }
+        try {
             RelayAgentCoordinator c = RelayAgentCoordinator.of(org.telegram.messenger.UserConfig.selectedAccount);
             if (c != null) c.browsing.activityDestroyed();
         } catch (Throwable t) {
@@ -169,6 +182,11 @@ public final class RelayAgentHooks {
             if (viewer != null && RelayBrowserHost.openerViewer(viewer) != null) RelayAgentCoordinator.popupClosed(viewer);
         } catch (Throwable t) {
             Log.e(TAG, "popup closed", t);
+        }
+        try {
+            RelayAgentStage.onDestroyed(viewer);
+        } catch (Throwable t) {
+            Log.e(TAG, "stage destroy", t);
         }
         boolean waits = false;
         try {
@@ -268,6 +286,204 @@ public final class RelayAgentHooks {
             RelayApps.deleteFor(userId);
         } catch (Throwable t) {
             Log.e(TAG, "apps delete", t);
+        }
+    }
+
+    // MARK: Offscreen (docs/relay/AGENT-OFFSCREEN.md §3)
+
+    /** BotWebViewContainer.setupWebView for an agent's page: its non-focusable WebView (§3.3). */
+    public static BotWebViewContainer.MyWebView newAgentWebView(android.content.Context context) {
+        return new RelayAgentWebView(context);
+    }
+
+    /** ArticleViewer.open of an agent's page, in place of {@code sheet.show()}: onto the stage. */
+    public static void stage(ArticleViewer viewer) {
+        try {
+            RelayAgentStage.stage(viewer);
+        } catch (Throwable t) {
+            Log.e(TAG, "stage", t);
+        }
+    }
+
+    /**
+     * First in Sheet.dismiss(tabs) (§5.4): for an agent's page held by a session, a minimize (swipe down, ⌄, any
+     * programmatic minimize) or a Back unwatches; a staged page never minimizes and closes on any other dismiss; ✕ on a
+     * watched page closes it as usual. True = handled (the dismiss stops here).
+     */
+    public static boolean onAgentSheetDismiss(ArticleViewer viewer, boolean tabs) {
+        try {
+            RelayAgentStage.Entry e = RelayAgentStage.entryOf(viewer);
+            boolean back = viewer.sheet != null && viewer.sheet.relayBackDismiss;
+            if (viewer.sheet != null) viewer.sheet.relayBackDismiss = false;
+            if (e == null) return false;
+            if (e.unwatching) return true;
+            if (e.placement == RelayAgentStage.Placement.STAGED) {
+                if (!tabs) RelayAgentStage.close(e);
+                return true;
+            }
+            if (e.placement == RelayAgentStage.Placement.WATCHED && (tabs || back)) {
+                RelayAgentStage.unwatch(e);
+                return true;
+            }
+            return false;
+        } catch (Throwable t) {
+            Log.e(TAG, "agent dismiss", t);
+            return false;
+        }
+    }
+
+    /** First in onAttachedBackPressed (review Important 1): while a bot drives its watched page, Back unwatches first. */
+    public static boolean onAgentBack(ArticleViewer viewer) {
+        try {
+            RelayAgentStage.Entry e = RelayAgentStage.entryOf(viewer);
+            if (e == null || e.placement != RelayAgentStage.Placement.WATCHED) return false;
+            if (e.unwatching) return true;
+            RelayAgentCoordinator c = RelayAgentCoordinator.of(e.account);
+            if (c != null && c.session.personHasPageNow()) return false; // the person's Back navigates their page
+            return RelayAgentStage.unwatch(e);
+        } catch (Throwable t) {
+            Log.e(TAG, "agent back", t);
+            return false;
+        }
+    }
+
+    /** BottomSheetTabDialog.dismiss (the dialog's system Back, review B2): an agent's page unwatches, not closes. */
+    public static void onDialogBack(org.telegram.ui.ActionBar.BottomSheetTabsOverlay.Sheet sheet) {
+        if (sheet instanceof ArticleViewer.Sheet) ((ArticleViewer.Sheet) sheet).relayBackDismiss = true;
+    }
+
+    /** The page belongs to an agent (staged or watched). */
+    public static boolean isAgentPage(WebView webView) {
+        return RelayAgentStage.entryOf(webView) != null;
+    }
+
+    /** True for a staged agent page: nothing on it may present UI (§3.6, deny by default). */
+    public static boolean headless(WebView webView) {
+        return webView instanceof RelayAgentWebView && RelayAgentStage.isStaged(webView);
+    }
+
+    /**
+     * Review B1: the bot owns its agent page (a session holds it, the person does not have it), also between commands:
+     * its visits stay out of the person's Recently Visited.
+     */
+    public static boolean botOwnsPage(WebView webView) {
+        try {
+            RelayAgentStage.Entry e = RelayAgentStage.entryOf(webView);
+            if (e == null) return false;
+            RelayAgentCoordinator c = RelayAgentCoordinator.of(e.account);
+            return c != null && c.session.isBotDriving(c.screens.new Page(e.viewer));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** One line for the bot's next result ({@code dialogs}, §3.6). */
+    static void noteDialog(WebView webView, String text) {
+        RelayAgentStage.Entry e = RelayAgentStage.entryOf(webView);
+        RelayAgentCoordinator c = e != null ? RelayAgentCoordinator.of(e.account) : null;
+        Log.i(TAG, "staged page: " + text);
+        if (c != null) c.session.pageDialog(text);
+    }
+
+    static String clip(String text) {
+        if (text == null) return "";
+        String t = text.replaceAll("[\\u200B-\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]", "").replaceAll("\\s+", " ").trim();
+        return t.length() > 300 ? t.substring(0, 300) + "…" : t;
+    }
+
+    /**
+     * shouldOverrideUrlLoading on a staged page (review B5): http(s) loads in the page (never openInExternalApp, which
+     * starts the other app as a side effect); an intent: link with a web fallback loads the fallback; any other scheme
+     * (tel:, mailto:, market:, an app's own) is cancelled and told.
+     */
+    public static boolean headlessUrl(WebView webView, String url) {
+        String u = url.trim();
+        android.net.Uri uri = android.net.Uri.parse(u);
+        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(java.util.Locale.ROOT) : "";
+        if (scheme.equals("http") || scheme.equals("https") || scheme.equals("about") || scheme.equals("data")
+                || scheme.equals("blob") || scheme.equals("tonsite") || scheme.isEmpty()) {
+            return false;
+        }
+        if (scheme.equals("intent")) {
+            try {
+                android.content.Intent intent = android.content.Intent.parseUri(u, android.content.Intent.URI_INTENT_SCHEME);
+                String fallback = intent.getStringExtra("browser_fallback_url");
+                if (fallback != null && (fallback.startsWith("https://") || fallback.startsWith("http://"))) {
+                    noteDialog(webView, "link to another app: loaded its web fallback " + clip(fallback));
+                    webView.loadUrl(fallback);
+                    return true;
+                }
+            } catch (Throwable ignore) {
+                // not an intent we can read: cancelled below
+            }
+        }
+        noteDialog(webView, "link to another app cancelled: " + scheme);
+        return true;
+    }
+
+    /** onJsAlert / Confirm / Prompt / BeforeUnload on a staged page (§3.6): answered at once, told once. */
+    public static boolean headlessJs(WebView webView, String kind, String message, android.webkit.JsResult result) {
+        if (!headless(webView)) return false;
+        switch (kind) {
+            case "alert":
+                result.confirm();
+                noteDialog(webView, "alert: " + clip(message));
+                break;
+            case "beforeunload":
+                result.confirm();
+                noteDialog(webView, "leave-page prompt answered Leave");
+                break;
+            default:
+                result.cancel();
+                noteDialog(webView, kind + " (cancelled): " + clip(message));
+                break;
+        }
+        return true;
+    }
+
+    public static boolean headlessFileChooser(WebView webView, android.webkit.ValueCallback<android.net.Uri[]> callback) {
+        if (!headless(webView)) return false;
+        callback.onReceiveValue(null);
+        noteDialog(webView, "file picker cancelled (only the person can choose files: hand_over)");
+        return true;
+    }
+
+    public static boolean headlessGeolocation(WebView webView, String origin, android.webkit.GeolocationPermissions.Callback callback) {
+        if (!headless(webView)) return false;
+        callback.invoke(origin, false, false);
+        noteDialog(webView, "location request denied");
+        return true;
+    }
+
+    public static boolean headlessPermission(WebView webView, android.webkit.PermissionRequest request) {
+        if (!headless(webView)) return false;
+        String what = request.getResources() != null ? android.text.TextUtils.join(", ", request.getResources()) : "";
+        request.deny();
+        noteDialog(webView, "camera or microphone request denied" + (what.isEmpty() ? "" : ": " + what));
+        return true;
+    }
+
+    public static boolean headlessDownload(WebView webView, String url, String contentDisposition, String mimeType) {
+        if (!headless(webView)) return false;
+        String file = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType);
+        noteDialog(webView, "download not started: " + clip(file));
+        return true;
+    }
+
+    /** onRenderProcessGone of a staged page: no alert over the person's screen; the page closes. */
+    public static boolean headlessRenderGone(WebView webView) {
+        if (!headless(webView)) return false;
+        noteDialog(webView, "the page crashed (its renderer is gone) and closed");
+        return true;
+    }
+
+    /** BWVC.onCreateWindow of an agent's page: the popup is staged over it (§3.7). */
+    public static boolean openAgentPopup(BotWebViewContainer.MyWebView opener, android.os.Message resultMsg, String fromUrl) {
+        try {
+            return RelayAgentStage.openPopup(opener, resultMsg, fromUrl);
+        } catch (Throwable t) {
+            Log.e(TAG, "agent popup", t);
+            return false;
         }
     }
 

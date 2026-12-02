@@ -104,7 +104,29 @@ final class RelayHttpAuth {
         }
         final Prompt prompt = new Prompt(view, handler, host != null ? host : "", realm != null ? realm : "");
         PENDING.put(view, prompt.host);
+        if (RelayAgentHooks.headless(view)) {
+            // An agent's staged page (AGENT-OFFSCREEN §3.6): the challenge stays pending (blocker http_auth) and the
+            // dialog shows only when the person watches the page.
+            DEFERRED.put(view, prompt);
+            android.util.Log.i(RelayAgentCoordinator.TAG, "HTTP sign-in for " + prompt.host + " kept for when the page is watched");
+            return true;
+        }
+        present(activity, prompt);
+        return true;
+    }
 
+    /** Sign-in challenges of staged pages, shown when the page is watched (main thread). */
+    private static final Map<WebView, Prompt> DEFERRED = new WeakHashMap<WebView, Prompt>();
+
+    /** The agent's page is watched now: its waiting sign-in dialog shows. */
+    static void showDeferred(WebView view) {
+        Prompt prompt = view != null ? DEFERRED.remove(view) : null;
+        Activity activity = LaunchActivity.instance;
+        if (prompt == null || prompt.answered || activity == null || activity.isFinishing()) return;
+        present(activity, prompt);
+    }
+
+    private static void present(Activity activity, final Prompt prompt) {
         LinearLayout box = new LinearLayout(activity);
         box.setOrientation(LinearLayout.VERTICAL);
         int pad = AndroidUtilities.dp(24);
@@ -152,7 +174,6 @@ final class RelayHttpAuth {
         dialog.show();
         prompt.user.requestFocus();
         android.util.Log.i(RelayAgentCoordinator.TAG, "HTTP sign-in dialog for " + prompt.host);
-        return true;
     }
 
     private static EditText field(Context context, String hint) {

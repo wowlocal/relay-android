@@ -755,10 +755,33 @@
     var retryable = (href !== null && href !== '' && href.charAt(0) !== '#' && href.indexOf('javascript:') !== 0) ||
       (el.matches('button[type=submit], button:not([type]), input[type=submit], input[type=image]') && !!el.form) ||
       el.matches('summary');
+    // A trusted tap on these opens Chromium's own UI (a picker, the file chooser): never natively on a staged page
+    // (docs/relay/AGENT-OFFSCREEN.md, review B5).
+    var pickers = 'select, option, input[type=date], input[type=time], input[type=datetime-local], input[type=month], ' +
+      'input[type=week], input[type=color], input[type=file]';
+    var picker = el.matches(pickers) || !!(el.closest && el.closest('select')) ||
+      (el.matches('label') && !!el.control && el.control.matches(pickers));
     var vv = window.visualViewport;
     return { ok: true, x: x, y: y, onScreen: x >= 0 && y >= 0 && x <= vw && y <= vh && !covered, covered: covered,
-             activation: !!file, retryable: retryable, vvLeft: vv ? vv.offsetLeft : 0, vvTop: vv ? vv.offsetTop : 0, vvWidth: vv ? vv.width : vw,
+             activation: !!file, retryable: retryable, picker: picker, vvLeft: vv ? vv.offsetLeft : 0, vvTop: vv ? vv.offsetTop : 0, vvWidth: vv ? vv.width : vw,
              innerWidth: vw, tag: el.tagName.toLowerCase() };
+  };
+
+  // Native typing on an agent's offscreen page (AGENT-OFFSCREEN §8): a plain field (input of a text kind, textarea)
+  // gets focus with its text selected, so the keys that follow replace it; anything else is typed synthetically.
+  NS.prepareNativeText = function (target) {
+    var el = resolve(target);
+    if (!el) return { ok: false, error: 'no element for ' + target };
+    var plain = el.matches('textarea, input:not([type]), input[type=text], input[type=search], input[type=email], ' +
+      'input[type=url], input[type=tel], input[type=password], input[type=number]') && !el.readOnly && !el.disabled;
+    if (!plain) return { ok: true, plain: false };
+    try { el.focus(); } catch (e) {}
+    try { if (typeof el.select === 'function') el.select(); } catch (e) {}
+    return { ok: true, plain: true, focused: el.ownerDocument.activeElement === el };
+  };
+  NS.fieldValue = function (target) {
+    var el = resolve(target);
+    return el && typeof el.value === 'string' ? el.value : null;
   };
 
   NS.extras = true;

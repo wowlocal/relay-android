@@ -69,7 +69,7 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
             Boolean b = RelayMain.call(new Callable<Boolean>() {
                 @Override
                 public Boolean call() {
-                    return ArticleViewer.activeSheets.contains(viewer) || tab(viewer) != null;
+                    return ArticleViewer.activeSheets.contains(viewer) || tab(viewer) != null || RelayAgentStage.isLive(viewer);
                 }
             }, Boolean.TRUE);
             return b != null && b;
@@ -100,6 +100,8 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
     /** The browser showing {@code webView} (its page on top or the one under it), or null. */
     static ArticleViewer viewerOf(WebView webView) {
         if (webView == null) return null;
+        RelayAgentStage.Entry staged = RelayAgentStage.entryOf(webView);
+        if (staged != null) return staged.viewer;
         for (ArticleViewer v : ArticleViewer.activeSheets) {
             if (v.pages == null) continue;
             for (ArticleViewer.PageLayout page : v.pages) {
@@ -126,7 +128,7 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
     }
 
     boolean alive(ArticleViewer v) {
-        return ArticleViewer.activeSheets.contains(v) || tab(v) != null;
+        return ArticleViewer.activeSheets.contains(v) || tab(v) != null || RelayAgentStage.isLive(v);
     }
 
     @Override
@@ -395,7 +397,15 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
                         }
                     }
                 }
-                if (shown(v)) {
+                RelayAgentStage.Entry agent = RelayAgentStage.entryOf(v);
+                if (agent != null) {
+                    // An agent's page: the bot's close while the person watches leaves it to them (iOS review #8).
+                    if (!frozen && agent.placement == RelayAgentStage.Placement.WATCHED) {
+                        RelayAgentStage.release(agent);
+                    } else {
+                        RelayAgentStage.close(agent);
+                    }
+                } else if (shown(v)) {
                     v.sheet.dismiss(false);
                 } else {
                     BottomSheetTabs tabs = tabs();
@@ -569,11 +579,114 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
                 if (page == null) return "none";
                 if (page instanceof RelayAppScreen.AgentPage) return "app";
                 ArticleViewer v = ((Page) page).viewer;
+                RelayAgentStage.Entry agent = RelayAgentStage.entryOf(v);
+                if (agent != null) {
+                    if (agent.placement != RelayAgentStage.Placement.WATCHED) return agent.placementName();
+                    return v.sheet.dialog != null ? "watched-dialog" : "watched-activity";
+                }
                 if (shown(v)) return v.sheet.dialog != null ? "dialog" : "activity";
                 if (tab(v) != null) return "minimized";
                 return ArticleViewer.activeSheets.contains(v) ? "attached-hidden" : "closed";
             }
         }, "unknown");
+    }
+
+    // MARK: Offscreen (docs/relay/AGENT-OFFSCREEN.md §4.2; any thread but main)
+
+    @Override
+    public AgentHost.BrowserPage agentPage() {
+        return RelayMain.call(new Callable<AgentHost.BrowserPage>() {
+            @Override
+            public AgentHost.BrowserPage call() {
+                RelayAgentStage.Entry e = RelayAgentStage.top(account);
+                return e != null ? new Page(e.viewer) : null;
+            }
+        }, null);
+    }
+
+    @Override
+    public AgentHost.BrowserPage openAgentPage(final String url) {
+        return RelayMain.call(new Callable<AgentHost.BrowserPage>() {
+            @Override
+            public AgentHost.BrowserPage call() {
+                ArticleViewer v = RelayAgentStage.open(account, url);
+                return v != null ? new Page(v) : null;
+            }
+        }, null);
+    }
+
+    @Override
+    public String placement(final AgentHost.BrowserPage page) {
+        if (!(page instanceof Page)) return null;
+        return RelayMain.call(new Callable<String>() {
+            @Override
+            public String call() {
+                RelayAgentStage.Entry e = RelayAgentStage.entryOf(((Page) page).viewer);
+                if (e != null) return e.placementName();
+                // An agent's page that closed (its viewer still says so until it is released).
+                return ((Page) page).viewer.relayAgent >= 0 ? "closed" : null;
+            }
+        }, null);
+    }
+
+    @Override
+    public void watch(final AgentHost.BrowserPage page) {
+        if (!(page instanceof Page)) return;
+        RelayMain.call(new Callable<Void>() {
+            @Override
+            public Void call() {
+                RelayAgentStage.watch(RelayAgentStage.entryOf(((Page) page).viewer));
+                return null;
+            }
+        }, null);
+    }
+
+    @Override
+    public void unwatch(final AgentHost.BrowserPage page) {
+        if (!(page instanceof Page)) return;
+        RelayMain.call(new Callable<Void>() {
+            @Override
+            public Void call() {
+                RelayAgentStage.unwatch(RelayAgentStage.entryOf(((Page) page).viewer));
+                return null;
+            }
+        }, null);
+    }
+
+    @Override
+    public void releaseAgentPage(final AgentHost.BrowserPage page) {
+        if (!(page instanceof Page)) return;
+        RelayMain.post(new Runnable() {
+            @Override
+            public void run() {
+                RelayAgentStage.release(RelayAgentStage.entryOf(((Page) page).viewer));
+            }
+        });
+    }
+
+    @Override
+    public void personFocus(final AgentHost.BrowserPage page, final boolean on) {
+        if (!(page instanceof Page)) return;
+        RelayMain.post(new Runnable() {
+            @Override
+            public void run() {
+                RelayAgentStage.personFocus(((Page) page).viewer, on);
+            }
+        });
+    }
+
+    @Override
+    public String personLiveUrl() {
+        return RelayMain.call(new Callable<String>() {
+            @Override
+            public String call() {
+                ArticleViewer v = shownViewer();
+                if (v != null && RelayAgentStage.entryOf(v) != null) v = null;
+                if (v == null) v = minimizedViewer();
+                WebView w = webView(v);
+                return w != null ? w.getUrl() : null;
+            }
+        }, null);
     }
 
     // MARK: ScriptRuntime.Host (main thread)

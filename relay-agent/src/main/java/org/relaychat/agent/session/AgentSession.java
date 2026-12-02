@@ -108,6 +108,21 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     private volatile boolean stopped;
     /** The account's bot apps (B4); null until the host sets them (app verbs then answer not_supported). */
     private volatile AgentHost.Apps apps;
+    /**
+     * Offscreen (docs/relay/AGENT-OFFSCREEN.md §3.9, §4): a bot's commands go to the account's own agent page on the
+     * stage, never to the person's browser. The app store's {@code agent_offscreen} ("1" = on); off by default until O4.
+     */
+    private volatile boolean offscreen;
+    private final KeyValueStore appStore;
+    /**
+     * Offscreen: the agent page the session holds while the person does not have it (review B1: the bot owns the page
+     * between commands too, so its redirects and late loads are the bot's visits, not the person's).
+     */
+    private volatile AgentHost.BrowserPage ownedPage;
+    /** The person has the page (a hand-over or Take over), for the host's main-thread checks. */
+    private volatile boolean personControl;
+    /** What a staged page presented and the host answered (§3.6); one-shot, in the next result's {@code dialogs}. */
+    private final List<String> pageDialogs = new ArrayList<String>();
 
     // Session-thread state.
     private final ArrayDeque<AgentCommand> queue = new ArrayDeque<AgentCommand>();
@@ -167,6 +182,8 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         this.timing = timing != null ? timing : new Timing();
         this.log = log;
         this.store = new CommandStore(accountStore, appStore, clock);
+        this.appStore = appStore;
+        this.offscreen = "1".equals(appStore.get("agent_offscreen"));
         this.executor = new Executor(this, clock);
         this.session = Executors.newSingleThreadExecutor(factory("agent-session-" + name, true));
         this.runner = Executors.newSingleThreadExecutor(factory("agent-run-" + name, false));
@@ -609,6 +626,12 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         if (browserGoneIds.remove(command.id) && !"page_frozen".equals(result.error)) {
             result = AgentResult.failure("no_browser", "the browser closed while this ran (Relay's screen was closed); open it again");
         }
+        if (!pageDialogs.isEmpty() && !command.action.startsWith("app_")) {
+            // What the staged page tried to show since the last result (an alert answered OK, a link to another app
+            // cancelled…): told once (AGENT-OFFSCREEN §3.6).
+            result.extra.add("dialogs", array(pageDialogs));
+            pageDialogs.clear();
+        }
         if (cancelledIds.contains(command.id)) {
             if (cancelStoppedRun && result.ok) {
                 result = AgentResult.failure("cancelled", "the bot cancelled this command; it stopped early (" + result.outcome + ")");
@@ -648,7 +671,8 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         if (command.action.startsWith("app_")) {
             return runAppCommand(command);
         }
-        final AgentHost.BrowserPage top = screens.topPage();
+        // Offscreen: the last target, an app on top, else the account's agent page; never the person's browser (§4.1).
+        final AgentHost.BrowserPage top = offscreen ? offscreenTarget() : screens.topPage();
         // The bot's own app on top: the person's own tool, no permission (iOS runningOnOwnApp). A website address with
         // an app on top opens a new browser, which needs the permission as always.
         final boolean opensWebsite = (command.action.equals("open") || command.action.equals("navigate")) && command.string("url") != null;
@@ -1067,6 +1091,9 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
 
     @Override
     public PageRuntime agentPage(boolean open, String url) {
+        if (offscreen) {
+            return offscreenPage(open, url);
+        }
         AgentHost.BrowserPage top = screens.topPage();
         final AgentHost.BrowserPage current = onSession(new Callable<AgentHost.BrowserPage>() {
             @Override
@@ -1155,6 +1182,94 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         return opened.runtime();
     }
 
+    /**
+     * Runner thread, offscreen on (AGENT-OFFSCREEN §4.1 rules 3-4): the last target while it lives (the agent page, its
+     * popup, or the app {@code app_open} showed), else a bot app on top, else the account's agent page; null when none.
+     * The person's own browsers (shown or minimized) are never a target.
+     */
+    private AgentHost.BrowserPage offscreenTarget() {
+        AgentHost.BrowserPage last = onSession(new Callable<AgentHost.BrowserPage>() {
+            @Override
+            public AgentHost.BrowserPage call() {
+                return liveBrowser();
+            }
+        });
+        if (last != null && (last.appId() != null || screens.placement(last) != null) && last.isAlive()) {
+            return last;
+        }
+        AgentHost.BrowserPage top = screens.topPage();
+        if (top != null && top.appId() != null) {
+            return top;
+        }
+        AgentHost.BrowserPage mine = screens.agentPage();
+        return mine != null && mine.isAlive() ? mine : null;
+    }
+
+    /**
+     * Runner thread, offscreen on: the page a command acts on (§4.1). An address with an app as the target, or no
+     * target, makes the agent page on the stage (rule 1, 6): at the address, else at the person's live address, else a
+     * blank search start. Nothing is maximized and nothing is shown.
+     */
+    private PageRuntime offscreenPage(boolean open, String url) {
+        AgentHost.BrowserPage page = offscreenTarget();
+        if (page != null && url != null && page.appId() != null) {
+            // A website never opens inside an app: the agent page (made if needed) takes the address.
+            AgentHost.BrowserPage mine = screens.agentPage();
+            page = mine != null && mine.isAlive() ? mine : null;
+        }
+        if (page != null) {
+            final AgentHost.BrowserPage p = page;
+            onSessionRun(new Runnable() {
+                @Override
+                public void run() {
+                    if (!p.equals(browser)) {
+                        removeBar();
+                    }
+                    browser = p;
+                    showBar();
+                    updateCover();
+                }
+            });
+            PageRuntime runtime = page.runtime();
+            if (runtime != null) {
+                return runtime;
+            }
+        }
+        if (!open) {
+            return null;
+        }
+        String target = url;
+        if (target == null) {
+            String live = screens.personLiveUrl();
+            target = live != null && (live.startsWith("https://") || live.startsWith("http://")) ? live : "https://duckduckgo.com/";
+        }
+        final AgentHost.BrowserPage opened = screens.openAgentPage(target);
+        if (opened == null) {
+            return null;
+        }
+        onSessionRun(new Runnable() {
+            @Override
+            public void run() {
+                if (browser != null && !opened.equals(browser)) {
+                    removeBar();
+                }
+                browser = opened;
+                note("offscreen: the agent page opened on the stage");
+                showBar();
+                updateCover();
+            }
+        });
+        long started = clock.elapsedMs();
+        while (clock.elapsedMs() - started < timing.openWaitMs) {
+            PageRuntime runtime = opened.runtime();
+            if (runtime != null) {
+                return runtime;
+            }
+            sleep(50);
+        }
+        return opened.runtime();
+    }
+
     @Override
     public boolean handOver(final AgentCommand command, final String reason) {
         return onSession(new Callable<Boolean>() {
@@ -1173,6 +1288,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 showBar();
                 startPersonTimer();
                 updateCover();
+                if (offscreen && browser != null && browser.appId() == null) screens.personFocus(browser, true);
                 return true;
             }
         });
@@ -1195,6 +1311,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 if (handOverId != null || takenOverSince >= 0) {
                     endPersonControl("browser_closed");
                 }
+                refreshDriving();
                 note(frozen ? "browser closed: page_frozen" : "browser closed by the bot");
                 return p;
             }
@@ -1376,7 +1493,9 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     private void refreshDriving() {
         boolean driving = executing && takenOverSince < 0 && handOverId == null && browser != null;
         drivingPage = driving ? browser : null;
-        drivingBot = driving && activeBot != null ? activeBot.botName() : null;
+        personControl = takenOverSince >= 0 || handOverId != null;
+        ownedPage = offscreen && browser != null && browser.appId() == null && !personControl ? browser : null;
+        drivingBot = (driving || ownedPage != null) && activeBot != null ? activeBot.botName() : null;
     }
 
     private void removeCover() {
@@ -1465,6 +1584,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 updateBar();
                 startPersonTimer();
                 updateCover();
+                if (offscreen && browser.appId() == null) screens.personFocus(browser, true);
                 return true;
             }
         });
@@ -1514,6 +1634,10 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
 
     /** Ends the person's time with the page and every hand-over a bot waits on. */
     private void endPersonControl(String state) {
+        if (offscreen && browser != null && browser.appId() == null && (handOverId != null || takenOverSince >= 0)) {
+            // The person gave the page back (or it ended): the agent page is non-focusable again (§8 rule 4).
+            screens.personFocus(browser, false);
+        }
         handOverId = null;
         handOverBot = null;
         takenOverSince = -1;
@@ -1610,6 +1734,12 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 giveBackNote = null;
                 removeBar();
                 removeCover();
+                if (offscreen && browser != null && browser.appId() == null) {
+                    // The session no longer holds its page: staged, it closes; watched, it is the person's now (§3.8).
+                    screens.releaseAgentPage(browser);
+                    browser = null;
+                }
+                refreshDriving();
                 note("stopped by the person" + (forget ? " (forget)" : ""));
             }
         });
@@ -1641,6 +1771,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 if (consentPrompt != null) {
                     consentPrompt.answer(AgentHost.ConsentAnswer.DENY);
                 }
+                refreshDriving();
                 note("browsers gone: " + why);
             }
         });
@@ -1652,7 +1783,63 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
      */
     public boolean isBotDriving(AgentHost.BrowserPage page) {
         AgentHost.BrowserPage p = drivingPage;
-        return p != null && page != null && p.equals(page);
+        if (p != null && page != null && p.equals(page)) return true;
+        // Offscreen (review B1): the bot owns its agent page between commands too.
+        AgentHost.BrowserPage o = ownedPage;
+        return o != null && page != null && o.equals(page);
+    }
+
+    /** The person has the session's page now (a hand-over or Take over). Any thread. */
+    public boolean personHasPageNow() {
+        return personControl;
+    }
+
+    // MARK: Offscreen (docs/relay/AGENT-OFFSCREEN.md)
+
+    public boolean isOffscreen() {
+        return offscreen;
+    }
+
+    /** Turns offscreen on or off (the debug switch until O4). Off releases the agent page the session holds. */
+    public void setOffscreen(final boolean on) {
+        offscreen = on;
+        appStore.put("agent_offscreen", on ? "1" : "0");
+        post(new Runnable() {
+            @Override
+            public void run() {
+                note("offscreen " + (on ? "on" : "off"));
+                AgentHost.BrowserPage p = browser;
+                if (!on && p != null && p.appId() == null && screens.placement(p) != null) {
+                    removeBar();
+                    removeCover();
+                    browser = null;
+                    screens.releaseAgentPage(p);
+                }
+                refreshDriving();
+            }
+        });
+    }
+
+    /** The host answered something a staged page tried to present (§3.6): told once in the next result. Any thread. */
+    public void pageDialog(final String text) {
+        post(new Runnable() {
+            @Override
+            public void run() {
+                pageDialogs.add(text);
+                while (pageDialogs.size() > 20) pageDialogs.remove(0);
+                note("page dialog: " + text);
+            }
+        });
+    }
+
+    /** The session's page, for the host (debug state). Any thread but the session's own. */
+    public AgentHost.BrowserPage currentPage() {
+        return onSession(new Callable<AgentHost.BrowserPage>() {
+            @Override
+            public AgentHost.BrowserPage call() {
+                return browser;
+            }
+        });
     }
 
     /** The name of the bot driving now (with {@link #isBotDriving}), else "Agent". Any thread. */
@@ -1844,6 +2031,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         });
         final String hosting = screens.hosting(page != null ? page : screens.topPage());
         final boolean onPopup = page != null && screens.openerOf(page) != null;
+        final String placement = page != null ? screens.placement(page) : null;
         return onSession(new Callable<JsonObject>() {
             @Override
             public JsonObject call() {
@@ -1872,6 +2060,10 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 s.addProperty("runningOnOwnApp", runningOnOwnApp);
                 s.addProperty("hosting", hosting);
                 s.addProperty("browserIsPopup", onPopup);
+                s.addProperty("offscreen", offscreen);
+                s.addProperty("placement", placement != null ? placement : "");
+                s.addProperty("ownedByBot", ownedPage != null);
+                s.add("pendingDialogs", array(pageDialogs));
                 s.addProperty("deviceId", store.deviceId);
                 JsonObject pending = new JsonObject();
                 for (Map.Entry<String, String> e : store.phases().entrySet()) pending.addProperty(e.getKey(), e.getValue());

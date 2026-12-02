@@ -54,10 +54,16 @@ def main():
     ap.add_argument("--serial", default="emulator-5554")
     ap.add_argument("--page", default="http://127.0.0.1:8893/pointer-probe.html")
     ap.add_argument("--shots", default=".")
+    ap.add_argument("--offscreen", action="store_true", help="the agent's taps on its staged page (AGENT-OFFSCREEN O1, D5); the finger column on the watched page")
     a = ap.parse_args()
     os.makedirs(a.shots, exist_ok=True)
     base, token = os.environ.get("RELAY_BROWSER_MM_URL", "http://127.0.0.1:8065"), smoke.token_from_env()
     device = smoke.Device(a.serial)
+    if a.offscreen:
+        device.remote("offscreen", on="1")
+        device.remote("stage-close")
+        device.adb("shell", "am broadcast -a org.relaychat.DEBUG_OPEN_CHAT -p %s --es channel %s" % (smoke.PACKAGE, a.channel))
+        time.sleep(2.5)
 
     def cmd(action, args=None):
         r = smoke.command(base, token, a.user, a.channel, action, args, 60)
@@ -101,6 +107,12 @@ def main():
             raw[f"{mode}:{p}"] = {"state": s, "input": (device.remote("state").get("extra") or {}).get("lastInput")}
     device.remote("input", mode="auto")
 
+    if a.offscreen:
+        st = device.remote("state").get("extra") or {}
+        print("offscreen: the agent's taps ran on the", st.get("hosting"), "page; the finger column on the watched page")
+        device.screenshot(os.path.join(a.shots, "pointer-probe-offscreen-chat.png"))
+        device.remote("watch")
+        time.sleep(1.5)
     rect = device.remote("screen-rect").get("extra") or {}
     for p in PATTERNS:
         reset()
@@ -130,7 +142,21 @@ def main():
         time.sleep(0.4)
         orders[mode] = device.js("return window.__probeLog")
     device.remote("input", mode="auto")
+    if a.offscreen:
+        device.remote("unwatch")
+        time.sleep(1.0)
+        # The event orders above ran watched; once more staged.
+        for mode in ["synthetic", "native"]:
+            device.remote("input", mode=mode)
+            reset()
+            device.js(LOGGER % ("p1", "p1"))
+            cmd("click", {"index": index["p1"]})
+            time.sleep(0.4)
+            orders[mode + " (staged)"] = device.js("return window.__probeLog")
+        device.remote("input", mode="auto")
     cmd("close")
+    if a.offscreen:
+        device.remote("offscreen", on="0")
 
     lines = ["| Pattern | synthetic (extras, Android order) | native MotionEvent | auto (chosen) | real finger (`adb shell input tap`) |",
              "| --- | --- | --- | --- | --- |"]

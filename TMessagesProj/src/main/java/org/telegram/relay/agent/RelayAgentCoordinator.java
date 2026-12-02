@@ -313,6 +313,11 @@ public final class RelayAgentCoordinator {
 
     /** The coordinator of the account a browser belongs to (its ArticleViewer's account, else the selected one). */
     static RelayAgentCoordinator forViewer(org.telegram.ui.ArticleViewer viewer) {
+        // An agent's page belongs to the account whose agent owns it, not the one fixed at setParentActivity (review B1).
+        if (viewer != null && viewer.relayAgent >= 0) {
+            RelayAgentCoordinator owner = of(viewer.relayAgent);
+            if (owner != null) return owner;
+        }
         RelayAgentCoordinator c = viewer != null ? of(viewer.getCurrentAccount()) : null;
         return c != null ? c : of(UserConfig.selectedAccount);
     }

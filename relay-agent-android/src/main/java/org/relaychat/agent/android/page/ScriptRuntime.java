@@ -887,10 +887,117 @@ public final class ScriptRuntime implements PageRuntime {
         Boolean b = onMain(new OnMain<Boolean>() {
             @Override
             public Boolean run(WebView w) {
-                return visible(w) && w.getWindowVisibility() == View.VISIBLE;
+                // An agent's offscreen page takes native input on the stage too (measured, pass 2 (b)).
+                return agentPage ? attached(w) : visible(w) && w.getWindowVisibility() == View.VISIBLE;
             }
         }, 2_000);
         return b != null && b;
+    }
+
+    /** An agent's offscreen page (docs/relay/AGENT-OFFSCREEN.md §3.3, §8): set by the host for its own WebViews. */
+    private volatile boolean agentPage;
+
+    public void setAgentPage(boolean on) {
+        agentPage = on;
+    }
+
+    @Override
+    public boolean isAgentPage() {
+        return agentPage;
+    }
+
+    /** Staged (in the 1 px holder, not watched): native input still reaches it, but nothing on it is seen. */
+    @Override
+    public boolean isHeadless() {
+        if (!agentPage) return false;
+        Boolean b = onMain(new OnMain<Boolean>() {
+            @Override
+            public Boolean run(WebView w) {
+                return !visible(w);
+            }
+        }, 2_000);
+        return b == null || b;
+    }
+
+    /** Attached to a window with a size: what native input to an agent's page needs (staged or watched). */
+    static boolean attached(View w) {
+        return w.isAttachedToWindow() && w.getWidth() > 0 && w.getHeight() > 0;
+    }
+
+    @Override
+    public boolean nativeText(final String text) {
+        if (text == null) return false;
+        // Runs of keyable ASCII (KeyEvents) and of anything else (commitText), each in its own main-thread turn: once a
+        // WebView had native focus its InputConnection is the threaded one, which posts the commit to the main thread,
+        // so keys sent in the same turn would overtake it (measured after a take-over: "hé👋llo").
+        final java.util.List<String> runs = new java.util.ArrayList<String>();
+        final java.util.List<Boolean> keyed = new java.util.ArrayList<Boolean>();
+        android.view.KeyCharacterMap map = android.view.KeyCharacterMap.load(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD);
+        StringBuilder run = new StringBuilder();
+        Boolean runKeyed = null;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            boolean k = ch == '\n' || (ch >= 0x20 && ch < 0x7f && map.getEvents(new char[]{ch}) != null);
+            if (runKeyed != null && runKeyed != k) {
+                runs.add(run.toString());
+                keyed.add(runKeyed);
+                run.setLength(0);
+            }
+            run.append(ch);
+            runKeyed = k;
+        }
+        if (run.length() > 0) {
+            runs.add(run.toString());
+            keyed.add(runKeyed);
+        }
+        final boolean[] ok = {true};
+        for (int i = 0; i < runs.size(); i++) {
+            final String part = runs.get(i);
+            final boolean keys = keyed.get(i);
+            Boolean b = onMain(new OnMain<Boolean>() {
+                @Override
+                public Boolean run(WebView w) {
+                    if (!attached(w)) return false;
+                    if (!keys) {
+                        return commit(w, new StringBuilder(part));
+                    }
+                    android.view.KeyCharacterMap m = android.view.KeyCharacterMap.load(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD);
+                    for (int j = 0; j < part.length(); j++) {
+                        char ch = part.charAt(j);
+                        KeyEvent[] events = ch == '\n'
+                                ? new KeyEvent[]{new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER), new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)}
+                                : m.getEvents(new char[]{ch});
+                        if (events != null) for (KeyEvent e : events) w.dispatchKeyEvent(e);
+                    }
+                    return true;
+                }
+            }, 4_000);
+            if (b == null || !b) {
+                ok[0] = false;
+                break;
+            }
+            if (!keys) {
+                // Let the commit's own main-thread task run before the next run's keys.
+                onMain(new OnMain<Boolean>() {
+                    @Override
+                    public Boolean run(WebView w) {
+                        return true;
+                    }
+                }, 2_000);
+            }
+        }
+        return ok[0];
+    }
+
+    /**
+     * Text no key types (accents, emoji, any script) through the WebView's own InputConnection, as an IME commits it
+     * (measured: trusted beforeinput/input); the WebView is non-focusable, so the person's keyboard never attaches.
+     */
+    private static boolean commit(WebView w, StringBuilder text) {
+        android.view.inputmethod.InputConnection ic = w.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
+        boolean ok = ic != null && ic.commitText(text.toString(), 1);
+        text.setLength(0);
+        return ok;
     }
 
     /** Where a page's console comes from: a bot app's capture (null for websites: {@code console} is not_captured). */
@@ -920,7 +1027,7 @@ public final class ScriptRuntime implements PageRuntime {
         onMain(new OnMain<Void>() {
             @Override
             public Void run(final WebView w) {
-                if (!visible(w) || vvWidth <= 0) {
+                if (!(agentPage ? attached(w) : visible(w)) || vvWidth <= 0) {
                     done.countDown();
                     return null;
                 }
@@ -993,7 +1100,8 @@ public final class ScriptRuntime implements PageRuntime {
                 if (!(w.isAttachedToWindow() && w.isShown())) {
                     return false;
                 }
-                if (!w.hasFocus()) {
+                if (!agentPage && !w.hasFocus()) {
+                    // Never on an agent's page: it would move the person's native focus (AGENT-OFFSCREEN §8).
                     w.requestFocus();
                 }
                 long now = SystemClock.uptimeMillis();

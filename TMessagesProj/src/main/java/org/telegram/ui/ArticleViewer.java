@@ -409,6 +409,15 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
         return new ArticleViewer(fragment);
     }
 
+    // Relay: the account whose agent drives this browser offscreen (docs/relay/AGENT-OFFSCREEN.md §3.3); -1 for none.
+    public int relayAgent = -1;
+
+    // Relay: set before open(); pushed into both pages' web containers before their WebView exists (review Important 3).
+    public void setRelayAgent(int account) {
+        relayAgent = account;
+        if (pages != null) for (PageLayout p : pages) if (p != null && p.webViewContainer != null) p.webViewContainer.relayAgentPage = account >= 0;
+    }
+
     public static boolean hasInstance() {
         return Instance != null;
     }
@@ -5555,7 +5564,7 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
             return false;
         }
 
-        if (parentFragment != null && parentFragment.getParentLayout() instanceof ActionBarLayout) {
+        if (relayAgent < 0 && parentFragment != null && parentFragment.getParentLayout() instanceof ActionBarLayout) { // Relay: an agent's page never touches the person's keyboard
             AndroidUtilities.hideKeyboard((ActionBarLayout) parentFragment.getParentLayout());
         }
 
@@ -5779,7 +5788,7 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
 //                        return true;
 //                    }
                 }
-                sheet.show();
+                if (relayAgent >= 0) org.telegram.relay.agent.RelayAgentHooks.stage(this); else sheet.show(); // Relay: an agent's page goes on the stage, never shown
             }
         } else {
             windowView.setAlpha(0);
@@ -15968,7 +15977,7 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
             this.released = false;
             this.fragment = fragment;
             this.resourcesProvider = fragment.getResourceProvider();
-            if (fragment instanceof ChatActivity) {
+            if (relayAgent < 0 && fragment instanceof ChatActivity) { // Relay: watching an agent's page keeps the person's draft and keyboard
                 if (((ChatActivity) fragment).getChatActivityEnterView() != null) {
                     ((ChatActivity) fragment).getChatActivityEnterView().closeKeyboard();
                     ((ChatActivity) fragment).getChatActivityEnterView().hidePopup(true, false);
@@ -16026,8 +16035,12 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
         private boolean dismissingIntoTabs;
         private boolean released;
 
+        // Relay: this dismiss(false) is a Back (system Back at the first page, a dialog's Back): an agent's page unwatches.
+        public boolean relayBackDismiss;
+
         @Override
         public void dismiss(boolean tabs) {
+            if (org.telegram.relay.agent.RelayAgentHooks.onAgentSheetDismiss(ArticleViewer.this, tabs)) return; // Relay: watch/unwatch (AGENT-OFFSCREEN §5.4)
             if (dismissing) return;
             dismissing = true;
             dismissingIntoTabs = tabs;
@@ -16114,6 +16127,7 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
 
         @Override
         public boolean onAttachedBackPressed() {
+            if (org.telegram.relay.agent.RelayAgentHooks.onAgentBack(ArticleViewer.this)) return true; // Relay: Back unwatches while a bot drives
             if (keyboardVisible) {
                 AndroidUtilities.hideKeyboard(windowView);
                 return true;
@@ -16134,6 +16148,7 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
                 goBack();
                 return true;
             }
+            relayBackDismiss = true; // Relay
             dismiss(false);
             return true;
         }
@@ -16168,6 +16183,11 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
         @Override
         public void setOnDismissListener(Runnable onDismiss) {
             onDismissListener = onDismiss;
+        }
+
+        // Relay: unwatching an agent's page (a second Back meanwhile must not re-enter, review Important 1).
+        public void relaySetDismissing(boolean value) {
+            dismissing = value;
         }
 
         public void reset() {

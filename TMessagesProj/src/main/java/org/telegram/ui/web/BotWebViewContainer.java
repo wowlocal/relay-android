@@ -215,6 +215,8 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
 
     private int currentAccount = UserConfig.selectedAccount;
     private boolean isPageLoaded;
+    // Relay: this container's browser page belongs to an agent's offscreen page (docs/relay/AGENT-OFFSCREEN.md §3.3).
+    public boolean relayAgentPage;
     private boolean lastExpanded;
     private boolean isRequestingPageOpen;
     private long lastClickMs;
@@ -443,7 +445,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
         } catch (Exception e) {
             FileLog.e(e);
         }
-        webView = replaceWith == null ? new MyWebView(getContext(), bot, bot ? botUser == null ? 0 : botUser.id : 0) : replaceWith;
+        webView = replaceWith == null ? (relayAgentPage && !bot ? org.telegram.relay.agent.RelayAgentHooks.newAgentWebView(getContext()) : new MyWebView(getContext(), bot, bot ? botUser == null ? 0 : botUser.id : 0)) : replaceWith; // Relay: an agent's page gets its non-focusable WebView
         if (!bot) {
             CookieManager cookieManager = CookieManager.getInstance();
             cookieManager.setAcceptCookie(true);
@@ -4236,7 +4238,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
 
                 @Override
                 public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
-                    if (!bot && (currentHistoryEntry == null || !TextUtils.equals(currentHistoryEntry.url, url))) {
+                    if (!bot && !org.telegram.relay.agent.RelayAgentHooks.botOwnsPage(MyWebView.this) && (currentHistoryEntry == null || !TextUtils.equals(currentHistoryEntry.url, url))) {
                         currentHistoryEntry = new BrowserHistory.Entry();
                         currentHistoryEntry.id = Utilities.fastRandom.nextLong();
                         currentHistoryEntry.time = System.currentTimeMillis();
@@ -4273,7 +4275,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                         // Relay: the agent terminated a frozen page's renderer (it closes the browser itself), or the
                         // alert cannot show: close the dead page instead of leaving it (docs/relay/AGENT-BROWSER.md §8.2).
                         org.telegram.relay.agent.RelayAgentHooks.noteRenderGone("browser");
-                        if (org.telegram.relay.agent.RelayAgentHooks.isAgentTerminate() || !AndroidUtilities.isSafeToShow(getContext())) {
+                        if (org.telegram.relay.agent.RelayAgentHooks.isAgentTerminate() || org.telegram.relay.agent.RelayAgentHooks.headlessRenderGone(MyWebView.this) || !AndroidUtilities.isSafeToShow(getContext())) {
                             if (botWebViewContainer != null && botWebViewContainer.delegate != null) {
                                 botWebViewContainer.delegate.onCloseRequested(null);
                             }
@@ -4309,6 +4311,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, String url) {
                     if (url == null) return false;
+                    if (!bot && org.telegram.relay.agent.RelayAgentHooks.headless(MyWebView.this)) return org.telegram.relay.agent.RelayAgentHooks.headlessUrl(MyWebView.this, url); // Relay: a staged page never opens another app (review B5)
                     if (url.trim().startsWith("sms:")) {
                         return false;
                     }
@@ -4528,6 +4531,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
             setWebChromeClient(new WebChromeClient() {
                 @Override
                 public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
+                    if (org.telegram.relay.agent.RelayAgentHooks.headlessJs(view, "alert", message, result)) return true; // Relay: answered for a staged page (AGENT-OFFSCREEN §3.6)
                     final boolean[] done = new boolean[] { false };
                     new AlertDialog.Builder(context, botWebViewContainer == null ? null : botWebViewContainer.resourcesProvider)
                         .setTitle(bot ? DialogObject.getName(botId) : formatString(R.string.WebsiteSays, url))
@@ -4549,6 +4553,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
 
                 @Override
                 public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
+                    if (org.telegram.relay.agent.RelayAgentHooks.headlessJs(view, "confirm", message, result)) return true; // Relay
                     final boolean[] done = new boolean[] { false };
                     new AlertDialog.Builder(context, botWebViewContainer == null ? null : botWebViewContainer.resourcesProvider)
                         .setTitle(bot ? DialogObject.getName(botId) : formatString(R.string.WebsiteSays, url))
@@ -4577,6 +4582,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
 
                 @Override
                 public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, JsPromptResult result) {
+                    if (org.telegram.relay.agent.RelayAgentHooks.headlessJs(view, "prompt", message, result)) return true; // Relay
                     final Theme.ResourcesProvider resourcesProvider = botWebViewContainer == null ? null : botWebViewContainer.resourcesProvider;
                     final boolean[] done = new boolean[] { false };
                     AlertDialog.Builder builder = new AlertDialog.Builder(context, resourcesProvider)
@@ -4687,10 +4693,18 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                     super.onReceivedTouchIconUrl(view, url, precomposed);
                 }
 
+                // Relay: Chromium's own "Leave site?" on a staged page is answered Leave (review B5); otherwise as before.
+                @Override
+                public boolean onJsBeforeUnload(WebView view, String url, String message, JsResult result) {
+                    if (org.telegram.relay.agent.RelayAgentHooks.headlessJs(view, "beforeunload", message, result)) return true;
+                    return super.onJsBeforeUnload(view, url, message, result);
+                }
+
                 @Override
                 public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
                     d("onCreateWindow isDialog=" + isDialog + " isUserGesture=" + isUserGesture + " resultMsg=" + resultMsg);
                     final String fromUrl = getUrl();
+                    if (!bot && org.telegram.relay.agent.RelayAgentHooks.isAgentPage(MyWebView.this)) return org.telegram.relay.agent.RelayAgentHooks.openAgentPopup(MyWebView.this, resultMsg, fromUrl); // Relay: an agent's popup is staged over its opener (§3.7)
                     if (MessagesController.getInstance(UserConfig.selectedAccount).isWebBrowserInAppEnabled()) {
                         if (botWebViewContainer == null) return false;
                         BaseFragment lastFragment = LaunchActivity.getSafeLastFragment();
@@ -4781,6 +4795,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
 
                 @Override
                 public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+                    if (org.telegram.relay.agent.RelayAgentHooks.headlessFileChooser(webView, filePathCallback)) return true; // Relay
                     Activity activity = AndroidUtilities.findActivity(getContext());
                     if (activity == null) {
                         d("onShowFileChooser: no activity, false");
@@ -4819,6 +4834,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
 
                 @Override
                 public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
+                    if (org.telegram.relay.agent.RelayAgentHooks.headlessGeolocation(MyWebView.this, origin, callback)) return; // Relay
                     if (botWebViewContainer == null || botWebViewContainer.parentActivity == null) {
                         d("onGeolocationPermissionsShowPrompt: no container");
                         callback.invoke(origin, false, false);
@@ -4866,6 +4882,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
 
                 @Override
                 public void onPermissionRequest(PermissionRequest request) {
+                    if (org.telegram.relay.agent.RelayAgentHooks.headlessPermission(MyWebView.this, request)) return; // Relay
                     if (lastPermissionsDialog != null){
                         lastPermissionsDialog.dismiss();
                         lastPermissionsDialog = null;
@@ -5035,6 +5052,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
 
                     @Override
                     public void onDownloadStart(String url, String userAgent, String contentDisposition, String mimeType, long contentLength) {
+                        if (org.telegram.relay.agent.RelayAgentHooks.headlessDownload(MyWebView.this, url, contentDisposition, mimeType)) return; // Relay
                         d("onDownloadStart " + url + " " + userAgent + " " + contentDisposition + " " + mimeType + " " + contentLength);
                         try {
                             if (url.startsWith("blob:")) {
@@ -5090,7 +5108,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
         }
 
         private void saveHistory() {
-            if (bot) return;
+            if (bot || org.telegram.relay.agent.RelayAgentHooks.botOwnsPage(this)) return; // Relay: a bot's visits are not the person's Recently Visited (review B1)
             WebMetadataCache.WebMetadata meta = WebMetadataCache.WebMetadata.from(MyWebView.this);
             WebMetadataCache.getInstance().save(meta);
             if (currentHistoryEntry != null && meta != null) {

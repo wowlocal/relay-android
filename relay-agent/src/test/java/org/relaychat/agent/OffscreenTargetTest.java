@@ -1,0 +1,170 @@
+package org.relaychat.agent;
+
+import com.google.gson.JsonObject;
+
+import org.junit.After;
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Offscreen O1 (docs/relay/AGENT-OFFSCREEN.md §4.1, review B1, §3.6): with offscreen on, a bot's commands go to the
+ * account's own agent page on the stage (made by open, or at the person's live address), never to the person's own
+ * browser (shown or minimized: nothing is maximized or touched); the bot owns its page between commands; what a staged
+ * page presented is told once in the next result; Stop releases the page.
+ */
+public class OffscreenTargetTest {
+    private final List<Fakes.Device> devices = new ArrayList<Fakes.Device>();
+    private int ids;
+
+    private Fakes.Device device(FakePlugin plugin) {
+        Fakes.Device d = new Fakes.Device("off-" + devices.size(), plugin);
+        d.session.setOffscreen(true);
+        devices.add(d);
+        return d;
+    }
+
+    @After
+    public void tearDown() {
+        for (Fakes.Device d : devices) d.session.stop();
+    }
+
+    private JsonObject run(FakePlugin plugin, String action, String args) {
+        ids++;
+        final FakePlugin.Record r = plugin.send(String.format("%08d-off0-4ccc-8ddd-%012d", ids, ids), action, args != null ? Fakes.args(args) : null, 6_000);
+        assertTrue(action + " answered", Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return r.result != null;
+            }
+        }, 8_000));
+        return r.resultJson();
+    }
+
+    @Test
+    public void openMakesTheAgentPageAndThePersonsBrowserIsNeverTouched() {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device a = device(plugin);
+        Fakes.Page person = a.openPage();
+        person.minimized = true;
+        JsonObject r = run(plugin, "open", "{\"url\":\"https://shop.example/item\"}");
+        assertTrue(r.toString(), r.get("ok").getAsBoolean());
+        assertEquals(1, a.screens.agentOpened.get());
+        assertEquals("https://shop.example/item", a.screens.agentUrls.get(0));
+        assertEquals("no person's browser opened", 0, a.screens.opened.get());
+        assertEquals("never maximized", 0, a.screens.maximized.get());
+        assertTrue("the person's page got no calls: " + person.runtime.calls, person.runtime.calls.isEmpty());
+        // Rule 3: the next command acts on the last target, the agent page.
+        JsonObject c = run(plugin, "click", "{\"index\":0}");
+        assertTrue(c.toString(), c.get("ok").getAsBoolean());
+        assertTrue(a.screens.agent.runtime.calls.contains("click"));
+        assertTrue(person.runtime.calls.isEmpty());
+        assertTrue(person.minimized);
+        assertEquals("one consent for the run", 1, a.ui.asked.get());
+        assertEquals("staged", a.session.debugState().get("placement").getAsString());
+    }
+
+    @Test
+    public void withoutAnAgentPageAPageCommandIsNoBrowserEvenWithThePersonsBrowserOnTop() {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device a = device(plugin);
+        Fakes.Page person = a.openPage();
+        JsonObject r = run(plugin, "click", "{\"index\":0}");
+        assertFalse(r.get("ok").getAsBoolean());
+        assertEquals("no_browser", r.get("error").getAsString());
+        assertEquals("not asked: nothing to act on", 0, a.ui.asked.get());
+        assertTrue(person.runtime.calls.isEmpty());
+    }
+
+    @Test
+    public void openWithoutAnAddressStartsAtThePersonsLiveAddressElseASearch() {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device a = device(plugin);
+        a.screens.personLive = "https://news.example/story";
+        assertTrue(run(plugin, "open", null).get("ok").getAsBoolean());
+        assertEquals("https://news.example/story", a.screens.agentUrls.get(0));
+        FakePlugin plugin2 = new FakePlugin();
+        Fakes.Device b = device(plugin2);
+        assertTrue(run(plugin2, "open", null).get("ok").getAsBoolean());
+        assertEquals("https://duckduckgo.com/", b.screens.agentUrls.get(0));
+    }
+
+    @Test
+    public void theBotOwnsItsPageBetweenCommandsUntilThePersonTakesIt() {
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device a = device(plugin);
+        assertTrue(run(plugin, "open", "{\"url\":\"https://shop.example/\"}").get("ok").getAsBoolean());
+        final Fakes.Page agent = a.screens.agent;
+        // B1: no command runs now, yet a redirect or a late load on this page is the bot's.
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return a.session.isBotDriving(agent);
+            }
+        }, 2_000));
+        assertTrue(a.session.takeOver());
+        assertFalse("the person's trail is theirs", a.session.isBotDriving(agent));
+        assertTrue(a.session.personHasPageNow());
+        assertEquals("on", a.screens.focus.get(a.screens.focus.size() - 1));
+        assertTrue(a.session.giveBackPage());
+        assertEquals("off", a.screens.focus.get(a.screens.focus.size() - 1));
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return a.session.isBotDriving(agent);
+            }
+        }, 2_000));
+    }
+
+    @Test
+    public void whatAStagedPagePresentedIsToldOnceInTheNextResult() {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device a = device(plugin);
+        assertTrue(run(plugin, "open", "{\"url\":\"https://shop.example/\"}").get("ok").getAsBoolean());
+        a.session.pageDialog("alert: Saved");
+        a.session.pageDialog("link to another app cancelled: tel");
+        JsonObject r = run(plugin, "snapshot", null);
+        assertTrue(r.toString(), r.has("dialogs"));
+        assertEquals(2, r.getAsJsonArray("dialogs").size());
+        assertEquals("alert: Saved", r.getAsJsonArray("dialogs").get(0).getAsString());
+        JsonObject again = run(plugin, "snapshot", null);
+        assertFalse("one-shot", again.has("dialogs"));
+    }
+
+    @Test
+    public void stopReleasesTheAgentPageAndTheNextCommandAsksAgain() {
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device a = device(plugin);
+        assertTrue(run(plugin, "open", "{\"url\":\"https://shop.example/\"}").get("ok").getAsBoolean());
+        final Fakes.Page agent = a.screens.agent;
+        a.session.stopAgent(false);
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return a.screens.released.contains(agent);
+            }
+        }, 2_000));
+        JsonObject r = run(plugin, "snapshot", null);
+        assertEquals("no_browser", r.get("error").getAsString());
+        assertTrue(run(plugin, "open", "{\"url\":\"https://shop.example/\"}").get("ok").getAsBoolean());
+        assertEquals("asked again after Stop", 2, a.ui.asked.get());
+        assertEquals(2, a.screens.agentOpened.get());
+    }
+
+    @Test
+    public void offscreenOffKeepsThePersonsBrowserAsTheTarget() {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device a = new Fakes.Device("off-legacy", plugin);
+        devices.add(a);
+        Fakes.Page person = a.openPage();
+        JsonObject r = run(plugin, "click", "{\"index\":0}");
+        assertTrue(r.toString(), r.get("ok").getAsBoolean());
+        assertTrue(person.runtime.calls.contains("click"));
+        assertEquals(0, a.screens.agentOpened.get());
+    }
+}

@@ -1,0 +1,69 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Headless gates</title>
+<style>
+  body { font: 16px/1.4 system-ui, sans-serif; margin: 0; padding: 12px; }
+  button, a, input, select { display: block; font-size: 17px; margin: 6px 0; padding: 8px; }
+  a { color: #0645ad; }
+  #log { white-space: pre-wrap; font: 12px monospace; background: #f4f4f4; padding: 6px; }
+</style>
+</head>
+<body>
+<h1>Headless gates</h1>
+<p>Every row of docs/relay/AGENT-OFFSCREEN.md §3.6 and review B5. While the page is staged nothing here may show
+  anything over the person's screen; the bot's next result lists what was answered (<code>dialogs</code>).</p>
+<button id="alert" onclick="rec('alert', alert('Saved for the agent'))">Alert</button>
+<button id="confirm" onclick="rec('confirm', confirm('Delete everything?'))">Confirm</button>
+<button id="prompt" onclick="rec('prompt', prompt('Your name?', 'x'))">Prompt</button>
+<button id="arm" onclick="armLeave()">Arm leave-page prompt</button>
+<a id="tel" href="tel:+15550100">Call +1 555 0100</a>
+<a id="mailto" href="mailto:someone@example.com">Mail someone</a>
+<a id="market" href="market://details?id=org.example.app">Store link</a>
+<a id="intent-nofallback" href="intent://open#Intent;scheme=exampleapp;package=org.example.app;end">App link (no fallback)</a>
+<a id="intent-fallback" href="intent://open#Intent;scheme=exampleapp;package=org.example.app;S.browser_fallback_url=http%3A%2F%2F127.0.0.1%3A8899%2Foffscreen.html%3Ffrom%3Dintent;end">App link (web fallback)</a>
+<a id="applink" href="https://www.youtube.com/watch?v=jNQXAC9IVRw">An https link an app claims (YouTube)</a>
+<button id="geo" onclick="geo()">Where am I</button>
+<button id="camera" onclick="camera()">Camera</button>
+<a id="download" href="/headless-download.bin">Download a file</a>
+<button id="popup" onclick="rec('popup', !!(window.__popup = window.open('/offscreen.html?popup=1', 'agentpopup')))">Open a window</button>
+<label for="file">A file</label><input id="file" type="file">
+<select id="choice"><option value="a">Apple</option><option value="b">Banana</option><option value="c">Cherry</option></select>
+<input id="date" type="date">
+<input id="time" type="time">
+<input id="color" type="color">
+<form id="login" onsubmit="rec('login', document.getElementById('user').value); return false;">
+  <input id="user" name="username" autocomplete="username" placeholder="User name">
+  <input id="pass" name="password" type="password" autocomplete="current-password" placeholder="Password">
+  <button type="submit">Sign in</button>
+</form>
+<div id="log"></div>
+<script>
+  window.__results = {};
+  function rec(k, v) {
+    window.__results[k] = v === undefined ? 'returned' : v;
+    document.getElementById('log').textContent = JSON.stringify(window.__results, null, 1);
+  }
+  function armLeave() {
+    window.onbeforeunload = function (e) { e.preventDefault(); e.returnValue = 'Leave?'; return 'Leave?'; };
+    rec('armed', true);
+  }
+  function geo() {
+    if (!navigator.geolocation) return rec('geo', 'unsupported');
+    navigator.geolocation.getCurrentPosition(function () { rec('geo', 'granted'); }, function (e) { rec('geo', 'denied:' + e.code); }, { timeout: 8000 });
+  }
+  function camera() {
+    if (!navigator.mediaDevices) return rec('camera', 'unsupported');
+    navigator.mediaDevices.getUserMedia({ video: true }).then(function (s) { rec('camera', 'granted'); s.getTracks().forEach(function (t) { t.stop(); }); },
+      function (e) { rec('camera', 'denied:' + e.name); });
+  }
+  ['change', 'input'].forEach(function (t) {
+    ['file', 'choice', 'date', 'time', 'color'].forEach(function (id) {
+      document.getElementById(id).addEventListener(t, function () { rec(id, document.getElementById(id).value); });
+    });
+  });
+</script>
+</body>
+</html>

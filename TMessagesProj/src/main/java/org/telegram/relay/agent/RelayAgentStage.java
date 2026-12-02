@@ -1,0 +1,411 @@
+package org.telegram.relay.agent;
+
+import android.app.Activity;
+import android.util.Log;
+import android.view.View;
+import android.webkit.WebView;
+
+import org.relaychat.agent.android.page.ScriptRuntime;
+import org.relaychat.agent.android.stage.StageHolder;
+import org.telegram.messenger.AndroidUtilities;
+import org.telegram.ui.ActionBar.ActionBarLayout;
+import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.BottomSheetTabDialog;
+import org.telegram.ui.ArticleViewer;
+import org.telegram.ui.LaunchActivity;
+import org.telegram.ui.web.BotWebViewContainer;
+
+import java.util.ArrayList;
+
+/**
+ * The agent's offscreen pages (docs/relay/AGENT-OFFSCREEN.md §3, §5.4; review B2, B3, Important 1-3): each is a
+ * Telegram browser ({@link ArticleViewer} made by {@code makeSheet}, never {@code addSheet}ed while staged) whose window
+ * view lives in the activity's {@link StageHolder}, laid out at the window size and resumed, so it runs at full rate
+ * while the person keeps using Relay. <b>Watch</b> moves the same view into a normal browser sheet (BottomSheetTabs.openTab's
+ * attach sequence, so the page is not reloaded); <b>unwatch</b> puts it back. Popups a staged page opens are staged
+ * over their opener (§3.7). One root page per account. Main thread only.
+ */
+final class RelayAgentStage {
+    private static final String TAG = "RelayAgent";
+
+    enum Placement { STAGED, WATCHED, CLOSED }
+
+    static final class Entry {
+        final ArticleViewer viewer;
+        final int account;
+        Placement placement = Placement.STAGED;
+        /** The page whose window.open made this one (a popup), or null for the account's root page. */
+        final Entry opener;
+        /** An unwatch animation runs (a second Back meanwhile is ignored, review Important 1). */
+        boolean unwatching;
+        final long createdAt = android.os.SystemClock.elapsedRealtime();
+
+        Entry(ArticleViewer viewer, int account, Entry opener) {
+            this.viewer = viewer;
+            this.account = account;
+            this.opener = opener;
+        }
+
+        String placementName() {
+            return placement.name().toLowerCase(java.util.Locale.ROOT);
+        }
+    }
+
+    private static final ArrayList<Entry> ENTRIES = new ArrayList<Entry>();
+    private static int watchCount;
+    private static int unwatchCount;
+    private static String lastWatch = "";
+
+    private RelayAgentStage() {
+    }
+
+    // MARK: Lookups
+
+    static Entry entryOf(ArticleViewer viewer) {
+        if (viewer == null) return null;
+        for (Entry e : ENTRIES) if (e.viewer == viewer) return e;
+        return null;
+    }
+
+    /** The entry whose page shows {@code webView} (page 0 or the one under it). */
+    static Entry entryOf(WebView webView) {
+        if (webView == null) return null;
+        for (Entry e : ENTRIES) {
+            if (e.viewer.pages == null) continue;
+            for (ArticleViewer.PageLayout p : e.viewer.pages) {
+                if (p != null && p.isWeb() && p.getWebView() == webView) return e;
+            }
+        }
+        return null;
+    }
+
+    /** The top of the account's stack (its newest live popup, else its root page), or null. */
+    static Entry top(int account) {
+        Entry top = null;
+        for (Entry e : ENTRIES) if (e.account == account && e.placement != Placement.CLOSED) top = e;
+        return top;
+    }
+
+    static boolean isLive(ArticleViewer viewer) {
+        Entry e = entryOf(viewer);
+        return e != null && e.placement != Placement.CLOSED;
+    }
+
+    static ArrayList<Entry> entries() {
+        return new ArrayList<Entry>(ENTRIES);
+    }
+
+    /** Staged now: nothing on it may present UI (§3.6). */
+    static boolean isStaged(WebView webView) {
+        Entry e = entryOf(webView);
+        return e != null && e.placement == Placement.STAGED;
+    }
+
+    // MARK: Opening
+
+    /** The fragment a browser sheet belongs to (as RelayBrowserHost.openBrowser). */
+    static BaseFragment sheetFragment() {
+        BaseFragment fragment = LaunchActivity.getSafeLastFragment();
+        if (fragment != null && fragment.getParentLayout() instanceof ActionBarLayout) {
+            BaseFragment sheetFragment = ((ActionBarLayout) fragment.getParentLayout()).getSheetFragment();
+            if (sheetFragment != null) fragment = sheetFragment;
+        }
+        return fragment;
+    }
+
+    /** Makes the account's agent page on the stage at {@code url} (§3.3); the existing one when there is one. */
+    static ArticleViewer open(int account, String url) {
+        Entry existing = root(account);
+        if (existing != null) {
+            WebView w = RelayBrowserHost.webView(existing.viewer);
+            if (w != null && url != null) w.loadUrl(url);
+            return existing.viewer;
+        }
+        BaseFragment fragment = sheetFragment();
+        if (fragment == null || fragment.getParentActivity() == null) return null;
+        ArticleViewer viewer = ArticleViewer.makeSheet(fragment);
+        viewer.setRelayAgent(account);
+        ENTRIES.add(new Entry(viewer, account, null));
+        // All in this main-thread turn: no WebView callback ever sees a detached page.
+        viewer.open(url);
+        Log.i(TAG, "[" + account + "] agent page staged at " + url);
+        return viewer;
+    }
+
+    private static Entry root(int account) {
+        for (Entry e : ENTRIES) if (e.account == account && e.opener == null && e.placement != Placement.CLOSED) return e;
+        return null;
+    }
+
+    /** ArticleViewer.open of an agent's page, where it would {@code sheet.show()}: the page goes on the stage instead. */
+    static void stage(ArticleViewer viewer) {
+        Entry e = entryOf(viewer);
+        if (e == null) {
+            // A viewer that carries relayAgent but was not made here: stage it as the account's root.
+            e = new Entry(viewer, viewer.relayAgent, null);
+            ENTRIES.add(e);
+        }
+        StageHolder holder = holder();
+        if (holder == null || viewer.sheet == null) {
+            Log.w(TAG, "no stage (no activity): the agent page closes");
+            close(e);
+            return;
+        }
+        holder.add(viewer.sheet.windowView);
+        if (viewer.pages[0] != null) viewer.pages[0].resume();
+        if (viewer.pages[1] != null) viewer.pages[1].resume();
+        // Open at once without the animation: the container is in place (the viewport is the watched one), and the
+        // notification lock taken by open() for the first WebView is released (review Important 2).
+        viewer.sheet.animateOpen(true, false, null);
+        e.placement = Placement.STAGED;
+        markAgentRuntime(viewer);
+    }
+
+    /** The WebView's runtime knows it is an agent's page (native input on the stage, no requestFocus). */
+    static void markAgentRuntime(ArticleViewer viewer) {
+        if (viewer.pages == null) return;
+        for (ArticleViewer.PageLayout p : viewer.pages) {
+            if (p != null && p.isWeb() && p.getWebView() != null) ScriptRuntime.of(p.getWebView()).setAgentPage(true);
+        }
+    }
+
+    static StageHolder holder() {
+        Activity activity = LaunchActivity.instance;
+        if (activity == null || activity.isFinishing()) return null;
+        return StageHolder.install(activity);
+    }
+
+    /**
+     * A staged (or watched) agent page opened a window (§3.7): the popup is an agent page too, staged over its opener
+     * (which stays attached, so {@code popup.closed} polls and {@code postMessage} work); shown when its opener is.
+     */
+    static boolean openPopup(BotWebViewContainer.MyWebView openerView, android.os.Message resultMsg, String fromUrl) {
+        Entry opener = entryOf(openerView);
+        BaseFragment fragment = sheetFragment();
+        if (opener == null || fragment == null || fragment.getParentActivity() == null) return false;
+        ArticleViewer popup = ArticleViewer.makeSheet(fragment);
+        popup.setRelayAgent(opener.account);
+        Entry entry = new Entry(popup, opener.account, opener);
+        ENTRIES.add(entry);
+        popup.setOpener(openerView);
+        popup.open((String) null);
+        RelayAgentHooks.onPopupOpened(popup, openerView);
+        BotWebViewContainer.MyWebView newWebView = popup.getLastWebView();
+        if (newWebView == null) {
+            close(entry);
+            return false;
+        }
+        markAgentRuntime(popup);
+        if (fromUrl != null && !fromUrl.isEmpty()) newWebView.urlFallback = fromUrl;
+        WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+        transport.setWebView(newWebView);
+        resultMsg.sendToTarget();
+        Log.i(TAG, "[" + opener.account + "] agent popup staged over its opener (" + opener.placementName() + ")");
+        if (opener.placement == Placement.WATCHED) watch(entry);
+        return true;
+    }
+
+    // MARK: Watch / unwatch (§5.4)
+
+    /** Shows the page to the person: BottomSheetTabs.openTab's attach sequence without a tab (no reload). */
+    static boolean watch(Entry e) {
+        if (e == null || e.placement != Placement.STAGED || e.viewer.sheet == null) return false;
+        BaseFragment fragment = sheetFragment();
+        if (fragment == null || fragment.getParentActivity() == null) return false;
+        // Its opener first (a popup is watched over the page that opened it).
+        if (e.opener != null && e.opener.placement == Placement.STAGED) watch(e.opener);
+        long started = android.os.SystemClock.elapsedRealtime();
+        ArticleViewer viewer = e.viewer;
+        ArticleViewer.Sheet sheet = viewer.sheet;
+        StageHolder holder = holder();
+        if (holder != null) holder.remove(sheet.windowView);
+        AndroidUtilities.removeFromParent(sheet.windowView);
+        // §8.5 / review B2: hosted in its own dialog window on tablets or when a window is on top, as openTab does.
+        BottomSheetTabDialog.checkSheet(sheet);
+        fragment.addSheet(sheet);
+        sheet.reset();
+        sheet.relayBackDismiss = false;
+        viewer.setParentActivity(fragment.getParentActivity(), fragment);
+        sheet.attachInternal(fragment); // with relayAgent set: the person's composer keyboard is left alone
+        sheet.animateOpen(true, true, null);
+        e.placement = Placement.WATCHED;
+        e.unwatching = false;
+        watchCount++;
+        lastWatch = "watch " + (android.os.SystemClock.elapsedRealtime() - started) + " ms, " + (sheet.dialog != null ? "dialog" : "activity");
+        RelayHttpAuth.showDeferred(RelayBrowserHost.webView(viewer));
+        Log.i(TAG, "[" + e.account + "] agent page watched: " + lastWatch);
+        return true;
+    }
+
+    /** Puts a watched page back on the stage; the agent goes on. A popup's opener goes back with it. */
+    static boolean unwatch(final Entry e) {
+        if (e == null || e.placement != Placement.WATCHED || e.unwatching || e.viewer.sheet == null) return false;
+        // The stack goes together: a watched popup over this page first.
+        for (Entry other : entries()) {
+            if (other.opener == e && other.placement == Placement.WATCHED) unwatch(other);
+        }
+        final ArticleViewer.Sheet sheet = e.viewer.sheet;
+        e.unwatching = true;
+        sheet.relaySetDismissing(true);
+        final long started = android.os.SystemClock.elapsedRealtime();
+        sheet.animateDismiss(true, true, new Runnable() {
+            @Override
+            public void run() {
+                stageAgain(e);
+                lastWatch = "unwatch " + (android.os.SystemClock.elapsedRealtime() - started) + " ms";
+            }
+        });
+        return true;
+    }
+
+    /** The end of unwatch: out of the fragment and its dialog (review B2), onto the stage, resumed (no release()). */
+    private static void stageAgain(Entry e) {
+        ArticleViewer viewer = e.viewer;
+        ArticleViewer.Sheet sheet = viewer.sheet;
+        if (sheet.dialog != null) sheet.dialog.detach();
+        if (sheet.fragment != null) sheet.fragment.removeSheet(sheet);
+        ArticleViewer.activeSheets.remove(viewer);
+        StageHolder holder = holder();
+        e.unwatching = false;
+        if (holder == null) {
+            close(e);
+            return;
+        }
+        holder.add(sheet.windowView);
+        sheet.relaySetDismissing(false);
+        sheet.animateDismiss(false, false, null);
+        if (viewer.pages[0] != null) viewer.pages[0].resume();
+        if (viewer.pages[1] != null) viewer.pages[1].resume();
+        e.placement = Placement.STAGED;
+        unwatchCount++;
+        // The person's focus on the page ends unless they still have it (§8 rule 4).
+        RelayAgentCoordinator c = RelayAgentCoordinator.of(e.account);
+        if (c == null || !c.session.personHasPageNow()) personFocus(viewer, false);
+        Log.i(TAG, "[" + e.account + "] agent page back on the stage");
+    }
+
+    // MARK: Closing
+
+    /** Closes the page (the bot's close, Stop while staged, idle, the activity's end). */
+    static void close(Entry e) {
+        if (e == null || e.placement == Placement.CLOSED) return;
+        // Its popups go first.
+        for (Entry other : entries()) if (other.opener == e) close(other);
+        e.placement = Placement.CLOSED;
+        ENTRIES.remove(e);
+        ArticleViewer.Sheet sheet = e.viewer.sheet;
+        if (sheet == null) return;
+        StageHolder holder = holder();
+        if (holder != null) holder.remove(sheet.windowView);
+        sheet.reset();
+        sheet.dismissInstant();
+    }
+
+    /**
+     * The session no longer holds the page (the person's Stop, offscreen turned off): staged, it closes; watched, it
+     * stays as the person's ordinary browser (§3.8), which later minimizes into the tab strip as any browser.
+     */
+    static void release(Entry e) {
+        if (e == null) return;
+        if (e.placement != Placement.WATCHED) {
+            close(e);
+            return;
+        }
+        for (Entry other : entries()) if (other.opener == e && other.placement != Placement.WATCHED) close(other);
+        ENTRIES.remove(e);
+        e.viewer.setRelayAgent(-1);
+        personFocus(e.viewer, true);
+        WebView w = RelayBrowserHost.webView(e.viewer);
+        if (w != null) ScriptRuntime.of(w).setAgentPage(false);
+        Log.i(TAG, "[" + e.account + "] agent page released: the person's browser now");
+    }
+
+    /** ArticleViewer.destroy (every way a browser closes ends there): the entry is closed. */
+    static void onDestroyed(ArticleViewer viewer) {
+        Entry e = entryOf(viewer);
+        if (e == null) return;
+        e.placement = Placement.CLOSED;
+        ENTRIES.remove(e);
+        StageHolder holder = holder();
+        if (holder != null && viewer.sheet != null) holder.remove(viewer.sheet.windowView);
+    }
+
+    /** The activity went (§3.5): every staged and watched agent page closes. */
+    static void activityDestroyed() {
+        for (Entry e : entries()) {
+            try {
+                close(e);
+            } catch (Throwable t) {
+                Log.e(TAG, "stage close", t);
+            }
+        }
+        ENTRIES.clear();
+    }
+
+    // MARK: The person's focus, forceVisible
+
+    static void personFocus(ArticleViewer viewer, boolean on) {
+        if (viewer == null || viewer.pages == null) return;
+        for (ArticleViewer.PageLayout p : viewer.pages) {
+            if (p != null && p.isWeb() && p.getWebView() instanceof RelayAgentWebView) {
+                ((RelayAgentWebView) p.getWebView()).setPersonFocus(on);
+            }
+        }
+    }
+
+    static void forceVisible(int account, boolean on) {
+        for (Entry e : ENTRIES) {
+            if (e.account != account || e.viewer.pages == null) continue;
+            for (ArticleViewer.PageLayout p : e.viewer.pages) {
+                if (p != null && p.isWeb() && p.getWebView() instanceof RelayAgentWebView) {
+                    ((RelayAgentWebView) p.getWebView()).setForceVisible(on);
+                }
+            }
+        }
+    }
+
+    // MARK: Debug
+
+    static com.google.gson.JsonObject debugState() {
+        com.google.gson.JsonObject o = new com.google.gson.JsonObject();
+        com.google.gson.JsonArray list = new com.google.gson.JsonArray();
+        for (Entry e : ENTRIES) {
+            com.google.gson.JsonObject j = new com.google.gson.JsonObject();
+            j.addProperty("account", e.account);
+            j.addProperty("placement", e.placementName());
+            j.addProperty("popup", e.opener != null);
+            WebView w = RelayBrowserHost.webView(e.viewer);
+            j.addProperty("url", w != null ? String.valueOf(w.getUrl()) : "");
+            j.addProperty("hosting", e.placement == Placement.WATCHED ? (e.viewer.sheet.dialog != null ? "dialog" : "activity") : e.placementName());
+            if (w != null) {
+                j.addProperty("webView", w.getWidth() + "x" + w.getHeight());
+                j.addProperty("attached", w.isAttachedToWindow());
+                j.addProperty("focusable", w.isFocusable());
+                j.addProperty("hasFocus", w.hasFocus());
+                j.addProperty("windowVisibility", w.getWindowVisibility());
+                if (android.os.Build.VERSION.SDK_INT >= 26) {
+                    j.addProperty("autofill", w.getImportantForAutofill() == View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS ? "excluded" : "auto");
+                }
+                j.addProperty("soundEffects", w.isSoundEffectsEnabled());
+                if (w instanceof RelayAgentWebView) {
+                    j.addProperty("forceVisible", ((RelayAgentWebView) w).isForceVisible());
+                    j.addProperty("personFocus", ((RelayAgentWebView) w).hasPersonFocus());
+                    j.addProperty("agentWebView", true);
+                }
+                View root = w.getRootView();
+                j.addProperty("inActivityWindow", LaunchActivity.instance != null && root == LaunchActivity.instance.getWindow().getDecorView());
+            }
+            list.add(j);
+        }
+        o.add("entries", list);
+        StageHolder holder = holder();
+        o.addProperty("holderChildren", holder != null ? holder.getChildCount() : -1);
+        if (holder != null && holder.getParent() instanceof android.view.ViewGroup) {
+            o.addProperty("holderIndex", ((android.view.ViewGroup) holder.getParent()).indexOfChild(holder));
+        }
+        o.addProperty("watchCount", watchCount);
+        o.addProperty("unwatchCount", unwatchCount);
+        o.addProperty("lastWatch", lastWatch);
+        return o;
+    }
+}
