@@ -1,0 +1,412 @@
+"""Phase 7 (widgets) mode of Tools/relay-agent-browser-smoke.py: `--widgets` (docs/relay/AGENT-BROWSER.md §5 B7, §14),
+a port of iOS tools/relay-agent-browser-smoke.py `widgets_cases` with Android's own checks. No model: the bot side is the
+plugin's REST API as the bot (apps, versions with relay.json, data, rollback, delete) and the agent commands (contract
+v2); the device side is adb (the DEBUG_APPS / DEBUG_AGENT remotes, screencap) with real touches (`adb shell input
+tap|swipe`) where a person acts: the interactive widget's button and the tap elsewhere on it, a plain widget's tap (the
+morph), touch and hold → Size ▸ Medium and an icon's Show Widget ▸.
+
+Cases (iOS's numbering):
+  1. a bad relay.json is refused (400 bad_manifest, nothing stored); a good one is stored with the widgets in the
+     version's info and a backdrop-filter warning
+  2. the device puts the four widgets at the top of the tab (after the Browser), marked NEW; the tab in light (and dark
+     at the end)
+  3. app_report while the app is closed renders every widget: ready (signal), sizes, the bad one's overflow, opaque
+     background, error and console; the outcome names them; screenshot "widgets" is the contact sheet (light and dark)
+  4. data: the listening widget gets relay:data without a reload, the naive one is reloaded and shows the value
+  5. the interactive widget with real taps: its button counts in the app's localStorage (the tab stays); a tap
+     elsewhere on it opens the app at its route
+  6. a plain widget's tap (a real finger: touch-down prewarms) morphs the app open at the widget's route; the agent's
+     snapshot works on it; app_report claims it open with every widget rendered; the browsing context; ✕ morphs back
+     into the tile. The morph's geometry and probe (one picture of the tile per frame), and frames of a slowed morph
+  7. Size (real touch and hold → Size ▸ Medium), Remove Widget, Show Widget (back at the top; the icon's menu)
+  8. snapshots on disk; the apps renderer terminated: the tiles fall back to their snapshots, the pages come back ready
+  9. snapshotOnly: no live pages but the interactive one; back to live
+ 10. a version without the bad widget drops it; a rollback brings it back; delete removes tiles and snapshots
+"""
+import base64, json, os, subprocess, time
+
+PLUGIN = "/plugins/org.relaychat.browser"
+
+WIDGET_CSS = """
+body { font: 600 14px system-ui, sans-serif; padding: 12px; box-sizing: border-box; height: 100vh; }
+.n { font-size: 32px; font-weight: 700; }
+"""
+
+WIDGET_PAGES = {
+    # Reads the data at load and never listens: a data push must reload it.
+    "naive.html": "<!doctype html><link rel=stylesheet href=w.css><div>naive</div><div class=n id=n>-</div><script>relay.data('n').then((d) => { document.getElementById('n').textContent = d ? d.value : 'none'; relay.widget.ready(); });</script>",
+    # Listens: a data push is an event, no reload.
+    "listen.html": "<!doctype html><link rel=stylesheet href=w.css><div>listen <span id=size></span></div><div class=n id=n>-</div><script>document.getElementById('size').textContent = relay.widget.size; const show = async () => { const d = await relay.data('n'); document.getElementById('n').textContent = d ? d.value : 'none'; }; relay.onData(show); show().then(() => relay.widget.ready());</script>",
+    # Everything a bot gets wrong: taller than its tile, an opaque background, an error, a CSS blur (a push warning).
+    "bad.html": "<!doctype html><link rel=stylesheet href=w.css><style>body{background:#fff;-webkit-backdrop-filter:blur(10px)}</style><div style='height:300px'>too tall</div><script>console.log('bad widget here'); undefinedFunction();</script>",
+    # Interactive: its button logs a glass in the app's localStorage; a tap elsewhere opens the app.
+    "tap.html": "<!doctype html><link rel=stylesheet href=w.css><div>tap</div><div class=n id=n>0</div><button id=b data-relay-action style='font-size:18px;width:100%;height:56px'>+1</button><script>const k='smoke.taps'; const r=()=>document.getElementById('n').textContent=localStorage.getItem(k)||0; document.getElementById('b').onclick=()=>{localStorage.setItem(k,String(Number(localStorage.getItem(k)||0)+1)); r();}; relay.widget.onRefresh(r); r(); relay.widget.ready();</script>",
+}
+
+WIDGET_MANIFEST = {"widgets": [
+    {"id": "naive", "name": "Naive", "entry": "naive.html", "sizes": ["s"]},
+    {"id": "listen", "name": "Listen", "entry": "listen.html", "sizes": ["s", "m"], "open": "/#listen"},
+    {"id": "bad", "name": "Bad", "entry": "bad.html", "sizes": ["s"]},
+    {"id": "tap", "name": "Tap", "entry": "tap.html", "sizes": ["s"], "interactive": True, "open": "/#taps"},
+]}
+
+
+def files(manifest, pages):
+    out = {"index.html": "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><h1 style='margin:90px 20px'>Smoke Widgets</h1><p id=route style='margin:20px'></p><script>const s=()=>document.getElementById('route').textContent='route '+location.hash; s(); addEventListener('hashchange', s)</script>",
+           "w.css": WIDGET_CSS}
+    out.update(pages)
+    if manifest is not None:
+        out["relay.json"] = json.dumps(manifest)
+    return {k: base64.b64encode(v.encode()).decode() for k, v in out.items()}
+
+
+def widgets(r):
+    """--widgets: the Apps tab's widgets end to end, no model; real touches where a person acts."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("relay_agent_apps", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_apps.py"))
+    appsmod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(appsmod)
+    a, d = r.a, r.d
+    x = appsmod.Apps(r)
+    t_all = time.time()
+    timings = {}
+
+    def wjs(app_id, widget, code, size=None, timeout="8000"):
+        extras = {"app": app_id, "widget": widget, "code": code, "timeout": timeout}
+        if size:
+            extras["size"] = size
+        res = x.remote("widget-js", **extras)
+        return (res.get("extra") or {}).get("value") if res.get("ok") else None
+
+    def wstate():
+        return (x.remote("widgets").get("extra") or {})
+
+    def entry(st, key):
+        return next((e for e in st.get("entries", []) if e.get("key") == key), {})
+
+    def wait_for(fn, timeout=8.0, every=0.4):
+        end = time.time() + timeout
+        value = fn()
+        while not value and time.time() < end:
+            time.sleep(every)
+            value = fn()
+        return value
+
+    def tile_frame(item):
+        return next((t["frame"] for t in wstate().get("tiles", []) if t.get("item") == item), None)
+
+    def plugin_version():
+        try:
+            out = subprocess.run(["docker", "exec", "mmdev", "mmctl", "--local", "plugin", "list"], capture_output=True, text=True, timeout=20).stdout
+        except Exception as e:  # noqa: BLE001
+            return "unknown (%s)" % e
+        for line in out.splitlines():
+            if "org.relaychat.browser" in line:
+                return line.strip()
+        return out.strip()[:200] or "unknown"
+
+    timings["plugin"] = plugin_version()
+    print("server plugin:", timings["plugin"])
+    x.remote("tab")
+    time.sleep(1.0)
+    status, app = x.api("POST", "", {"user_id": a.user, "channel_id": a.channel, "slug": "smoke-widgets", "name": "Smoke Widgets", "icon": "🧩", "color": "#34c759"})
+    r.check("create the app", status == 201, {"status": status, "app": app})
+    if status != 201:
+        return r.finish("widgets")
+    app_id = app["id"]
+    try:
+        bad = {"widgets": [{"id": "naive", "entry": "missing.html", "sizes": ["s"]}]}
+        status, out = x.api("POST", f"/{app_id}/versions", {"files": files(bad, WIDGET_PAGES), "message": "bad"})
+        r.check("1. a bad relay.json: 400 bad_manifest naming the problem", status == 400 and out.get("error") == "bad_manifest" and "missing.html is not in the files" in out.get("detail", ""), {"status": status, "out": out})
+        status, out = x.api("POST", f"/{app_id}/versions", {"files": files(WIDGET_MANIFEST, WIDGET_PAGES), "message": "v1"})
+        ws = (out.get("version") or {}).get("widgets") or []
+        r.check("1. v1 stored with its four widgets in the version's info", status == 200 and out["version"]["id"] == "v1" and [w["id"] for w in ws] == ["naive", "listen", "bad", "tap"], {"status": status, "widgets": ws})
+        r.check("1. the push warns about backdrop-filter in the bad widget", any("widget bad" in w and "backdrop-filter" in w for w in out.get("warnings") or []), out.get("warnings"))
+
+        # 2. The tab's order.
+        x.remote("pull")
+        st = wait_for(lambda: (lambda s: s if any(i.startswith("widget:" + app_id) for i in s.get("layout", [])) else None)(x.state()), 12) or {}
+        layout = st.get("layout", [])
+        r.check("2. the tab: the four widgets right after the Browser, marked new",
+                layout[:1] == ["browser"] and layout[1:5] == [f"widget:{app_id}/naive:s", f"widget:{app_id}/listen:s", f"widget:{app_id}/bad:s", f"widget:{app_id}/tap:s"]
+                and len([k for k in st.get("widgetsFresh", []) if k.startswith(app_id)]) == 4, {"layout": layout[:7], "fresh": st.get("widgetsFresh")})
+        r.check("2. the manifests list the app's widgets", (st.get("manifests") or {}).get(app_id, {}).get("widgets") == ["naive:s:plain", "listen:sm:plain", "bad:s:plain", "tap:s:interactive"], (st.get("manifests") or {}).get(app_id))
+        x.remote("tab-scroll", y="0")
+        ready = wait_for(lambda: all(entry(wstate(), f"{app_id}/{w}:s").get("ready") for w in ("naive", "listen", "tap")), 15)
+        time.sleep(1.5)
+        tiles = x.tiles()
+        badges = [t for t in tiles if t.get("item", "").startswith("widget:" + app_id) and t.get("badge") == "NEW"]
+        r.check("2. the shown widgets are live and ready; NEW badges on the tiles", ready and len(badges) >= 2, {"ready": ready, "badges": len(badges)})
+        r.shot("widgets-01-tab-light.png", "The Apps tab (light): four widgets (S) of “Smoke Widgets” after the Browser, NEW badges, glass over the static backdrop", "tab")
+
+        # 3. app_report while the app is closed: every widget, and the contact sheet.
+        res = r.step("app_report", {"app": app_id, "version": "v1", "wait_ms": 4000, "screenshot": "widgets"}, timeout=60)
+        wr = {w.get("id"): w for w in res.get("widgets") or []}
+        r.check("3. app_report (app closed): open false and four widget reports", res.get("ok") and res.get("open") is False and set(wr) == {"naive", "listen", "bad", "tap"}, {k: res.get(k) for k in ("ok", "open", "error")})
+        r.check("3. every widget rendered and ready (naive: signal)", all(w.get("rendered") for w in wr.values()) and wr.get("naive", {}).get("ready") == "signal", {k: (v.get("rendered"), v.get("ready"), v.get("reason")) for k, v in wr.items()})
+        bw = wr.get("bad", {})
+        r.check("3. the bad widget: overflows down, opaque background, its error and console",
+                (bw.get("overflow") or {}).get("y") is True and str(bw.get("background", "")).startswith("opaque") and any("undefinedFunction" in e for e in bw.get("errors") or []) and any("bad widget here" in c for c in bw.get("console") or []), bw)
+        r.check("3. sizes and kinds reported (tap interactive, listen s of s/m)", wr.get("tap", {}).get("interactive") is True and wr.get("listen", {}).get("sizes") == ["s", "m"] and wr.get("listen", {}).get("size") == "s",
+                {k: (v.get("size"), v.get("sizes"), v.get("interactive")) for k, v in wr.items()})
+        r.check("3. rendered by the live tiles on screen (rendered_by tile for the shown ones)", wr.get("naive", {}).get("rendered_by") == "tile", {k: v.get("rendered_by") for k, v in wr.items()})
+        r.check("3. the outcome names the widgets' problems", "bad@s" in (res.get("outcome") or "") and "overflows" in (res.get("outcome") or "") and "opaque background" in (res.get("outcome") or ""), res.get("outcome"))
+        r.check("3. screenshot 'widgets': the contact sheet", bool(res.get("image_saved")), res.get("image_saved"))
+        if res.get("image_saved"):
+            os.replace(os.path.join(a.shots, res["image_saved"]), os.path.join(a.shots, "widgets-03-contact-sheet.jpg"))
+            r.index.append({"file": "widgets-03-contact-sheet.jpg", "caption": "app_report screenshot \"widgets\": the contact sheet, every widget at its size in light and dark on a backdrop with a glass-like card and its label", "step": "app_report"})
+
+        # 4. Data: an event for the listener, a reload for the naive widget.
+        origin = lambda w: wjs(app_id, w, "return performance.timeOrigin")
+        before = {w: origin(w) for w in ("naive", "listen")}
+        t0 = time.time()
+        status, _ = r.http("PUT", PLUGIN + f"/v1/apps/{app_id}/data/n", 41)
+        seen = wait_for(lambda: wjs(app_id, "listen", "return document.getElementById('n').textContent") == "41" and wjs(app_id, "naive", "return document.getElementById('n').textContent") == "41", 10)
+        timings["data_both_41_s"] = round(time.time() - t0, 2)
+        after = {w: origin(w) for w in ("naive", "listen")}
+        r.check("4. data reached both widgets (41)", status == 200 and seen, {"status": status, "seen": seen, "s": timings["data_both_41_s"]})
+        r.check("4. the listening widget took the event (no reload), the naive one was reloaded", before["listen"] == after["listen"] and before["naive"] != after["naive"], {"before": before, "after": after})
+
+        # 5. The interactive widget, real taps.
+        time.sleep(1.0)
+        frame = tile_frame(f"widget:{app_id}/tap:s")
+        rect = wjs(app_id, "tap", "const r = document.getElementById('b').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2, innerWidth]")
+        wjs(app_id, "tap", "localStorage.setItem('smoke.taps', '0'); return 0")
+        if frame and isinstance(rect, list):
+            scale = frame[2] / max(1.0, rect[2])
+            for _ in range(2):
+                d.tap(int(frame[0] + rect[0] * scale), int(frame[1] + rect[1] * scale))
+                time.sleep(0.6)
+            count = wait_for(lambda: wjs(app_id, "tap", "return localStorage.getItem('smoke.taps')") == "2", 5)
+            st = x.state()
+            r.check("5. real taps: two on the widget's button count 2 in the app's localStorage; the tab stays", count and st.get("top") != "RelayAppScreen",
+                    {"count": wjs(app_id, "tap", "return localStorage.getItem('smoke.taps')"), "top": st.get("top"), "frame": frame, "rect": rect})
+            r.shot("widgets-05-interactive.png", "The interactive widget after two real taps on its +1 button (2 in the app's localStorage); the tab stays", "interactive")
+            ctx = (d.remote("context").get("extra") or {}).get("browsing", {})
+            r.check("5. using the widget's control counts as using the app (browsing context)", (ctx.get("app") or {}).get("id") == app_id, ctx.get("app"))
+            # A vertical pan that starts on the interactive widget still scrolls the tab (and is no click).
+            y0 = wstate().get("scrollY", 0)
+            d.adb("shell", "input swipe %d %d %d %d 350" % (frame[0] + frame[2] // 2, frame[1] + frame[3] - 30, frame[0] + frame[2] // 2, frame[1] + frame[3] - 330))
+            time.sleep(1.2)
+            y1 = wstate().get("scrollY", 0)
+            taps_after_pan = wjs(app_id, "tap", "return localStorage.getItem('smoke.taps')")
+            r.check("5. a vertical pan that starts on the interactive widget scrolls the tab (and is no click)", y1 > y0 and taps_after_pan == "2", {"scrollY": [y0, y1], "taps": taps_after_pan})
+            x.remote("tab-scroll", y="0")
+            time.sleep(1.0)
+            frame = tile_frame(f"widget:{app_id}/tap:s") or frame
+            d.tap(int(frame[0] + frame[2] / 2), int(frame[1] + 14 * scale))
+            st = wait_for(lambda: (lambda s: s if s.get("top") == "RelayAppScreen" else None)(x.state()), 8) or {}
+            r.check("5. a real tap outside the button opens the app at the widget's route (#taps)", st.get("top") == "RelayAppScreen" and (st.get("url") or "").endswith("#taps"), {"top": st.get("top"), "url": st.get("url")})
+            time.sleep(1.0)
+            x.remote("close", app=app_id)
+            time.sleep(1.5)
+        else:
+            r.check("5. the interactive widget's tile and button are found", False, {"frame": frame, "rect": rect})
+
+        # 6. A plain widget's tap: the morph, the agent on the app, the report claiming it open, the way back.
+        x.remote("tab")
+        x.remote("tab-scroll", y="0")
+        time.sleep(1.5)
+        frame = tile_frame(f"widget:{app_id}/listen:s")
+        if frame:
+            d.tap(int(frame[0] + frame[2] / 2), int(frame[1] + frame[3] / 2))
+        st = wait_for(lambda: (lambda s: s if s.get("top") == "RelayAppScreen" and s.get("morph", {}).get("screen", {}).get("state") == "open" and "open" in s.get("morph", {}).get("probe", {}) else None)(x.state()), 8) or {}
+        morph = st.get("morph", {})
+        r.check("6. a real tap on the listen widget morphs its app open at #listen", st.get("top") == "RelayAppScreen" and (st.get("url") or "").endswith("#listen") and morph.get("screen", {}).get("hasMorph"),
+                {"top": st.get("top"), "url": st.get("url"), "screen": morph.get("screen")})
+        marks = morph.get("last", {})
+        timings["morph_open_marks_ms"] = marks
+        print("  morph marks (ms from the tap):", marks)
+        g = morph.get("geometry", {}).get("open", {})
+        near = lambda p, q, by=2.0: bool(p) and bool(q) and len(p) == len(q) and all(abs(i - j) <= by for i, j in zip(p, q))
+        r.check("6. the morph starts on the tile (its rect = the tile's own in the window) with the tile hidden", near(g.get("rect"), g.get("tile")) and g.get("tileHidden") is True, g)
+        probe = morph.get("probe", {}).get("open", {})
+        r.check("6. the open's probe: one picture of the tile in every frame", probe.get("frames", 0) > 5 and probe.get("violations") == 0, probe)
+        res = r.step("snapshot", {}, timeout=30)
+        r.check("6. the agent's snapshot acts on the app opened from the widget", res.get("ok") and "Smoke Widgets" in appsmod.visible(res), (res.get("error"), appsmod.visible(res)[:160]))
+        res = r.step("app_report", {"app": app_id, "version": "v1", "wait_ms": 2000}, timeout=40)
+        r.check("6. app_report with the app on top (the tab's tiles out of the window): open, every widget rendered",
+                res.get("open") is not False and res.get("version") == "v1" and len(res.get("widgets") or []) == 4 and all(w.get("rendered") for w in res.get("widgets") or []),
+                {"open": res.get("open"), "version": res.get("version"), "widgets": [(w.get("id"), w.get("rendered"), w.get("rendered_by"), w.get("reason")) for w in res.get("widgets") or []]})
+        ctx = (d.remote("context").get("extra") or {}).get("browsing", {})
+        r.check("6. browsing context: the app counts as used", (ctx.get("app") or {}).get("id") == app_id, ctx.get("app"))
+        ui = x.ui()
+        if ui.get("close"):
+            d.tap(ui["close"]["cx"], ui["close"]["cy"])
+        else:
+            x.remote("close", app=app_id)
+        st = wait_for(lambda: (lambda s: s if s.get("top") != "RelayAppScreen" and "close" in s.get("morph", {}).get("probe", {}) else None)(x.remote("morph-state").get("extra") or {}), 10) or {}
+        m = st.get("morph", {})
+        gc, landed = m.get("geometry", {}).get("close", {}), m.get("geometry", {}).get("landed", {})
+        r.check("6. ✕ (a real tap) morphs back: aims at the tile's rect and lands on it", "close_done" in m.get("last", {}) and near(gc.get("rect"), gc.get("tile")) and near(landed.get("rect"), gc.get("tile"), 3.0),
+                {"last": m.get("last"), "close": gc, "landed": landed})
+        pc = m.get("probe", {}).get("close", {})
+        r.check("6. the way back's probe: one picture of the tile in every frame", pc.get("frames", 0) > 10 and pc.get("violations") == 0, pc)
+        timings["morph_close_marks_ms"] = m.get("last")
+        time.sleep(1.5)
+        stats = wstate().get("stats", {})
+        r.check("6. closing the app refreshed its widgets: onRefresh where registered (tap), a reload where not",
+                stats.get("refresh.event", 0) >= 1 and stats.get("refresh.reload", 0) >= 1, {k: v for k, v in stats.items() if k.startswith("refresh") or k == "reloads"})
+        r.check("6. after the hand-over the tile is the tab's own (shown, in the window)", entry(wstate(), f"{app_id}/listen:s").get("tile") is True, entry(wstate(), f"{app_id}/listen:s"))
+
+        # 6b. Frames of a slowed morph (×10): screencaps while it opens and closes.
+        x.remote("morph-slow", factor="10")
+        x.remote("tap", app=app_id, widget="listen")
+        for i, delay in enumerate([0.25, 0.9, 1.6, 2.6, 4.2]):
+            time.sleep(delay - (0 if i == 0 else [0.25, 0.9, 1.6, 2.6, 4.2][i - 1]))
+            r.shot(f"widgets-06-morph-open-{i + 1}.png", f"The morph ×10, opening: frame {i + 1} (≈{int(delay * 100)} ms of a 360 ms morph after the 120 ms gate)", "morph", settle=0)
+        x.remote("close", app=app_id)
+        for i, delay in enumerate([0.4, 1.2, 2.2, 4.0]):
+            time.sleep(delay - (0 if i == 0 else [0.4, 1.2, 2.2, 4.0][i - 1]))
+            r.shot(f"widgets-06-morph-close-{i + 1}.png", f"The morph ×10, closing back into the tile: frame {i + 1}", "morph", settle=0)
+        x.remote("morph-slow", factor="1")
+        time.sleep(1.0)
+
+        # 7. Size (real touch and hold → Size ▸ Medium), Remove, Show (the icon's menu).
+        x.remote("tab")
+        x.remote("tab-scroll", y="0")
+        time.sleep(1.0)
+        frame = tile_frame(f"widget:{app_id}/listen:s")
+        menu_ok = False
+        if frame:
+            d.long_press(int(frame[0] + frame[2] / 2), int(frame[1] + frame[3] / 2), 900)
+            time.sleep(0.8)
+            r.shot("widgets-07-widget-menu.png", "Touch and hold on a widget: Size ▸, Remove Widget, then Ask <bot>, Reset Data, Delete", "menu")
+            items = [i.get("text") for i in (x.ui().get("menu") or [])]
+            r.check("7. the widget's menu: Size, Remove Widget, Ask, Reset Data, Delete", all(t in items for t in ("Size", "Remove Widget", "Reset Data", "Delete")) and any(t.startswith("Ask ") for t in items if t), items)
+            if x.tap_menu_item("Size"):
+                time.sleep(0.6)
+                r.shot("widgets-07-size-submenu.png", "Size ▸ Small / Medium (the widget's sizes)", "menu")
+                menu_ok = x.tap_menu_item("Medium")
+        if not menu_ok:
+            x.remote("widget-size", app=app_id, widget="listen", size="m")
+        st = wait_for(lambda: (lambda s: s if f"widget:{app_id}/listen:m" in s.get("layout", []) else None)(x.state()), 6)
+        ready_m = wait_for(lambda: entry(wstate(), f"{app_id}/listen:m").get("ready"), 10)
+        rendered_m = wjs(app_id, "listen", "return relay.widget.size + ' ' + innerWidth + 'x' + innerHeight", size="m")
+        r.check("7. Size ▸ Medium (real touch and hold + taps): the listen widget is M and renders at M (334×157 at 375 dp)", menu_ok and st and ready_m and rendered_m == "m 334x157",
+                {"menu": menu_ok, "layout": bool(st), "ready": ready_m, "rendered": rendered_m})
+        time.sleep(1.0)
+        r.shot("widgets-07-size-m.png", "The listen widget at Medium (4×2) after Size ▸ Medium", "size")
+        x.remote("widget-remove", app=app_id, widget="naive")
+        st = x.state()
+        r.check("7. Remove Widget: gone from the tab, remembered", not any(i.startswith(f"widget:{app_id}/naive") for i in st.get("layout", [])) and f"{app_id}/naive" in st.get("widgetsRemoved", []),
+                {"layout": st.get("layout", [])[:6], "removed": st.get("widgetsRemoved")})
+        time.sleep(1.0)
+        icon = x.tile("app:" + app_id)
+        shown_ok = False
+        if icon:
+            d.long_press(icon["frame"]["cx"], icon["frame"]["cy"], 900)
+            time.sleep(0.8)
+            if x.tap_menu_item("Show Widget"):
+                time.sleep(0.6)
+                r.shot("widgets-07-show-widget.png", "The icon's menu: Show Widget ▸ Naive (a removed widget)", "menu")
+                shown_ok = x.tap_menu_item("Naive")
+        if not shown_ok:
+            x.remote("widget-show", app=app_id, widget="naive")
+        time.sleep(1.0)
+        st = x.state()
+        r.check("7. Show Widget (real touch and hold on the icon + taps): back at the top", shown_ok and st.get("layout", [])[1:2] == [f"widget:{app_id}/naive:s"], {"menu": shown_ok, "layout": st.get("layout", [])[:4]})
+
+        # 8. Snapshots and a terminated renderer.
+        time.sleep(2.0)
+        x.remote("tab-scroll", y="0")
+        time.sleep(2.0)
+        wst = wstate()
+        r.check("8. snapshots on disk for the shown widgets", all(entry(wst, f"{app_id}/{w}").get("snapshotOnDisk") for w in ("listen:m", "bad:s", "tap:s")),
+                {w: entry(wst, f"{app_id}/{w}").get("snapshotOnDisk") for w in ("listen:m", "bad:s", "tap:s", "naive:s")})
+        timings["snapshot_draw_ms"] = {"avg": wst.get("snapshotDrawMsAvg"), "max": wst.get("snapshotDrawMsMax")}
+        killed = x.remote("widget-kill", app=app_id, widget="bad")
+        st8 = wait_for(lambda: (lambda s: s if any("bad:s: renderer gone" in l for l in s.get("log", [])) else None)(wstate()), 8) or {}
+        e = entry(st8, f"{app_id}/bad:s")
+        r.check("8. the apps renderer terminated: noticed, the tile falls back to its snapshot", killed.get("ok") and st8 and e.get("snapshot"), {"kill": killed.get("error"), "entry": {k: e.get(k) for k in ("snapshot", "showing", "ready")}})
+        back = wait_for(lambda: entry(wstate(), f"{app_id}/bad:s").get("ready"), 12)
+        r.check("8. …and the pages come back ready (in new web views)", back and entry(wstate(), f"{app_id}/listen:m").get("ready"), {"bad": back})
+
+        # 9. Policies.
+        x.remote("widget-policy", policy="snapshotOnly")
+        time.sleep(4.0)
+        live = wstate().get("live", [])
+        r.check("9. snapshotOnly: only the interactive widget keeps a live page", [k for k in live if k.startswith(app_id)] == [f"{app_id}/tap:s"], live)
+        r.shot("widgets-09-snapshot-only.png", "snapshotOnly: the tiles show their snapshots, only the interactive widget is live", "policy")
+        x.remote("widget-policy", policy="live")
+        time.sleep(3.0)
+        live = wstate().get("live", [])
+        r.check("9. live again: the shown widgets are live", len([k for k in live if k.startswith(app_id)]) >= 3, live)
+
+        # Dark: the tab and its widgets follow Relay's theme.
+        d.adb("shell", "am broadcast -a org.relaychat.DEBUG_TABS -p org.relaychat.android.debug --es op theme --es dark 1")
+        time.sleep(2.5)
+        x.remote("tab")
+        x.remote("tab-scroll", y="0")
+        dark_ready = wait_for(lambda: entry(wstate(), f"{app_id}/listen:m").get("ready") and wstate().get("theme") == "dark", 12)
+        dark = wjs(app_id, "listen", "return [matchMedia('(prefers-color-scheme: dark)').matches, document.documentElement.classList.contains('relay-dark'), getComputedStyle(document.documentElement).getPropertyValue('--relay-text').trim()]", size="m")
+        time.sleep(1.5)
+        r.check("dark: the widgets see prefers-color-scheme dark, relay-dark and Relay's text colour", dark_ready and isinstance(dark, list) and dark[0] is True and dark[1] is True and dark[2].startswith("rgba(255"), dark)
+        r.shot("widgets-11-tab-dark.png", "The Apps tab in Relay's dark theme: the backdrop deep, the widgets dark (prefers-color-scheme, --relay-* colours)", "tab")
+        d.adb("shell", "am broadcast -a org.relaychat.DEBUG_TABS -p org.relaychat.android.debug --es op theme --es dark 0")
+        time.sleep(2.5)
+        x.remote("tab")
+
+        # 10. Versions and delete.
+        manifest2 = {"widgets": [w for w in WIDGET_MANIFEST["widgets"] if w["id"] != "bad"]}
+        status, out = x.api("POST", f"/{app_id}/versions", {"files": files(manifest2, WIDGET_PAGES), "message": "v2"})
+        gone = wait_for(lambda: not any(i.startswith(f"widget:{app_id}/bad") for i in x.state().get("layout", [])), 10)
+        r.check("10. v2 without the bad widget: its tile goes", status == 200 and gone, {"status": status})
+        v2 = wait_for(lambda: entry(wstate(), f"{app_id}/listen:m").get("version") == "v2" and entry(wstate(), f"{app_id}/listen:m").get("ready"), 10)
+        r.check("10. a new head reloads the shown widgets (behind their snapshots) on v2", v2, entry(wstate(), f"{app_id}/listen:m").get("version"))
+        status, out = x.api("POST", f"/{app_id}/rollback", {"version": "v1"})
+        back = wait_for(lambda: any(i.startswith(f"widget:{app_id}/bad") for i in x.state().get("layout", [])), 10)
+        r.check("10. rollback to v1 (v3): the bad widget is back", status == 200 and back, {"status": status})
+        time.sleep(1.5)
+        r.shot("widgets-10-after-rollback.png", "After the rollback: the bad widget is back on the tab", "versions")
+    finally:
+        status, _ = x.api("DELETE", f"/{app_id}")
+        gone = wait_for(lambda: not any(app_id in i for i in x.state().get("layout", [])), 10)
+        st = wstate()
+        r.check("10. delete: every tile and widget entry of the app is gone", status == 200 and gone and not any(e["key"].startswith(app_id) for e in st.get("entries", [])),
+                {"status": status, "entries": [e["key"] for e in st.get("entries", []) if e["key"].startswith(app_id)]})
+        d.adb("shell", "am broadcast -a org.relaychat.DEBUG_TABS -p org.relaychat.android.debug --es op theme --es dark 0")
+        x.remote("morph-slow", factor="1")
+        x.remote("widget-policy", policy="live")
+    timings["total_s"] = round(time.time() - t_all, 1)
+    json.dump(timings, open(os.path.join(a.shots, "widgets-timings.json"), "w"), indent=1, ensure_ascii=False)
+    print("timings:", json.dumps(timings)[:800])
+    return r.finish("widgets")
+
+
+def scrollbench(r, matrix="quick"):
+    """--scrollbench: the DEBUG scroll benchmark on the device (apps do=scrollbench), its results and the posted report."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("relay_agent_apps", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_apps.py"))
+    appsmod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(appsmod)
+    x = appsmod.Apps(r)
+    x.remote("tab")
+    time.sleep(1.0)
+    res = x.remote("scrollbench", matrix=matrix)
+    r.check("the benchmark starts (%s)" % matrix, res.get("ok"), res.get("error"))
+    end = time.time() + (60 * 25 if matrix == "full" else 60 * 8)
+    st = {}
+    shot_hud = False
+    while time.time() < end:
+        st = (x.remote("bench-state").get("extra") or {})
+        bench = st.get("bench", {})
+        if not shot_hud and bench.get("state") == "running" and bench.get("done", 0) >= 1:
+            r.shot("bench-01-running.png", "The scroll benchmark running: the test grid (widgets S/M/L with sparklines, 64 icons) and the HUD", "bench", settle=0)
+            shot_hud = True
+        if bench.get("state") in ("done", "cancelled"):
+            break
+        time.sleep(3.0)
+    bench = st.get("bench", {})
+    report = bench.get("report") or {}
+    runs = report.get("runs") or []
+    r.check("the benchmark finished every run", bench.get("state") == "done" and len(runs) == {"quick": 9, "full": 37, "smoke": 3}[matrix], {"state": bench.get("state"), "runs": len(runs)})
+    r.check("the report was posted to the server", str(bench.get("posted", "")).startswith("posted to the server"), bench.get("posted"))
+    status, got = r.http("GET", PLUGIN + f"/v2/debug/bench?user_id={r.a.user}&last=1")
+    latest = ((got.get("reports") or [{}])[0] or {}).get("report") or {}
+    r.check("GET /v2/debug/bench (the bot for the person) returns this run", status == 200 and latest.get("run_id") == report.get("run_id"), {"status": status, "run": latest.get("run_id")})
+    time.sleep(1.0)
+    r.shot("bench-02-results.png", "The benchmark's results card (fps, p99, max, hitch ms/s, dropped, pass) and “posted to the server”", "bench")
+    json.dump(report, open(os.path.join(r.a.shots, "bench-report-%s.json" % matrix), "w"), indent=1, ensure_ascii=False)
+    print(st.get("resultsShown") or "")
+    return r.finish("scrollbench")

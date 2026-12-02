@@ -64,6 +64,12 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     private FrameLayout resetHolder;
     /** The latest pull's reason and when (debug). */
     volatile String lastPullReason = "";
+    /** The Apps tab's widget pages (B7): pool, window, snapshots, reports. Main thread. */
+    final org.relaychat.agent.android.apps.WidgetHost widgets;
+    /** The benchmark's local apps (never synced): their source while the test grid shows. */
+    volatile AppRouter.Source benchSource;
+    /** An app screen's page made on touch-down (prewarm), taken by the screen the tap opens (main thread). */
+    private Prewarmed prewarmed;
     /** relay.fetch / relay.browse (B5): the browser's cookies, hidden pages in the activity's content root. */
     final org.relaychat.agent.android.apps.AppNative appNative;
     /** Where the app pages' native calls go: relay.agent to the account's {@link RelayAppAgent}, the rest to {@link #appNative}. */
@@ -82,8 +88,12 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         }
     };
 
+    /** The plugin (the benchmark posts its report). */
+    final PluginTransport transport;
+
     RelayApps(RelayAgentCoordinator owner, String userId, PluginTransport transport, Clock clock) {
         this.owner = owner;
+        this.transport = transport;
         this.account = owner.account;
         this.userId = userId;
         FileStore files = new FileStore.Dir(ApplicationLoader.applicationContext.getFilesDir());
@@ -113,6 +123,55 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 return !ApplicationLoader.mainInterfacePaused;
             }
         }, RelayPersonPage.forAccount(owner), clock, String.valueOf(owner.account));
+        this.widgets = new org.relaychat.agent.android.apps.WidgetHost(new org.relaychat.agent.android.apps.WidgetHost.Environment() {
+            @Override
+            public android.content.Context context() {
+                LaunchActivity a = LaunchActivity.instance;
+                return a != null ? a : ApplicationLoader.applicationContext;
+            }
+
+            @Override
+            public ViewGroup hostView() {
+                LaunchActivity a = LaunchActivity.instance;
+                return a != null && !a.isFinishing() ? (ViewGroup) a.findViewById(android.R.id.content) : null;
+            }
+
+            @Override
+            public String account() {
+                return safe(RelayApps.this.userId);
+            }
+
+            @Override
+            public AppRouter.Source source(String app) {
+                return sourceFor(app);
+            }
+
+            @Override
+            public File directory() {
+                return new File(ApplicationLoader.applicationContext.getFilesDir(), "relay-apps/" + safe(RelayApps.this.userId));
+            }
+
+            @Override
+            public void openApp(org.relaychat.agent.apps.WidgetKey key, String path) {
+                openFromWidget(key, path);
+            }
+
+            @Override
+            public void used(String app) {
+                AppSummary a = sync.app(app);
+                if (a != null) RelayApps.this.owner.browsing.appUsed(app, a.name, a.botName(), false);
+            }
+
+            @Override
+            public AppWebPage.NativeHandler nativeHandler() {
+                return nativeHandler;
+            }
+
+            @Override
+            public int[] glassSize(AppManifest.Size size) {
+                return glassSizePx(size);
+            }
+        });
         this.lane = Executors.newSingleThreadExecutor(new ThreadFactory() {
             @Override
             public Thread newThread(Runnable r) {
@@ -142,6 +201,8 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
             @Override
             public void run() {
                 for (RelayAppScreen s : new ArrayList<RelayAppScreen>(screens)) s.closeScreen();
+                widgets.tearDownAll();
+                dropPrewarmed();
                 if (resetHolder != null) {
                     resetHolder.removeAllViews();
                     org.telegram.messenger.AndroidUtilities.removeFromParent(resetHolder);
@@ -189,6 +250,29 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         return AppRouter.source(sync);
     }
 
+    /** The account's apps, or the benchmark's local apps. */
+    AppRouter.Source sourceFor(String app) {
+        AppRouter.Source bench = benchSource;
+        if (bench != null && app != null && app.startsWith("relay-bench-")) return bench;
+        return source();
+    }
+
+    /** A widget's glass in px on this screen (the tab's metrics: 375 dp → S 157 dp). */
+    static int[] glassSizePx(AppManifest.Size size) {
+        android.util.DisplayMetrics dm = ApplicationLoader.applicationContext.getResources().getDisplayMetrics();
+        RelayAppsTab tab = RelayAppsTab.visible;
+        int width = tab != null && tab.gridWidth() > 0 ? tab.gridWidth() : dm.widthPixels;
+        float[] g = org.relaychat.agent.android.apps.AppsGridView.metricsFor(width, dm.density).glassSize(size);
+        return new int[]{Math.round(g[0] * dm.density), Math.round(g[1] * dm.density)};
+    }
+
+    /** Relay's theme as widget pages see it. */
+    static org.relaychat.agent.android.apps.WidgetTheme widgetTheme() {
+        return new org.relaychat.agent.android.apps.WidgetTheme(Theme.isCurrentThemeDark(),
+                Theme.getColor(Theme.key_windowBackgroundWhiteBlackText), Theme.getColor(Theme.key_windowBackgroundWhiteGrayText),
+                Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4));
+    }
+
     // MARK: AppSync.Listener (the apps lane)
 
     @Override
@@ -210,6 +294,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 for (RelayAppScreen s : screens) {
                     if (s.appId.equals(app)) s.headChanged();
                 }
+                widgets.headDidChange(app);
             }
         });
     }
@@ -222,6 +307,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 for (RelayAppScreen s : screens) {
                     if (s.appId.equals(app)) s.dataChanged();
                 }
+                widgets.dataDidChange(app);
             }
         });
     }
@@ -243,8 +329,13 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     }
 
     @Override
-    public void widgetForgotten(String app, String widget) {
-        // Widgets are phase 7.
+    public void widgetForgotten(final String app, final String widget) {
+        RelayMain.post(new Runnable() {
+            @Override
+            public void run() {
+                widgets.forget(app, widget);
+            }
+        });
     }
 
     // MARK: The person's actions
@@ -327,19 +418,101 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
 
     /** Opens the app's screen (the person's tap, the agent's app_open, the debug remote). Main thread. */
     RelayAppScreen open(String app) {
+        return open(app, null, null);
+    }
+
+    /**
+     * Opens the app's screen at {@code path} (a widget's route), morphing out of a tile when {@code morph} is given (the
+     * tab's tap: pushed without the stack's slide). Main thread.
+     */
+    RelayAppScreen open(String app, String path, org.relaychat.agent.android.apps.AppMorph morph) {
         RelayAppScreen top = topScreen();
-        if (top != null && top.appId.equals(app)) {
+        if (top != null && top.appId.equals(app) && path == null) {
             return top;
         }
         BaseFragment last = LaunchActivity.getLastFragment();
         if (last == null || sync.app(app) == null) {
             return null;
         }
-        RelayAppScreen screen = new RelayAppScreen(account, app);
+        RelayAppScreen screen = new RelayAppScreen(account, app, path, morph);
         if (!last.presentFragment(screen)) {
             return null;
         }
+        if (morph != null) morph.mark("push");
         return screen;
+    }
+
+    /** A widget asked to open its app (a tap outside an interactive widget's controls, a link): the tab morphs it. */
+    void openFromWidget(org.relaychat.agent.apps.WidgetKey key, String path) {
+        RelayAppsTab tab = RelayAppsTab.visible;
+        if (tab != null && tab.openWidget(key, path)) return;
+        open(key.app, path, null);
+    }
+
+    // MARK: Prewarm (touch-down on a tile)
+
+    static final class Prewarmed {
+        final String app;
+        final String path;
+        final AppWebPage page;
+        final long at = SystemClock.elapsedRealtime();
+        final RelayAppScreen.PageHost host;
+
+        Prewarmed(String app, String path, AppWebPage page, RelayAppScreen.PageHost host) {
+            this.app = app;
+            this.path = path;
+            this.page = page;
+            this.host = host;
+        }
+    }
+
+    /** Makes the app's page off screen (the widgets' holder) so the tap's screen shows it at once. Main thread. */
+    void prewarm(final String app, final String path) {
+        if (prewarmed != null && prewarmed.app.equals(app) && eq(prewarmed.path, path) && SystemClock.elapsedRealtime() - prewarmed.at < 3_000) return;
+        dropPrewarmed();
+        LaunchActivity a = LaunchActivity.instance;
+        if (a == null || sync.app(app) == null || sync.headSnapshot(app) == null) return;
+        ViewGroup content = a.findViewById(android.R.id.content);
+        if (content == null) return;
+        RelayAppScreen.PageHost host = new RelayAppScreen.PageHost();
+        AppWebPage page = AppWebPage.create(a, app, safe(userId), source(), isDark(), AppWebPage.Purpose.SHOW, host);
+        page.setNativeHandler(nativeHandler);
+        if (path != null) page.setStartPath(path);
+        if (resetHolder == null || resetHolder.getParent() != content) {
+            resetHolder = new FrameLayout(content.getContext());
+            resetHolder.setAlpha(0.01f);
+            resetHolder.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            content.addView(resetHolder, new FrameLayout.LayoutParams(1, 1));
+        }
+        resetHolder.addView(page.webView(), new FrameLayout.LayoutParams(content.getWidth(), content.getHeight()));
+        page.load();
+        final Prewarmed p = new Prewarmed(app, path, page, host);
+        prewarmed = p;
+        RelayMain.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                // A touch-down that never became a tap (a touch and hold's menu, a scroll) lets it go.
+                if (prewarmed == p) dropPrewarmed();
+            }
+        }, 3_000);
+    }
+
+    /** The prewarmed page of {@code app} at {@code path} (taken: the caller owns it now), or null. Main thread. */
+    Prewarmed takePrewarmed(String app, String path) {
+        Prewarmed p = prewarmed;
+        if (p == null || !p.app.equals(app) || !eq(p.path, path) || SystemClock.elapsedRealtime() - p.at > 3_000) return null;
+        prewarmed = null;
+        return p;
+    }
+
+    void dropPrewarmed() {
+        Prewarmed p = prewarmed;
+        prewarmed = null;
+        if (p != null) p.page.destroy();
+    }
+
+    private static boolean eq(String a, String b) {
+        return a == null ? b == null : a.equals(b);
     }
 
     /** The app's screen on the stack, newest first (main thread). */
@@ -372,6 +545,8 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
 
     void screenClosed(RelayAppScreen s) {
         screens.remove(s);
+        // The app may have changed its storage: its widgets refresh (onRefresh, or a reload behind the snapshot).
+        widgets.appClosed(s.appId);
         if (screenOf(s.appId) == null) {
             // The app's last screen: its kept hidden pages go (iOS: with the app's last screen).
             appNative.appClosed(s.appId);
@@ -439,24 +614,57 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         }, null, 5_000);
     }
 
+    /** Where the app's widgets are on the tab: their size (shown in the tab). */
+    java.util.Map<String, AppManifest.Size> placedWidgets(String appId) {
+        java.util.Map<String, AppManifest.Size> placed = new java.util.HashMap<String, AppManifest.Size>();
+        for (org.relaychat.agent.apps.GridItem item : sync.layout().items) {
+            if (item.type == org.relaychat.agent.apps.GridItem.Type.WIDGET && item.app.equals(appId)) placed.put(item.widget, item.size);
+        }
+        return placed;
+    }
+
     @Override
-    public JsonArray widgetReports(String appId, String version, boolean background) {
+    public JsonArray widgetReports(String appId, String version, boolean background, long timeoutMs) {
         AppSnapshot snapshot = sync.snapshot(appId, version);
         if (snapshot == null) snapshot = sync.headSnapshot(appId);
         if (snapshot == null || snapshot.manifest().widgets.isEmpty()) {
             return null;
         }
-        JsonArray out = new JsonArray();
-        for (AppManifest.Widget w : snapshot.manifest().widgets) {
-            JsonObject o = new JsonObject();
-            o.addProperty("id", w.id);
-            o.addProperty("size", w.defaultSize.wire);
-            o.addProperty("rendered", false);
-            o.addProperty("reason", background ? "relay in background" : "widgets are not rendered by Relay for Android yet");
-            o.addProperty("shown_in_tab", false);
-            out.add(o);
+        java.util.Map<String, AppManifest.Size> placed = placedWidgets(appId);
+        if (background) {
+            JsonArray out = new JsonArray();
+            for (AppManifest.Widget w : snapshot.manifest().widgets) {
+                AppManifest.Size size = placed.containsKey(w.id) ? placed.get(w.id) : w.defaultSize;
+                out.add(org.relaychat.agent.apps.WidgetReports.background(w, size, placed.containsKey(w.id)));
+            }
+            return out;
         }
-        return out;
+        return widgets.report(appId, version, placed, snapshot.manifest().widgets, timeoutMs);
+    }
+
+    @Override
+    public byte[] widgetSheet(String appId) {
+        AppSnapshot snapshot = sync.headSnapshot(appId);
+        if (snapshot == null || snapshot.manifest().widgets.isEmpty()) return null;
+        org.relaychat.agent.android.apps.WidgetTheme mine = RelayMain.call(new Callable<org.relaychat.agent.android.apps.WidgetTheme>() {
+            @Override
+            public org.relaychat.agent.android.apps.WidgetTheme call() {
+                return widgetTheme();
+            }
+        }, org.relaychat.agent.android.apps.WidgetTheme.fallback(false));
+        org.relaychat.agent.android.apps.WidgetTheme other = mine.other();
+        org.relaychat.agent.android.apps.WidgetTheme[] themes = mine.dark ? new org.relaychat.agent.android.apps.WidgetTheme[]{other, mine}
+                : new org.relaychat.agent.android.apps.WidgetTheme[]{mine, other};
+        return widgets.contactSheet(appId, snapshot.manifest().widgets, placedWidgets(appId), themes);
+    }
+
+    @Override
+    public boolean showsWidgetsOf(String appId) {
+        if (ApplicationLoader.mainInterfacePaused || !widgets.tabVisible()) return false;
+        for (org.relaychat.agent.apps.GridItem item : sync.layout().items) {
+            if (item.type == org.relaychat.agent.apps.GridItem.Type.WIDGET && item.app.equals(appId)) return true;
+        }
+        return false;
     }
 
     // MARK: Logout

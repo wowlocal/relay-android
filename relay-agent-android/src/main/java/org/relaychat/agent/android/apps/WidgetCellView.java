@@ -12,6 +12,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.FrameLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.relaychat.agent.apps.AppManifest;
@@ -47,6 +48,10 @@ public final class WidgetCellView extends FrameLayout {
     private final int slop;
     private float downX, downY;
     private boolean longPressed;
+    /** An interactive widget's touch turned into a vertical pan: it belongs to the tab's scroll view. */
+    private boolean verticalPan;
+    private float lastRawY;
+    private android.view.VelocityTracker velocity;
     private final Runnable longPress = new Runnable() {
         @Override
         public void run() {
@@ -159,6 +164,12 @@ public final class WidgetCellView extends FrameLayout {
         tile.animate().scaleX(pressed ? 0.96f : 1f).scaleY(pressed ? 0.96f : 1f).setDuration(pressed ? 80 : 220).start();
     }
 
+    private ScrollView scrollParent() {
+        android.view.ViewParent p = getParent();
+        while (p != null && !(p instanceof ScrollView)) p = p.getParent();
+        return (ScrollView) p;
+    }
+
     @Override
     public boolean onInterceptTouchEvent(MotionEvent ev) {
         // A plain widget's page takes no touches: the cell handles them all.
@@ -172,6 +183,7 @@ public final class WidgetCellView extends FrameLayout {
                 downX = ev.getX();
                 downY = ev.getY();
                 longPressed = false;
+                verticalPan = false;
                 main.removeCallbacks(longPress);
                 main.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
                 setPressedScale(true);
@@ -182,10 +194,43 @@ public final class WidgetCellView extends FrameLayout {
                     main.removeCallbacks(longPress);
                     setPressedScale(false);
                 }
+                if (interactive && !verticalPan && Math.abs(ev.getY() - downY) > slop && Math.abs(ev.getY() - downY) > Math.abs(ev.getX() - downX)) {
+                    // The page's own scrolling is off: a vertical pan scrolls the tab. The web view keeps its parents from
+                    // intercepting (measured on the emulator: the tab's scroll view never took the pan), so the cell takes
+                    // the gesture itself: the page gets a cancel (no click) and the scroll view is moved and flung here.
+                    verticalPan = true;
+                    MotionEvent cancel = MotionEvent.obtain(ev);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    super.dispatchTouchEvent(cancel);
+                    cancel.recycle();
+                    lastRawY = ev.getRawY();
+                    velocity = android.view.VelocityTracker.obtain();
+                    velocity.addMovement(ev);
+                    return true;
+                }
+                if (verticalPan) {
+                    ScrollView sv = scrollParent();
+                    if (sv != null) sv.scrollBy(0, Math.round(lastRawY - ev.getRawY()));
+                    lastRawY = ev.getRawY();
+                    if (velocity != null) velocity.addMovement(ev);
+                    return true;
+                }
                 break;
             case MotionEvent.ACTION_UP:
                 main.removeCallbacks(longPress);
                 setPressedScale(false);
+                if (verticalPan) {
+                    ScrollView sv = scrollParent();
+                    if (velocity != null) {
+                        velocity.addMovement(ev);
+                        velocity.computeCurrentVelocity(1000);
+                        if (sv != null) sv.fling(-Math.round(velocity.getYVelocity()));
+                        velocity.recycle();
+                        velocity = null;
+                    }
+                    verticalPan = false;
+                    return true;
+                }
                 if (!longPressed && !interactive && Math.abs(ev.getX() - downX) <= slop && Math.abs(ev.getY() - downY) <= slop) {
                     if (listener != null) listener.onTap(this);
                 }
@@ -201,6 +246,14 @@ public final class WidgetCellView extends FrameLayout {
             case MotionEvent.ACTION_CANCEL:
                 main.removeCallbacks(longPress);
                 setPressedScale(false);
+                if (verticalPan) {
+                    verticalPan = false;
+                    if (velocity != null) {
+                        velocity.recycle();
+                        velocity = null;
+                    }
+                    return true;
+                }
                 break;
             default:
                 break;

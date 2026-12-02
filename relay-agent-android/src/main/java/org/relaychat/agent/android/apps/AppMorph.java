@@ -167,7 +167,7 @@ public final class AppMorph {
         private float clipH;
         private float radius;
         private float endRadius;
-        private ValueAnimator animator;
+        private int driveToken;
         private String state = "none";
         private boolean appLoaded;
         private boolean appFadedIn = true;
@@ -242,6 +242,7 @@ public final class AppMorph {
             fromRadius = m.source.radius;
             picture.bitmap = m.source.picture;
             state = "waiting";
+            if (appLoaded) m.mark("first_load"); // a page prewarmed on touch-down that has loaded already
             m.tile.setHidden(true);
             dim.setAlpha(0f);
             apply(0f);
@@ -360,39 +361,30 @@ public final class AppMorph {
             });
         }
 
+        /**
+         * Runs the card from {@code a} to {@code b} on the display's frames (its own clock: the morph runs whatever the
+         * system's animator duration scale is, which test devices often set to 0).
+         */
         private void animate(final float a, final float b, final Runnable end) {
-            if (animator != null) animator.cancel();
+            final int token = ++driveToken;
             float span = Math.abs(b - a);
-            animator = ValueAnimator.ofFloat(a, b);
-            animator.setDuration(Math.max(1, Math.round(DURATION_MS * slowFactor * Math.max(0.15f, span))));
-            animator.setInterpolator(span >= 0.99f ? curve() : new android.view.animation.DecelerateInterpolator());
-            animator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            final long durationNs = Math.max(1, Math.round(DURATION_MS * slowFactor * Math.max(0.15f, span))) * 1_000_000L;
+            final android.view.animation.Interpolator interpolator = span >= 0.99f ? curve() : new android.view.animation.DecelerateInterpolator();
+            final long[] start = {-1};
+            Choreographer.getInstance().postFrameCallback(new Choreographer.FrameCallback() {
                 @Override
-                public void onAnimationUpdate(ValueAnimator va) {
-                    apply((Float) va.getAnimatedValue());
+                public void doFrame(long frameTimeNanos) {
+                    if (token != driveToken) return;
+                    if (start[0] < 0) start[0] = frameTimeNanos;
+                    float f = Math.min(1f, (frameTimeNanos - start[0]) / (float) durationNs);
+                    apply(a + (b - a) * interpolator.getInterpolation(f));
+                    if (f >= 1f) {
+                        end.run();
+                    } else {
+                        Choreographer.getInstance().postFrameCallback(this);
+                    }
                 }
             });
-            animator.addListener(new AnimatorListenerAdapter() {
-                boolean ended;
-
-                @Override
-                public void onAnimationCancel(Animator animation) {
-                    // Cut short (the stack's 1.5 s safety, a new morph): land where it was going.
-                    if (ended) return;
-                    ended = true;
-                    apply(b);
-                    end.run();
-                }
-
-                @Override
-                public void onAnimationEnd(Animator animation) {
-                    if (ended) return;
-                    ended = true;
-                    animator = null;
-                    end.run();
-                }
-            });
-            animator.start();
         }
 
         /** The card at progress {@code p} (0 the tile, 1 full screen). */
@@ -626,7 +618,8 @@ public final class AppMorph {
             frames++;
             String phase = stage.isAttachedToWindow() ? stage.state : "gone";
             phases.addProperty(phase, (phases.has(phase) ? phases.get(phase).getAsInt() : 0) + 1);
-            boolean flying = stage.flying() && stage.morph != null && stage.progress < 1f;
+            // The app view is in the window and morphing (from the tile, back to it): its picture of the tile flies.
+            boolean flying = stage.flying() && stage.morph != null;
             JsonObject t = stage.morph != null ? stage.morph.tile.debug() : new JsonObject();
             boolean onScreen = t.has("onScreen") && t.get("onScreen").getAsBoolean();
             boolean real = t.has("inWindow") && t.get("inWindow").getAsBoolean() && onScreen && !(t.has("hidden") && t.get("hidden").getAsBoolean());

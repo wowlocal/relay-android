@@ -10,6 +10,7 @@ import android.widget.FrameLayout;
 import com.google.gson.JsonObject;
 
 import org.relaychat.agent.android.apps.AppCapsule;
+import org.relaychat.agent.android.apps.AppMorph;
 import org.relaychat.agent.android.apps.AppWebPage;
 import org.relaychat.agent.android.page.ScriptRuntime;
 import org.relaychat.agent.apps.AppSummary;
@@ -35,6 +36,11 @@ public final class RelayAppScreen extends BaseFragment {
     final int accountIndex;
     final String appId;
     final AgentPage agentPage = new AgentPage();
+    /** The route a widget opens (its {@code open}), or null for the app's root. */
+    final String startPath;
+    /** The morph out of the tile the person tapped (null: the stack's own transition). */
+    private final AppMorph morph;
+    private AppMorph.Stage stage;
     private AppWebPage page;
     private FrameLayout webContainer;
     private AppCapsule capsule;
@@ -46,8 +52,41 @@ public final class RelayAppScreen extends BaseFragment {
     static volatile ItemOptions shownMenu;
 
     RelayAppScreen(int account, String appId) {
+        this(account, appId, null, null);
+    }
+
+    RelayAppScreen(int account, String appId, String startPath, AppMorph morph) {
         this.accountIndex = account;
         this.appId = appId;
+        this.startPath = startPath;
+        this.morph = morph;
+    }
+
+    /** The page's host, forwarding to the screen that shows it (a prewarmed page is made before its screen). */
+    static final class PageHost implements AppWebPage.Host {
+        volatile AppWebPage.Host target;
+
+        @Override
+        public void openExternal(String url) {
+            AppWebPage.Host t = target;
+            if (t != null) t.openExternal(url);
+        }
+
+        @Override
+        public void onLoad(AppWebPage.LoadReport report) {
+            AppWebPage.Host t = target;
+            if (t != null) t.onLoad(report);
+        }
+
+        @Override
+        public void onWebViewReplaced(android.webkit.WebView replacement) {
+            AppWebPage.Host t = target;
+            if (t != null) t.onWebViewReplaced(replacement);
+        }
+    }
+
+    AppMorph.Stage stage() {
+        return stage;
     }
 
     private RelayApps apps() {
@@ -91,23 +130,39 @@ public final class RelayAppScreen extends BaseFragment {
 
     @Override
     public View createView(Context context) {
-        RelayApps apps = apps();
+        final RelayApps apps = apps();
         dark = Theme.isCurrentThemeDark();
-        FrameLayout root = new FrameLayout(context) {
+        setHasOwnBackground(true);
+        // The stage: transparent while it morphs, so the live tab shows under the app; the app is its card.
+        stage = new AppMorph.Stage(context);
+        stage.setCardBackground(dark ? 0xFF000000 : 0xFFFFFFFF);
+        final int dimColor = Theme.getColor(Theme.key_windowBackgroundWhite);
+        stage.setHost(new AppMorph.Stage.Host() {
             @Override
-            public boolean dispatchTouchEvent(MotionEvent ev) {
-                return super.dispatchTouchEvent(ev);
+            public android.graphics.Bitmap underlay() {
+                return tabPicture();
             }
-        };
-        root.setBackgroundColor(dark ? 0xFF000000 : 0xFFFFFFFF);
+
+            @Override
+            public void closeByPan() {
+                finishFragment();
+            }
+
+            @Override
+            public int dimColor() {
+                return dimColor;
+            }
+        });
+        FrameLayout root = stage.content;
         webContainer = new FrameLayout(context);
         root.addView(webContainer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         webContainer.setPadding(0, AndroidUtilities.statusBarHeight, 0, 0);
-        fragmentView = root;
+        fragmentView = stage;
         if (apps == null) {
-            return root;
+            stage.plain();
+            return stage;
         }
-        page = AppWebPage.create(context, appId, RelayApps.safe(apps.userId), apps.source(), dark, AppWebPage.Purpose.SHOW, new AppWebPage.Host() {
+        AppWebPage.Host host = new AppWebPage.Host() {
             @Override
             public void openExternal(final String url) {
                 RelayMain.post(new Runnable() {
@@ -126,6 +181,12 @@ public final class RelayAppScreen extends BaseFragment {
                 if (a != null) {
                     a.sync.noteFromHost("loaded " + appId + " " + report.version + " in " + report.durationMs() + " ms, " + report.errors.size() + " errors");
                 }
+                RelayMain.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (stage != null) stage.appLoaded();
+                    }
+                });
             }
 
             @Override
@@ -133,7 +194,18 @@ public final class RelayAppScreen extends BaseFragment {
                 RelayApps a = apps();
                 if (a != null) a.sync.noteFromHost("renderer gone: " + appId + " reloads in a new web view");
             }
-        });
+        };
+        RelayApps.Prewarmed warm = apps.takePrewarmed(appId, startPath);
+        if (warm != null) {
+            page = warm.page;
+            warm.host.target = host;
+            org.telegram.messenger.AndroidUtilities.removeFromParent(page.webView());
+        } else {
+            PageHost forward = new PageHost();
+            forward.target = host;
+            page = AppWebPage.create(context, appId, RelayApps.safe(apps.userId), apps.source(), dark, AppWebPage.Purpose.SHOW, forward);
+            if (startPath != null) page.setStartPath(startPath);
+        }
         // relay.fetch / relay.browse (B5) and relay.agent (B6).
         page.setNativeHandler(apps.nativeHandler);
         webContainer.addView(page.webView(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -154,9 +226,73 @@ public final class RelayAppScreen extends BaseFragment {
         lp.rightMargin = AndroidUtilities.dp(10);
         root.addView(capsule, lp);
         open = true;
-        page.load();
+        if (warm == null) {
+            page.load();
+        } else if (page.loads() > 0) {
+            stage.appLoaded();
+        }
+        if (morph == null) stage.plain();
         apps.screenOpened(this);
-        return root;
+        return stage;
+    }
+
+    /** A picture of what the app covers (the tab), for the left-edge pan. Main thread. */
+    android.graphics.Bitmap tabPicture() {
+        if (getParentLayout() == null) return null;
+        java.util.List<BaseFragment> stack = getParentLayout().getFragmentStack();
+        int i = stack.indexOf(this);
+        BaseFragment below = i > 0 ? stack.get(i - 1) : null;
+        View v = below != null ? below.getFragmentView() : null;
+        if (v == null || v.getWidth() <= 0 || v.getHeight() <= 0) return null;
+        try {
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(v.getWidth(), v.getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
+            v.draw(new android.graphics.Canvas(b));
+            return b;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    @Override
+    public android.animation.AnimatorSet onCustomTransitionAnimation(boolean isOpen, final Runnable callback) {
+        final RelayApps apps = apps();
+        if (stage == null || morph == null || apps == null) {
+            return null;
+        }
+        if (isOpen) {
+            stage.prepareOpen(morph);
+            apps.widgets.setMorphing(true);
+            stage.startOpen(new Runnable() {
+                @Override
+                public void run() {
+                    apps.widgets.setMorphing(false);
+                    callback.run();
+                }
+            });
+        } else {
+            String state = stage.state();
+            if (!"open".equals(state) && !"panning".equals(state)) {
+                return null;
+            }
+            apps.widgets.setMorphing(true);
+            // The tab is back under the app in this frame: its tile's rect is read in the next one.
+            stage.post(new Runnable() {
+                @Override
+                public void run() {
+                    stage.startClose(new Runnable() {
+                        @Override
+                        public void run() {
+                            callback.run();
+                            apps.widgets.setMorphing(false);
+                        }
+                    });
+                }
+            });
+        }
+        // The layout keeps it as its current animation (never started: the stage runs the morph and calls back).
+        android.animation.AnimatorSet set = new android.animation.AnimatorSet();
+        set.playTogether(android.animation.ValueAnimator.ofFloat(0f, 1f));
+        return set;
     }
 
     @Override
@@ -388,6 +524,16 @@ public final class RelayAppScreen extends BaseFragment {
         JsonObject o = page != null ? page.debugState() : new JsonObject();
         o.addProperty("open", isOpen());
         o.addProperty("menuTitle", menuTitle());
+        o.addProperty("startPath", startPath != null ? startPath : "");
+        if (page != null && !page.isDestroyed()) {
+            String url = page.webView().getUrl();
+            o.addProperty("url", url != null ? url : "");
+        }
         return o;
+    }
+
+    /** The morph's state (debug remote's morph-state). */
+    JsonObject morphState() {
+        return stage != null ? stage.debugState() : new JsonObject();
     }
 }

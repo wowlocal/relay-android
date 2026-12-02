@@ -236,6 +236,28 @@ public final class WidgetHost {
         return holder;
     }
 
+    private FrameLayout backHolder;
+
+    /**
+     * A window-sized holder behind the activity's views (alpha 0.01): the contact sheet's pages draw there at their full
+     * size. In the 1 px holder a page's {@code draw()} paints the renderer's background colour over a dark page (the
+     * canvas colour of {@code color-scheme: dark}), found on the emulator: the dark column's widgets came out opaque.
+     */
+    private FrameLayout backHolder() {
+        ViewGroup host = env.hostView();
+        if (host == null) return null;
+        if (backHolder == null || backHolder.getParent() != host) {
+            if (backHolder != null && backHolder.getParent() instanceof ViewGroup) ((ViewGroup) backHolder.getParent()).removeView(backHolder);
+            backHolder = new FrameLayout(host.getContext());
+            backHolder.setAlpha(0.01f);
+            backHolder.setClickable(false);
+            backHolder.setFocusable(false);
+            backHolder.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            host.addView(backHolder, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        return backHolder;
+    }
+
     private void toHolder(Entry e) {
         FrameLayout h = holder();
         if (h == null || e.page == null) return;
@@ -1213,7 +1235,7 @@ public final class WidgetHost {
                 final AppWebPage page = onMain(new Callable<AppWebPage>() {
                     @Override
                     public AppWebPage call() {
-                        FrameLayout h = holder();
+                        FrameLayout h = backHolder();
                         if (h == null) return null;
                         AppWebPage p = AppWebPage.createWidget(env.context(), app, env.account(), source, spec, size, t, null, new AppWebPage.WidgetListener() {
                             @Override
@@ -1253,6 +1275,9 @@ public final class WidgetHost {
                     public Bitmap call() {
                         Bitmap b = draw(page.webView(), px[0], px[1]);
                         page.destroy();
+                        if (b != null) {
+                            note("contact sheet " + app + "/" + spec.id + " " + t.name() + ": corner alpha " + Color.alpha(b.getPixel(b.getWidth() - 3, b.getHeight() - 3)));
+                        }
                         return b;
                     }
                 }, null, 5_000);
@@ -1273,12 +1298,15 @@ public final class WidgetHost {
         for (int h : rowHeights) height += h;
         Bitmap sheet = Bitmap.createBitmap(columnWidth * themes.length, height, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(sheet);
+        c.drawColor(0xFFFFFFFF);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
         for (int col = 0; col < themes.length; col++) {
             WidgetTheme t = themes[col];
             float left = col * columnWidth;
             int[] colors = t.dark ? new int[]{0xFF1A1F38, 0xFF33193D} : new int[]{0xFFDBEBFF, 0xFFFAE0ED};
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFF000000); // a shader draws at the paint's alpha: opaque
             p.setShader(new LinearGradient(left, 0, left + columnWidth, height, colors[0], colors[1], Shader.TileMode.CLAMP));
             c.drawRect(left, 0, left + columnWidth, height, p);
             p.setShader(null);

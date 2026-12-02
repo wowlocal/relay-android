@@ -73,7 +73,11 @@ final class RelayAppsDebug {
                                 if (apps.screens.get(i).isOpen()) any = apps.screens.get(i);
                             }
                         }
-                        if (any != null) o.add("screen", any.debugState());
+                        if (any != null) {
+                            JsonObject st = any.debugState();
+                            o.add("screen", st);
+                            if (st.has("url")) o.add("url", st.get("url"));
+                        }
                         o.addProperty("screens", apps.screens.size());
                         o.addProperty("tabShown", tabShown());
                         RelayAppsTab tab = RelayAppsTab.visible;
@@ -103,6 +107,12 @@ final class RelayAppsDebug {
                 // Phase 5: the native helpers (pages, stats, log, userAgent) and the person page (the bar's text, rects).
                 extra.add("native", apps.appNative.helpers.debugState());
                 extra.add("personPage", RelayPersonPage.debugState());
+                // Phase 7: the widgets (host: window, live, LRU, entries, snapshots, stats, log; tiles), the manifests,
+                // the morph and the benchmark.
+                extra.add("widgets", widgetsState(apps));
+                extra.add("manifests", manifests(apps));
+                extra.add("morph", morphState());
+                extra.add("bench", ScrollBenchmarkState.get());
                 // Phase 6: relay.agent (outbox, holdOutbox, cacheEntries, stats, presence, log).
                 JsonObject agent = c.agent.debugState();
                 agent.addProperty("foreground", c.appState.isForeground());
@@ -249,7 +259,8 @@ final class RelayAppsDebug {
                     @Override
                     public Boolean call() {
                         RelayAppsTab tab = RelayAppsTab.visible;
-                        return tab != null && app != null && tab.reveal("app:" + app);
+                        String widget = intent.getStringExtra("widget");
+                        return tab != null && app != null && tab.reveal(widget != null ? "widget:" + app + "/" + widget + ":" : "app:" + app);
                     }
                 }, Boolean.FALSE);
                 Thread.sleep(300);
@@ -310,9 +321,255 @@ final class RelayAppsDebug {
                 extra.addProperty("multiProfile", AppProfiles.multiProfile());
                 return true;
             }
+            // MARK: Phase 7 (widgets)
+            case "widgets": {
+                for (Map.Entry<String, JsonElement> e : widgetsState(apps).entrySet()) extra.add(e.getKey(), e.getValue());
+                JsonObject w = new JsonObject();
+                for (Map.Entry<String, JsonElement> e : extra.entrySet()) w.add(e.getKey(), e.getValue());
+                extra.add("widgets", w);
+                return true;
+            }
+            case "tap": {
+                if (app == null) return fail(out, "app= is required");
+                final String widget = intent.getStringExtra("widget");
+                Boolean ok = RelayMain.call(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        RelayAppsTab tab = RelayAppsTab.visible;
+                        return tab != null && tab.debugTap(app, widget);
+                    }
+                }, Boolean.FALSE);
+                return ok != null && ok || fail(out, "no such tile on the shown Apps tab");
+            }
+            case "widget-policy": {
+                final org.relaychat.agent.apps.WidgetPool.Policy p = org.relaychat.agent.apps.WidgetPool.Policy.of(intent.getStringExtra("policy"));
+                if (p == null) return fail(out, "policy= live|snapshotWhileScrolling|snapshotOnly");
+                RelayMain.call(new Callable<Void>() {
+                    @Override
+                    public Void call() {
+                        apps.widgets.setPolicy(p);
+                        return null;
+                    }
+                }, null);
+                extra.addProperty("policy", p.wire);
+                return true;
+            }
+            case "glass": {
+                final String g = intent.getStringExtra("glass");
+                if (!"liquid".equals(g) && !"blur".equals(g) && !"none".equals(g)) return fail(out, "glass= liquid|blur|none");
+                String eff = RelayMain.call(new Callable<String>() {
+                    @Override
+                    public String call() {
+                        RelayAppsTab tab = RelayAppsTab.visible;
+                        if (tab == null) return null;
+                        tab.setGlass(g);
+                        return tab.glassEffective();
+                    }
+                }, null);
+                if (eff == null) return fail(out, "the Apps tab is not shown");
+                extra.addProperty("glass", g);
+                extra.addProperty("effective", eff);
+                return true;
+            }
+            case "widget-js": {
+                final String widget = intent.getStringExtra("widget");
+                final String code = intent.getStringExtra("code");
+                if (app == null || widget == null || code == null) return fail(out, "app=, widget= and code= are required");
+                final org.relaychat.agent.apps.AppManifest.Size size = org.relaychat.agent.apps.AppManifest.Size.of(intent.getStringExtra("size"));
+                WebView w = RelayMain.call(new Callable<WebView>() {
+                    @Override
+                    public WebView call() {
+                        org.relaychat.agent.apps.WidgetKey k = apps.widgets.find(app, widget, size);
+                        return k != null ? apps.widgets.webView(k) : null;
+                    }
+                }, null);
+                if (w == null) return fail(out, "no live page for " + app + "/" + widget + (size != null ? ":" + size.wire : ""));
+                long timeout = intent.getStringExtra("timeout") != null ? Long.parseLong(intent.getStringExtra("timeout")) : 10_000;
+                JsonElement value = ScriptRuntime.of(w).evalAsync(code, timeout);
+                extra.add("result", value);
+                boolean ok = value.isJsonObject() && value.getAsJsonObject().has("ok") && value.getAsJsonObject().get("ok").getAsBoolean();
+                if (ok && value.getAsJsonObject().has("value")) extra.add("value", value.getAsJsonObject().get("value"));
+                if (!ok) out.addProperty("error", value.toString());
+                return ok;
+            }
+            case "widget-kill": {
+                final String widget = intent.getStringExtra("widget");
+                Boolean ok = RelayMain.call(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        org.relaychat.agent.apps.WidgetKey k = app != null && widget != null ? apps.widgets.find(app, widget, null) : null;
+                        if (k == null) {
+                            // Any live widget page: the apps profile's renderer is shared by all of them.
+                            for (com.google.gson.JsonElement e : apps.widgets.debugState().getAsJsonArray("entries")) {
+                                JsonObject o = e.getAsJsonObject();
+                                if (o.get("live").getAsBoolean()) {
+                                    k = org.relaychat.agent.apps.WidgetKey.parse(o.get("key").getAsString());
+                                    break;
+                                }
+                            }
+                        }
+                        return k != null && apps.widgets.killRenderer(k);
+                    }
+                }, Boolean.FALSE);
+                return ok != null && ok || fail(out, "no live widget page, or the renderer cannot be terminated here");
+            }
+            case "widget-size": {
+                final String widget = intent.getStringExtra("widget");
+                final org.relaychat.agent.apps.AppManifest.Size size = org.relaychat.agent.apps.AppManifest.Size.of(intent.getStringExtra("size"));
+                if (app == null || widget == null || size == null) return fail(out, "app=, widget= and size=s|m|l are required");
+                apps.sync.setWidgetSize(app, widget, size);
+                return true;
+            }
+            case "widget-remove": {
+                final String widget = intent.getStringExtra("widget");
+                if (app == null || widget == null) return fail(out, "app= and widget= are required");
+                apps.sync.removeWidget(app, widget);
+                return true;
+            }
+            case "widget-show": {
+                final String widget = intent.getStringExtra("widget");
+                if (app == null || widget == null) return fail(out, "app= and widget= are required");
+                apps.sync.showWidget(app, widget);
+                return true;
+            }
+            case "tab-scroll": {
+                final int y = Math.round(Float.parseFloat(intent.getStringExtra("y") != null ? intent.getStringExtra("y") : "0") * org.telegram.messenger.AndroidUtilities.density);
+                Integer now = RelayMain.call(new Callable<Integer>() {
+                    @Override
+                    public Integer call() {
+                        RelayAppsTab tab = RelayAppsTab.visible;
+                        if (tab == null) return null;
+                        tab.scrollTo(y);
+                        return tab.scrollY();
+                    }
+                }, null);
+                if (now == null) return fail(out, "the Apps tab is not shown");
+                Thread.sleep(300);
+                extra.addProperty("scrollY", now);
+                return true;
+            }
+            case "morph-slow": {
+                float f = Float.parseFloat(intent.getStringExtra("factor") != null ? intent.getStringExtra("factor") : "1");
+                org.relaychat.agent.android.apps.AppMorph.slowFactor = Math.max(0.1f, Math.min(30f, f));
+                extra.addProperty("factor", org.relaychat.agent.android.apps.AppMorph.slowFactor);
+                return true;
+            }
+            case "morph-state": {
+                extra.add("morph", morphState());
+                JsonObject top = RelayMain.call(new Callable<JsonObject>() {
+                    @Override
+                    public JsonObject call() {
+                        JsonObject o = new JsonObject();
+                        o.addProperty("top", topName());
+                        return o;
+                    }
+                }, new JsonObject());
+                extra.add("top", top.get("top"));
+                return true;
+            }
+            case "scrollbench": {
+                final String matrix = intent.getStringExtra("matrix") != null ? intent.getStringExtra("matrix") : "quick";
+                Boolean ok = RelayMain.call(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        RelayAppsTab tab = RelayAppsTab.visible;
+                        return tab != null && tab.startBenchmark(matrix);
+                    }
+                }, Boolean.FALSE);
+                return ok != null && ok || fail(out, "the Apps tab is not shown, or a benchmark runs");
+            }
+            case "bench-state": {
+                extra.add("bench", ScrollBenchmarkState.get());
+                String text = RelayMain.call(new Callable<String>() {
+                    @Override
+                    public String call() {
+                        RelayAppsTab tab = RelayAppsTab.visible;
+                        return tab != null ? tab.benchResults() : null;
+                    }
+                }, null);
+                if (text != null) extra.addProperty("resultsShown", text);
+                return true;
+            }
+            case "bench-cancel": {
+                RelayMain.call(new Callable<Void>() {
+                    @Override
+                    public Void call() {
+                        RelayAppsTab tab = RelayAppsTab.visible;
+                        if (tab != null) tab.cancelBenchmark();
+                        return null;
+                    }
+                }, null);
+                return true;
+            }
             default:
                 out.addProperty("error", "unknown op " + op);
                 return false;
+        }
+    }
+
+    /** The widget host's state plus the tab's tiles ({item, frame: [x, y, w, h]} px) and its glass. */
+    static JsonObject widgetsState(final RelayApps apps) {
+        JsonObject o = RelayMain.call(new Callable<JsonObject>() {
+            @Override
+            public JsonObject call() {
+                JsonObject w = apps.widgets.debugState();
+                RelayAppsTab tab = RelayAppsTab.visible;
+                w.add("tiles", tab != null ? tab.debugTileFrames() : new JsonArray());
+                w.addProperty("glass", tab != null ? tab.glassStyle() : "");
+                w.addProperty("glassEffective", tab != null ? tab.glassEffective() : "");
+                w.addProperty("scrollY", tab != null ? tab.scrollY() : 0);
+                return w;
+            }
+        }, new JsonObject());
+        return o != null ? o : new JsonObject();
+    }
+
+    /** Every app's widgets as its head declares them: {app: {version, widgets: ["id:sizes:interactive|plain"]}}. */
+    static JsonObject manifests(RelayApps apps) {
+        JsonObject o = new JsonObject();
+        org.relaychat.agent.apps.LayoutState layout = apps.sync.layout();
+        for (Map.Entry<String, org.relaychat.agent.apps.LayoutState.AppWidgets> e : layout.manifests.entrySet()) {
+            JsonObject m = new JsonObject();
+            m.addProperty("version", e.getValue().version);
+            JsonArray list = new JsonArray();
+            for (org.relaychat.agent.apps.AppManifest.Widget w : e.getValue().widgets) {
+                StringBuilder sizes = new StringBuilder();
+                for (org.relaychat.agent.apps.AppManifest.Size s : w.sizes) sizes.append(s.wire);
+                list.add(w.id + ":" + sizes + ":" + (w.interactive ? "interactive" : "plain"));
+            }
+            m.add("widgets", list);
+            o.add(e.getKey(), m);
+        }
+        return o;
+    }
+
+    /** The morph: the last marks (ms from the tap), geometry (window px), probes, and the top app screen's stage. */
+    static JsonObject morphState() {
+        JsonObject o = new JsonObject();
+        o.add("last", org.relaychat.agent.android.apps.AppMorph.lastMarks);
+        synchronized (org.relaychat.agent.android.apps.AppMorph.lastGeometry) {
+            o.add("geometry", org.relaychat.agent.android.apps.AppMorph.lastGeometry.deepCopy());
+        }
+        synchronized (org.relaychat.agent.android.apps.AppMorph.lastProbe) {
+            o.add("probe", org.relaychat.agent.android.apps.AppMorph.lastProbe.deepCopy());
+        }
+        o.addProperty("slowFactor", org.relaychat.agent.android.apps.AppMorph.slowFactor);
+        JsonObject screen = RelayMain.call(new Callable<JsonObject>() {
+            @Override
+            public JsonObject call() {
+                RelayAppScreen s = RelayApps.topScreen();
+                return s != null ? s.morphState() : new JsonObject();
+            }
+        }, new JsonObject());
+        o.add("screen", screen);
+        return o;
+    }
+
+    /** The benchmark's last run. */
+    static final class ScrollBenchmarkState {
+        static JsonObject get() {
+            JsonObject s = org.relaychat.agent.android.apps.ScrollBenchmark.status;
+            return s != null ? s.deepCopy() : new JsonObject();
         }
     }
 

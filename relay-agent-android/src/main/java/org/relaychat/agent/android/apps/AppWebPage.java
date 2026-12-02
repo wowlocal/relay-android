@@ -391,9 +391,9 @@ public final class AppWebPage {
             w.setBackgroundColor(dark ? 0xFF000000 : 0xFFFFFFFF);
             w.setOverScrollMode(WebView.OVER_SCROLL_IF_CONTENT_SCROLLS);
         }
-        // The agent's page runtime (its document-start prelude) and the app's console for its `console` verb. Widget
-        // pages get no prelude (the debug remote's widget-js injects it when used).
-        if (!widget) ScriptRuntime.onBrowserWebView(w);
+        // The agent's page runtime (its document-start prelude: small, the page script itself comes only when used) and
+        // the app's console for its `console` verb; widget pages have it too (the debug remote's widget-js).
+        ScriptRuntime.onBrowserWebView(w);
         ScriptRuntime runtime = ScriptRuntime.of(w);
         if (runtime != null) {
             runtime.setConsoleSource(new ScriptRuntime.ConsoleSource() {

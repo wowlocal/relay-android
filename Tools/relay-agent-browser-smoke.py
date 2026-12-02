@@ -257,6 +257,9 @@ def main():
     # Phases 5 and 6 (native helpers, relay.agent), Tools/relay_agent_native.py.
     ap.add_argument("--native-helpers", action="store_true", help="relay.fetch / relay.browse from a bot app, the Browser tile, real sign-ins (no model)")
     ap.add_argument("--agent", action="store_true", help="relay.agent against the relaybrowser profile's live worker: tools, call, ask, into, cache, tells, the outbox, presence wakes, §8.1 (not app_worker: false)")
+    # Phase 7 (widgets, the scroll benchmark), Tools/relay_agent_widgets.py.
+    ap.add_argument("--widgets", action="store_true", help="widgets: relay.json, the tab, app_report widgets + contact sheet, data, interactive (real taps), the morph, Size/Remove/Show, snapshots, renderer kill, policies, versions")
+    ap.add_argument("--scrollbench", choices=["quick", "full", "smoke"], help="the DEBUG scroll benchmark on the device (apps do=scrollbench), its results and the posted report")
     a = ap.parse_args()
     global USE_V1
     USE_V1 = a.v1
@@ -271,7 +274,7 @@ def main():
         return
     os.makedirs(a.shots, exist_ok=True)
     device = Device(a.serial)
-    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "context", "apps", "native_helpers", "agent") if getattr(a, m)]
+    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "context", "apps", "native_helpers", "agent", "widgets", "scrollbench") if getattr(a, m)]
     if modes:
         spec = importlib.util.spec_from_file_location("relay_agent_modes", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_modes.py"))
         mods = importlib.util.module_from_spec(spec)
@@ -283,8 +286,17 @@ def main():
         native_spec = importlib.util.spec_from_file_location("relay_agent_native", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_native.py"))
         native_mod = importlib.util.module_from_spec(native_spec)
         native_spec.loader.exec_module(native_mod)
+        widgets_spec = importlib.util.spec_from_file_location("relay_agent_widgets", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_widgets.py"))
+        widgets_mod = importlib.util.module_from_spec(widgets_spec)
+        widgets_spec.loader.exec_module(widgets_mod)
         for m in modes:
             run = mods.Run(a, sys.modules[__name__], device, base, token)
+            if m == "widgets":
+                failed += widgets_mod.widgets(run)
+                continue
+            if m == "scrollbench":
+                failed += widgets_mod.scrollbench(run, a.scrollbench)
+                continue
             fn = (mods.eval_mode if m == "eval" else apps_mod.apps if m == "apps" else native_mod.native_helpers if m == "native_helpers"
                   else native_mod.agent if m == "agent" else getattr(mods, m))
             failed += fn(run)
