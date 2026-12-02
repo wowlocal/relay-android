@@ -317,7 +317,29 @@ class Phone:
                 return n
         return None
 
+    # Relay (Telegram's NotificationsController) posts a heads-up for a bot message while the person is outside its
+    # DM; it covers the top of the screen for a few seconds, and a tap there lands on it (its inline Reply, or the
+    # shade). A tap in that band waits until no heads-up is pinned, as a person would (at most `HEADS_UP_WAIT` s).
+    HEADS_UP_BAND = 420
+    HEADS_UP_WAIT = 12.0
+    heads_up_waits = 0
+
+    def heads_up(self):
+        out = self.shell("dumpsys activity service com.android.systemui/.SystemUIService | grep -m1 headsUpPinned=")
+        return "headsUpPinned=true" in out
+
+    def wait_heads_up(self):
+        began = time.time()
+        while self.heads_up() and time.time() - began < self.HEADS_UP_WAIT:
+            time.sleep(0.5)
+        waited = time.time() - began
+        if waited > 0.4:
+            Phone.heads_up_waits += 1
+            print("    (waited %.1f s for a heads-up notification to go before a tap at the top)" % waited)
+
     def tap(self, x, y):
+        if y < self.HEADS_UP_BAND:
+            self.wait_heads_up()
         self.shell("input tap %d %d" % (x, y))
 
     def tap_node(self, node):

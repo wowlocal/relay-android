@@ -28,9 +28,13 @@ composer (tap the composer, `input text`, tap Send; a "/" command that is unknow
 Relay's "Send as Message"), waits for the bot's turn to end (read-only from the profile's state.db: the user row by
 `platform_message_id`, then the session's rows until the final assistant text has been quiet), and answers on the phone
 what the person would answer, with real touches (`adb shell input tap`, touch and hold = `input swipe x y x y 800`):
-the permission sheet, the code sheet, sign-ins on the site the bot handed over, Done, Take over and Give back. Native
-Views (Relay's sheets, the agent bar, the composer, dialogs) are found with uiautomator; web content is located and
-asserted through the debug remote's `js` op (getBoundingClientRect × the WebView's `screen-rect`), never uiautomator.
+the permission sheet, the code sheet, sign-ins on the site the bot handed over, Done, Take over and Give back. Relay's
+own drawn views (the consent and code sheets, the touch-and-hold menu, the agent bar, the HTTP sign-in dialog's fields,
+the composer and its Send, the Apps tab's tiles, the app capsule's ✕) carry no uiautomator labels: they are located
+with the rects the debug remote reports (DEBUG_AGENT `state` / `ui` / `composer`, DEBUG_APPS `tiles` / `ui`) and
+touched there, as the smoke modes do; Android dialogs with text ("Send as Message") are found with uiautomator; web
+content is located and asserted through the debug remote's `js` op (getBoundingClientRect × the WebView's
+`screen-rect`), never uiautomator.
 The debug remote (`am broadcast -a org.relaychat.DEBUG_AGENT|DEBUG_APPS --es op … --es rid …`) is used only to read
 the device's state, to navigate (DEBUG_OPEN_CHAT for the DM, the Apps tab), and for setup (forgetting the saved
 permission, closing the browser, emptying saucedemo's cart with `js`); relaunching the app is `am force-stop` +
@@ -46,8 +50,8 @@ Scenarios (the campaign plan, as iOS): 1 saucedemo cheapest item + hand-over sig
 dynamic loading, iframe editor, slider, dropdown, checkboxes); 3 Wikipedia research with sources; 4 Take over
 mid-task; 5 browsing context (browsed by the person, minimized); 6a water tracker + two changes, 6b live dashboard
 (relay.fetch), 6c relay.browse of a JavaScript-built page; 7 count links with JavaScript (eval: the code sheet, then
-the site grant); 8a relaunch mid-task, 8b WebSocket reconnect mid-task, 8c /stop mid-task (bob swipes the browser
-down to reach the chat); 9 Always Allow across a relaunch; 10 an HTTP sign-in dialog (the-internet's Basic Auth, with
+the site grant); 8a relaunch mid-task, 8b WebSocket reconnect mid-task, 8c /stop mid-task (bob minimizes the browser
+to reach the chat); 9 Always Allow across a relaunch; 10 an HTTP sign-in dialog (the-internet's Basic Auth, with
 the credentials its home page shows); 11 "open github com" goes to the phone; 12 an app built through the DM that
 calls the bot's GitHub MCP with relay.agent.call and summarises with relay.agent.ask (checked against `gh` on the
 Mac); 13 the presence wake (Relay force-stopped right after bob's request, the bot gets client_unavailable and
@@ -55,8 +59,12 @@ registers a wake, Relay relaunched, the bot continues by itself); 14 a widget fo
 4b (Take over while the bot's open runs) is not in the default order: the open is usually over before the harness
 sees it.
 
-Setup that is not the bot's behaviour: emptying saucedemo's cart (the debug remote's `js` on the page a setup `open`
-loaded; iOS used an eval command), forgetting the saved permission before scenarios 1, 7 and 9, closing the browser
+Relay posts a heads-up notification for each bot message while bob is outside the DM (Telegram's in-app
+notifications); a tap in the top 420 px waits until none is pinned (SystemUI's headsUpPinned), and a notification
+shade left open is collapsed (both printed), so a harness tap never lands on them.
+
+Setup that is not the bot's behaviour: emptying saucedemo's cart and signing out (the debug remote's `js` on the page
+a setup `open` loaded; iOS used an eval command), forgetting the saved permission before scenarios 1, 7 and 9, closing the browser
 before 1, 5, 7, 9 and 10. Hermes asks in the chat before the bot runs some of its own local commands; bob answers
 those there ("/approve session").
 
@@ -72,15 +80,20 @@ from relay_agent_campaign_lib import (PLUGIN, AGENT_ACTION, APPS_ACTION, Phone, 
 
 # ------------------------------------------------------------------------------------------- what each scenario needs
 
-# Debug ops that exist in phase 1 (docs/relay/AGENT-BROWSER.md §9.1). Everything else is named as the design lists it
-# (§5 "Debug remote": every iOS `agent-browser do=` and `apps do=` op), with the phase that brings it.
-AGENT_OPS_NOW = {"state", "allow", "allow-always", "deny", "done", "stop", "forget", "takeover", "giveback", "browse",
-                 "minimize", "maximize", "close-browser", "js", "ws-reconnect", "input", "screen-rect", "renderer", "trust"}
-OP_PHASE = {("agent", "eval-once"): "B2", ("agent", "eval-site"): "B2", ("agent", "eval-deny"): "B2",
-            ("agent", "select"): "B3", ("agent", "context"): "B3", ("agent", "clear-history"): "B3",
-            ("apps", "tab"): "B4", ("apps", "reveal"): "B4", ("apps", "state"): "B4", ("apps", "js"): "B4",
-            ("apps", "close"): "B4", ("apps", "pull"): "B4", ("apps", "screen-rect"): "B4 (Android addition)",
-            ("apps", "widgets"): "B7", ("apps", "widget-js"): "B7", ("apps", "tap"): "B7"}
+# The debug ops as built (docs/relay/AGENT-BROWSER.md §9.1, §10.1, §11.1, §12.1, §13.1, §14.8, §15.1; the javadoc of
+# RelayAgentDebug / RelayAppsDebug), with the phase that brought each one the campaign uses.
+OP_PHASE = {**{("agent", op): "B1" for op in ("state", "allow", "allow-always", "deny", "done", "stop", "forget", "takeover",
+                                              "giveback", "browse", "minimize", "maximize", "close-browser", "js",
+                                              "ws-reconnect", "input", "screen-rect", "renderer", "trust")},
+            **{("agent", op): "B2" for op in ("ui", "eval-once", "eval-site", "eval-deny", "hold-menu", "http-auth",
+                                              "person-request", "live")},
+            **{("agent", op): "B3" for op in ("context", "clear-history", "select", "app-used", "composer", "compose")},
+            **{("apps", op): "B4" for op in ("state", "tab", "open", "close", "pull", "reset", "delete", "js", "browser-tile",
+                                             "screen-rect", "tiles", "reveal", "ui", "menu", "confirm")},
+            **{("apps", op): "B7" for op in ("widgets", "tap", "widget-js")}}
+# Every scenario reaches the DM and types through these (go_to_dm / type_message): the composer's rects and text, the
+# app screen on top (closed with its capsule's ✕), Hermes's approvals. They are listed once here, not per scenario.
+COMMON = {"agent": {"state", "screen-rect", "minimize", "composer", "compose", "ui"}, "apps": {"state", "ui", "close"}}
 
 # Per scenario: the debug ops it calls (agent = DEBUG_AGENT, apps = DEBUG_APPS; DEBUG_OPEN_CHAT is used by every
 # scenario to reach the DM), the device features the bot's path needs, and the earliest phase it can pass in.
@@ -111,21 +124,21 @@ SCENARIO_TABLE = {
            "phase": "B2"},
     "4b": {"agent": ["state", "screen-rect", "js", "minimize", "giveback", "done", "allow"], "apps": [],
            "features": ["as 4, with state.runningAction == 'open' (B1)"], "phase": "B2"},
-    "5":  {"agent": ["state", "screen-rect", "minimize", "close-browser", "browse"], "apps": ["tab"],
+    "5":  {"agent": ["state", "screen-rect", "minimize", "close-browser", "browse"], "apps": ["tab", "tiles"],
            "features": ["Apps tab Browser tile with an address field (B4; falls back to the `browse` op)",
                         "browser ✕ found by uiautomator (falls back to `close-browser`)",
                         "relay_context on bob's post + api_content note (B3)", "page_text of a minimized page (B3)"],
            "phase": "B3"},
     "6a": {"agent": ["state", "screen-rect", "minimize"],
-           "apps": ["tab", "reveal", "screen-rect", "js", "state", "close"],
+           "apps": ["tab", "reveal", "tiles", "open", "screen-rect", "js", "state", "close"],
            "features": ["app push + Apps tab icon with accessible label/desc = app name (B4)",
                         "capsule ✕ as a native View (desc 'Close') (B4)", "relay.data/localStorage kept across versions (B4)"],
            "phase": "B4"},
     "6b": {"agent": ["state", "screen-rect", "minimize"],
-           "apps": ["tab", "reveal", "js", "state", "close"],
+           "apps": ["tab", "reveal", "tiles", "open", "js", "state", "close"],
            "features": ["relay.fetch (B5)", "app read through apps `js` (innerText)"], "phase": "B5"},
     "6c": {"agent": ["state", "screen-rect", "minimize"],
-           "apps": ["tab", "reveal", "js", "state", "close"],
+           "apps": ["tab", "reveal", "tiles", "open", "js", "state", "close"],
            "features": ["relay.browse hidden page (B5)"], "phase": "B5"},
     "7":  {"agent": ["state", "screen-rect", "minimize", "forget", "close-browser"], "apps": [],
            "features": ["eval + the code sheet as native buttons Run Once / Allow on This Site… / Don't Allow (B2)",
@@ -149,7 +162,7 @@ SCENARIO_TABLE = {
     "11": {"agent": ["state", "screen-rect", "minimize"], "apps": [],
            "features": ["open (B1)"], "phase": "B1"},
     "12": {"agent": ["state", "screen-rect", "minimize"],
-           "apps": ["tab", "reveal", "js", "state", "close"],
+           "apps": ["tab", "reveal", "tiles", "open", "js", "state", "close"],
            "features": ["relay.agent.call / ask (B6)", "apps state.agent.log (B6)", "`gh` on the Mac"], "phase": "B6"},
     "13": {"agent": ["state", "screen-rect", "minimize"], "apps": [],
            "features": ["client_unavailable + wake_registered while Relay is force-stopped (plugin)",
@@ -200,9 +213,11 @@ ASKS = {
 SESSION = "/new, Send as Message, /approve on Hermes's confirmation (a fresh bot session)"
 STEPS = {
     "1": ["setup: giveback + done (nothing left in force); open saucedemo (setup command, Allow via `allow`), `js` "
-          "localStorage.removeItem('cart-contents'), close", "setup: forget, close-browser", SESSION,
-          "ask 1; on the permission sheet tap Allow; on the hand-over tap #user-name / #password / #login-button on the page "
-          "(js rect × screen-rect) and type standard_user / secret_sauce, then tap Done on the bar",
+          "localStorage.removeItem('cart-contents') and the session cookie removed (signed out; on the page on top or the "
+          "minimized one), close", "setup: forget, close-browser", SESSION,
+          "ask 1; on the permission sheet tap Allow; on the hand-over tap #user-name / #password on the page (js rect × "
+          "screen-rect), empty them, type standard_user / secret_sauce, tap Login (or the keyboard's Enter when Login is "
+          "under the bar or the keyboard), check the page left the form (≤3 attempts), then tap Done on the bar",
           "wait for the injected turn and its end", "checks: hand-over seen, injected turn, password never typed by the bot, "
           "Sauce Labs Onesie $7.99 in the final answer", "shots: consent, handover, signing-in, signed-in, browser-end, chat-end"],
     "2": [SESSION + " (before 2a only)", "for each of 2a-2f: ask; Allow when asked; maximize a minimized browser; shot page;"
@@ -216,7 +231,7 @@ STEPS = {
            "Give back woke the bot"],
     "5": [SESSION, "close-browser", "5a: bob opens en.wikipedia.org/wiki/Moka_pot (Apps tab Browser tile + typed address, else "
           "`browse url=`), closes it with the browser's ✕; asks 'what's this?'", "checks: relay_context page state closed, "
-          "the api_content note, moka in the answer", "5b: bob opens French_press, swipes the browser down (minimized); asks for "
+          "the api_content note, moka in the answer", "5b: bob opens French_press, minimizes the browser (its chevron); asks for "
           "three bullets", "checks: relay_context minimized, the bot read the page, French press, 3 bullets"],
     "6a": [SESSION, "ask to build; the pushed app opened from the Apps tab (apps tab/reveal, real tap on its icon)",
            "bob taps two of the app's buttons (apps js rects × apps screen-rect); localStorage read with apps js",
@@ -228,7 +243,7 @@ STEPS = {
     "8a": [SESSION, "ask the long task; after the first open result: force-stop + am start (relaunch), reopen the DM",
            "checks: the relaunch happened mid-task, the task finished (checkbox/dropdown/input in the answer)"],
     "8b": [SESSION, "ask the long task; after the first open result: `ws-reconnect`", "checks: as 8a"],
-    "8c": [SESSION, "ask the 12-page task; after the first open result: swipe the browser down, type /stop (Send as Message)",
+    "8c": [SESSION, "ask the 12-page task; after the first open result: minimize the browser (its chevron), type /stop (Send as Message)",
            "checks: state.running false, no tool calls in the 30 s after the turn ended"],
     "9": [SESSION, "setup: forget, close-browser", "ask 1; on the permission sheet touch and hold Allow (input swipe x y x y 800), "
           "tap 'Always Allow …' in the popup", "check alwaysAllowedBots; relaunch (force-stop + am start); check again",
@@ -242,7 +257,8 @@ STEPS = {
     "13": [SESSION, "type the request, force-stop Relay as soon as the post is on the server", "wait for the turn without the "
            "phone: client_unavailable + wake_registered in results", "20 s closed; am start; wait for the injected turn",
            "checks: the woken turn opened example.com on the phone, the browser shows it, 'Example Domain' in the answer"],
-    "14": ["setup: roll the water tracker back to its newest version without widgets (plugin REST), apps pull", SESSION,
+    "14": ["setup: roll the water tracker back to its newest version without widgets, or (every version has one) push "
+           "the head's pages without relay.json and the widget page (plugin REST as the bot), apps pull", SESSION,
            "ask; checks: a new version, relay.json widget (s, interactive), its page calls relay.widget.ready, the push's phone "
            "report rendered it", "apps tab/pull/state/reveal; bob taps the widget's button (apps widgets frame + widget-js rect)",
            "checks: localStorage changed, the tab stays; apps tap opens the app (morph)"],
@@ -340,11 +356,52 @@ def tap_web(find_element_js):
 
 
 def bar_node(nodes=None):
-    return PHONE.find(desc="relay-agent-bar", nodes=nodes)
+    """The agent bar's rect on screen ({x, y, w, h, cx, cy}) from the debug state (the bar is drawn by Relay itself:
+    uiautomator sees no labels in it), or None."""
+    return ((state().get("barRects") or {}).get("bar")) or None
+
+
+def tap_rect(r):
+    PHONE.tap(int(r["cx"]), int(r["cy"]))
+
+
+def wait_ui(pred, seconds=5.0, op="state"):
+    """Polls the agent remote's `state` (or `ui`) until pred(extra) is truthy; the last extra."""
+    end, st = time.time() + seconds, {}
+    while time.time() < end:
+        st = agent(op, wait=10).get("extra") or {}
+        if pred(st):
+            return st
+        time.sleep(0.3)
+    return st
+
+
+def tap_sheet(name, hold=None):
+    """A real touch on a button of Relay's consent / code sheet (allow, deny, once, site) at the rect the debug state
+    reports after the slide-in; `hold` ms = touch and hold. True when the rect was there."""
+    time.sleep(0.4)
+    r = (wait_ui(lambda s: (s.get("sheetRects") or {}).get(name), 4).get("sheetRects") or {}).get(name)
+    if not r:
+        return False
+    if hold:
+        PHONE.hold(int(r["cx"]), int(r["cy"]), ms=hold)
+    else:
+        tap_rect(r)
+    return True
+
+
+def tap_hold_menu(prefix):
+    """A real tap on the touch-and-hold menu's item whose title starts with `prefix`."""
+    menu = wait_ui(lambda s: (s.get("holdMenu") or {}).get("rect"), 4, op="ui").get("holdMenu") or {}
+    if menu.get("rect") and (menu.get("title") or "").startswith(prefix):
+        tap_rect(menu["rect"])
+        return menu.get("title")
+    return None
 
 
 def tap_native(*labels, prefix=False, hold=None, nodes=None):
-    """A real touch on a native View found by uiautomator text or content-desc (the first label that matches)."""
+    """A real touch on a native View found by uiautomator text or content-desc (the first label that matches): for
+    Android Views that carry text (AlertDialogs such as "Send as Message"), not Relay's drawn sheets and bar."""
     nodes = nodes if nodes is not None else PHONE.dump()
     for label in labels:
         n = PHONE.find(text=label, desc=label, prefix=prefix, nodes=nodes)
@@ -357,17 +414,20 @@ def tap_native(*labels, prefix=False, hold=None, nodes=None):
     return False
 
 
+BAR_KEYS = {"done": "done", "take over": "take-over", "give back": "give-back", "stop": "stop"}
+
+
 def tap_bar(*labels):
-    """A button on the agent bar (Done, Take over, Give back, Stop): the matching node inside the bar's bounds first."""
-    nodes = PHONE.dump()
-    bar = bar_node(nodes)
-    for label in labels:
-        for n in nodes:
-            if n.web or (n.text.lower() != label.lower() and n.desc.lower() != label.lower()):
-                continue
-            if bar is None or (bar.bounds[1] <= n.center[1] <= bar.bounds[3]):
-                PHONE.tap_node(n)
+    """A button on the agent bar (Done, Take over, Give back, Stop): a real tap at the rect the debug state reports
+    (`barRects`; the bar is drawn, so uiautomator sees no buttons in it)."""
+    for _ in range(6):
+        rects = state().get("barRects") or {}
+        for label in labels:
+            r = rects.get(BAR_KEYS.get(label.lower(), label.lower()))
+            if r:
+                tap_rect(r)
                 return True
+        time.sleep(0.5)
     return False
 
 
@@ -441,29 +501,28 @@ class Person:
         time.sleep(0.8)
         shot(self.scn, "consent", "The permission sheet: " + short(st.get("consentPrompt") or "", 120))
         if self.consent == "always":
-            ok = False
-            if tap_native("Allow", hold=800):
-                time.sleep(1.0)
+            title = None
+            for _ in range(2):
+                if not tap_sheet("allow", hold=800):
+                    break
+                time.sleep(0.3)
                 shot(self.scn, "consent-menu", "Touch and hold Allow: the Always Allow menu")
-                ok = tap_native("Always Allow", prefix=True)
-            self.note("consent: Always Allow (adb hold + menu)" if ok else "consent: Always Allow menu NOT found")
+                title = tap_hold_menu("Always Allow")
+                if title:
+                    break
+            self.note(f"consent: Always Allow (adb hold + menu “{title}”)" if title else "consent: Always Allow menu NOT found")
         elif self.consent == "deny":
-            ok = tap_native("Don't Allow")
+            ok = tap_sheet("deny")
             self.note("consent: Don't Allow (adb)" + ("" if ok else " — NOT found"))
         else:
-            ok = tap_native("Allow")
+            ok = tap_sheet("allow")
             self.note("consent: Allow (adb)" + ("" if ok else " — NOT found"))
         time.sleep(1.0)
 
     def answer_eval(self, st):
         time.sleep(0.8)
         shot(self.scn, "eval-sheet", "The code sheet: " + short(st.get("evalPrompt") or "", 140))
-        if self.eval_answer == "site":
-            ok = tap_native("Allow on This Site", prefix=True)
-        elif self.eval_answer == "deny":
-            ok = tap_native("Don't Allow")
-        else:
-            ok = tap_native("Run Once")
+        ok = tap_sheet({"site": "site", "deny": "deny"}.get(self.eval_answer, "once"))
         self.note(f"eval sheet: {self.eval_answer} (adb)" + ("" if ok else " — NOT found"))
         time.sleep(1.0)
 
@@ -495,19 +554,40 @@ class Person:
             self.handled.add(hid)
             self.note("hand-over: " + short(st.get("bar") or "", 160))
             time.sleep(1.5)
-            shot(self.scn, "handover", "The bot handed the page over: " + short(st.get("bar") or "", 100))
+            k = sum(1 for e in self.events if e["event"].startswith("hand-over"))
+            shot(self.scn, "handover" + ("" if k <= 1 else f"-{k}"), "The bot handed the page over: " + short(st.get("bar") or "", 100))
             if self.on_handover:
                 self.on_handover(self, st)
         return st
 
 
 def minimize_browser():
-    """The person swipes the browser sheet down from its header: it stays live in the tabs at the bottom."""
+    """The person minimizes the browser with the chevron in its header (a real tap): in a sheet that button always
+    minimizes (ArticleViewer: forwardButton → sheet.dismiss(true); uiautomator calls it "Forward", Telegram's label
+    for its other state). Falls back to the debug remote's `minimize` (printed). Returns how."""
     rect = agent("screen-rect").get("extra") or {}
-    w, h = PHONE.size()
-    top = max(40, int(rect.get("y", 160)) - 30)
-    PHONE.swipe(w // 2, top, w // 2, h - 120, 400)
+    web_top = int(rect.get("y") or 160)
+    for n in PHONE.dump():
+        if n.web or n.center[1] >= web_top or n.center[1] < 60:
+            continue
+        if n.desc.lower() in ("forward", "collapse", "minimize"):
+            PHONE.tap_node(n)
+            time.sleep(1.5)
+            if not browser_shown():
+                return "the header's chevron (a real tap)"
+            break
+    print("    (no header chevron minimized the browser: debug remote minimize)")
+    agent("minimize")
     time.sleep(1.5)
+    return "debug remote minimize"
+
+
+def collapse_shade():
+    """A notification shade left open (a heads-up or a stray gesture) swallows every tap: closed, and printed."""
+    if "NotificationShade" in PHONE.shell("dumpsys window | grep mCurrentFocus"):
+        print("    (the notification shade was open: collapsed)")
+        PHONE.shell("cmd statusbar collapse")
+        time.sleep(0.8)
 
 
 def close_browser_as_person():
@@ -527,24 +607,40 @@ def close_browser_as_person():
     return "debug remote close-browser (no ✕ found)"
 
 
-def in_dm(nodes):
-    if not PHONE.composer(nodes):
-        return False
-    return any(not n.web and any(name and name.lower() in (n.text + " " + n.desc).lower() for name in BOT_NAMES) for n in nodes)
+DM_DIALOG = {"id": None}   # the DM's dialog id in Relay (the composer op's dialogId), learnt on the first DEBUG_OPEN_CHAT
+
+
+def composer():
+    """The open chat's composer (field and Send rects, text, dialogId) from the debug remote, or {}."""
+    r = agent("composer", wait=10)
+    return (r.get("extra") or {}) if r.get("ok") else {}
+
+
+def in_dm():
+    comp = composer()
+    return bool(comp.get("field")) and DM_DIALOG["id"] is not None and comp.get("dialogId") == DM_DIALOG["id"]
+
+
+def open_dm():
+    PHONE.open_chat(A.channel)
+    time.sleep(3.0)
+    comp = composer()
+    if comp.get("field") and DM_DIALOG["id"] is None:
+        DM_DIALOG["id"] = comp.get("dialogId")
+    return comp
 
 
 def go_to_dm():
-    """The DM on top: a browser the bot left on top is swiped down (minimized) the way the person would; then the
-    DM (DEBUG_OPEN_CHAT when another screen is on top)."""
+    """The DM on top: a browser the bot left on top is minimized with its chevron, as the person would; an app
+    screen is closed with its capsule's ✕; then the DM (DEBUG_OPEN_CHAT when another screen is on top)."""
+    collapse_shade()
     st = state()
     if browser_shown(st):
         minimize_browser()
-        if browser_shown():
-            agent("minimize")
-            time.sleep(1.5)
-    if not in_dm(PHONE.dump()):
-        PHONE.open_chat(A.channel)
-        time.sleep(3.0)
+    if (apps("state", wait=15).get("extra") or {}).get("top") == "RelayAppScreen":
+        close_app_as_person()
+    if not in_dm():
+        open_dm()
 
 
 def post_by_person(since):
@@ -552,46 +648,47 @@ def post_by_person(since):
     return max(mine, key=lambda p: p["create_at"]) if mine else None
 
 
-def tap_send():
-    for _ in range(3):
-        nodes = PHONE.dump()
-        n = PHONE.find(desc="Send", nodes=nodes)
-        if n:
-            x1, y1, x2, y2 = n.bounds
-            # As test_a5_write.tap_send: the Send node is wider than its icon.
-            PHONE.tap(x2 - 44 if x2 - x1 > 88 else (x1 + x2) // 2, (y1 + y2) // 2)
-            return True
-        time.sleep(0.5)
-    return False
+def tap_send(comp):
+    """A real tap on Send: its icon is drawn at the right end of its (wider) view, which overlaps the field."""
+    send = comp["send"]
+    PHONE.tap(send["x"] + send["width"] - min(send["height"], send["width"]) // 2, send["cy"])
 
 
 def type_message(text):
-    """Types `text` into the DM's composer (`input text`) and taps Send; returns the person's post (with its props)."""
+    """Types `text` into the DM's composer (a real tap on the field, `input text`) and taps Send; returns the
+    person's post (with its props). When `input text` did not give the text as written the debug op `compose` sets it
+    (noted), and Send stays a real tap."""
     go_to_dm()
     since = int(time.time() * 1000) - 500
-    field = PHONE.composer()
-    if not field:
-        PHONE.open_chat(A.channel)
-        time.sleep(3.0)
-        field = PHONE.composer()
-    if not field:
+    comp = composer()
+    if not comp.get("field"):
+        comp = open_dm()
+    if not comp.get("field"):
         print("    !! no composer")
         return None
-    draft = field.text.strip()
-    if draft and draft != field.hint.strip() and not draft.lower().startswith(("message", "write a message")):
-        PHONE.clear_field(field, max_chars=len(draft) + 10)   # a draft left from an interrupted run
-    PHONE.tap_node(field)
+    if comp.get("text"):
+        agent("compose", text="")   # a draft left from an interrupted run
+    tap_rect(comp["field"])
     time.sleep(0.6)
     PHONE.type_text(text)
-    time.sleep(0.6)
-    if not tap_send():
-        print("    !! no Send button")
+    time.sleep(0.8)
+    comp = composer()
+    if comp.get("text") != text:
+        print(f"    (input text gave {comp.get('text')!r}: the text is set with the debug op compose)")
+        agent("compose", text=text)
+        time.sleep(0.4)
+        comp = composer()
+    tap_send(comp)
+    time.sleep(0.8)
     if text.startswith("/"):
-        # A command the server does not know: Relay asks "Unknown command" — Send as Message.
-        for _ in range(8):
-            time.sleep(0.5)
+        # A command the server does not know: Relay asks "Command not found" — Send as Message.
+        for _ in range(10):
             if tap_native("Send as Message"):
                 break
+            time.sleep(0.5)
+    elif composer().get("text"):
+        print("    (the tap on Send did not send: sent with the composer's own Send, debug op)")
+        agent("compose", send="1")
     for _ in range(30):
         p = post_by_person(since)
         if p:
@@ -599,6 +696,14 @@ def type_message(text):
         time.sleep(0.5)
     print("    !! the person's post did not arrive")
     return None
+
+
+def is_answer(p):
+    """A post of the model's own (not a status line of Hermes, not the plugin's note such as "… gave the page back",
+    not Hermes's approval question)."""
+    props = p.get("props") or {}
+    return not p["message"].lstrip().startswith(STATUS_PREFIXES) and props.get("from_plugin") not in ("true", True) \
+        and "needs your OK" not in p["message"]
 
 
 def bot_posts(since):
@@ -655,6 +760,26 @@ def wait_injected(session, after_id, device=None, limit=600.0):
     return None
 
 
+def follow_injected(s, rid, device, quiet=20, limit=600, wait_limit=240, rounds=4):
+    """After a turn that may have ended on a hand-over or a take-over: follows the plugin's injected turns
+    ([relay_browser] …) to the end. An injected turn the ask already waited through is not waited for again; a new
+    one is waited for only while the page is still with the person (handed over / taken over). Returns the first
+    injected row id, or None."""
+    first = None
+    for _ in range(rounds):
+        nxt = DB.injected_after(s.session, s.last_row or rid)
+        if nxt is None:
+            st = state()
+            if not (st.get("handedOver") or st.get("takenOver")):
+                break
+            nxt = wait_injected(s.session, s.last_row or rid, device, limit=wait_limit)
+            if nxt is None:
+                break
+        first = first or nxt
+        s.last_row = wait_idle(s.session, nxt, device, quiet=quiet, limit=limit)
+    return first or DB.injected_after(s.session, rid)
+
+
 class Scenario:
     def __init__(self, scn, title):
         self.scn, self.title, self.t0 = scn, title, time.time()
@@ -682,8 +807,9 @@ class Scenario:
         self.first_row = self.first_row or rid
         newest = wait_idle(session, rid, device, quiet=quiet, limit=limit, until=until)
         self.last_row = newest
-        replies = [p["message"] for p in bot_posts(since)]
-        answers = [m for m in replies if not m.lstrip().startswith(STATUS_PREFIXES)]
+        posts = bot_posts(since)
+        replies = [p["message"] for p in posts]
+        answers = [p["message"] for p in posts if is_answer(p)]
         final = answers[-1] if answers else ""
         api = db_rows("select api_content from messages where id = ?", (rid,))
         self.asks.append({"asked": text, "post_id": post["id"], "relay_context": (post.get("props") or {}).get("relay_context"),
@@ -766,9 +892,15 @@ def empty_saucedemo_cart():
     agent("done")
     setup_command("open", {"url": SAUCE + "/inventory.html"})
     # iOS used an eval command (answered on the code sheet); the debug remote's js reaches the same page storage.
-    left = page_js("localStorage.removeItem('cart-contents'); return localStorage.getItem('cart-contents');")
+    # Signed out as well (saucedemo keeps its session in the cookie session-username), so the bot meets the sign-in.
+    code = ("localStorage.removeItem('cart-contents'); document.cookie = 'session-username=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/'; "
+            "return [location.host, localStorage.getItem('cart-contents'), document.cookie];")
+    # The setup open runs where the browser is: on top, or minimized when the person minimized it before.
+    left = page_js(code) or page_js(code, which="minimized")
+    if not left:
+        print("  !! setup: saucedemo's cart could not be emptied (no page answered js)")
     r = setup_command("close", {})
-    print("  (setup: saucedemo cart emptied: %s, left %r)" % (r.get("ok"), left))
+    print("  (setup: saucedemo cart emptied and signed out: %s, left %r)" % (r.get("ok"), left))
 
 
 def apps_of_person():
@@ -809,20 +941,42 @@ def tap_app_button(app_id, pattern):
     return b["t"]
 
 
+def app_tile(item):
+    tiles = (apps("tiles").get("extra") or {}).get("tiles") or []
+    return next((t for t in tiles if t.get("item") == item), None)
+
+
 def open_app_as_person(app):
-    """The Apps tab (debug-remote navigation), then a real touch on the app's icon (uiautomator: its name)."""
+    """The Apps tab (debug-remote navigation), then a real touch on the app's icon (its tile's rect from `tiles`)."""
     apps("tab")
-    # Widgets can put an icon below the fold: scroll it into view first (navigation, like do=tab).
+    time.sleep(1.2)
+    # Widgets can put an icon below the fold: scroll it into view first (navigation, like op=tab).
     apps("reveal", app=app["id"])
     time.sleep(1.5)
-    ok = tap_native(app["name"], "relay-app-" + app["id"], prefix=True)
-    time.sleep(3.5)
+    tile = app_tile("app:" + app["id"])
+    ok = False
+    if tile and tile.get("frame"):
+        PHONE.tap(int(tile["frame"]["cx"]), int(tile["frame"]["cy"]))
+        ok = True
+    for _ in range(20):
+        time.sleep(0.5)
+        st = apps("state").get("extra") or {}
+        if st.get("top") == "RelayAppScreen" and st.get("openApp") == app["id"]:
+            break
+    time.sleep(2.5)
+    if not ok:
+        print(f"    !! no tile for {app['id']}: opened with the debug remote")
+        apps("open", app=app["id"])
+        time.sleep(3.0)
     return ok
 
 
 def close_app_as_person():
-    """The ✕ of the app's capsule (top right, a real touch), else the debug remote."""
-    if not tap_native("relay-app-close", "Close"):
+    """The ✕ of the app's capsule (a real touch at its rect from apps `ui`), else the debug remote."""
+    ui = apps("ui").get("extra") or {}
+    if ui.get("close") and ui["close"].get("cx"):
+        tap_rect(ui["close"])
+    else:
         st = apps("state").get("extra", {})
         if st.get("open"):
             apps("close", app=str(st.get("open")))
@@ -830,8 +984,7 @@ def close_app_as_person():
 
 
 def final_answer(since_s):
-    replies = [p["message"] for p in bot_posts(int(since_s * 1000))]
-    answers = [m for m in replies if not m.lstrip().startswith(STATUS_PREFIXES)]
+    answers = [p["message"] for p in bot_posts(int(since_s * 1000)) if is_answer(p)]
     return answers[-1] if answers else ""
 
 
@@ -842,24 +995,64 @@ def calls(s):
 
 # --------------------------------------------------------------------------------------------- 1: saucedemo
 
+SAUCE_FIELDS_JS = ("const u = document.getElementById('user-name'), p = document.getElementById('password'); "
+                   "return {url: location.href, user: u ? u.value : null, password: p ? p.value.length : null}")
+
+
+def fill_web_field(element_js, value):
+    """A real tap on a page field, the caret moved to its end and the field emptied with Delete keys (what a person
+    does with a field that already holds text), then `input text`."""
+    if not tap_web(element_js):
+        return False
+    time.sleep(0.9)   # the keyboard comes up and the page is inset above the bar (it scrolls the field into view)
+    PHONE.key("KEYCODE_MOVE_END")
+    PHONE.shell("input keyevent " + " ".join(["KEYCODE_DEL"] * 40))
+    PHONE.type_text(value)
+    time.sleep(0.5)
+    return True
+
+
 def sign_in_saucedemo(device, st):
-    """The person signs in on saucedemo with the public test account the page shows, then taps Done (real taps on
-    the page's fields located with js; `input text`)."""
-    time.sleep(1.0)
-    ok = tap_web("return document.getElementById('user-name')")
-    time.sleep(0.6)
-    PHONE.type_text("standard_user")
-    ok2 = tap_web("return document.getElementById('password')")
-    time.sleep(0.6)
-    PHONE.type_text("secret_sauce")
-    time.sleep(0.4)
-    shot(device.scn, "signing-in", f"{PERSON} types the public test account (standard_user) on saucedemo herself")
-    ok3 = tap_web("return document.getElementById('login-button')")
-    time.sleep(3.0)
-    shot(device.scn, "signed-in", f"{PERSON} signed in; the bar still offers Done")
-    device.note(f"{PERSON} signed in with adb (username {ok}, password {ok2}, Login {ok3})")
+    """The person signs in on saucedemo (sign_in_saucedemo_page), then taps Done on the bar."""
+    sign_in_saucedemo_page(device)
     ok4 = tap_bar("Done")
     device.note(f"{PERSON} tapped Done (adb)" + ("" if ok4 else " — NOT found"))
+
+
+def sign_in_saucedemo_page(device):
+    """The person signs in on saucedemo with the public test account the page shows (real taps on the page's fields
+    located with js, `input text`), submits with a tap on Login, or the keyboard's Enter when Login is under the bar or
+    the keyboard, and checks the page left the sign-in form. At most three attempts. True when signed in."""
+    time.sleep(1.0)
+    n = sum(1 for e in device.events if "signed in" in e["event"] or "could not sign in" in e["event"]) + 1
+    how, page = "", {}
+    for attempt in range(1, 4):
+        page = page_js(SAUCE_FIELDS_JS) or {}
+        if "inventory" in (page.get("url") or ""):
+            how = "already signed in"
+            break
+        ok_u = fill_web_field("return document.getElementById('user-name')", "standard_user")
+        ok_p = fill_web_field("return document.getElementById('password')", "secret_sauce")
+        page = page_js(SAUCE_FIELDS_JS) or {}
+        if attempt == 1:
+            shot(device.scn, f"signing-in-{n}", f"{PERSON} types the public test account (standard_user) on saucedemo herself")
+        login = web_point("return document.getElementById('login-button')")
+        bar = (state().get("barRects") or {}).get("bar") or {}
+        if login and login.get("visible") and login["sy"] < bar.get("y", 10 ** 6) - 10:
+            PHONE.tap(login["sx"], login["sy"])
+            how = "tap on Login"
+        else:
+            PHONE.key("KEYCODE_ENTER")
+            how = "keyboard Enter (Login under the bar / keyboard)"
+        time.sleep(3.0)
+        page = page_js(SAUCE_FIELDS_JS) or {}
+        device.note(f"{PERSON} sign-in attempt {attempt}: fields typed {ok_u}/{ok_p}, {how} -> {short(page.get('url'), 60)}")
+        if "inventory" in (page.get("url") or ""):
+            break
+    signed = "inventory" in (page.get("url") or "")
+    shot(device.scn, f"signed-in-{n}", f"{PERSON} signed in; the bar still offers Done" if signed else f"{PERSON}'s sign-in did not go through")
+    device.note(f"{PERSON} signed in ({how})" if signed else f"{PERSON} could not sign in")
+    return signed
 
 
 def s1(scn="1"):
@@ -872,11 +1065,9 @@ def s1(scn="1"):
     device = Person(scn, consent="allow", on_handover=sign_in_saucedemo)
     post, final, rid = s.ask(ASKS["1"][0], device, limit=900)
     # The hand-over ends the turn; Done injects a turn that finishes the task.
-    inj = wait_injected(s.session, rid, device, limit=300) if s.session else None
+    inj = follow_injected(s, rid, device, quiet=20) if s.session else None
     s.check("the bot handed the sign-in over (it did not type the password)", any("hand-over" in e["event"] for e in device.events))
     s.check("Done woke the bot by itself (an injected [relay_browser] turn)", inj is not None)
-    if inj:
-        s.last_row = wait_idle(s.session, inj, device, quiet=20, limit=600)
     shot(scn, "browser-end", "The browser at the end of the task")
     traj = trajectory(s.session, s.first_row, s.last_row) if s.session else []
     typed_pw = [e for e in traj if e["kind"] == "call" and e["tool"] == "client_browser_type" and "secret_sauce" in (e["args"] or "")]
@@ -975,7 +1166,7 @@ def add_fleece_as_person(device):
             device.note(f"{PERSON} sees the Fleece Jacket already in the cart (its button says Remove)")
             return True
         bar = bar_node()
-        bar_top = bar.bounds[1] if bar else h
+        bar_top = bar["y"] if bar else h
         page_top = int(p["rect"].get("y", 0))
         if p["visible"] and page_top + 20 < p["sy"] < bar_top - 20:
             PHONE.tap(p["sx"], p["sy"])
@@ -1019,9 +1210,7 @@ def s4(scn="4", during_open=False):
                 time.sleep(3.0)
                 shot(scn, "taken-over", f"{PERSON} has the page (Take over): the bar says “You have the page”")
                 if web_point("return document.getElementById('login-button')"):
-                    tap_web("return document.getElementById('user-name')"); time.sleep(0.5); PHONE.type_text("standard_user")
-                    tap_web("return document.getElementById('password')"); time.sleep(0.5); PHONE.type_text("secret_sauce")
-                    tap_web("return document.getElementById('login-button')"); time.sleep(3.0)
+                    sign_in_saucedemo_page(self)
                     self.note(f"{PERSON} signed in herself during the take-over (adb)")
                 add_fleece_as_person(self)
                 time.sleep(2.0)
@@ -1033,11 +1222,8 @@ def s4(scn="4", during_open=False):
     device = TakeOverPerson(scn, consent="allow", on_handover=sign_in_saucedemo)
     post, final, rid = s.ask(ASKS["4"][0], device, limit=900, quiet=25)
     # A hand-over (sign-in) or a refused command ends the turn; the injected turn continues.
-    for _ in range(3):
-        inj = wait_injected(s.session, s.last_row or rid, device, limit=180) if s.session else None
-        if not inj:
-            break
-        s.last_row = wait_idle(s.session, inj, device, quiet=25, limit=600)
+    if s.session:
+        follow_injected(s, rid, device, quiet=25, wait_limit=180)
     final = final_answer(s.t0)
     traj = trajectory(s.session, s.first_row, s.last_row) if s.session else []
     results = " ".join(e.get("text", "") for e in traj if e["kind"] == "result")
@@ -1063,15 +1249,18 @@ def s4(scn="4", during_open=False):
 # ------------------------------------------------------------------------------------------ 5: browsing context
 
 def browse_as_person(url, notes):
-    """bob opens Relay's browser from the Apps tab's Browser tile and types an address; without the tile (before B4)
+    """bob opens Relay's browser from the Apps tab's Browser tile (a real tap) and types an address; without the tile
     the debug remote's `browse` opens it the way a link tap does (noted)."""
     apps("tab")
     time.sleep(1.2)
-    if tap_native("Browser"):
-        time.sleep(1.8)
+    tile = app_tile("browser")
+    if tile and tile.get("frame"):
+        PHONE.tap(int(tile["frame"]["cx"]), int(tile["frame"]["cy"]))
+        time.sleep(2.5)
         PHONE.type_text(url)
+        time.sleep(0.5)
         PHONE.key("KEYCODE_ENTER")
-        how = "the Apps tab's Browser tile, typed address"
+        how = "the Apps tab's Browser tile (a real tap), typed address"
     else:
         agent("browse", url="https://" + url)
         how = "debug remote browse (no Browser tile)"
@@ -1092,16 +1281,20 @@ def s5(scn="5"):
     ctx = (post or {}).get("props", {}).get("relay_context") or {}
     s.check("5a: the post carries relay_context with the page (closed)", "Moka" in json.dumps(ctx) and (ctx.get("page") or {}).get("state") == "closed", ctx)
     s.check("5a: the turn's api_content has the note", s.asks[-1].get("note_in_turn"))
+    s.check("5a: the address bob typed opened that article (…/wiki/Moka_pot, not …/Moka_pot/)",
+            (ctx.get("page") or {}).get("url") == "https://en.wikipedia.org/wiki/Moka_pot", (ctx.get("page") or {}).get("url"))
     s.check("5a: the bot says it is the moka pot article", "moka" in final.lower(), final)
     shot("5a", "chat", f"The DM: “what's this?” answered about the page {PERSON} closed")
     # b) minimized page
     browse_as_person("en.wikipedia.org/wiki/French_press", s.notes)
     shot("5b", "browsing", f"{PERSON} browses the French press article herself")
     minimize_browser()
-    shot("5b", "minimized", f"{PERSON} swiped the browser down: minimized at the bottom")
+    shot("5b", "minimized", f"{PERSON} minimized the browser (the chevron in its header): it waits at the bottom")
     post2, final2, rid2 = s.ask(ASKS["5"][1], Person(scn, consent="allow"))
     ctx2 = (post2 or {}).get("props", {}).get("relay_context") or {}
     s.check("5b: the post says the French press page is minimized", "French" in json.dumps(ctx2) and (ctx2.get("page") or {}).get("state") == "minimized", ctx2)
+    s.check("5b: the address bob typed opened that article (…/wiki/French_press)",
+            (ctx2.get("page") or {}).get("url") == "https://en.wikipedia.org/wiki/French_press", (ctx2.get("page") or {}).get("url"))
     s.check("5b: the bot read the page (page_text / snapshot / extract)", any(e["tool"] in ("client_browser_page_text", "client_browser_snapshot", "client_browser_extract") for e in calls(s)), [e["tool"] for e in calls(s)])
     f2 = final2.lower()
     s.check("5b: the summary is about the French press (plunger / coffee)", "french press" in f2 or ("plunger" in f2 and "coffee" in f2), final2)
@@ -1363,22 +1556,23 @@ def s8(scn, what):
 # ------------------------------------------------------------------------------------------- 10: HTTP sign-in
 
 def sign_in_basic_auth(device, st):
-    """The person answers the site's HTTP sign-in dialog (a native AlertDialog: two EditTexts) with the credentials
-    the-internet shows on its home page (admin / admin), then taps Done."""
+    """The person answers the site's HTTP sign-in dialog (Relay's native dialog: two fields) with the credentials
+    the-internet shows on its home page (admin / admin): real taps on the fields at the rects the debug state reports,
+    `input text`, the keyboard's Enter (Sign In); then Done on the bar."""
     time.sleep(1.0)
-    nodes = PHONE.dump()
-    fields = [n for n in nodes if not n.web and n.cls.endswith("EditText")]
-    if len(fields) >= 2:
-        PHONE.tap_node(fields[0])
+    st = wait_ui(lambda s: s.get("httpAuthUserRect"), 6)
+    if st.get("httpAuthUserRect"):
+        tap_rect(st["httpAuthUserRect"])
         time.sleep(0.8)
         PHONE.type_text("admin")
-        PHONE.tap_node(fields[1])
+        tap_rect(st["httpAuthPasswordRect"])
         time.sleep(0.8)
         PHONE.type_text("admin")
+        time.sleep(0.4)
         shot(device.scn, "dialog-filled", f"{PERSON} fills the site's sign-in dialog herself (admin / admin, shown on its home page)")
-        ok = tap_native("Sign In", "Log In", "Sign in", "Log in", "OK")
+        PHONE.key("KEYCODE_ENTER")
         time.sleep(3.0)
-        device.note(f"{PERSON} answered the HTTP sign-in dialog (adb)" + ("" if ok else " — its button NOT found"))
+        device.note(f"{PERSON} answered the HTTP sign-in dialog (adb; user {state().get('httpAuthUser')!r} typed, then Enter)")
     else:
         device.note(f"{PERSON} found no sign-in dialog")
     shot(device.scn, "signed-in", f"After {PERSON}'s sign-in")
@@ -1392,9 +1586,8 @@ def s10(scn="10"):
     new_session(scn)
     device = Person(scn, consent="allow", on_handover=sign_in_basic_auth)
     post, final, rid = s.ask(ASKS["10"][0], device, limit=600)
-    inj = wait_injected(s.session, s.last_row or rid, device, limit=240) if s.session else None
-    if inj:
-        s.last_row = wait_idle(s.session, inj, device, quiet=15, limit=400)
+    if s.session:
+        follow_injected(s, rid, device, quiet=15, limit=400)
     final = final_answer(s.t0)
     blocked = db_rows("select count(*) from messages where session_id = ? and id >= ? and role = 'tool' and content like '%http_auth%'",
                       (s.session, s.first_row))[0][0] if s.session else 0
@@ -1565,6 +1758,25 @@ def s14(scn="14"):
             s.notes.append(f"setup: rolled back to {plain[-1]['id']} (no widgets) ({status})")
             apps("pull")
             time.sleep(1.5)
+        else:
+            # Every version has a widget (since the bot got widget tools it builds the tracker with one, 6a): the head's
+            # page is pushed again without relay.json and the widget's page (setup through the plugin's REST as the bot,
+            # like the rollback; bob's log is the app's storage on the phone and stays).
+            import base64
+            files_h, head_h = app_files(water["id"])
+            manifest = {}
+            try:
+                manifest = json.loads(files_h.get("relay.json") or "{}")
+            except ValueError:
+                pass
+            drop = {"relay.json"} | {w.get("entry", "").lstrip("/") for w in manifest.get("widgets") or []}
+            keep = {k: base64.b64encode(v.encode()).decode() for k, v in files_h.items() if k not in drop}
+            status, pushed = http("POST", PLUGIN + f"/v1/apps/{water['id']}/versions",
+                                  {"files": keep, "message": "campaign 14 setup: the tracker without its widget"})
+            s.notes.append(f"setup: every version had a widget; pushed {head_h.get('id')}'s pages without {sorted(drop)} as "
+                           f"{(pushed.get('version') or {}).get('id')} ({status})")
+            apps("pull")
+            time.sleep(1.5)
     files0, head0 = app_files(water["id"])
     s.notes.append(f"before: {water['id']} “{water['name']}” {head0.get('id')}, files {sorted(files0)}")
     new_session(scn)
@@ -1676,17 +1888,16 @@ def reachable_ops(entry, table):
 
 
 def phase_of(kind, op):
-    if kind == "agent" and op in AGENT_OPS_NOW:
-        return "now"
-    return OP_PHASE.get((kind, op), "B2+ (not in §9.1)")
+    return OP_PHASE.get((kind, op), "NOT BUILT")
 
 
 def dry_run(ids):
     table = code_ops()
     problems = []
     print("Relay Agent Browser e2e campaign (Android) — dry run: nothing is sent, typed or tapped.\n")
-    print("Every scenario also uses: DEBUG_OPEN_CHAT channel=<DM> (A-series hook), uiautomator (composer, Send, "
-          "'Send as Message'), adb input/screencap, Mattermost REST as the bot, state.db read-only.\n")
+    print("Every scenario also uses: DEBUG_OPEN_CHAT channel=<DM> (A-series hook), DEBUG_AGENT " + ", ".join(sorted(COMMON["agent"]))
+          + " and DEBUG_APPS " + ", ".join(sorted(COMMON["apps"])) + " (the DM, the composer's rects, an app screen's ✕), "
+          "uiautomator ('Send as Message'), adb input/screencap, Mattermost REST as the bot, state.db read-only.\n")
     for sid in ids:
         row = SCENARIO_TABLE[sid]
         a_code, p_code = reachable_ops(ENTRY[sid], table)
@@ -1702,10 +1913,13 @@ def dry_run(ids):
             print(f"  needs: {f}")
         # Several ids share one function (s2, s4, s8): an op it calls must be listed for at least one of them.
         siblings = [i for i in SCENARIO_TABLE if ENTRY[i] == ENTRY[sid]]
-        listed_a = set().union(*(SCENARIO_TABLE[i]["agent"] for i in siblings))
-        listed_p = set().union(*(SCENARIO_TABLE[i]["apps"] for i in siblings))
-        missing_a, extra_a = a_code - listed_a, set(row["agent"]) - a_code
-        missing_p, extra_p = p_code - listed_p, set(row["apps"]) - p_code
+        listed_a = set().union(COMMON["agent"], *(SCENARIO_TABLE[i]["agent"] for i in siblings))
+        listed_p = set().union(COMMON["apps"], *(SCENARIO_TABLE[i]["apps"] for i in siblings))
+        missing_a, extra_a = a_code - listed_a, set(row["agent"]) - a_code - COMMON["agent"]
+        missing_p, extra_p = p_code - listed_p, set(row["apps"]) - p_code - COMMON["apps"]
+        unbuilt = [f"{k} {op}" for k, ops in (("agent", a_code), ("apps", p_code)) for op in ops if (k, op) not in OP_PHASE]
+        if unbuilt:
+            problems.append(f"{sid}: ops the app does not have: {sorted(unbuilt)}")
         for label, ops in (("agent ops called but not in the table", missing_a), ("apps ops called but not in the table", missing_p)):
             if ops:
                 problems.append(f"{sid}: {label}: {sorted(ops)}")
@@ -1798,7 +2012,13 @@ def main():
         if (key in SCENARIOS or key in OPTIONAL) and key not in keys:
             keys.append(key)
     for key in keys:
-        (SCENARIOS.get(key) or OPTIONAL[key])()
+        try:
+            (SCENARIOS.get(key) or OPTIONAL[key])()
+        except Exception:
+            # A harness error in one scenario is printed and the next one runs (the scenario has no results entry).
+            import traceback
+            print(f"  !! scenario {key} stopped on a harness error:")
+            traceback.print_exc(file=sys.stdout)
 
 
 if __name__ == "__main__":
