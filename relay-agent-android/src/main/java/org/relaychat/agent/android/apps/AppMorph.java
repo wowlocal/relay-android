@@ -469,6 +469,29 @@ public final class AppMorph {
         // MARK: The left-edge pan
 
         @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            super.onLayout(changed, l, t, r, b);
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                // Gesture navigation keeps the edges for Back: the middle 200 dp of the left edge (Android's limit per
+                // edge) is the pan's. Back from the rest of the edge closes the app too, with the same morph.
+                float d = getResources().getDisplayMetrics().density;
+                int h = b - t, half = Math.round(100 * d);
+                setSystemGestureExclusionRects(morph != null
+                        ? java.util.Collections.singletonList(new android.graphics.Rect(0, h / 2 - half, Math.round(edge + 4 * d), h / 2 + half))
+                        : java.util.Collections.<android.graphics.Rect>emptyList());
+            }
+        }
+
+        /** The strip of the left edge the pan starts in (window px), for tests: {left, top, right, bottom}. */
+        public int[] panStrip() {
+            int[] loc = new int[2];
+            getLocationInWindow(loc);
+            float d = getResources().getDisplayMetrics().density;
+            int half = Math.round(100 * d);
+            return new int[]{loc[0], loc[1] + getHeight() / 2 - half, loc[0] + Math.round(edge), loc[1] + getHeight() / 2 + half};
+        }
+
+        @Override
         public boolean onInterceptTouchEvent(MotionEvent ev) {
             if (morph == null || !"open".equals(state)) return super.onInterceptTouchEvent(ev);
             switch (ev.getActionMasked()) {
@@ -569,6 +592,9 @@ public final class AppMorph {
             o.addProperty("hasMorph", morph != null);
             o.addProperty("progress", Math.round(progress * 1000) / 1000.0);
             o.addProperty("appLoaded", appLoaded);
+            JsonArray strip = new JsonArray();
+            for (int v : panStrip()) strip.add(v);
+            o.add("panStrip", strip);
             if (morph != null) o.add("card", list(currentRect()));
             return o;
         }

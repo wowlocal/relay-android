@@ -96,18 +96,20 @@ def widgets(r):
         return next((t["frame"] for t in wstate().get("tiles", []) if t.get("item") == item), None)
 
     def plugin_version():
+        # As Tools/relay_agent_native.py: the server plugin's version from mmctl (read-only).
+        import re
         try:
-            out = subprocess.run(["docker", "exec", "mmdev", "mmctl", "--local", "plugin", "list"], capture_output=True, text=True, timeout=20).stdout
+            out = subprocess.run(["docker", "exec", "mmdev-mattermost-1", "/mattermost/bin/mmctl", "--local", "plugin", "list"],
+                                 capture_output=True, text=True, timeout=30).stdout
+            m = re.search(r"org\.relaychat\.browser: [^,]*, Version: ([\w.\-]+)", out)
+            return m.group(1) if m else "unknown"
         except Exception as e:  # noqa: BLE001
             return "unknown (%s)" % e
-        for line in out.splitlines():
-            if "org.relaychat.browser" in line:
-                return line.strip()
-        return out.strip()[:200] or "unknown"
 
     timings["plugin"] = plugin_version()
     print("server plugin:", timings["plugin"])
     x.remote("tab")
+    x.remote("bench-close")  # a benchmark's results card left on the tab would take the taps
     time.sleep(1.0)
     status, app = x.api("POST", "", {"user_id": a.user, "channel_id": a.channel, "slug": "smoke-widgets", "name": "Smoke Widgets", "icon": "🧩", "color": "#34c759"})
     r.check("create the app", status == 201, {"status": status, "app": app})
@@ -166,6 +168,9 @@ def widgets(r):
         after = {w: origin(w) for w in ("naive", "listen")}
         r.check("4. data reached both widgets (41)", status == 200 and seen, {"status": status, "seen": seen, "s": timings["data_both_41_s"]})
         r.check("4. the listening widget took the event (no reload), the naive one was reloaded", before["listen"] == after["listen"] and before["naive"] != after["naive"], {"before": before, "after": after})
+        stats = wstate().get("stats", {})
+        r.check("4. widgets that never read the data were left alone (bad, tap)", stats.get("data.none", 0) >= 2 and stats.get("data.event", 0) >= 1 and stats.get("data.reload", 0) >= 1,
+                {k: v for k, v in stats.items() if k.startswith("data.")})
 
         # 5. The interactive widget, real taps.
         time.sleep(1.0)
@@ -248,6 +253,41 @@ def widgets(r):
         r.check("6. closing the app refreshed its widgets: onRefresh where registered (tap), a reload where not",
                 stats.get("refresh.event", 0) >= 1 and stats.get("refresh.reload", 0) >= 1, {k: v for k, v in stats.items() if k.startswith("refresh") or k == "reloads"})
         r.check("6. after the hand-over the tile is the tab's own (shown, in the window)", entry(wstate(), f"{app_id}/listen:s").get("tile") is True, entry(wstate(), f"{app_id}/listen:s"))
+
+        # 6a. A widget's link to another page of the app, and relay.widget.open(path): the app opens there.
+        wjs(app_id, "naive", "setTimeout(() => { location.href = '/index.html#nav'; }, 50); return 1")
+        st = wait_for(lambda: (lambda s: s if s.get("top") == "RelayAppScreen" else None)(x.state()), 8) or {}
+        r.check("6a. a main-frame navigation in a widget to another page of the app opens the app there", (st.get("url") or "").endswith("/index.html#nav"), {"top": st.get("top"), "url": st.get("url")})
+        # Closed at once, while its open morph still runs: the close waits for the open to land, then morphs back.
+        x.remote("close", app=app_id)
+        closed = wait_for(lambda: x.state().get("top") != "RelayAppScreen", 6)
+        r.check("6a. a close during the open morph runs when the open lands (back to the tab)", closed, x.remote("morph-state").get("extra", {}).get("morph", {}).get("last"))
+        time.sleep(1.0)
+        wjs(app_id, "listen", "relay.widget.open('/#opened'); return 1")
+        st = wait_for(lambda: (lambda s: s if s.get("top") == "RelayAppScreen" else None)(x.state()), 8) or {}
+        r.check("6a. relay.widget.open(path) opens the app at that path (with the morph)", (st.get("url") or "").endswith("#opened") and st.get("morph", {}).get("screen", {}).get("hasMorph"),
+                {"url": st.get("url"), "screen": st.get("morph", {}).get("screen")})
+        # 6c. A left-edge pan scrubs the way back: a short one springs back, a long one closes into the tile.
+        time.sleep(0.8)
+        strip = (x.remote("morph-state").get("extra") or {}).get("morph", {}).get("screen", {}).get("panStrip") or [0, 700, 40, 900]
+        py = (strip[1] + strip[3]) // 2
+        d.adb("shell", "input swipe %d %d %d %d 400" % (strip[0] + 6, py, strip[0] + 120, py))
+        time.sleep(1.2)
+        st = x.state()
+        r.check("6c. a short left-edge pan springs back (the app stays open)", st.get("top") == "RelayAppScreen" and st.get("morph", {}).get("screen", {}).get("state") == "open", st.get("morph", {}).get("screen"))
+        # A frame mid-pan (held with input motionevent), then the long pan.
+        d.adb("shell", "input motionevent DOWN %d %d" % (strip[0] + 6, py))
+        for px in (60, 120, 180, 230):
+            d.adb("shell", "input motionevent MOVE %d %d" % (strip[0] + px, py))
+        time.sleep(0.3)
+        r.shot("widgets-06-pan-scrub.png", "A left-edge pan scrubbing the way back (held mid-pan): the app shrinks toward its tile over the tab", "morph", settle=0)
+        d.adb("shell", "input motionevent MOVE %d %d" % (strip[0] + 60, py))
+        d.adb("shell", "input motionevent UP %d %d" % (strip[0] + 60, py))
+        time.sleep(1.0)
+        d.adb("shell", "input swipe %d %d %d %d 450" % (strip[0] + 6, py, strip[0] + 560, py))
+        st = wait_for(lambda: (lambda s: s if s.get("top") != "RelayAppScreen" and "close_done" in s.get("morph", {}).get("last", {}) else None)(x.remote("morph-state").get("extra") or {}), 8) or {}
+        r.check("6c. a long left-edge pan closes the app into its tile (the way back's morph)", "close_done" in st.get("morph", {}).get("last", {}), {"top": st.get("top"), "last": st.get("morph", {}).get("last")})
+        time.sleep(1.0)
 
         # 6b. Frames of a slowed morph (×10): screencaps while it opens and closes.
         x.remote("morph-slow", factor="10")
@@ -347,6 +387,23 @@ def widgets(r):
         time.sleep(2.5)
         x.remote("tab")
 
+        # In the background: app_report is claimed and says the widgets did not render (§8.9).
+        d.adb("shell", "input keyevent KEYCODE_HOME")
+        time.sleep(2.0)
+        res = r.step("app_report", {"app": app_id, "version": "v1", "wait_ms": 1000}, timeout=30)
+        reasons = {w.get("id"): (w.get("rendered"), w.get("reason")) for w in res.get("widgets") or []}
+        r.check("background: app_report is claimed; every widget rendered false, reason \"relay in background\"",
+                res.get("ok") and len(reasons) == 4 and all(v == (False, "relay in background") for v in reasons.values()), {"ok": res.get("ok"), "error": res.get("error"), "widgets": reasons})
+        # A relaunch: the tab shows the snapshots at once, then the live pages.
+        d.relaunch(settle=4.0)
+        x.remote("tab")
+        x.remote("tab-scroll", y="0")
+        first = wstate()
+        shown = {e["key"]: (e.get("showing"), e.get("snapshot")) for e in first.get("entries", []) if e["key"].startswith(app_id)}
+        r.check("relaunch: the tab's tiles show their snapshots at once (before their pages are ready)", shown and all(v[1] for v in shown.values()) and any(v[0] in ("snapshot", "live") for v in shown.values()), shown)
+        live_again = wait_for(lambda: all(entry(wstate(), f"{app_id}/{w}").get("ready") for w in ("naive:s", "listen:m", "tap:s")), 15)
+        r.check("relaunch: …then the pages are live and ready", live_again, {e["key"]: e.get("ready") for e in wstate().get("entries", []) if e["key"].startswith(app_id)})
+
         # 10. Versions and delete.
         manifest2 = {"widgets": [w for w in WIDGET_MANIFEST["widgets"] if w["id"] != "bad"]}
         status, out = x.api("POST", f"/{app_id}/versions", {"files": files(manifest2, WIDGET_PAGES), "message": "v2"})
@@ -382,8 +439,20 @@ def scrollbench(r, matrix="quick"):
     spec.loader.exec_module(appsmod)
     x = appsmod.Apps(r)
     x.remote("tab")
+    x.remote("bench-close")
     time.sleep(1.0)
-    res = x.remote("scrollbench", matrix=matrix)
+    if matrix in ("quick", "full"):
+        # As the owner does it: touch and hold the Apps title (0.8 s), then Quick or Full.
+        r.d.long_press(375, 104, 1200)
+        time.sleep(0.8)
+        items = [i.get("text") for i in (x.ui().get("menu") or [])]
+        r.shot("bench-00-menu.png", "Touch and hold the Apps title (0.8 s): Scroll benchmark ▸ Quick (9 runs) / Full (37 runs)", "bench")
+        r.check("touch and hold the title: the benchmark's menu (Quick, Full)", any(t and t.startswith("Quick") for t in items) and any(t and t.startswith("Full") for t in items), items)
+        label = next((t for t in items if t and t.lower().startswith(matrix)), None)
+        started = bool(label) and x.tap_menu_item(label)
+        res = {"ok": started, "error": None if started else "no menu item"}
+    else:
+        res = x.remote("scrollbench", matrix=matrix)
     r.check("the benchmark starts (%s)" % matrix, res.get("ok"), res.get("error"))
     end = time.time() + (60 * 25 if matrix == "full" else 60 * 8)
     st = {}
@@ -409,4 +478,5 @@ def scrollbench(r, matrix="quick"):
     r.shot("bench-02-results.png", "The benchmark's results card (fps, p99, max, hitch ms/s, dropped, pass) and “posted to the server”", "bench")
     json.dump(report, open(os.path.join(r.a.shots, "bench-report-%s.json" % matrix), "w"), indent=1, ensure_ascii=False)
     print(st.get("resultsShown") or "")
+    r.check("the results card closes (bench-close, as its Close button)", x.remote("bench-close").get("ok"))
     return r.finish("scrollbench")

@@ -871,6 +871,10 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         return contentView != null ? ScrollBenchmark.shownResults(contentView) : null;
     }
 
+    boolean closeBenchResults() {
+        return contentView != null && ScrollBenchmark.closeResults(contentView);
+    }
+
     void cancelBenchmark() {
         if (bench != null) bench.cancel();
     }

@@ -89,6 +89,19 @@ public final class RelayAppScreen extends BaseFragment {
         return stage;
     }
 
+    /** A close asked for while the open morph runs (the stack ignores it then): it runs when the open lands. */
+    private boolean closeAfterOpen;
+
+    @Override
+    public void finishFragment() {
+        String state = stage != null ? stage.state() : "none";
+        if (morph != null && ("waiting".equals(state) || "opening".equals(state))) {
+            closeAfterOpen = true;
+            return;
+        }
+        super.finishFragment();
+    }
+
     private RelayApps apps() {
         RelayAgentCoordinator c = RelayAgentCoordinator.of(accountIndex);
         return c != null ? c.apps : null;
@@ -267,6 +280,16 @@ public final class RelayAppScreen extends BaseFragment {
                 public void run() {
                     apps.widgets.setMorphing(false);
                     callback.run();
+                    if (closeAfterOpen) {
+                        closeAfterOpen = false;
+                        // After the stack has ended its transition (the callback), in the next frame.
+                        stage.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                finishFragment();
+                            }
+                        });
+                    }
                 }
             });
         } else {

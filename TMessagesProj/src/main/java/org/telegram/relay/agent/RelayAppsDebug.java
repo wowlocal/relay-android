@@ -490,6 +490,16 @@ final class RelayAppsDebug {
                 if (text != null) extra.addProperty("resultsShown", text);
                 return true;
             }
+            case "bench-close": {
+                Boolean ok = RelayMain.call(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        RelayAppsTab tab = RelayAppsTab.visible;
+                        return tab != null && tab.closeBenchResults();
+                    }
+                }, Boolean.FALSE);
+                return ok != null && ok || fail(out, "no results card shown");
+            }
             case "bench-cancel": {
                 RelayMain.call(new Callable<Void>() {
                     @Override

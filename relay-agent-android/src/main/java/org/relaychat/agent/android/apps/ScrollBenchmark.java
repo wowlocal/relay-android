@@ -466,6 +466,21 @@ public final class ScrollBenchmark {
         parent.addView(box, lp);
     }
 
+    /** Removes the results card (debug remote {@code bench-close}, as its Close button); true when one was shown. */
+    public static boolean closeResults(ViewGroup overlay) {
+        for (int i = 0; i < overlay.getChildCount(); i++) {
+            View v = overlay.getChildAt(i);
+            if (v instanceof LinearLayout) {
+                TextView t = find((ViewGroup) v);
+                if (t != null && "relay-bench-results-text".contentEquals(t.getContentDescription() != null ? t.getContentDescription() : "")) {
+                    overlay.removeView(v);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** The results card on screen (debug: its text), or null. */
     public static String shownResults(ViewGroup overlay) {
         for (int i = 0; i < overlay.getChildCount(); i++) {
