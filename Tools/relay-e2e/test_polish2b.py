@@ -615,10 +615,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--serial")
     ap.add_argument("--no-install", action="store_true")
-    ap.add_argument("--user", default="carol")
+    ap.add_argument("--user", default="alice")  # was carol: iOS-only now
     ap.add_argument("--skip-languages", action="store_true")
     ap.add_argument("--only", help="comma list of: search,languages,dm,attach,gallery,sweep,logout,passcode (login always runs)")
     args = ap.parse_args()
+    r.forbid_ios_user(args.user)
     d = r.Device(args.serial)
     check = r.Check("polish2b")
     password = r.mm_password()

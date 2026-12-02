@@ -12,8 +12,8 @@ topics / auto-delete / stickers / GIFs / gifts / video chats / statistics …):
   attach menu, emoji panel; other user's profile + menu; channel (one the user administers): chat, header
   menu, message menu, info, info menu, edit screen; Settings: footer version, Power Saving, Chat
   Settings, About (Relay version + "Based on Telegram for Android").
-Links: tapping the permalink → RelayLinks hook (POST, logged); tapping the t.me link → browser, not
-Telegram; `relay://` VIEW intent → hook; tg:/ton: through Browser.openUrl (DEBUG_OPEN_URL) → ignored;
+Links: tapping the permalink → RelayLinks hook (POST, logged); tapping the t.me link → a browser (Relay's in-app
+browser, on since the Agent Browser port), not Telegram; `relay://` VIEW intent → hook; tg:/ton: through Browser.openUrl (DEBUG_OPEN_URL) → ignored;
 the package resolves no t.me / telegram.me / tg: intents and does resolve relay:.
 Screenshots: docs/relay/screens/a6b-*.png.
 """
@@ -276,7 +276,7 @@ def scenario_dm(d, check, seeded):
             # A plain URL may ask "Open this link?" first; confirm it.
             d.tap_node(alert)
             m = d.wait_log(r"browser: t\.me", timeout=8, tags=["RelayLinks"])
-        check.ok("tap on t.me link → system browser (not a Telegram flow)", m is not None, d.logcat("RelayLinks")[-300:])
+        check.ok("tap on t.me link → a browser (Relay's in-app browser since the Agent Browser port; not a Telegram flow)", m is not None, d.logcat("RelayLinks")[-300:])
         time.sleep(2)
         focus = d.shell("dumpsys activity activities | grep -m1 -E 'topResumedActivity|mResumedActivity'", check=False)
         if d.package in focus:
@@ -441,8 +441,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--serial")
     ap.add_argument("--no-install", action="store_true")
-    ap.add_argument("--user", default="carol")
+    ap.add_argument("--user", default="bob")  # was carol: iOS-only now
     args = ap.parse_args()
+    r.forbid_ios_user(args.user)
 
     d = r.Device(args.serial)
     check = r.Check("A6b screens")

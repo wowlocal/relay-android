@@ -30,6 +30,17 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SCREENS = os.path.join(REPO, "docs", "relay", "screens")
 
 
+# carol and dave are the iOS runs' users: an Android client signed in as either would claim their agent commands
+# (contract v2's first ack wins). The suites run with alice and bob; this guard stops a run that names carol or dave.
+IOS_USERS = ("carol", "dave")
+
+
+def forbid_ios_user(user):
+    if user in IOS_USERS:
+        raise SystemExit("%s belongs to the iOS runs: never sign it in on Android (use alice or bob)" % user)
+    return user
+
+
 def mm_password():
     """SEED_USER_PASSWORD from the dev-server .env (never written anywhere)."""
     with open(ENV_FILE) as f:

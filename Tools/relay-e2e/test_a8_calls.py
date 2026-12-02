@@ -43,8 +43,8 @@ from test_a4_live import Rest, open_chat, wait_until  # noqa: E402
 CALLS_REPO = os.path.expanduser(os.environ.get("RELAY_CALLS_REPO", "~/Developer/relay-calls-integration/ios-device"))
 PEER = os.path.join(CALLS_REPO, "tools", "relay-calls-peer.py")
 PEER_PY = os.path.expanduser(os.environ.get("RELAY_PEER_PYTHON", "~/Developer/relay-calls-integration/media-probe-venv/bin/python"))
-# The app's user (default dave; RELAY_A8_USER=alice when dave is busy on another device).
-APP_USER = os.environ.get("RELAY_A8_USER", "dave")
+# The app's user (RELAY_A8_USER, default alice; was dave, now the iOS runs' user only).
+APP_USER = os.environ.get("RELAY_A8_USER", "alice")
 CHANNEL_NAME = "relay-a8-calls" if APP_USER == "dave" else "relay-a8-calls-" + APP_USER
 OUT_DIR = os.environ.get("RELAY_A8_OUT", "/tmp/relay-a8-calls")
 # Usernames → Mattermost ids: the peer names remote users by id until it has looked them up.
@@ -287,6 +287,7 @@ def main():
     ap.add_argument("--no-login", action="store_true")
     ap.add_argument("--skip-missed", action="store_true")
     args = ap.parse_args()
+    relaye2e.forbid_ios_user(APP_USER)
 
     check = relaye2e.Check("A8 calls")
     d = relaye2e.Device()

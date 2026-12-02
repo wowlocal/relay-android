@@ -248,7 +248,10 @@ def main():
     ap.add_argument("--no-install", action="store_true")
     ap.add_argument("--user", default="alice")
     ap.add_argument("--only", choices=["unreachable", "password", "login", "hook"])
+    ap.add_argument("--wrong-password-user", default="alice", help="the user of the wrong-password case (was dave)")
     args = ap.parse_args()
+    r.forbid_ios_user(args.user)
+    r.forbid_ios_user(args.wrong_password_user)
 
     d = r.Device(args.serial)
     check = r.Check("A2 login")
@@ -260,8 +263,9 @@ def main():
         scenario_unreachable(d, check)
         scenario_not_mattermost(d, check)
     if args.only in (None, "password"):
-        # dave: failed logins count towards Mattermost's lockout, keep them off the main test user.
-        scenario_wrong_password(d, check, "dave")
+        # One failed login (Mattermost's lockout is 10); the login scenario's success right after resets the count.
+        # Never carol or dave: they are the iOS runs' users (an Android client of theirs would claim agent commands).
+        scenario_wrong_password(d, check, args.wrong_password_user)
     if args.only in (None, "login"):
         scenario_login(d, check, args.user, password)
     if args.only in (None, "hook"):

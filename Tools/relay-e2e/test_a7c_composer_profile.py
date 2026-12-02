@@ -104,8 +104,8 @@ def main():
     check = relaye2e.Check("A7c composer/profile")
     d = relaye2e.Device()
     password = relaye2e.mm_password()
-    # The app's user (default dave; RELAY_A7C_USER=alice when dave is busy on another device).
-    app_user = os.environ.get("RELAY_A7C_USER", "dave")
+    # The app's user (RELAY_A7C_USER, default alice; was dave, now the iOS runs' user only).
+    app_user = relaye2e.forbid_ios_user(os.environ.get("RELAY_A7C_USER", "alice"))
     dave = Rest(app_user, password)
     bob = Rest("bob", password)
     t0 = int(time.time())
