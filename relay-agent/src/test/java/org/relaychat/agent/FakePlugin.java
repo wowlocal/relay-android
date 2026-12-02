@@ -1,0 +1,216 @@
+package org.relaychat.agent;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import org.relaychat.agent.wire.AgentCommand;
+import org.relaychat.agent.wire.PluginEvents;
+import org.relaychat.agent.wire.PluginTransport;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/**
+ * The plugin's contract v2 command records as the device sees them (a client-side model of
+ * {@code infra/relay-browser/server/commands.go}, checked by the same cases as its {@code v2_test.go}): sent → claimed
+ * (the first ack within the ack window) → done (one result, the same bytes again are fine), expiry judged when a request
+ * arrives, cancel before and after the claim, v1 acks, and hand-over ends. Sessions subscribe as devices.
+ */
+public final class FakePlugin {
+    public static final String BOT = "botbotbotbotbotbotbotbotbo";
+    public static final String CHANNEL = "chanchanchanchanchanchanch";
+
+    public static final class Record {
+        public final String id;
+        public String state = "sent";
+        public String claimedBy;
+        public long ackBy;
+        public long deadline;
+        public boolean cancelRequested;
+        public byte[] result;
+        public int clientVersion = 2;
+        public int contractVersion = 2;
+        public final List<String> requests = new ArrayList<String>();
+
+        Record(String id) {
+            this.id = id;
+        }
+
+        public JsonObject resultJson() {
+            return result == null ? null : JsonParser.parseString(new String(result, StandardCharsets.UTF_8)).getAsJsonObject();
+        }
+    }
+
+    final Map<String, Record> records = Collections.synchronizedMap(new HashMap<String, Record>());
+    final List<PluginEvents.Listener> devices = new CopyOnWriteArrayList<PluginEvents.Listener>();
+    public final List<String> log = Collections.synchronizedList(new ArrayList<String>());
+    public final Map<String, String> handoverEnds = Collections.synchronizedMap(new HashMap<String, String>());
+
+    public void subscribe(PluginEvents.Listener device) {
+        devices.add(device);
+    }
+
+    public Record record(String id) {
+        return records.get(id);
+    }
+
+    long now() {
+        return System.currentTimeMillis();
+    }
+
+    /** The bot's {@code POST /v2/commands}: the record and the {@code command} event to every device of the person. */
+    public Record send(String id, String action, JsonObject args, long timeoutMs, long ackWindowMs, int contractVersion) {
+        Record r = new Record(id);
+        r.deadline = now() + timeoutMs;
+        r.ackBy = now() + Math.min(ackWindowMs, timeoutMs);
+        r.contractVersion = contractVersion;
+        records.put(id, r);
+        JsonObject data = new JsonObject();
+        data.addProperty("id", id);
+        data.addProperty("action", action);
+        data.addProperty("args", (args != null ? args : new JsonObject()).toString());
+        data.addProperty("bot_user_id", BOT);
+        data.addProperty("bot_username", "agent-browser");
+        data.addProperty("bot_display_name", "Agent Browser");
+        data.addProperty("channel_id", CHANNEL);
+        data.addProperty("deadline", r.deadline);
+        data.addProperty("ack_by", r.ackBy);
+        if (contractVersion >= 2) {
+            data.addProperty("contract_version", contractVersion);
+        }
+        publish(AgentCommand.COMMAND_EVENT, data);
+        return r;
+    }
+
+    public Record send(String id, String action, JsonObject args, long timeoutMs) {
+        return send(id, action, args, timeoutMs, 8_000, 2);
+    }
+
+    /** A WebSocket replay of an event already sent. */
+    public void publish(String name, JsonObject data) {
+        for (PluginEvents.Listener d : devices) {
+            d.onEvent(name, data);
+        }
+    }
+
+    /** The bot's {@code POST /v2/commands/{id}/cancel}. */
+    public synchronized String cancel(String id) {
+        Record r = records.get(id);
+        settle(r);
+        JsonObject data = new JsonObject();
+        data.addProperty("id", id);
+        if (r.state.equals("sent")) {
+            r.state = "cancelled";
+            publish(AgentCommand.RESOLVED_EVENT, data);
+            return "cancelled_before_run";
+        }
+        if (r.state.equals("claimed")) {
+            r.cancelRequested = true;
+            publish(AgentCommand.CANCEL_EVENT, data);
+            return "cancel_requested_running";
+        }
+        return "already_finished";
+    }
+
+    /** Expiry is judged by whoever reads the record after its time. */
+    void settle(Record r) {
+        if (r.state.equals("sent") && now() > r.ackBy) {
+            r.state = "expired";
+        } else if (r.state.equals("claimed") && now() > r.deadline) {
+            r.state = "expired";
+        }
+    }
+
+    /** The device's requests. */
+    public PluginTransport transport(final String device) {
+        return new PluginTransport() {
+            @Override
+            public Response request(String method, String path, byte[] body, int timeoutMs) {
+                return handle(device, method, path, body);
+            }
+        };
+    }
+
+    synchronized PluginTransport.Response handle(String device, String method, String path, byte[] body) {
+        log.add(device + " " + method + " " + path);
+        String[] parts = path.split("\\?")[0].split("/");
+        List<String> p = Arrays.asList(parts);
+        if (p.size() >= 4 && p.get(1).equals("handovers") && p.get(3).equals("end")) {
+            JsonObject b = JsonParser.parseString(new String(body, StandardCharsets.UTF_8)).getAsJsonObject();
+            handoverEnds.put(p.get(2), b.get("state").getAsString());
+            return json(200, "{\"state\":\"" + b.get("state").getAsString() + "\"}");
+        }
+        if (p.size() < 4 || !p.get(1).equals("commands")) {
+            return json(404, "{}");
+        }
+        Record r = records.get(p.get(2));
+        if (r == null) {
+            return json(404, "{\"error\":\"not_found\"}");
+        }
+        r.requests.add(device + " " + p.get(0) + "/" + p.get(3));
+        settle(r);
+        String op = p.get(3);
+        if (p.get(0).equals("v1")) {
+            if (op.equals("ack")) {
+                if (r.state.equals("sent")) {
+                    r.state = "claimed";
+                    r.claimedBy = "v1";
+                    r.clientVersion = 1;
+                }
+                return json(204, "");
+            }
+            if (op.equals("result")) {
+                if (r.state.equals("claimed") && r.result == null) {
+                    r.result = body;
+                    r.state = "done";
+                    return json(204, "");
+                }
+                return json(409, "{\"error\":\"" + r.state + "\"}");
+            }
+        }
+        if (op.equals("ack")) {
+            JsonObject b = JsonParser.parseString(new String(body, StandardCharsets.UTF_8)).getAsJsonObject();
+            if (!b.has("device_id")) {
+                return json(400, "{\"error\":\"bad_args\"}");
+            }
+            String dev = b.get("device_id").getAsString();
+            if (r.state.equals("sent")) {
+                r.state = "claimed";
+                r.claimedBy = dev;
+            }
+            if (r.state.equals("claimed")) {
+                if (!dev.equals(r.claimedBy)) {
+                    return json(409, "{\"error\":\"claimed_by_other_device\"}");
+                }
+                return json(200, "{\"ok\":true,\"remaining_ms\":" + Math.max(0, r.deadline - now()) + ",\"cancel_requested\":" + r.cancelRequested + "}");
+            }
+            return json(409, "{\"error\":\"" + r.state + "\"}");
+        }
+        if (op.equals("result")) {
+            String dev = path.contains("device_id=") ? path.substring(path.indexOf("device_id=") + 10) : "";
+            if (r.state.equals("done") && dev.equals(r.claimedBy) && Arrays.equals(r.result, body)) {
+                return json(204, "");
+            }
+            if (!r.state.equals("claimed") || !dev.equals(r.claimedBy)) {
+                return json(409, "{\"error\":\"" + r.state + "\"}");
+            }
+            r.result = body;
+            r.state = "done";
+            JsonObject data = new JsonObject();
+            data.addProperty("id", r.id);
+            data.addProperty("reason", "answered");
+            return json(204, "");
+        }
+        return json(404, "{}");
+    }
+
+    static PluginTransport.Response json(int status, String body) {
+        return new PluginTransport.Response(status, body.getBytes(StandardCharsets.UTF_8));
+    }
+}

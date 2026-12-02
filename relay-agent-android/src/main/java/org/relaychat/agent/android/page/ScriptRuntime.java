@@ -1,0 +1,808 @@
+package org.relaychat.agent.android.page;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Rect;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.PixelCopy;
+import android.view.View;
+import android.view.Window;
+import android.webkit.ValueCallback;
+import android.webkit.WebView;
+
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+import androidx.webkit.WebViewRenderProcess;
+import androidx.webkit.WebViewRenderProcessClient;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonParser;
+
+import org.relaychat.agent.page.Foreground;
+import org.relaychat.agent.page.ForegroundWatchdog;
+import org.relaychat.agent.page.PageFrozenException;
+import org.relaychat.agent.page.PageRuntime;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.lang.ref.WeakReference;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * The agent's way into one WebView (docs/relay/AGENT-BROWSER.md §4.1, §4.2, §4.10): Android WebView has no isolated
+ * world, so the scripts run in the page's main world under a random namespace per WebView instance, with the built-ins
+ * captured by a document-start prelude ({@code assets/relay-agent/prelude.js}). Gepetto ({@code page-script.js},
+ * verbatim) and the extras are evaluated lazily in each new document. Every call has a foreground-only watchdog; a
+ * call that does not answer is followed by a trivial probe, and only when that fails too (or the renderer said it is
+ * unresponsive) does the page count as frozen (§8.2: terminating the shared renderer is a last resort).
+ *
+ * <p>Calls block the caller (the session's runner thread, never the main thread) and run on the WebView's thread.
+ */
+public final class ScriptRuntime implements PageRuntime {
+    private static final String TAG = "RelayAgentPage";
+    static final long ANSWER_TIMEOUT_MS = 10_000;
+    static final long PROBE_TIMEOUT_MS = 3_000;
+    private static final String MISSING = "__relay_missing__";
+
+    /** What the host tells the runtime: the window a view is in (for PixelCopy) and the bar to hide in screenshots. */
+    public interface Host {
+        Window windowFor(View view);
+
+        /** Views of Relay's own drawn over the page (the agent bar), hidden for a screenshot's frame. */
+        View[] overlays();
+    }
+
+    private static final Map<WebView, ScriptRuntime> RUNTIMES = Collections.synchronizedMap(new WeakHashMap<WebView, ScriptRuntime>());
+    private static String preludeTemplate;
+    private static String gepettoSource;
+    private static String extrasSource;
+    private static Foreground foreground = Foreground.ALWAYS;
+    private static Host host;
+    private static Handler worker;
+
+    private final WeakReference<WebView> ref;
+    private final Handler main;
+    public final String namespace;
+    /** The prelude was installed at document start (else lazily: a page that patched built-ins first can lie). */
+    public final boolean earlyPrelude;
+    private volatile boolean frozen;
+    private volatile boolean unresponsive;
+    private volatile String lastFrozenReason = "";
+    private final AtomicInteger asyncIds = new AtomicInteger();
+    private volatile long lastCallMs;
+
+    private ScriptRuntime(WebView webView, boolean earlyPrelude, String namespace) {
+        this.ref = new WeakReference<WebView>(webView);
+        this.main = new Handler(Looper.getMainLooper());
+        this.earlyPrelude = earlyPrelude;
+        this.namespace = namespace;
+    }
+
+    /** Called once by the host with the app's context, the foreground signal and its window lookup. */
+    public static synchronized void configure(Context context, Foreground fg, Host h) {
+        foreground = fg != null ? fg : Foreground.ALWAYS;
+        host = h;
+        if (gepettoSource == null) {
+            preludeTemplate = asset(context, "relay-agent/prelude.js");
+            gepettoSource = asset(context, "relay-agent/page-script.js");
+            extrasSource = asset(context, "relay-agent/extras.js");
+        }
+        if (worker == null) {
+            HandlerThread t = new HandlerThread("agent-page");
+            t.start();
+            worker = new Handler(t.getLooper());
+        }
+    }
+
+    static String asset(Context context, String name) {
+        try (InputStream in = context.getAssets().open(name)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new IllegalStateException("missing asset " + name, e);
+        }
+    }
+
+    static String randomNamespace() {
+        byte[] b = new byte[8];
+        new SecureRandom().nextBytes(b);
+        StringBuilder s = new StringBuilder("__r");
+        for (byte x : b) s.append(String.format("%02x", x & 0xff));
+        return s.toString();
+    }
+
+    /**
+     * A browser WebView was set up (main thread, before it loads anything): installs the document-start prelude once
+     * per WebView instance (setupWebView may run again for the same view, §8.6). No-op before {@link #configure}.
+     */
+    public static void onBrowserWebView(WebView webView) {
+        if (preludeTemplate == null || webView == null || RUNTIMES.containsKey(webView)) {
+            return;
+        }
+        String ns = randomNamespace();
+        boolean early = false;
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            try {
+                WebViewCompat.addDocumentStartJavaScript(webView, preludeTemplate.replace("__RELAY_NS__", ns), Collections.singleton("*"));
+                early = true;
+            } catch (RuntimeException e) {
+                Log.w(TAG, "document-start prelude failed", e);
+            }
+        }
+        final ScriptRuntime runtime = new ScriptRuntime(webView, early, ns);
+        RUNTIMES.put(webView, runtime);
+        if (Build.VERSION.SDK_INT >= 29 && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_CLIENT_BASIC_USAGE)) {
+            try {
+                WebViewCompat.setWebViewRenderProcessClient(webView, new WebViewRenderProcessClient() {
+                    @Override
+                    public void onRenderProcessUnresponsive(WebView view, WebViewRenderProcess renderer) {
+                        runtime.unresponsive = true;
+                        Log.w(TAG, "renderer unresponsive (" + runtime.namespace + ")");
+                    }
+
+                    @Override
+                    public void onRenderProcessResponsive(WebView view, WebViewRenderProcess renderer) {
+                        runtime.unresponsive = false;
+                    }
+                });
+            } catch (RuntimeException e) {
+                Log.w(TAG, "render process client", e);
+            }
+        }
+    }
+
+    /** The runtime of {@code webView} (made on the spot, with a lazy prelude, for a view set up before the agent). */
+    public static ScriptRuntime of(WebView webView) {
+        if (webView == null) {
+            return null;
+        }
+        synchronized (RUNTIMES) {
+            ScriptRuntime r = RUNTIMES.get(webView);
+            if (r == null) {
+                r = new ScriptRuntime(webView, false, randomNamespace());
+                RUNTIMES.put(webView, r);
+            }
+            return r;
+        }
+    }
+
+    /** Every WebView the agent knows (debug state: renderer sharing). */
+    public static Map<WebView, ScriptRuntime> all() {
+        synchronized (RUNTIMES) {
+            return new WeakHashMap<WebView, ScriptRuntime>(RUNTIMES);
+        }
+    }
+
+    public WebView webView() {
+        return ref.get();
+    }
+
+    // MARK: Evaluate (blocking, off the main thread)
+
+    private interface OnMain<T> {
+        T run(WebView webView);
+    }
+
+    /** Runs on the main thread and waits (wall time, short UI work only). */
+    <T> T onMain(final OnMain<T> body, long timeoutMs) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            WebView w = ref.get();
+            return w != null ? body.run(w) : null;
+        }
+        final Object[] out = new Object[1];
+        final CountDownLatch latch = new CountDownLatch(1);
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    WebView w = ref.get();
+                    out[0] = w != null ? body.run(w) : null;
+                } catch (Throwable t) {
+                    Log.w(TAG, "main-thread call", t);
+                } finally {
+                    latch.countDown();
+                }
+            }
+        });
+        try {
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        @SuppressWarnings("unchecked") T t = (T) out[0];
+        return t;
+    }
+
+    /** evaluateJavascript's raw JSON answer; null when the page did not answer within {@code limitMs} of foreground time. */
+    String evaluateRaw(final String script, long limitMs) throws InterruptedException {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            throw new IllegalStateException("ScriptRuntime blocks: never call it on the main thread");
+        }
+        final String[] out = new String[1];
+        final CountDownLatch latch = new CountDownLatch(1);
+        final boolean[] posted = {false};
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                WebView w = ref.get();
+                if (w == null) {
+                    out[0] = null;
+                    latch.countDown();
+                    return;
+                }
+                posted[0] = true;
+                w.evaluateJavascript(script, new ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String value) {
+                        out[0] = value;
+                        latch.countDown();
+                    }
+                });
+            }
+        });
+        if (!ForegroundWatchdog.await(latch, limitMs, foreground)) {
+            return null;
+        }
+        if (!posted[0] && out[0] == null) {
+            throw new IllegalStateException("the web view is gone");
+        }
+        return out[0];
+    }
+
+    /** One evaluation with the watchdog; a timeout is checked with a trivial probe before the page counts as frozen. */
+    JsonElement evaluate(String script) throws PageFrozenException {
+        if (frozen) {
+            throw new PageFrozenException("frozen: " + lastFrozenReason);
+        }
+        long started = SystemClock.elapsedRealtime();
+        try {
+            String raw = evaluateRaw(script, ANSWER_TIMEOUT_MS);
+            lastCallMs = SystemClock.elapsedRealtime() - started;
+            if (raw == null) {
+                // Second signal (§8.2): a trivial evaluation, or the renderer's own unresponsive report.
+                String probe = evaluateRaw("1", PROBE_TIMEOUT_MS);
+                if (probe == null || unresponsive) {
+                    frozen = true;
+                    lastFrozenReason = "no answer in " + ANSWER_TIMEOUT_MS + " ms of foreground time, then a trivial probe failed" + (unresponsive ? " (renderer unresponsive)" : "");
+                    Log.w(TAG, "page frozen (" + namespace + "): " + lastFrozenReason);
+                    throw new PageFrozenException(lastFrozenReason);
+                }
+                Log.w(TAG, "a call took over " + ANSWER_TIMEOUT_MS + " ms but the page answers: not frozen");
+                return JsonNull.INSTANCE;
+            }
+            return parse(raw);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return JsonNull.INSTANCE;
+        } catch (IllegalStateException e) {
+            return JsonNull.INSTANCE;
+        }
+    }
+
+    static JsonElement parse(String raw) {
+        if (raw == null || raw.equals("null") || raw.isEmpty()) {
+            return JsonNull.INSTANCE;
+        }
+        try {
+            return JsonParser.parseString(raw);
+        } catch (RuntimeException e) {
+            return JsonNull.INSTANCE;
+        }
+    }
+
+    private String pref() {
+        return "window['" + namespace + "_p']";
+    }
+
+    /** Installs the prelude lazily (a page the prelude missed), then Gepetto and the extras, in the current document. */
+    private void install() throws PageFrozenException {
+        // The prelude guards itself: where the document-start copy ran, this one returns at once; where it did not (the
+        // initial about:blank, a WebView set up before the agent), it captures now, after the page's scripts.
+        String prelude = preludeTemplate.replace("__RELAY_NS__", namespace) + "\n";
+        String gepetto = gepettoSource.replace("__gepetto", namespace);
+        String extras = extrasSource.replace("__gepetto", namespace);
+        StringBuilder names = new StringBuilder();
+        String[] globals = {"JSON", "Map", "Set", "WeakMap", "WeakRef", "MutationObserver", "PointerEvent", "MouseEvent",
+                "KeyboardEvent", "InputEvent", "Event", "TouchEvent", "Touch", "CSSStyleSheet"};
+        for (int i = 0; i < globals.length; i++) {
+            if (i > 0) names.append(", ");
+            names.append(globals[i]);
+        }
+        String script = prelude
+                + "(function () {\n"
+                + "  var P = " + pref() + ";\n"
+                + "  if (!P) return false;\n"
+                + "  if (P.ns()) return true;\n"
+                + "  try { if (Object.prototype.hasOwnProperty.call(window, '" + namespace + "')) delete window['" + namespace + "']; } catch (e) {}\n"
+                + "  window.__RELAY_TAP_STYLE__ = 'android';\n"
+                + "  (function (" + names + ") {\n"
+                + "    P.pristine(function () {\n" + gepetto + "\n" + extras + "\n    });\n"
+                + "  }).apply(window, P.globalsList);\n"
+                + "  try { delete window.__RELAY_TAP_STYLE__; } catch (e) {}\n"
+                + "  var ok = P.adopt(window['" + namespace + "']);\n"
+                + "  try { delete window['" + namespace + "']; } catch (e) {}\n"
+                + "  return ok;\n"
+                + "})();";
+        evaluate(script);
+    }
+
+    // MARK: PageRuntime
+
+    @Override
+    public JsonElement call(String function, JsonElement... args) throws PageFrozenException {
+        StringBuilder a = new StringBuilder();
+        for (int i = 0; i < args.length; i++) {
+            if (i > 0) a.append(',');
+            a.append(args[i] == null ? "null" : args[i].toString());
+        }
+        String script = "(function () {\n"
+                + "  var P = " + pref() + ";\n"
+                + "  var NS = P && P.ns();\n"
+                + "  if (!NS) return '" + MISSING + "';\n"
+                + "  return P.pristine(function () { var r = NS." + function + "(" + a + "); return r === undefined ? null : r; });\n"
+                + "})()";
+        JsonElement r = evaluate(script);
+        if (r.isJsonPrimitive() && MISSING.equals(r.getAsString())) {
+            // A new document: Gepetto and the extras go in, then the call again.
+            install();
+            r = evaluate(script);
+            if (r.isJsonPrimitive() && MISSING.equals(r.getAsString())) {
+                return JsonNull.INSTANCE;
+            }
+        }
+        return r;
+    }
+
+    @Override
+    public JsonElement evalAsync(String functionBody, long timeoutMs) throws PageFrozenException {
+        String id = "a" + asyncIds.incrementAndGet();
+        String start = "(function () {\n"
+                + "  var P = " + pref() + ";\n"
+                + "  if (!P) return false;\n"
+                + "  (async function () {\n" + functionBody + "\n  })().then(function (v) { P.put('" + id + "', '{\"ok\":true,\"value\":' + P.json(v) + '}'); },\n"
+                + "    function (e) { P.put('" + id + "', '{\"ok\":false,\"error\":' + P.json(String(e && e.stack || e)) + '}'); });\n"
+                + "  return true;\n"
+                + "})()";
+        if (!evaluate(start).isJsonPrimitive()) {
+            return JsonNull.INSTANCE;
+        }
+        String take = "(function () { var P = " + pref() + "; return P ? P.take('" + id + "') : null; })()";
+        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            JsonElement r = evaluate(take);
+            if (r.isJsonPrimitive()) {
+                return parse(r.getAsString());
+            }
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        return parse("{\"ok\":false,\"error\":\"timeout\"}");
+    }
+
+    /** The prelude's own report: whether built-ins had to be restored, how many it captured (debug state). */
+    public JsonElement trust() throws PageFrozenException {
+        return evaluate("(function () { var P = " + pref() + "; return P ? P.trust() : null; })()");
+    }
+
+    @Override
+    public boolean isFrozen() {
+        return frozen;
+    }
+
+    public String frozenReason() {
+        return lastFrozenReason;
+    }
+
+    public long lastCallMs() {
+        return lastCallMs;
+    }
+
+    @Override
+    public String url() {
+        return onMain(new OnMain<String>() {
+            @Override
+            public String run(WebView w) {
+                return w.getUrl();
+            }
+        }, 2_000);
+    }
+
+    @Override
+    public String title() {
+        return onMain(new OnMain<String>() {
+            @Override
+            public String run(WebView w) {
+                return w.getTitle();
+            }
+        }, 2_000);
+    }
+
+    @Override
+    public boolean isLoading() {
+        Boolean b = onMain(new OnMain<Boolean>() {
+            @Override
+            public Boolean run(WebView w) {
+                return w.getProgress() < 100;
+            }
+        }, 2_000);
+        return b != null && b;
+    }
+
+    @Override
+    public void load(final String url) {
+        onMain(new OnMain<Void>() {
+            @Override
+            public Void run(WebView w) {
+                w.loadUrl(url);
+                return null;
+            }
+        }, 2_000);
+    }
+
+    @Override
+    public boolean canGoBack() {
+        Boolean b = onMain(new OnMain<Boolean>() {
+            @Override
+            public Boolean run(WebView w) {
+                return w.canGoBack();
+            }
+        }, 2_000);
+        return b != null && b;
+    }
+
+    @Override
+    public boolean canGoForward() {
+        Boolean b = onMain(new OnMain<Boolean>() {
+            @Override
+            public Boolean run(WebView w) {
+                return w.canGoForward();
+            }
+        }, 2_000);
+        return b != null && b;
+    }
+
+    @Override
+    public void goBack() {
+        onMain(new OnMain<Void>() {
+            @Override
+            public Void run(WebView w) {
+                w.goBack();
+                return null;
+            }
+        }, 2_000);
+    }
+
+    @Override
+    public void goForward() {
+        onMain(new OnMain<Void>() {
+            @Override
+            public Void run(WebView w) {
+                w.goForward();
+                return null;
+            }
+        }, 2_000);
+    }
+
+    @Override
+    public void reload() {
+        onMain(new OnMain<Void>() {
+            @Override
+            public Void run(WebView w) {
+                w.reload();
+                return null;
+            }
+        }, 2_000);
+    }
+
+    @Override
+    public void setActing(final boolean acting) {
+        onMain(new OnMain<Void>() {
+            @Override
+            public Void run(WebView w) {
+                w.getSettings().setJavaScriptCanOpenWindowsAutomatically(acting);
+                return null;
+            }
+        }, 2_000);
+    }
+
+    @Override
+    public boolean isOnScreen() {
+        Boolean b = onMain(new OnMain<Boolean>() {
+            @Override
+            public Boolean run(WebView w) {
+                return w.isAttachedToWindow() && w.isShown() && w.getWidth() > 0 && w.getHeight() > 0 && w.getWindowVisibility() == View.VISIBLE;
+            }
+        }, 2_000);
+        return b != null && b;
+    }
+
+    @Override
+    public String[] console() {
+        return null;
+    }
+
+    // MARK: Native input
+
+    @Override
+    public boolean nativeTap(final double x, final double y, final double vvLeft, final double vvTop, final double vvWidth) {
+        final CountDownLatch done = new CountDownLatch(1);
+        final boolean[] ok = {false};
+        onMain(new OnMain<Void>() {
+            @Override
+            public Void run(final WebView w) {
+                if (!(w.isAttachedToWindow() && w.isShown() && w.getWidth() > 0) || vvWidth <= 0) {
+                    done.countDown();
+                    return null;
+                }
+                double scale = w.getWidth() / vvWidth;
+                final float px = (float) ((x - vvLeft) * scale);
+                final float py = (float) ((y - vvTop) * scale);
+                if (px < 0 || py < 0 || px > w.getWidth() || py > w.getHeight()) {
+                    done.countDown();
+                    return null;
+                }
+                final long downTime = SystemClock.uptimeMillis();
+                w.dispatchTouchEvent(touch(downTime, downTime, MotionEvent.ACTION_DOWN, px, py));
+                w.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        w.dispatchTouchEvent(touch(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, px, py));
+                        ok[0] = true;
+                        done.countDown();
+                    }
+                }, 60);
+                return null;
+            }
+        }, 2_000);
+        try {
+            done.await(2_000, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return ok[0];
+    }
+
+    static MotionEvent touch(long downTime, long eventTime, int action, float x, float y) {
+        MotionEvent.PointerProperties[] props = {new MotionEvent.PointerProperties()};
+        props[0].id = 0;
+        props[0].toolType = MotionEvent.TOOL_TYPE_FINGER;
+        MotionEvent.PointerCoords[] coords = {new MotionEvent.PointerCoords()};
+        coords[0].x = x;
+        coords[0].y = y;
+        coords[0].pressure = 1f;
+        coords[0].size = 0.05f;
+        return MotionEvent.obtain(downTime, eventTime, action, 1, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+    }
+
+    @Override
+    public boolean nativeKey(String key) {
+        final int code = keyCode(key);
+        if (code == KeyEvent.KEYCODE_UNKNOWN) {
+            return false;
+        }
+        Boolean b = onMain(new OnMain<Boolean>() {
+            @Override
+            public Boolean run(WebView w) {
+                if (!(w.isAttachedToWindow() && w.isShown())) {
+                    return false;
+                }
+                if (!w.hasFocus()) {
+                    w.requestFocus();
+                }
+                long now = SystemClock.uptimeMillis();
+                w.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0));
+                w.dispatchKeyEvent(new KeyEvent(now, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, code, 0));
+                return true;
+            }
+        }, 2_000);
+        return b != null && b;
+    }
+
+    static int keyCode(String key) {
+        switch (key) {
+            case "Enter": return KeyEvent.KEYCODE_ENTER;
+            case "Tab": return KeyEvent.KEYCODE_TAB;
+            case "Escape": return KeyEvent.KEYCODE_ESCAPE;
+            case "Backspace": return KeyEvent.KEYCODE_DEL;
+            case "ArrowDown": return KeyEvent.KEYCODE_DPAD_DOWN;
+            case "ArrowUp": return KeyEvent.KEYCODE_DPAD_UP;
+            case "ArrowLeft": return KeyEvent.KEYCODE_DPAD_LEFT;
+            case "ArrowRight": return KeyEvent.KEYCODE_DPAD_RIGHT;
+            case "Space": return KeyEvent.KEYCODE_SPACE;
+            default: return KeyEvent.KEYCODE_UNKNOWN;
+        }
+    }
+
+    // MARK: Screenshot (§4.11)
+
+    @Override
+    public byte[] screenshotJpeg(final int maxWidth, final int quality) {
+        // Relay's overlays (the bar) go away for the frame, so the image is the page as the site draws it.
+        final View[] overlays = host != null ? onMainOverlays() : new View[0];
+        setVisible(overlays, false);
+        try {
+            sleepQuietly(48);
+            Bitmap bitmap = null;
+            if (Build.VERSION.SDK_INT >= 26) {
+                bitmap = pixelCopy();
+            }
+            if (bitmap == null) {
+                bitmap = onMain(new OnMain<Bitmap>() {
+                    @Override
+                    public Bitmap run(WebView w) {
+                        return drawToBitmap(w);
+                    }
+                }, 4_000);
+            }
+            if (bitmap == null || isBlank(bitmap)) {
+                return null;
+            }
+            if (bitmap.getWidth() > maxWidth) {
+                int h = Math.round(bitmap.getHeight() * (maxWidth / (float) bitmap.getWidth()));
+                bitmap = Bitmap.createScaledBitmap(bitmap, maxWidth, Math.max(1, h), true);
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out);
+            return out.toByteArray();
+        } finally {
+            setVisible(overlays, true);
+        }
+    }
+
+    private View[] onMainOverlays() {
+        View[] v = onMain(new OnMain<View[]>() {
+            @Override
+            public View[] run(WebView w) {
+                return host.overlays();
+            }
+        }, 2_000);
+        return v != null ? v : new View[0];
+    }
+
+    private void setVisible(final View[] views, final boolean visible) {
+        if (views.length == 0) return;
+        onMain(new OnMain<Void>() {
+            @Override
+            public Void run(WebView w) {
+                for (View v : views) {
+                    if (v != null) v.setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
+                }
+                return null;
+            }
+        }, 2_000);
+    }
+
+    @SuppressLint("NewApi")
+    private Bitmap pixelCopy() {
+        final Object[] out = new Object[1];
+        final CountDownLatch latch = new CountDownLatch(1);
+        onMain(new OnMain<Void>() {
+            @Override
+            public Void run(WebView w) {
+                Window window = host != null ? host.windowFor(w) : null;
+                if (window == null || !w.isAttachedToWindow() || w.getWidth() == 0 || !w.isShown()) {
+                    latch.countDown();
+                    return null;
+                }
+                int[] loc = new int[2];
+                w.getLocationInWindow(loc);
+                Rect rect = new Rect(loc[0], loc[1], loc[0] + w.getWidth(), loc[1] + w.getHeight());
+                final Bitmap bitmap = Bitmap.createBitmap(w.getWidth(), w.getHeight(), Bitmap.Config.ARGB_8888);
+                try {
+                    PixelCopy.request(window, rect, bitmap, new PixelCopy.OnPixelCopyFinishedListener() {
+                        @Override
+                        public void onPixelCopyFinished(int result) {
+                            if (result == PixelCopy.SUCCESS) out[0] = bitmap;
+                            latch.countDown();
+                        }
+                    }, worker);
+                } catch (RuntimeException e) {
+                    latch.countDown();
+                }
+                return null;
+            }
+        }, 2_000);
+        try {
+            latch.await(3_000, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return (Bitmap) out[0];
+    }
+
+    static Bitmap drawToBitmap(WebView w) {
+        int width = w.getWidth() > 0 ? w.getWidth() : w.getMeasuredWidth();
+        int height = w.getHeight() > 0 ? w.getHeight() : w.getMeasuredHeight();
+        if (width <= 0 || height <= 0) {
+            return null;
+        }
+        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.translate(-w.getScrollX(), -w.getScrollY());
+        w.draw(canvas);
+        return bitmap;
+    }
+
+    /** A fully transparent bitmap of one colour: a detached WebView drew nothing. */
+    static boolean isBlank(Bitmap b) {
+        int first = b.getPixel(0, 0);
+        int stepX = Math.max(1, b.getWidth() / 16), stepY = Math.max(1, b.getHeight() / 16);
+        for (int y = 0; y < b.getHeight(); y += stepY) {
+            for (int x = 0; x < b.getWidth(); x += stepX) {
+                if (b.getPixel(x, y) != first) return false;
+            }
+        }
+        return Color.alpha(first) == 0;
+    }
+
+    private static void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    // MARK: Renderer (§4.10, §8.2)
+
+    /** The renderer behind this WebView (API 29+), for the debug state and terminate. */
+    public Object renderProcess() {
+        if (Build.VERSION.SDK_INT < 29 || !WebViewFeature.isFeatureSupported(WebViewFeature.GET_WEB_VIEW_RENDERER)) {
+            return null;
+        }
+        return onMain(new OnMain<Object>() {
+            @Override
+            public Object run(WebView w) {
+                return WebViewCompat.getWebViewRenderProcess(w);
+            }
+        }, 2_000);
+    }
+
+    /**
+     * Kills the renderer of a frozen page (only after the second signal): every WebView sharing it gets
+     * onRenderProcessGone. False when unsupported.
+     */
+    public boolean terminateRenderer() {
+        if (!frozen || Build.VERSION.SDK_INT < 29 || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_TERMINATE)) {
+            return false;
+        }
+        Boolean b = onMain(new OnMain<Boolean>() {
+            @Override
+            public Boolean run(WebView w) {
+                WebViewRenderProcess p = WebViewCompat.getWebViewRenderProcess(w);
+                return p != null && p.terminate();
+            }
+        }, 2_000);
+        return b != null && b;
+    }
+
+    public boolean isUnresponsive() {
+        return unresponsive;
+    }
+}

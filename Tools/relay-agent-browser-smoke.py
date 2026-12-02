@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Scripted agent for Relay for Android's Agent Browser (docs/relay/AGENT-BROWSER.md §5): drives the person's Relay
+browser on the emulator through the org.relaychat.browser plugin with a bot token, step by step, and prints each
+result. A port of iOS tools/relay-agent-browser-smoke.py: the bot side is the same (REST as agent-browser, contract
+v2, --one, --v1); the device side is adb (the DEBUG_AGENT broadcast remote, screencap).
+
+    RELAY_BROWSER_MM_URL=http://127.0.0.1:8065 RELAY_BROWSER_MM_TOKEN_FILE=<bot token file> \\
+    Tools/relay-agent-browser-smoke.py --user <person id> --channel <DM id> [--serial emulator-5554] [--shots DIR]
+
+Default mode (the test shop, tools/relay-agent-browser-testpage/index.html served on 127.0.0.1:8893 behind
+`adb reverse tcp:8893 tcp:8893`): open the shop (the person's Allow is answered through the debug remote), search for
+"mug" (type + Enter), add the first result to the cart, fill the e-mail field, take an annotated screenshot, close.
+The page's state is checked through the debug remote's `js` op (the cart line, the e-mail field), never uiautomator.
+Device screenshots, the agent's annotated image, smoke-log.json and index.json ([{file, caption, step}]) go to --shots.
+
+--one <action> sends one command and prints its result as JSON (with --args, --id, --timeout).
+--v1 drives the plugin with contract v1 (one request held until the result).
+"""
+import argparse, base64, json, os, subprocess, sys, threading, time, urllib.error, urllib.request, uuid
+
+PLUGIN = "/plugins/org.relaychat.browser"
+PACKAGE = "org.relaychat.android.debug"
+ADB = os.path.join(os.environ.get("ANDROID_HOME", os.path.expanduser("~/Library/Android/sdk")), "platform-tools", "adb")
+USE_V1 = False
+
+
+def http(base, token, method, path, body=None, timeout=30):
+    """(status, JSON) of one request to Mattermost; status 0 when it failed."""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(base.rstrip("/") + path, data=data, method=method,
+                                 headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+            return r.status, (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as e:
+        raw = e.read() or b"{}"
+        try:
+            return e.code, json.loads(raw)
+        except ValueError:
+            return e.code, {"raw": raw[:300].decode(errors="replace")}
+    except Exception as e:
+        return 0, {"error": "request_failed", "detail": str(e)[:200]}
+
+
+def command(base, token, user, channel, action, args=None, timeout=90, cid=None):
+    """One command. v2: POST /v2/commands (waits ≤20 s), then GET ?wait=20 until it ends; every request is short."""
+    started = time.time()
+    if USE_V1:
+        status, out = http(base, token, "POST", PLUGIN + "/v1/commands", {"user_id": user, "channel_id": channel,
+                           "action": action, "args": args or {}, "timeout_ms": timeout * 1000}, timeout + 15)
+        if status != 200:
+            out.setdefault("http", status)
+        out["_seconds"] = round(time.time() - started, 2)
+        return out
+    cid = cid or str(uuid.uuid4())
+    body = {"id": cid, "user_id": user, "channel_id": channel, "action": action, "args": args or {},
+            "timeout_ms": timeout * 1000}
+    status, view = http(base, token, "POST", PLUGIN + "/v2/commands?wait=20", body)
+    requests = 1
+    while status in (0, 202) or status >= 500:
+        if time.time() - started > timeout + 30:
+            break
+        if status != 202:
+            time.sleep(1.0)
+            status, view = http(base, token, "POST", PLUGIN + "/v2/commands?wait=20", body)
+        else:
+            status, view = http(base, token, "GET", PLUGIN + f"/v2/commands/{cid}?wait=20")
+        requests += 1
+    if status == 200 and view.get("state") == "done":
+        out = dict(view.get("result") or {})
+    elif status == 200:
+        out = {"ok": False, "error": view.get("error"), "detail": view.get("detail")}
+    else:
+        out = dict(view)
+        out.setdefault("ok", False)
+        out["http"] = status
+    for key in ("warning", "client_contract_version"):
+        if key in view:
+            out["_" + key] = view[key]
+    out.update({"_seconds": round(time.time() - started, 2), "_id": cid, "_state": view.get("state"), "_requests": requests})
+    return out
+
+
+class Device:
+    """The emulator through adb: the DEBUG_AGENT remote and screenshots."""
+
+    def __init__(self, serial):
+        self.serial = serial
+        self.lock = threading.Lock()
+
+    def adb(self, *args, timeout=60, binary=False):
+        res = subprocess.run([ADB, "-s", self.serial] + list(args), capture_output=True, timeout=timeout)
+        return res.stdout if binary else res.stdout.decode(errors="replace")
+
+    def remote(self, op, timeout=25, **extras):
+        """One debug-remote op; its answer file (files/relay-agent-<rid>.json) as a dict."""
+        rid = uuid.uuid4().hex[:10]
+        cmd = ["am", "broadcast", "-a", "org.relaychat.DEBUG_AGENT", "-p", PACKAGE, "--es", "op", op, "--es", "rid", rid]
+        for key, value in extras.items():
+            cmd += ["--es", key, "'%s'" % str(value).replace("'", "'\\''")]
+        with self.lock:
+            self.adb("shell", " ".join(cmd))
+        end = time.time() + timeout
+        while time.time() < end:
+            raw = self.adb("shell", "run-as %s cat files/relay-agent-%s.json" % (PACKAGE, rid))
+            if raw.startswith("{"):
+                self.adb("shell", "run-as %s rm -f files/relay-agent-%s.json" % (PACKAGE, rid))
+                try:
+                    return json.loads(raw)
+                except ValueError:
+                    return {"ok": False, "error": "bad answer: " + raw[:200]}
+            time.sleep(0.25)
+        return {"ok": False, "error": "no answer from the debug remote (op %s)" % op}
+
+    def js(self, code, which="top"):
+        """The value of an async function body in the page world of the browser on top (or the minimized one)."""
+        r = self.remote("js", code=code, which=which)
+        res = (r.get("extra") or {}).get("result") or {}
+        return res.get("value") if res.get("ok") else {"error": res.get("error") or r.get("error")}
+
+    def screenshot(self, path):
+        png = self.adb("exec-out", "screencap", "-p", binary=True, timeout=30)
+        with open(path, "wb") as f:
+            f.write(png)
+        print("  screenshot:", path)
+
+
+class ConsentAnswerer:
+    """Answers the permission prompt as the person would (debug remote `allow`), while a step runs."""
+
+    def __init__(self, device, answer="allow", shots=None, index=None):
+        self.device, self.answer, self.shots, self.index = device, answer, shots, index
+        self.stop = threading.Event()
+        self.answered = 0
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def run(self):
+        while not self.stop.is_set():
+            state = self.device.remote("state", timeout=10).get("extra") or {}
+            if state.get("consentVisible"):
+                if self.shots and self.answered == 0:
+                    time.sleep(0.8)
+                    path = os.path.join(self.shots, "consent-sheet.png")
+                    self.device.screenshot(path)
+                    self.index.append({"file": "consent-sheet.png", "caption": "The permission sheet: " + state.get("consentPrompt", "").replace("\n", " ")[:160], "step": "open"})
+                r = self.device.remote(self.answer)
+                print("  person:", self.answer, "->", r.get("ok"))
+                self.answered += 1
+            time.sleep(0.5)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        self.thread.join(15)
+
+
+def find(observation, needle):
+    for line in (observation or "").splitlines():
+        line = line.lstrip("*")
+        if line.startswith("[") and needle.lower() in line.lower():
+            return int(line[1:line.index("]")])
+    return None
+
+
+def token_from_env():
+    if os.environ.get("RELAY_BROWSER_MM_TOKEN"):
+        return os.environ["RELAY_BROWSER_MM_TOKEN"]
+    path = os.environ.get("RELAY_BROWSER_MM_TOKEN_FILE")
+    if path:
+        return open(path).read().strip()
+    raise SystemExit("set RELAY_BROWSER_MM_TOKEN or RELAY_BROWSER_MM_TOKEN_FILE")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--user", required=True)
+    ap.add_argument("--channel", required=True)
+    ap.add_argument("--serial", default=os.environ.get("RELAY_SERIAL", "emulator-5554"))
+    ap.add_argument("--page", default="http://127.0.0.1:8893/index.html")
+    ap.add_argument("--shots", default=".")
+    ap.add_argument("--keep-open", action="store_true")
+    ap.add_argument("--v1", action="store_true", help="use contract v1 (one held request per command)")
+    ap.add_argument("--one", help="send one command (action) and print its result as JSON (with --args, --id)")
+    ap.add_argument("--args", default="{}", help="--one: the args as JSON")
+    ap.add_argument("--id", help="--one: the command id")
+    ap.add_argument("--timeout", type=int, default=90, help="--one: the command's timeout in seconds")
+    ap.add_argument("--save-image", help="--one: write image_base64 there")
+    a = ap.parse_args()
+    global USE_V1
+    USE_V1 = a.v1
+    base, token = os.environ.get("RELAY_BROWSER_MM_URL", "http://127.0.0.1:8065"), token_from_env()
+    if a.one:
+        res = command(base, token, a.user, a.channel, a.one, json.loads(a.args), a.timeout, a.id)
+        image = res.pop("image_base64", None)
+        if image and a.save_image:
+            open(a.save_image, "wb").write(base64.b64decode(image))
+            res["image_saved"] = a.save_image
+        print(json.dumps(res))
+        return
+    os.makedirs(a.shots, exist_ok=True)
+    device = Device(a.serial)
+    log, index, checks = [], [], []
+
+    def check(label, ok, detail=""):
+        checks.append({"check": label, "ok": bool(ok), "detail": detail})
+        print(("  PASS " if ok else "  FAIL ") + label + (": " + str(detail) if detail else ""))
+
+    def shot(name, caption, step):
+        path = os.path.join(a.shots, name)
+        time.sleep(0.6)
+        device.screenshot(path)
+        index.append({"file": name, "caption": caption, "step": step})
+
+    def step(action, args=None, timeout=90, cid=None):
+        res = command(base, token, a.user, a.channel, action, args, timeout, cid)
+        image = res.pop("image_base64", None)
+        if image:
+            name = f"step{len(log) + 1}-{action}.jpg"
+            open(os.path.join(a.shots, name), "wb").write(base64.b64decode(image))
+            res["image_saved"] = name
+            index.append({"file": name, "caption": f"The agent's {action} image ({json.dumps(args or {})})", "step": action})
+        log.append({"action": action, "args": args, "result": res})
+        print(f"\n=== {action} {json.dumps(args or {})[:200]} -> ok={res.get('ok')} ({res['_seconds']}s)")
+        print(res.get("outcome") or res.get("detail") or res.get("error"))
+        if res.get("observation"):
+            print(res["observation"][:1200])
+        return res
+
+    state = device.remote("state").get("extra") or {}
+    print("device:", state.get("deviceId"), "foreground:", state.get("appActive"), "selected:", state.get("selectedAccount"))
+    with ConsentAnswerer(device, shots=a.shots, index=index) as person:
+        r = step("open", {"url": a.page}, timeout=120)
+    check("open loads the shop", r.get("ok") and "Test Shop" in (r.get("title") or ""), r.get("outcome"))
+    check("the person was asked once and allowed", person.answered == 1, person.answered)
+    if not r.get("ok"):
+        json.dump(log, open(os.path.join(a.shots, "smoke-log.json"), "w"), indent=1, ensure_ascii=False)
+        sys.exit(1)
+    state = device.remote("state").get("extra") or {}
+    check("the bar shows who drives", "is using the browser" in (state.get("barView") or ""), state.get("barView"))
+    check("hosting reported", state.get("hosting") in ("activity", "dialog"), state.get("hosting"))
+    shot("01-open-bar.png", "open: the test shop in Relay's in-app browser with the agent bar (" + str(state.get("hosting")) + " hosting)", "open")
+    q = find(r.get("observation"), "search products") or find(r.get("observation"), "type=search")
+    r = step("type", {"index": q, "text": "mug", "submit": True})
+    check("type + Enter searched", r.get("ok") and "Blue mug" in (r.get("observation") or ""), r.get("outcome"))
+    check("the receipt names the new elements", "new element" in (r.get("outcome") or ""), r.get("outcome"))
+    add = find(r.get("observation"), "add to cart")
+    r = step("click", {"index": add})
+    cart = device.js("return document.getElementById('cart').textContent")
+    check("click added the first mug to the cart (page state via js)", cart == "Cart: Blue mug", cart)
+    shot("02-added-to-cart.png", "click: 'Add to cart' tapped, the cart line says " + str(cart), "click")
+    r = step("snapshot", {"full": True})
+    email = find(r.get("observation"), "email")
+    check("the full snapshot lists the e-mail field", email is not None)
+    if email is not None:
+        r = step("type", {"index": email, "text": "agent@example.com"})
+        value = device.js("return document.getElementById('email').value")
+        check("the e-mail field holds the text (page state via js)", value == "agent@example.com", value)
+    r = step("screenshot", {"annotate": True})
+    check("annotated screenshot returned an image", bool(r.get("image_saved")), r.get("outcome"))
+    marks = device.js("return document.querySelectorAll('#__gep_overlay div').length")
+    check("the marks were taken off the page after the screenshot", marks == 0, marks)
+    if not a.keep_open:
+        r = step("close")
+        check("close", r.get("ok"), r.get("outcome"))
+        time.sleep(1.0)
+        state = device.remote("state").get("extra") or {}
+        check("no browser after close", not state.get("browserOpen") and state.get("topHosting") == "none", state.get("topHosting"))
+        shot("03-closed.png", "close: the browser is gone, back to the chat", "close")
+    json.dump(log, open(os.path.join(a.shots, "smoke-log.json"), "w"), indent=1, ensure_ascii=False)
+    json.dump(checks, open(os.path.join(a.shots, "smoke-checks.json"), "w"), indent=1, ensure_ascii=False)
+    merge_index(a.shots, index)
+    failed = [c for c in checks if not c["ok"]]
+    print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed; log: {os.path.join(a.shots, 'smoke-log.json')}")
+    sys.exit(1 if failed else 0)
+
+
+def merge_index(shots, entries):
+    path = os.path.join(shots, "index.json")
+    existing = []
+    if os.path.exists(path):
+        try:
+            existing = json.load(open(path))
+        except ValueError:
+            existing = []
+    names = {e["file"] for e in entries}
+    existing = [e for e in existing if e.get("file") not in names] + entries
+    json.dump(existing, open(path, "w"), indent=1, ensure_ascii=False)
+
+
+if __name__ == "__main__":
+    main()

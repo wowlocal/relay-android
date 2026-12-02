@@ -1,0 +1,11 @@
+Relay Agent Browser page scripts (docs/relay/AGENT-BROWSER.md §3, §4.1)
+
+page-script.js  Gepetto's page script (https://github.com/haplollc/Gepetto, MIT, LICENSE-Gepetto) at
+                0148340cf801e12390a656c9406b7d8538ab5b4e, extracted verbatim from iOS
+                submodules/RelayAgentBrowser/Sources/RelayAgentBrowser/Vendor/PageScript.swift (the Swift raw string,
+                its 4-space indentation removed). The only change is made at load time: ScriptRuntime renames the
+                namespace __gepetto to a random name per WebView.
+extras.js       Taps, hover (:hover emulation, hoverable), rich text editors, sliders, sideways scrolling and the
+                agent's indexes, from iOS PageScriptExtras.swift (after page-agent, https://github.com/alibaba/page-agent,
+                MIT, LICENSE-page-agent). Android changes are marked "Android:".
+prelude.js      Relay's document-start script: captures the primitives before any page script runs.

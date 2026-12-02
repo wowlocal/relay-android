@@ -919,6 +919,28 @@ public class MattermostClient {
         if (body != null) {
             request.json(body);
         }
+        return plugin(request);
+    }
+
+    /**
+     * {@link #plugin(String, String, String, JsonElement)} with the JSON body as raw bytes (sent as is: a retry posts the
+     * same bytes) and this call's own read timeout (the agent browser's acks try for 5 s each).
+     */
+    public PluginResponse pluginRaw(String method, String pluginId, String path, byte[] jsonBody, int readTimeoutMillis) throws MattermostException {
+        Request request = new Request(method, "/plugins/" + pluginId + "/" + path);
+        request.serverRoot = true;
+        if (jsonBody != null) {
+            request.body = jsonBody;
+            request.contentType = "application/json";
+        }
+        if (readTimeoutMillis > 0) {
+            request.readTimeout = readTimeoutMillis;
+        }
+        return plugin(request);
+    }
+
+    private PluginResponse plugin(Request request) throws MattermostException {
+        String method = request.method;
         HttpURLConnection connection = open(request);
         try {
             int status;

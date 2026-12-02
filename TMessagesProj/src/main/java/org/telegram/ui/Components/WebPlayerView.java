@@ -1560,6 +1560,13 @@ public class WebPlayerView extends ViewGroup implements VideoPlayer.VideoPlayerD
                 super.onDetachedFromWindow();
             }
         };
+        // Relay: this WebView had no client, and without one a renderer's death kills the process (§8.2).
+        webView.setWebViewClient(new android.webkit.WebViewClient() {
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                return org.telegram.relay.agent.RelayAgentHooks.onRenderProcessGone(view, "web-player");
+            }
+        });
         webView.addJavascriptInterface(new JavaScriptInterface(value -> {
             if (currentTask != null && !currentTask.isCancelled()) {
                 if (currentTask instanceof YoutubeVideoTask) {

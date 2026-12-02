@@ -295,6 +295,12 @@ public class PhotoViewerWebView extends FrameLayout {
 
         webView.setWebViewClient(new WebViewClient() {
 
+            // Relay: a renderer death must not take the process with it; all WebViews may share one (§8.2).
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                return org.telegram.relay.agent.RelayAgentHooks.onRenderProcessGone(view, "photo-viewer");
+            }
+
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);

@@ -1,0 +1,54 @@
+// relay-agent: the Telegram-free core of Relay's Agent Browser (docs/relay/AGENT-BROWSER.md §3): the contract v2
+// client, the command session (claims, queue, results, cancel, relaunch report), the store, the page snapshot and
+// the model-facing description, and the verbs' logic over a PageRuntime. Pure Java, no Android, no Telegram.
+//
+// Run from this directory (never from the Android root project):
+//   GRADLE_USER_HOME=/Volumes/X5/relay-android/gradle-home ./gradlew test
+//
+// The Android library relay-agent-android adds src/main/java as a source dir, so the sources only use APIs that
+// Android minSdk 23 has without core library desugaring (no java.util.function, streams, Optional, CompletableFuture).
+
+plugins {
+    id 'java-library'
+}
+
+group = 'org.relaychat.agent'
+version = '0.1'
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+// Build outputs on the fast external disk when it is mounted (shared with the Android build).
+// A worktree points it elsewhere: RELAY_BUILD_ROOT or -Prelay.buildRoot (then <root>/relay-agent-jvm).
+def externalBuildRoot = file(System.getenv('RELAY_BUILD_ROOT') ?: findProperty('relay.buildRoot') ?: '/Volumes/X5/relay-android/build')
+if (externalBuildRoot.isDirectory()) {
+    layout.buildDirectory = new File(externalBuildRoot, 'relay-agent-jvm')
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // The version the Android app ships.
+    implementation 'com.google.code.gson:gson:2.11.0'
+
+    testImplementation 'junit:junit:4.13.2'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['-Xlint:unchecked', '-Xlint:deprecation']
+}
+
+test {
+    useJUnit()
+    testLogging {
+        events 'failed', 'skipped'
+        exceptionFormat 'full'
+        showStandardStreams = project.hasProperty('verboseTests')
+    }
+    maxHeapSize = '1g'
+}

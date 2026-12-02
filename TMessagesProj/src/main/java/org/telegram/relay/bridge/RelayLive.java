@@ -149,6 +149,7 @@ final class RelayLive implements WebSocketListener {
             }
         };
         Utilities.stageQueue.postRunnable(keepAlive, TICK_MS);
+        org.telegram.relay.agent.RelayAgentCoordinator.start(account); // Relay Agent Browser
         RelayConfig.log(TAG, "live: started account=" + account.account + " network=" + networkAvailable);
     }
 
@@ -167,6 +168,7 @@ final class RelayLive implements WebSocketListener {
             socket = null;
         }
         connected = false;
+        org.telegram.relay.agent.RelayAgentCoordinator.stop(account.account); // Relay Agent Browser
         RelayConfig.log(TAG, "live: stopped account=" + account.account);
     }
 
@@ -348,6 +350,8 @@ final class RelayLive implements WebSocketListener {
         if (calls != null) {
             calls.onSocketConnected();
         }
+        // Relay Agent Browser: every connect is iOS's hello (presence only from the foreground, §8.1).
+        org.telegram.relay.agent.RelayAgentCoordinator.onSocketConnected(account.account, info != null && info.resumed);
     }
 
     @Override
@@ -361,6 +365,11 @@ final class RelayLive implements WebSocketListener {
             if (calls != null) {
                 calls.onSocketEvent(event);
             }
+            return;
+        }
+        // Relay Agent Browser: custom_org.relaychat.browser_* on the socket thread, before the bridge (an 8 s ack
+        // window must not queue behind a history catch-up).
+        if (org.telegram.relay.agent.RelayAgentCoordinator.onSocketEvent(account.account, event)) {
             return;
         }
         long receivedAt = System.currentTimeMillis();

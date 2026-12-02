@@ -37,5 +37,10 @@
             android:name="org.relaychat.debug.RelayTabsDebugHooks"
             android:authorities="${applicationId}.relaydebugtabs"
             android:exported="false" />
+        <!-- Agent browser debug remote (org.relaychat.DEBUG_AGENT, docs/relay/AGENT-BROWSER.md §5). -->
+        <provider
+            android:name="org.relaychat.debug.RelayAgentDebugHooks"
+            android:authorities="${applicationId}.relaydebugagent"
+            android:exported="false" />
     </application>
 </manifest>

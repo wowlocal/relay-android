@@ -1,0 +1,2662 @@
+{
+ "snapshots": {
+  "shop": {
+   "url": "http://127.0.0.1:8893/index.html",
+   "title": "Relay Agent Test Shop",
+   "truncated": false,
+   "scroll": {
+    "y": 0,
+    "viewport": 548,
+    "total": 2210
+   },
+   "readyState": "complete",
+   "mutations": 3,
+   "text": "Test Shop Cart: empty Search Search Products Sign in",
+   "elements": [
+    {
+     "index": 0,
+     "ref": "t-1",
+     "kind": "input",
+     "tag": "input",
+     "text": "Search products",
+     "box": {
+      "x": 10,
+      "y": 0,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "search",
+     "placeholder": "Search products",
+     "value": "",
+     "filled": false,
+     "submitLabel": "Search"
+    },
+    {
+     "index": 1,
+     "ref": "t-2",
+     "kind": "button",
+     "tag": "button",
+     "text": "Search",
+     "box": {
+      "x": 10,
+      "y": 20,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    },
+    {
+     "index": 2,
+     "ref": "t-3",
+     "kind": "input",
+     "tag": "input",
+     "text": "Email",
+     "box": {
+      "x": 10,
+      "y": 40,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "email",
+     "placeholder": "Email",
+     "value": "agent@example.com"
+    },
+    {
+     "index": 3,
+     "ref": "t-4",
+     "kind": "input",
+     "tag": "input",
+     "text": "Password",
+     "box": {
+      "x": 10,
+      "y": 60,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "password",
+     "placeholder": "Password",
+     "value": "",
+     "filled": true,
+     "secret": true
+    },
+    {
+     "index": 4,
+     "ref": "t-5",
+     "kind": "select",
+     "tag": "select",
+     "text": "size",
+     "box": {
+      "x": 10,
+      "y": 80,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "select-one",
+     "value": "Small",
+     "options": [
+      "Small",
+      "Medium",
+      "Large"
+     ]
+    },
+    {
+     "index": 5,
+     "ref": "t-6",
+     "kind": "checkbox",
+     "tag": "input",
+     "text": "Send me news",
+     "box": {
+      "x": 10,
+      "y": 100,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "checked": true
+    },
+    {
+     "index": 6,
+     "ref": "t-7",
+     "kind": "link",
+     "tag": "a",
+     "text": "Teapots",
+     "box": {
+      "x": 10,
+      "y": 120,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "http://127.0.0.1:8893/index.html#picked-teapots"
+    },
+    {
+     "index": 7,
+     "ref": "t-8",
+     "kind": "link",
+     "tag": "a",
+     "text": "A very long link",
+     "box": {
+      "x": 10,
+      "y": 140,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/a/very/long/path/that/goes/on/and/on/forever/and/ever/index.html?q=1&x=abcdefghijklmnopqrstuvwxyz0123456789"
+    },
+    {
+     "index": 8,
+     "ref": "t-9",
+     "kind": "textarea",
+     "tag": "div",
+     "text": "",
+     "box": {
+      "x": 10,
+      "y": 160,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "value": "Hello editor",
+     "placeholder": "Write your review…",
+     "filled": true
+    },
+    {
+     "index": 9,
+     "ref": "hv1-0",
+     "kind": "hoverable",
+     "tag": "div",
+     "text": "User Avatar",
+     "box": {
+      "x": 10,
+      "y": 180,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    },
+    {
+     "index": 10,
+     "ref": "t-10",
+     "kind": "link",
+     "tag": "a",
+     "text": "Script",
+     "box": {
+      "x": 10,
+      "y": 200,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "javascript:void(0)"
+    },
+    {
+     "index": 11,
+     "ref": "t-11",
+     "kind": "link",
+     "tag": "a",
+     "text": "Trailing",
+     "box": {
+      "x": 10,
+      "y": 220,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/docs/"
+    },
+    {
+     "index": 12,
+     "ref": "t-12",
+     "kind": "link",
+     "tag": "a",
+     "text": "Encoded",
+     "box": {
+      "x": 10,
+      "y": 240,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/a%20b/c"
+    },
+    {
+     "index": 13,
+     "ref": "t-13",
+     "kind": "switch",
+     "tag": "button",
+     "text": "Dark mode",
+     "box": {
+      "x": 10,
+      "y": 260,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "checked": false
+    },
+    {
+     "index": 14,
+     "ref": "t-14",
+     "kind": "button",
+     "tag": "button",
+     "text": "A button whose label is longer than forty characters for sure",
+     "box": {
+      "x": 10,
+      "y": 280,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    }
+   ]
+  },
+  "loading": {
+   "url": "https://slow.example/",
+   "title": "",
+   "scroll": {
+    "y": 0,
+    "viewport": 800,
+    "total": 800
+   },
+   "readyState": "loading",
+   "mutations": 0,
+   "text": "",
+   "elements": [
+    {
+     "index": 0,
+     "ref": "s-1",
+     "kind": "link",
+     "tag": "a",
+     "text": "Home",
+     "box": {
+      "x": 10,
+      "y": 0,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://slow.example/"
+    }
+   ]
+  },
+  "empty_loading": {
+   "url": "https://slow.example/",
+   "title": "",
+   "scroll": {
+    "y": 0,
+    "viewport": 800,
+    "total": 800
+   },
+   "readyState": "interactive",
+   "mutations": 0,
+   "text": "Loading…",
+   "elements": []
+  },
+  "empty_done": {
+   "url": "https://blog.example/post",
+   "title": "A post",
+   "scroll": {
+    "y": 1200,
+    "viewport": 800,
+    "total": 5000
+   },
+   "readyState": "complete",
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "elements": []
+  },
+  "scrolled": {
+   "url": "http://127.0.0.1:8893/index.html",
+   "title": "Relay Agent Test Shop",
+   "truncated": true,
+   "scroll": {
+    "y": 1100,
+    "viewport": 548,
+    "total": 2210
+   },
+   "readyState": "complete",
+   "mutations": 3,
+   "text": "Test Shop Cart: empty Search Search Products Sign in",
+   "elements": [
+    {
+     "index": 0,
+     "ref": "t-1",
+     "kind": "input",
+     "tag": "input",
+     "text": "Search products",
+     "box": {
+      "x": 10,
+      "y": 0,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "search",
+     "placeholder": "Search products",
+     "value": "",
+     "filled": false,
+     "submitLabel": "Search"
+    },
+    {
+     "index": 1,
+     "ref": "t-2",
+     "kind": "button",
+     "tag": "button",
+     "text": "Search",
+     "box": {
+      "x": 10,
+      "y": 20,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    },
+    {
+     "index": 2,
+     "ref": "t-3",
+     "kind": "input",
+     "tag": "input",
+     "text": "Email",
+     "box": {
+      "x": 10,
+      "y": 40,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "email",
+     "placeholder": "Email",
+     "value": "agent@example.com"
+    },
+    {
+     "index": 3,
+     "ref": "t-4",
+     "kind": "input",
+     "tag": "input",
+     "text": "Password",
+     "box": {
+      "x": 10,
+      "y": 60,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "password",
+     "placeholder": "Password",
+     "value": "",
+     "filled": true,
+     "secret": true
+    },
+    {
+     "index": 4,
+     "ref": "t-5",
+     "kind": "select",
+     "tag": "select",
+     "text": "size",
+     "box": {
+      "x": 10,
+      "y": 80,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "select-one",
+     "value": "Small",
+     "options": [
+      "Small",
+      "Medium",
+      "Large"
+     ]
+    },
+    {
+     "index": 5,
+     "ref": "t-6",
+     "kind": "checkbox",
+     "tag": "input",
+     "text": "Send me news",
+     "box": {
+      "x": 10,
+      "y": 100,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "checked": true
+    },
+    {
+     "index": 6,
+     "ref": "t-7",
+     "kind": "link",
+     "tag": "a",
+     "text": "Teapots",
+     "box": {
+      "x": 10,
+      "y": 120,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "http://127.0.0.1:8893/index.html#picked-teapots"
+    },
+    {
+     "index": 7,
+     "ref": "t-8",
+     "kind": "link",
+     "tag": "a",
+     "text": "A very long link",
+     "box": {
+      "x": 10,
+      "y": 140,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/a/very/long/path/that/goes/on/and/on/forever/and/ever/index.html?q=1&x=abcdefghijklmnopqrstuvwxyz0123456789"
+    },
+    {
+     "index": 8,
+     "ref": "t-9",
+     "kind": "textarea",
+     "tag": "div",
+     "text": "",
+     "box": {
+      "x": 10,
+      "y": 160,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "value": "Hello editor",
+     "placeholder": "Write your review…",
+     "filled": true
+    },
+    {
+     "index": 9,
+     "ref": "hv1-0",
+     "kind": "hoverable",
+     "tag": "div",
+     "text": "User Avatar",
+     "box": {
+      "x": 10,
+      "y": 180,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    },
+    {
+     "index": 10,
+     "ref": "t-10",
+     "kind": "link",
+     "tag": "a",
+     "text": "Script",
+     "box": {
+      "x": 10,
+      "y": 200,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "javascript:void(0)"
+    },
+    {
+     "index": 11,
+     "ref": "t-11",
+     "kind": "link",
+     "tag": "a",
+     "text": "Trailing",
+     "box": {
+      "x": 10,
+      "y": 220,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/docs/"
+    },
+    {
+     "index": 12,
+     "ref": "t-12",
+     "kind": "link",
+     "tag": "a",
+     "text": "Encoded",
+     "box": {
+      "x": 10,
+      "y": 240,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/a%20b/c"
+    },
+    {
+     "index": 13,
+     "ref": "t-13",
+     "kind": "switch",
+     "tag": "button",
+     "text": "Dark mode",
+     "box": {
+      "x": 10,
+      "y": 260,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "checked": false
+    },
+    {
+     "index": 14,
+     "ref": "t-14",
+     "kind": "button",
+     "tag": "button",
+     "text": "A button whose label is longer than forty characters for sure",
+     "box": {
+      "x": 10,
+      "y": 280,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    }
+   ]
+  },
+  "unicode": {
+   "url": "https://ü.example/",
+   "title": "Ünïcode 👋 page",
+   "scroll": {
+    "y": 0,
+    "viewport": 0,
+    "total": 0
+   },
+   "readyState": "complete",
+   "text": "émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 émoji 👋 ",
+   "elements": [
+    {
+     "index": 0,
+     "ref": "u-1",
+     "kind": "button",
+     "tag": "button",
+     "text": "👋 Hello “quoted”",
+     "box": {
+      "x": 10,
+      "y": 0,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    }
+   ]
+  },
+  "after_new": {
+   "url": "http://127.0.0.1:8893/index.html",
+   "title": "Relay Agent Test Shop",
+   "truncated": false,
+   "scroll": {
+    "y": 0,
+    "viewport": 548,
+    "total": 2210
+   },
+   "readyState": "complete",
+   "mutations": 3,
+   "text": "Test Shop Cart: empty Search Search Products Sign in",
+   "elements": [
+    {
+     "index": 0,
+     "ref": "t-1",
+     "kind": "input",
+     "tag": "input",
+     "text": "Search products",
+     "box": {
+      "x": 10,
+      "y": 0,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "search",
+     "placeholder": "Search products",
+     "value": "",
+     "filled": false,
+     "submitLabel": "Search"
+    },
+    {
+     "index": 1,
+     "ref": "t-2",
+     "kind": "button",
+     "tag": "button",
+     "text": "Search",
+     "box": {
+      "x": 10,
+      "y": 20,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    },
+    {
+     "index": 2,
+     "ref": "t-3",
+     "kind": "input",
+     "tag": "input",
+     "text": "Email",
+     "box": {
+      "x": 10,
+      "y": 40,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "email",
+     "placeholder": "Email",
+     "value": "agent@example.com"
+    },
+    {
+     "index": 3,
+     "ref": "t-4",
+     "kind": "input",
+     "tag": "input",
+     "text": "Password",
+     "box": {
+      "x": 10,
+      "y": 60,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "password",
+     "placeholder": "Password",
+     "value": "",
+     "filled": true,
+     "secret": true
+    },
+    {
+     "index": 4,
+     "ref": "t-5",
+     "kind": "select",
+     "tag": "select",
+     "text": "size",
+     "box": {
+      "x": 10,
+      "y": 80,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "select-one",
+     "value": "Small",
+     "options": [
+      "Small",
+      "Medium",
+      "Large"
+     ]
+    },
+    {
+     "index": 5,
+     "ref": "t-6",
+     "kind": "checkbox",
+     "tag": "input",
+     "text": "Send me news",
+     "box": {
+      "x": 10,
+      "y": 100,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "checked": true
+    },
+    {
+     "index": 6,
+     "ref": "t-7",
+     "kind": "link",
+     "tag": "a",
+     "text": "Teapots",
+     "box": {
+      "x": 10,
+      "y": 120,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "http://127.0.0.1:8893/index.html#picked-teapots"
+    },
+    {
+     "index": 7,
+     "ref": "t-8",
+     "kind": "link",
+     "tag": "a",
+     "text": "A very long link",
+     "box": {
+      "x": 10,
+      "y": 140,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/a/very/long/path/that/goes/on/and/on/forever/and/ever/index.html?q=1&x=abcdefghijklmnopqrstuvwxyz0123456789"
+    },
+    {
+     "index": 8,
+     "ref": "t-9",
+     "kind": "textarea",
+     "tag": "div",
+     "text": "",
+     "box": {
+      "x": 10,
+      "y": 160,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "value": "Hello editor",
+     "placeholder": "Write your review…",
+     "filled": true
+    },
+    {
+     "index": 9,
+     "ref": "hv1-0",
+     "kind": "hoverable",
+     "tag": "div",
+     "text": "User Avatar",
+     "box": {
+      "x": 10,
+      "y": 180,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    },
+    {
+     "index": 10,
+     "ref": "t-10",
+     "kind": "link",
+     "tag": "a",
+     "text": "Script",
+     "box": {
+      "x": 10,
+      "y": 200,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "javascript:void(0)"
+    },
+    {
+     "index": 11,
+     "ref": "t-11",
+     "kind": "link",
+     "tag": "a",
+     "text": "Trailing",
+     "box": {
+      "x": 10,
+      "y": 220,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/docs/"
+    },
+    {
+     "index": 12,
+     "ref": "t-12",
+     "kind": "link",
+     "tag": "a",
+     "text": "Encoded",
+     "box": {
+      "x": 10,
+      "y": 240,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/a%20b/c"
+    },
+    {
+     "index": 13,
+     "ref": "t-13",
+     "kind": "switch",
+     "tag": "button",
+     "text": "Dark mode",
+     "box": {
+      "x": 10,
+      "y": 260,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "checked": false
+    },
+    {
+     "index": 14,
+     "ref": "t-14",
+     "kind": "button",
+     "tag": "button",
+     "text": "A button whose label is longer than forty characters for sure",
+     "box": {
+      "x": 10,
+      "y": 280,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    },
+    {
+     "index": 15,
+     "ref": "t-15",
+     "kind": "button",
+     "tag": "button",
+     "text": "Add to cart",
+     "box": {
+      "x": 10,
+      "y": 300,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    }
+   ]
+  },
+  "after_gone": {
+   "url": "http://127.0.0.1:8893/index.html",
+   "title": "Relay Agent Test Shop",
+   "truncated": false,
+   "scroll": {
+    "y": 0,
+    "viewport": 548,
+    "total": 2210
+   },
+   "readyState": "complete",
+   "mutations": 3,
+   "text": "Test Shop Cart: empty Search Search Products Sign in",
+   "elements": [
+    {
+     "index": 0,
+     "ref": "t-1",
+     "kind": "input",
+     "tag": "input",
+     "text": "Search products",
+     "box": {
+      "x": 10,
+      "y": 0,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "search",
+     "placeholder": "Search products",
+     "value": "",
+     "filled": false,
+     "submitLabel": "Search"
+    },
+    {
+     "index": 1,
+     "ref": "t-2",
+     "kind": "button",
+     "tag": "button",
+     "text": "Search",
+     "box": {
+      "x": 10,
+      "y": 20,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    },
+    {
+     "index": 2,
+     "ref": "t-3",
+     "kind": "input",
+     "tag": "input",
+     "text": "Email",
+     "box": {
+      "x": 10,
+      "y": 40,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "email",
+     "placeholder": "Email",
+     "value": "agent@example.com"
+    },
+    {
+     "index": 3,
+     "ref": "t-4",
+     "kind": "input",
+     "tag": "input",
+     "text": "Password",
+     "box": {
+      "x": 10,
+      "y": 60,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "password",
+     "placeholder": "Password",
+     "value": "",
+     "filled": true,
+     "secret": true
+    },
+    {
+     "index": 4,
+     "ref": "t-5",
+     "kind": "select",
+     "tag": "select",
+     "text": "size",
+     "box": {
+      "x": 10,
+      "y": 80,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "select-one",
+     "value": "Small",
+     "options": [
+      "Small",
+      "Medium",
+      "Large"
+     ]
+    },
+    {
+     "index": 5,
+     "ref": "t-6",
+     "kind": "checkbox",
+     "tag": "input",
+     "text": "Send me news",
+     "box": {
+      "x": 10,
+      "y": 100,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "checked": true
+    },
+    {
+     "index": 6,
+     "ref": "t-7",
+     "kind": "link",
+     "tag": "a",
+     "text": "Teapots",
+     "box": {
+      "x": 10,
+      "y": 120,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "http://127.0.0.1:8893/index.html#picked-teapots"
+    },
+    {
+     "index": 7,
+     "ref": "t-8",
+     "kind": "link",
+     "tag": "a",
+     "text": "A very long link",
+     "box": {
+      "x": 10,
+      "y": 140,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/a/very/long/path/that/goes/on/and/on/forever/and/ever/index.html?q=1&x=abcdefghijklmnopqrstuvwxyz0123456789"
+    },
+    {
+     "index": 8,
+     "ref": "t-9",
+     "kind": "textarea",
+     "tag": "div",
+     "text": "",
+     "box": {
+      "x": 10,
+      "y": 160,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "value": "Hello editor",
+     "placeholder": "Write your review…",
+     "filled": true
+    },
+    {
+     "index": 9,
+     "ref": "hv1-0",
+     "kind": "hoverable",
+     "tag": "div",
+     "text": "User Avatar",
+     "box": {
+      "x": 10,
+      "y": 180,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    },
+    {
+     "index": 10,
+     "ref": "t-10",
+     "kind": "link",
+     "tag": "a",
+     "text": "Script",
+     "box": {
+      "x": 10,
+      "y": 200,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "javascript:void(0)"
+    },
+    {
+     "index": 11,
+     "ref": "t-11",
+     "kind": "link",
+     "tag": "a",
+     "text": "Trailing",
+     "box": {
+      "x": 10,
+      "y": 220,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/docs/"
+    },
+    {
+     "index": 12,
+     "ref": "t-12",
+     "kind": "link",
+     "tag": "a",
+     "text": "Encoded",
+     "box": {
+      "x": 10,
+      "y": 240,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/a%20b/c"
+    }
+   ]
+  },
+  "after_url": {
+   "url": "http://127.0.0.1:8893/index.html?q=mug",
+   "title": "Relay Agent Test Shop",
+   "truncated": false,
+   "scroll": {
+    "y": 0,
+    "viewport": 548,
+    "total": 2210
+   },
+   "readyState": "complete",
+   "mutations": 3,
+   "text": "Test Shop Cart: empty Search Search Products Sign in",
+   "elements": [
+    {
+     "index": 0,
+     "ref": "t-1",
+     "kind": "input",
+     "tag": "input",
+     "text": "Search products",
+     "box": {
+      "x": 10,
+      "y": 0,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "search",
+     "placeholder": "Search products",
+     "value": "",
+     "filled": false,
+     "submitLabel": "Search"
+    },
+    {
+     "index": 1,
+     "ref": "t-2",
+     "kind": "button",
+     "tag": "button",
+     "text": "Search",
+     "box": {
+      "x": 10,
+      "y": 20,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    },
+    {
+     "index": 2,
+     "ref": "t-3",
+     "kind": "input",
+     "tag": "input",
+     "text": "Email",
+     "box": {
+      "x": 10,
+      "y": 40,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "email",
+     "placeholder": "Email",
+     "value": "agent@example.com"
+    },
+    {
+     "index": 3,
+     "ref": "t-4",
+     "kind": "input",
+     "tag": "input",
+     "text": "Password",
+     "box": {
+      "x": 10,
+      "y": 60,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "password",
+     "placeholder": "Password",
+     "value": "",
+     "filled": true,
+     "secret": true
+    },
+    {
+     "index": 4,
+     "ref": "t-5",
+     "kind": "select",
+     "tag": "select",
+     "text": "size",
+     "box": {
+      "x": 10,
+      "y": 80,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "select-one",
+     "value": "Small",
+     "options": [
+      "Small",
+      "Medium",
+      "Large"
+     ]
+    },
+    {
+     "index": 5,
+     "ref": "t-6",
+     "kind": "checkbox",
+     "tag": "input",
+     "text": "Send me news",
+     "box": {
+      "x": 10,
+      "y": 100,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "checked": true
+    },
+    {
+     "index": 6,
+     "ref": "t-7",
+     "kind": "link",
+     "tag": "a",
+     "text": "Teapots",
+     "box": {
+      "x": 10,
+      "y": 120,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "http://127.0.0.1:8893/index.html#picked-teapots"
+    },
+    {
+     "index": 7,
+     "ref": "t-8",
+     "kind": "link",
+     "tag": "a",
+     "text": "A very long link",
+     "box": {
+      "x": 10,
+      "y": 140,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/a/very/long/path/that/goes/on/and/on/forever/and/ever/index.html?q=1&x=abcdefghijklmnopqrstuvwxyz0123456789"
+    },
+    {
+     "index": 8,
+     "ref": "t-9",
+     "kind": "textarea",
+     "tag": "div",
+     "text": "",
+     "box": {
+      "x": 10,
+      "y": 160,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "value": "Hello editor",
+     "placeholder": "Write your review…",
+     "filled": true
+    },
+    {
+     "index": 9,
+     "ref": "hv1-0",
+     "kind": "hoverable",
+     "tag": "div",
+     "text": "User Avatar",
+     "box": {
+      "x": 10,
+      "y": 180,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    },
+    {
+     "index": 10,
+     "ref": "t-10",
+     "kind": "link",
+     "tag": "a",
+     "text": "Script",
+     "box": {
+      "x": 10,
+      "y": 200,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "javascript:void(0)"
+    },
+    {
+     "index": 11,
+     "ref": "t-11",
+     "kind": "link",
+     "tag": "a",
+     "text": "Trailing",
+     "box": {
+      "x": 10,
+      "y": 220,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/docs/"
+    },
+    {
+     "index": 12,
+     "ref": "t-12",
+     "kind": "link",
+     "tag": "a",
+     "text": "Encoded",
+     "box": {
+      "x": 10,
+      "y": 240,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/a%20b/c"
+    },
+    {
+     "index": 13,
+     "ref": "t-13",
+     "kind": "switch",
+     "tag": "button",
+     "text": "Dark mode",
+     "box": {
+      "x": 10,
+      "y": 260,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "checked": false
+    },
+    {
+     "index": 14,
+     "ref": "t-14",
+     "kind": "button",
+     "tag": "button",
+     "text": "A button whose label is longer than forty characters for sure",
+     "box": {
+      "x": 10,
+      "y": 280,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    }
+   ]
+  },
+  "after_title": {
+   "url": "http://127.0.0.1:8893/index.html",
+   "title": "Cart (1) — a title that is definitely longer than sixty characters in total",
+   "truncated": false,
+   "scroll": {
+    "y": 0,
+    "viewport": 548,
+    "total": 2210
+   },
+   "readyState": "complete",
+   "mutations": 3,
+   "text": "Test Shop Cart: empty Search Search Products Sign in",
+   "elements": [
+    {
+     "index": 0,
+     "ref": "t-1",
+     "kind": "input",
+     "tag": "input",
+     "text": "Search products",
+     "box": {
+      "x": 10,
+      "y": 0,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "search",
+     "placeholder": "Search products",
+     "value": "",
+     "filled": false,
+     "submitLabel": "Search"
+    },
+    {
+     "index": 1,
+     "ref": "t-2",
+     "kind": "button",
+     "tag": "button",
+     "text": "Search",
+     "box": {
+      "x": 10,
+      "y": 20,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    },
+    {
+     "index": 2,
+     "ref": "t-3",
+     "kind": "input",
+     "tag": "input",
+     "text": "Email",
+     "box": {
+      "x": 10,
+      "y": 40,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "email",
+     "placeholder": "Email",
+     "value": "agent@example.com"
+    },
+    {
+     "index": 3,
+     "ref": "t-4",
+     "kind": "input",
+     "tag": "input",
+     "text": "Password",
+     "box": {
+      "x": 10,
+      "y": 60,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "password",
+     "placeholder": "Password",
+     "value": "",
+     "filled": true,
+     "secret": true
+    },
+    {
+     "index": 4,
+     "ref": "t-5",
+     "kind": "select",
+     "tag": "select",
+     "text": "size",
+     "box": {
+      "x": 10,
+      "y": 80,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "select-one",
+     "value": "Small",
+     "options": [
+      "Small",
+      "Medium",
+      "Large"
+     ]
+    },
+    {
+     "index": 5,
+     "ref": "t-6",
+     "kind": "checkbox",
+     "tag": "input",
+     "text": "Send me news",
+     "box": {
+      "x": 10,
+      "y": 100,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "checked": true
+    },
+    {
+     "index": 6,
+     "ref": "t-7",
+     "kind": "link",
+     "tag": "a",
+     "text": "Teapots",
+     "box": {
+      "x": 10,
+      "y": 120,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "http://127.0.0.1:8893/index.html#picked-teapots"
+    },
+    {
+     "index": 7,
+     "ref": "t-8",
+     "kind": "link",
+     "tag": "a",
+     "text": "A very long link",
+     "box": {
+      "x": 10,
+      "y": 140,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/a/very/long/path/that/goes/on/and/on/forever/and/ever/index.html?q=1&x=abcdefghijklmnopqrstuvwxyz0123456789"
+    },
+    {
+     "index": 8,
+     "ref": "t-9",
+     "kind": "textarea",
+     "tag": "div",
+     "text": "",
+     "box": {
+      "x": 10,
+      "y": 160,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "value": "Hello editor",
+     "placeholder": "Write your review…",
+     "filled": true
+    },
+    {
+     "index": 9,
+     "ref": "hv1-0",
+     "kind": "hoverable",
+     "tag": "div",
+     "text": "User Avatar",
+     "box": {
+      "x": 10,
+      "y": 180,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    },
+    {
+     "index": 10,
+     "ref": "t-10",
+     "kind": "link",
+     "tag": "a",
+     "text": "Script",
+     "box": {
+      "x": 10,
+      "y": 200,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "javascript:void(0)"
+    },
+    {
+     "index": 11,
+     "ref": "t-11",
+     "kind": "link",
+     "tag": "a",
+     "text": "Trailing",
+     "box": {
+      "x": 10,
+      "y": 220,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/docs/"
+    },
+    {
+     "index": 12,
+     "ref": "t-12",
+     "kind": "link",
+     "tag": "a",
+     "text": "Encoded",
+     "box": {
+      "x": 10,
+      "y": 240,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/a%20b/c"
+    },
+    {
+     "index": 13,
+     "ref": "t-13",
+     "kind": "switch",
+     "tag": "button",
+     "text": "Dark mode",
+     "box": {
+      "x": 10,
+      "y": 260,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "checked": false
+    },
+    {
+     "index": 14,
+     "ref": "t-14",
+     "kind": "button",
+     "tag": "button",
+     "text": "A button whose label is longer than forty characters for sure",
+     "box": {
+      "x": 10,
+      "y": 280,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    }
+   ]
+  },
+  "after_err": {
+   "url": "http://127.0.0.1:8893/index.html",
+   "title": "Relay Agent Test Shop",
+   "truncated": false,
+   "scroll": {
+    "y": 0,
+    "viewport": 548,
+    "total": 2210
+   },
+   "readyState": "complete",
+   "mutations": 3,
+   "text": "Test Shop Cart: empty Search Search Products Sign in Email is required",
+   "elements": [
+    {
+     "index": 0,
+     "ref": "t-1",
+     "kind": "input",
+     "tag": "input",
+     "text": "Search products",
+     "box": {
+      "x": 10,
+      "y": 0,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "search",
+     "placeholder": "Search products",
+     "value": "",
+     "filled": false,
+     "submitLabel": "Search"
+    },
+    {
+     "index": 1,
+     "ref": "t-2",
+     "kind": "button",
+     "tag": "button",
+     "text": "Search",
+     "box": {
+      "x": 10,
+      "y": 20,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    },
+    {
+     "index": 2,
+     "ref": "t-3",
+     "kind": "input",
+     "tag": "input",
+     "text": "Email",
+     "box": {
+      "x": 10,
+      "y": 40,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "email",
+     "placeholder": "Email",
+     "value": "agent@example.com"
+    },
+    {
+     "index": 3,
+     "ref": "t-4",
+     "kind": "input",
+     "tag": "input",
+     "text": "Password",
+     "box": {
+      "x": 10,
+      "y": 60,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "password",
+     "placeholder": "Password",
+     "value": "",
+     "filled": true,
+     "secret": true
+    },
+    {
+     "index": 4,
+     "ref": "t-5",
+     "kind": "select",
+     "tag": "select",
+     "text": "size",
+     "box": {
+      "x": 10,
+      "y": 80,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "select-one",
+     "value": "Small",
+     "options": [
+      "Small",
+      "Medium",
+      "Large"
+     ]
+    },
+    {
+     "index": 5,
+     "ref": "t-6",
+     "kind": "checkbox",
+     "tag": "input",
+     "text": "Send me news",
+     "box": {
+      "x": 10,
+      "y": 100,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "checked": true
+    },
+    {
+     "index": 6,
+     "ref": "t-7",
+     "kind": "link",
+     "tag": "a",
+     "text": "Teapots",
+     "box": {
+      "x": 10,
+      "y": 120,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "http://127.0.0.1:8893/index.html#picked-teapots"
+    },
+    {
+     "index": 7,
+     "ref": "t-8",
+     "kind": "link",
+     "tag": "a",
+     "text": "A very long link",
+     "box": {
+      "x": 10,
+      "y": 140,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/a/very/long/path/that/goes/on/and/on/forever/and/ever/index.html?q=1&x=abcdefghijklmnopqrstuvwxyz0123456789"
+    },
+    {
+     "index": 8,
+     "ref": "t-9",
+     "kind": "textarea",
+     "tag": "div",
+     "text": "",
+     "box": {
+      "x": 10,
+      "y": 160,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "value": "Hello editor",
+     "placeholder": "Write your review…",
+     "filled": true
+    },
+    {
+     "index": 9,
+     "ref": "hv1-0",
+     "kind": "hoverable",
+     "tag": "div",
+     "text": "User Avatar",
+     "box": {
+      "x": 10,
+      "y": 180,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    },
+    {
+     "index": 10,
+     "ref": "t-10",
+     "kind": "link",
+     "tag": "a",
+     "text": "Script",
+     "box": {
+      "x": 10,
+      "y": 200,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "javascript:void(0)"
+    },
+    {
+     "index": 11,
+     "ref": "t-11",
+     "kind": "link",
+     "tag": "a",
+     "text": "Trailing",
+     "box": {
+      "x": 10,
+      "y": 220,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/docs/"
+    },
+    {
+     "index": 12,
+     "ref": "t-12",
+     "kind": "link",
+     "tag": "a",
+     "text": "Encoded",
+     "box": {
+      "x": 10,
+      "y": 240,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/a%20b/c"
+    },
+    {
+     "index": 13,
+     "ref": "t-13",
+     "kind": "switch",
+     "tag": "button",
+     "text": "Dark mode",
+     "box": {
+      "x": 10,
+      "y": 260,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "checked": false
+    },
+    {
+     "index": 14,
+     "ref": "t-14",
+     "kind": "button",
+     "tag": "button",
+     "text": "A button whose label is longer than forty characters for sure",
+     "box": {
+      "x": 10,
+      "y": 280,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    }
+   ]
+  },
+  "after_scroll": {
+   "url": "http://127.0.0.1:8893/index.html",
+   "title": "Relay Agent Test Shop",
+   "truncated": false,
+   "scroll": {
+    "y": 600,
+    "viewport": 548,
+    "total": 2210
+   },
+   "readyState": "complete",
+   "mutations": 3,
+   "text": "Test Shop Cart: empty Search Search Products Sign in",
+   "elements": [
+    {
+     "index": 0,
+     "ref": "t-1",
+     "kind": "input",
+     "tag": "input",
+     "text": "Search products",
+     "box": {
+      "x": 10,
+      "y": 0,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "search",
+     "placeholder": "Search products",
+     "value": "",
+     "filled": false,
+     "submitLabel": "Search"
+    },
+    {
+     "index": 1,
+     "ref": "t-2",
+     "kind": "button",
+     "tag": "button",
+     "text": "Search",
+     "box": {
+      "x": 10,
+      "y": 20,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    },
+    {
+     "index": 2,
+     "ref": "t-3",
+     "kind": "input",
+     "tag": "input",
+     "text": "Email",
+     "box": {
+      "x": 10,
+      "y": 40,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "email",
+     "placeholder": "Email",
+     "value": "agent@example.com"
+    },
+    {
+     "index": 3,
+     "ref": "t-4",
+     "kind": "input",
+     "tag": "input",
+     "text": "Password",
+     "box": {
+      "x": 10,
+      "y": 60,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "password",
+     "placeholder": "Password",
+     "value": "",
+     "filled": true,
+     "secret": true
+    },
+    {
+     "index": 4,
+     "ref": "t-5",
+     "kind": "select",
+     "tag": "select",
+     "text": "size",
+     "box": {
+      "x": 10,
+      "y": 80,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "inputType": "select-one",
+     "value": "Small",
+     "options": [
+      "Small",
+      "Medium",
+      "Large"
+     ]
+    },
+    {
+     "index": 5,
+     "ref": "t-6",
+     "kind": "checkbox",
+     "tag": "input",
+     "text": "Send me news",
+     "box": {
+      "x": 10,
+      "y": 100,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "checked": true
+    },
+    {
+     "index": 6,
+     "ref": "t-7",
+     "kind": "link",
+     "tag": "a",
+     "text": "Teapots",
+     "box": {
+      "x": 10,
+      "y": 120,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "http://127.0.0.1:8893/index.html#picked-teapots"
+    },
+    {
+     "index": 7,
+     "ref": "t-8",
+     "kind": "link",
+     "tag": "a",
+     "text": "A very long link",
+     "box": {
+      "x": 10,
+      "y": 140,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/a/very/long/path/that/goes/on/and/on/forever/and/ever/index.html?q=1&x=abcdefghijklmnopqrstuvwxyz0123456789"
+    },
+    {
+     "index": 8,
+     "ref": "t-9",
+     "kind": "textarea",
+     "tag": "div",
+     "text": "",
+     "box": {
+      "x": 10,
+      "y": 160,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "value": "Hello editor",
+     "placeholder": "Write your review…",
+     "filled": true
+    },
+    {
+     "index": 9,
+     "ref": "hv1-0",
+     "kind": "hoverable",
+     "tag": "div",
+     "text": "User Avatar",
+     "box": {
+      "x": 10,
+      "y": 180,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    },
+    {
+     "index": 10,
+     "ref": "t-10",
+     "kind": "link",
+     "tag": "a",
+     "text": "Script",
+     "box": {
+      "x": 10,
+      "y": 200,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "javascript:void(0)"
+    },
+    {
+     "index": 11,
+     "ref": "t-11",
+     "kind": "link",
+     "tag": "a",
+     "text": "Trailing",
+     "box": {
+      "x": 10,
+      "y": 220,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/docs/"
+    },
+    {
+     "index": 12,
+     "ref": "t-12",
+     "kind": "link",
+     "tag": "a",
+     "text": "Encoded",
+     "box": {
+      "x": 10,
+      "y": 240,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "href": "https://example.com/a%20b/c"
+    },
+    {
+     "index": 13,
+     "ref": "t-13",
+     "kind": "switch",
+     "tag": "button",
+     "text": "Dark mode",
+     "box": {
+      "x": 10,
+      "y": 260,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true,
+     "checked": false
+    },
+    {
+     "index": 14,
+     "ref": "t-14",
+     "kind": "button",
+     "tag": "button",
+     "text": "A button whose label is longer than forty characters for sure",
+     "box": {
+      "x": 10,
+      "y": 280,
+      "w": 100,
+      "h": 20
+     },
+     "inView": true
+    }
+   ]
+  }
+ },
+ "descriptions": [
+  {
+   "snapshot": "shop",
+   "maxText": 1500,
+   "maxElements": 60,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "shop",
+   "maxText": 6000,
+   "maxElements": 150,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "shop",
+   "maxText": 40,
+   "maxElements": 3,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "loading",
+   "maxText": 1500,
+   "maxElements": 60,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "loading",
+   "maxText": 6000,
+   "maxElements": 150,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "loading",
+   "maxText": 40,
+   "maxElements": 3,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "empty_loading",
+   "maxText": 1500,
+   "maxElements": 60,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "empty_loading",
+   "maxText": 6000,
+   "maxElements": 150,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "empty_loading",
+   "maxText": 40,
+   "maxElements": 3,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "empty_done",
+   "maxText": 1500,
+   "maxElements": 60,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "empty_done",
+   "maxText": 6000,
+   "maxElements": 150,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "empty_done",
+   "maxText": 40,
+   "maxElements": 3,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "scrolled",
+   "maxText": 1500,
+   "maxElements": 60,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "scrolled",
+   "maxText": 6000,
+   "maxElements": 150,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "scrolled",
+   "maxText": 40,
+   "maxElements": 3,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "unicode",
+   "maxText": 1500,
+   "maxElements": 60,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "unicode",
+   "maxText": 6000,
+   "maxElements": 150,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "unicode",
+   "maxText": 40,
+   "maxElements": 3,
+   "previousRefs": null
+  },
+  {
+   "snapshot": "shop",
+   "maxText": 1500,
+   "maxElements": 60,
+   "previousRefs": [
+    "t-1",
+    "t-2",
+    "t-3",
+    "t-4",
+    "t-5",
+    "t-6",
+    "t-7",
+    "t-8",
+    "t-9",
+    "t-10",
+    "t-11",
+    "t-12",
+    "t-13"
+   ]
+  },
+  {
+   "snapshot": "shop",
+   "maxText": 1500,
+   "maxElements": 60,
+   "previousRefs": []
+  },
+  {
+   "snapshot": "shop",
+   "maxText": 1500,
+   "maxElements": 60,
+   "previousRefs": [
+    "t-1",
+    "t-2",
+    "t-3",
+    "t-4",
+    "t-5",
+    "t-6",
+    "t-7",
+    "t-8",
+    "t-9",
+    "hv1-0",
+    "t-10",
+    "t-11",
+    "t-12",
+    "t-13",
+    "t-14"
+   ]
+  },
+  {
+   "snapshot": "loading",
+   "maxText": 1500,
+   "maxElements": 60,
+   "previousRefs": [
+    "x"
+   ]
+  }
+ ],
+ "receipts": [
+  {
+   "before": "shop",
+   "after": "after_new",
+   "action": "click"
+  },
+  {
+   "before": "shop",
+   "after": "after_new",
+   "action": "type"
+  },
+  {
+   "before": "shop",
+   "after": "after_new",
+   "action": "scroll"
+  },
+  {
+   "before": "shop",
+   "after": "after_new",
+   "action": "open"
+  },
+  {
+   "before": "shop",
+   "after": "after_new",
+   "action": "wait"
+  },
+  {
+   "before": "shop",
+   "after": "after_new",
+   "action": "navigate"
+  },
+  {
+   "before": "shop",
+   "after": "after_new",
+   "action": "press"
+  },
+  {
+   "before": "shop",
+   "after": "after_new",
+   "action": "hover"
+  },
+  {
+   "before": "shop",
+   "after": "after_new",
+   "action": "back"
+  },
+  {
+   "before": "shop",
+   "after": "after_gone",
+   "action": "click"
+  },
+  {
+   "before": "shop",
+   "after": "after_gone",
+   "action": "type"
+  },
+  {
+   "before": "shop",
+   "after": "after_gone",
+   "action": "scroll"
+  },
+  {
+   "before": "shop",
+   "after": "after_gone",
+   "action": "open"
+  },
+  {
+   "before": "shop",
+   "after": "after_gone",
+   "action": "wait"
+  },
+  {
+   "before": "shop",
+   "after": "after_gone",
+   "action": "navigate"
+  },
+  {
+   "before": "shop",
+   "after": "after_gone",
+   "action": "press"
+  },
+  {
+   "before": "shop",
+   "after": "after_gone",
+   "action": "hover"
+  },
+  {
+   "before": "shop",
+   "after": "after_gone",
+   "action": "back"
+  },
+  {
+   "before": "shop",
+   "after": "after_url",
+   "action": "click"
+  },
+  {
+   "before": "shop",
+   "after": "after_url",
+   "action": "type"
+  },
+  {
+   "before": "shop",
+   "after": "after_url",
+   "action": "scroll"
+  },
+  {
+   "before": "shop",
+   "after": "after_url",
+   "action": "open"
+  },
+  {
+   "before": "shop",
+   "after": "after_url",
+   "action": "wait"
+  },
+  {
+   "before": "shop",
+   "after": "after_url",
+   "action": "navigate"
+  },
+  {
+   "before": "shop",
+   "after": "after_url",
+   "action": "press"
+  },
+  {
+   "before": "shop",
+   "after": "after_url",
+   "action": "hover"
+  },
+  {
+   "before": "shop",
+   "after": "after_url",
+   "action": "back"
+  },
+  {
+   "before": "shop",
+   "after": "after_title",
+   "action": "click"
+  },
+  {
+   "before": "shop",
+   "after": "after_title",
+   "action": "type"
+  },
+  {
+   "before": "shop",
+   "after": "after_title",
+   "action": "scroll"
+  },
+  {
+   "before": "shop",
+   "after": "after_title",
+   "action": "open"
+  },
+  {
+   "before": "shop",
+   "after": "after_title",
+   "action": "wait"
+  },
+  {
+   "before": "shop",
+   "after": "after_title",
+   "action": "navigate"
+  },
+  {
+   "before": "shop",
+   "after": "after_title",
+   "action": "press"
+  },
+  {
+   "before": "shop",
+   "after": "after_title",
+   "action": "hover"
+  },
+  {
+   "before": "shop",
+   "after": "after_title",
+   "action": "back"
+  },
+  {
+   "before": "shop",
+   "after": "after_err",
+   "action": "click"
+  },
+  {
+   "before": "shop",
+   "after": "after_err",
+   "action": "type"
+  },
+  {
+   "before": "shop",
+   "after": "after_err",
+   "action": "scroll"
+  },
+  {
+   "before": "shop",
+   "after": "after_err",
+   "action": "open"
+  },
+  {
+   "before": "shop",
+   "after": "after_err",
+   "action": "wait"
+  },
+  {
+   "before": "shop",
+   "after": "after_err",
+   "action": "navigate"
+  },
+  {
+   "before": "shop",
+   "after": "after_err",
+   "action": "press"
+  },
+  {
+   "before": "shop",
+   "after": "after_err",
+   "action": "hover"
+  },
+  {
+   "before": "shop",
+   "after": "after_err",
+   "action": "back"
+  },
+  {
+   "before": "shop",
+   "after": "after_scroll",
+   "action": "click"
+  },
+  {
+   "before": "shop",
+   "after": "after_scroll",
+   "action": "type"
+  },
+  {
+   "before": "shop",
+   "after": "after_scroll",
+   "action": "scroll"
+  },
+  {
+   "before": "shop",
+   "after": "after_scroll",
+   "action": "open"
+  },
+  {
+   "before": "shop",
+   "after": "after_scroll",
+   "action": "wait"
+  },
+  {
+   "before": "shop",
+   "after": "after_scroll",
+   "action": "navigate"
+  },
+  {
+   "before": "shop",
+   "after": "after_scroll",
+   "action": "press"
+  },
+  {
+   "before": "shop",
+   "after": "after_scroll",
+   "action": "hover"
+  },
+  {
+   "before": "shop",
+   "after": "after_scroll",
+   "action": "back"
+  },
+  {
+   "before": "shop",
+   "after": "shop",
+   "action": "click"
+  },
+  {
+   "before": "shop",
+   "after": "shop",
+   "action": "type"
+  },
+  {
+   "before": "shop",
+   "after": "shop",
+   "action": "scroll"
+  },
+  {
+   "before": "shop",
+   "after": "shop",
+   "action": "open"
+  },
+  {
+   "before": "shop",
+   "after": "shop",
+   "action": "wait"
+  },
+  {
+   "before": "shop",
+   "after": "shop",
+   "action": "navigate"
+  },
+  {
+   "before": "shop",
+   "after": "shop",
+   "action": "press"
+  },
+  {
+   "before": "shop",
+   "after": "shop",
+   "action": "hover"
+  },
+  {
+   "before": "shop",
+   "after": "shop",
+   "action": "back"
+  },
+  {
+   "before": "after_err",
+   "after": "shop",
+   "action": "click"
+  },
+  {
+   "before": "after_url",
+   "after": "after_new",
+   "action": "click"
+  }
+ ],
+ "sideways": [
+  [
+   {
+    "label": "“Featured products”",
+    "left": 0,
+    "right": 958,
+    "indexes": [
+     13,
+     14,
+     15,
+     16,
+     17
+    ]
+   }
+  ],
+  [
+   {
+    "label": "“Featured products”",
+    "left": 289,
+    "right": 669,
+    "indexes": [
+     13
+    ]
+   }
+  ],
+  [
+   {
+    "label": "<div>",
+    "left": 40,
+    "right": 0,
+    "indexes": []
+   }
+  ],
+  [
+   {
+    "page": true,
+    "left": 0,
+    "right": 420,
+    "indexes": []
+   }
+  ],
+  [
+   {
+    "label": "“Row”",
+    "left": 12,
+    "right": 30,
+    "indexes": [
+     2,
+     3
+    ]
+   },
+   {
+    "page": true,
+    "left": 100,
+    "right": 100,
+    "indexes": []
+   }
+  ]
+ ]
+}

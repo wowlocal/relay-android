@@ -7114,6 +7114,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
     @Override
     protected void onDestroy() {
+        org.telegram.relay.agent.RelayAgentHooks.onActivityDestroyed(); // Relay: every browser goes with the activity (§8.4)
         GramWalletStorageAuth.onActivityDestroyed(this);
         PipCoordinator.getInstance().onActivityDestroy(this);
         isActive = false;

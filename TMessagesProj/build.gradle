@@ -118,6 +118,8 @@ dependencies {
 
     // Relay A8: calls over LiveKit (prefixed WebRTC, see relay-livekit/build.gradle).
     implementation project(':relay-livekit')
+    // Relay Agent Browser: the Telegram-free library with the pure-Java core (docs/relay/AGENT-BROWSER.md §3).
+    implementation project(':relay-agent-android')
 
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
 }

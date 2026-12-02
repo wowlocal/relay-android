@@ -374,6 +374,12 @@ public class WebInstantView {
         settings.setAllowUniversalAccessFromFileURLs(false);
 
         webView.setWebViewClient(new WebViewClient() {
+            // Relay: a renderer death must not take the process with it; all WebViews may share one (§8.2).
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                return org.telegram.relay.agent.RelayAgentHooks.onRenderProcessGone(view, "instant-view");
+            }
+
             private boolean firstLoad = true;
             private boolean streamLoaded;
             @androidx.annotation.Nullable

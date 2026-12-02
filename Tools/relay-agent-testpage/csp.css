@@ -1,0 +1,4 @@
+body{font:16px sans-serif;margin:20px}button{font:inherit;padding:8px 16px}
+.menu{display:inline-block;padding:8px;border:1px solid #ccc;border-radius:8px}
+.menu .sub{display:none;margin:6px 0 0;padding:0;list-style:none}
+.menu:hover .sub{display:block}

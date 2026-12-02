@@ -32,6 +32,15 @@ final class RelayStubs {
         return settings;
     }
 
+    /** In-app browser on, no exceptions, no close-button mode (docs/relay/AGENT-BROWSER.md §2.1, B0). */
+    static TL_account.TL_webBrowserSettings webBrowserSettings() {
+        TL_account.TL_webBrowserSettings settings = new TL_account.TL_webBrowserSettings();
+        settings.open_external_browser = false;
+        settings.display_close_button = false;
+        settings.hash = 1;
+        return settings;
+    }
+
     static void register(Map<Class<?>, Stub> map) {
         Stub boolTrue = (req, account) -> new TLRPC.TL_boolTrue();
         Stub emptyVector = (req, account) -> RelayTl.emptyVector();
@@ -39,7 +48,9 @@ final class RelayStubs {
         // Group A: always or regularly sent at startup (§3.3).
         map.put(TLRPC.TL_help_getPeerColors.class, (req, account) -> new TLRPC.TL_help_peerColorsNotModified());
         map.put(TLRPC.TL_help_getPeerProfileColors.class, (req, account) -> new TLRPC.TL_help_peerColorsNotModified());
-        map.put(TL_account.getWebBrowserSettings.class, (req, account) -> new TL_account.TL_webBrowserSettingsNotModified());
+        // Relay Agent Browser (B0): links open in the in-app browser (ArticleViewer), which the agent drives and whose
+        // popups keep window.opener; with "not modified" and no cache, links went to the external browser.
+        map.put(TL_account.getWebBrowserSettings.class, (req, account) -> webBrowserSettings());
         map.put(TLRPC.TL_messages_getAvailableEffects.class, (req, account) -> new TLRPC.TL_messages_availableEffectsNotModified());
         map.put(TL_account.getAutoDownloadSettings.class, (req, account) -> {
             TL_account.autoDownloadSettings s = new TL_account.autoDownloadSettings();

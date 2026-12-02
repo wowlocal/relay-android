@@ -1,0 +1,377 @@
+package org.telegram.relay.agent;
+
+import android.view.View;
+import android.view.Window;
+import android.webkit.WebView;
+
+import org.relaychat.agent.android.page.ScriptRuntime;
+import org.relaychat.agent.page.PageRuntime;
+import org.relaychat.agent.session.AgentHost;
+import org.relaychat.agent.wire.AgentCommand;
+import org.relaychat.agent.wire.AgentResult;
+import org.telegram.ui.ActionBar.ActionBarLayout;
+import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.BottomSheetTabs;
+import org.telegram.ui.ArticleViewer;
+import org.telegram.ui.LaunchActivity;
+
+import java.util.ArrayList;
+import java.util.WeakHashMap;
+import java.util.concurrent.Callable;
+
+/**
+ * Relay's browser as the agent session's screens (docs/relay/AGENT-BROWSER.md §2.1, §3): one browser is one
+ * {@link ArticleViewer} shown as a sheet (in the activity, or in its own BottomSheetTabDialog window); minimized, it lives
+ * in {@link BottomSheetTabs} for its account, detached and paused ({@code release()}). {@code open} reuses the browser on
+ * top, else the minimized one, else opens a new one; the session maximizes for every command but the read-only ones.
+ * While a bot drives a minimized browser, its paused page is resumed (§8.3) and paused again after.
+ */
+final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
+    private final int account;
+    /** Pages the agent resumed while minimized (paused again when the command ends). */
+    private final WeakHashMap<ArticleViewer, Boolean> resumed = new WeakHashMap<ArticleViewer, Boolean>();
+
+    RelayBrowserHost(int account) {
+        this.account = account;
+    }
+
+    /** A browser screen: compared by its ArticleViewer. */
+    final class Page implements AgentHost.BrowserPage {
+        final ArticleViewer viewer;
+
+        Page(ArticleViewer viewer) {
+            this.viewer = viewer;
+        }
+
+        @Override
+        public PageRuntime runtime() {
+            return RelayMain.call(new Callable<PageRuntime>() {
+                @Override
+                public PageRuntime call() {
+                    WebView w = webView(viewer);
+                    return w != null ? ScriptRuntime.of(w) : null;
+                }
+            }, null);
+        }
+
+        @Override
+        public String appId() {
+            return null;
+        }
+
+        @Override
+        public String appBotUserId() {
+            return null;
+        }
+
+        @Override
+        public boolean isAlive() {
+            Boolean b = RelayMain.call(new Callable<Boolean>() {
+                @Override
+                public Boolean call() {
+                    return ArticleViewer.activeSheets.contains(viewer) || tab(viewer) != null;
+                }
+            }, Boolean.TRUE);
+            return b != null && b;
+        }
+
+        @Override
+        public void close(boolean frozen) {
+            closePage(this, frozen);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof Page && ((Page) other).viewer == viewer;
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(viewer);
+        }
+    }
+
+    // MARK: Lookups (main thread)
+
+    static WebView webView(ArticleViewer viewer) {
+        if (viewer == null || viewer.pages == null || viewer.pages[0] == null || !viewer.pages[0].isWeb()) {
+            return null;
+        }
+        // getWebView(), never getLastWebView(): looking must not create one (§2.1).
+        return viewer.pages[0].getWebView();
+    }
+
+    static boolean shown(ArticleViewer viewer) {
+        return viewer != null && viewer.sheet != null && viewer.sheet.isShown();
+    }
+
+    BottomSheetTabs tabs() {
+        return LaunchActivity.instance != null ? LaunchActivity.instance.getBottomSheetTabs() : null;
+    }
+
+    BottomSheetTabs.WebTabData tab(ArticleViewer viewer) {
+        BottomSheetTabs tabs = tabs();
+        if (tabs == null) {
+            return null;
+        }
+        ArrayList<BottomSheetTabs.WebTabData> list = tabs.getTabs(account);
+        for (int i = list.size() - 1; i >= 0; i--) {
+            if (list.get(i).articleViewer == viewer) return list.get(i);
+        }
+        return null;
+    }
+
+    /** The browser shown on top (activity- or dialog-hosted), on the main thread. */
+    ArticleViewer shownViewer() {
+        BaseFragment fragment = LaunchActivity.getSafeLastFragment();
+        ArticleViewer viewer = fragment != null ? fragment.getArticleViewer() : null;
+        if (viewer != null) {
+            return viewer;
+        }
+        ArticleViewer last = null;
+        for (ArticleViewer v : ArticleViewer.activeSheets) {
+            if (shown(v)) last = v;
+        }
+        return last;
+    }
+
+    /** The browser the person minimized last, on the main thread. */
+    ArticleViewer minimizedViewer() {
+        BottomSheetTabs tabs = tabs();
+        if (tabs == null) {
+            return null;
+        }
+        ArrayList<BottomSheetTabs.WebTabData> list = tabs.getTabs(account);
+        for (int i = list.size() - 1; i >= 0; i--) {
+            if (list.get(i).articleViewer != null) return list.get(i).articleViewer;
+        }
+        return null;
+    }
+
+    // MARK: Screens
+
+    @Override
+    public AgentHost.BrowserPage topPage() {
+        return RelayMain.call(new Callable<AgentHost.BrowserPage>() {
+            @Override
+            public AgentHost.BrowserPage call() {
+                ArticleViewer v = shownViewer();
+                if (v == null) v = minimizedViewer();
+                return v != null ? new Page(v) : null;
+            }
+        }, null);
+    }
+
+    /** What is on top of the fragment's window (diagnostics for §8.5): the global windows' root views, last on top. */
+    static String windowsOnTop() {
+        java.util.List<View> views = org.telegram.messenger.AndroidUtilities.allGlobalViews();
+        StringBuilder b = new StringBuilder();
+        if (views != null) {
+            for (View v : views) {
+                if (b.length() > 0) b.append(" < ");
+                b.append(v.getClass().getSimpleName());
+            }
+        }
+        return b.toString();
+    }
+
+    /** Whether a new browser would be hosted in its own dialog window now (BottomSheetTabDialog.checkSheet). */
+    static boolean dialogOnTop() {
+        BaseFragment fragment = LaunchActivity.getSafeLastFragment();
+        return fragment != null && org.telegram.messenger.AndroidUtilities.hasDialogOnTop(fragment);
+    }
+
+    /** The hosting decision's inputs at the last openBrowser (debug state). */
+    volatile String lastOpenDiagnostics = "";
+
+    @Override
+    public AgentHost.BrowserPage openBrowser(final String url) {
+        // §8.5: a window still on top (a sheet dismissing) would put the browser in its own dialog for good; wait for
+        // it to go (at most 1.5 s), off the main thread.
+        long until = android.os.SystemClock.elapsedRealtime() + 1_500;
+        int waits = 0;
+        while (android.os.SystemClock.elapsedRealtime() < until && Boolean.TRUE.equals(RelayMain.call(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                return dialogOnTop() && !org.telegram.messenger.AndroidUtilities.isTablet();
+            }
+        }, Boolean.FALSE))) {
+            waits++;
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        final int waited = waits;
+        return RelayMain.call(new Callable<AgentHost.BrowserPage>() {
+            @Override
+            public AgentHost.BrowserPage call() {
+                BaseFragment fragment = LaunchActivity.getSafeLastFragment();
+                if (fragment == null) {
+                    return null;
+                }
+                if (fragment.getParentLayout() instanceof ActionBarLayout) {
+                    fragment = ((ActionBarLayout) fragment.getParentLayout()).getSheetFragment();
+                }
+                if (fragment == null) {
+                    return null;
+                }
+                lastOpenDiagnostics = "dialogOnTop=" + dialogOnTop() + " waited=" + (waited * 50) + "ms windows=" + windowsOnTop();
+                android.util.Log.i("RelayAgent", "openBrowser: " + lastOpenDiagnostics);
+                ArticleViewer viewer = fragment.createArticleViewer(false);
+                viewer.open(url);
+                return new Page(viewer);
+            }
+        }, null);
+    }
+
+    @Override
+    public boolean isMinimized(final AgentHost.BrowserPage page) {
+        Boolean b = RelayMain.call(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                ArticleViewer v = ((Page) page).viewer;
+                return !shown(v) && tab(v) != null;
+            }
+        }, Boolean.FALSE);
+        return b != null && b;
+    }
+
+    @Override
+    public void maximize(final AgentHost.BrowserPage page) {
+        RelayMain.call(new Callable<Void>() {
+            @Override
+            public Void call() {
+                BottomSheetTabs.WebTabData tab = tab(((Page) page).viewer);
+                BottomSheetTabs tabs = tabs();
+                if (tab != null && tabs != null) {
+                    tabs.openTab(tab);
+                }
+                return null;
+            }
+        }, null);
+    }
+
+    /** Minimizes the browser on top (debug remote: as the person's swipe down does). */
+    boolean minimizeShown() {
+        Boolean b = RelayMain.call(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                ArticleViewer v = shownViewer();
+                if (v == null) return false;
+                v.sheet.dismiss(true);
+                return true;
+            }
+        }, Boolean.FALSE);
+        return b != null && b;
+    }
+
+    /** Closes a browser: shown (dismiss), or minimized (its tab goes). {@code frozen}: its renderer is killed first. */
+    void closePage(final Page page, final boolean frozen) {
+        RelayMain.call(new Callable<Void>() {
+            @Override
+            public Void call() {
+                ArticleViewer v = page.viewer;
+                if (frozen) {
+                    WebView w = webView(v);
+                    ScriptRuntime r = w != null ? ScriptRuntime.of(w) : null;
+                    if (r != null && r.isFrozen()) {
+                        RelayAgentHooks.agentTerminating();
+                        boolean killed = r.terminateRenderer();
+                        android.util.Log.w("RelayAgent", "frozen page: renderer terminate " + (killed ? "done" : "not available"));
+                    }
+                }
+                if (shown(v)) {
+                    v.sheet.dismiss(false);
+                } else {
+                    BottomSheetTabs tabs = tabs();
+                    if (tabs == null || !tabs.tryRemoveTabWith(v)) {
+                        if (v.sheet != null) v.sheet.dismissInstant();
+                    }
+                }
+                return null;
+            }
+        }, null);
+    }
+
+    @Override
+    public String pendingHttpAuth(AgentHost.BrowserPage page) {
+        // Phase B2: the HTTP sign-in dialog (no onReceivedHttpAuthRequest upstream yet).
+        return null;
+    }
+
+    @Override
+    public AgentResult pageText(AgentCommand command) {
+        // Phase B3: the browsing context's kept pages and the live page's text.
+        return null;
+    }
+
+    @Override
+    public void driving(final AgentHost.BrowserPage page, final boolean driving) {
+        RelayMain.call(new Callable<Void>() {
+            @Override
+            public Void call() {
+                ArticleViewer v = ((Page) page).viewer;
+                if (v.pages == null || v.pages[0] == null) return null;
+                if (driving && !shown(v) && tab(v) != null) {
+                    // §8.3: a minimized browser is paused; the bot's command needs its timers and its answers.
+                    v.pages[0].resume();
+                    resumed.put(v, Boolean.TRUE);
+                } else if (!driving && resumed.remove(v) != null && !shown(v)) {
+                    v.pages[0].pause();
+                }
+                return null;
+            }
+        }, null);
+    }
+
+    @Override
+    public String hosting(final AgentHost.BrowserPage page) {
+        return RelayMain.call(new Callable<String>() {
+            @Override
+            public String call() {
+                if (page == null) return "none";
+                ArticleViewer v = ((Page) page).viewer;
+                if (shown(v)) return v.sheet.dialog != null ? "dialog" : "activity";
+                if (tab(v) != null) return "minimized";
+                return ArticleViewer.activeSheets.contains(v) ? "attached-hidden" : "closed";
+            }
+        }, "unknown");
+    }
+
+    // MARK: ScriptRuntime.Host (main thread)
+
+    @Override
+    public Window windowFor(View view) {
+        for (ArticleViewer v : ArticleViewer.activeSheets) {
+            if (webView(v) == view && v.sheet != null && v.sheet.dialog != null) {
+                return v.sheet.dialog.getWindow();
+            }
+        }
+        return LaunchActivity.instance != null ? LaunchActivity.instance.getWindow() : null;
+    }
+
+    @Override
+    public View[] overlays() {
+        View bar = RelayAgentUi.currentBar();
+        return bar != null ? new View[]{bar} : new View[0];
+    }
+
+    /** The minimized browsers of this account, newest last (debug state). */
+    int minimizedCount() {
+        Integer n = RelayMain.call(new Callable<Integer>() {
+            @Override
+            public Integer call() {
+                BottomSheetTabs tabs = tabs();
+                int count = 0;
+                if (tabs != null) {
+                    for (BottomSheetTabs.WebTabData t : tabs.getTabs(account)) if (t.articleViewer != null) count++;
+                }
+                return count;
+            }
+        }, 0);
+        return n != null ? n : 0;
+    }
+}

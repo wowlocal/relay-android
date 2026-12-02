@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tamper</title>
+<script>
+// Replaced before any other script of the page, and again after load.
+function tamper() {
+  Element.prototype.getBoundingClientRect = function () { return {left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0}; };
+  Document.prototype.querySelectorAll = function () { return []; };
+  Element.prototype.querySelectorAll = function () { return []; };
+  EventTarget.prototype.dispatchEvent = function () { return true; };
+  HTMLElement.prototype.click = function () {};
+  JSON.stringify = function () { return '"TAMPERED"'; };
+  Array.prototype.map = function () { return ['tampered']; };
+  window.__tampered = (window.__tampered || 0) + 1;
+}
+tamper();
+addEventListener('load', tamper);
+</script>
+<style>body{font:16px sans-serif;margin:20px}button{font:inherit;padding:8px 16px}</style></head>
+<body>
+<h1>Tamper</h1>
+<p id="count">Clicks: 0</p>
+<button id="b" onclick="this.dataset.n=(+this.dataset.n||0)+1;document.getElementById('count').textContent='Clicks: '+this.dataset.n">Count</button>
+<input id="name" placeholder="Your name">
+</body></html>

@@ -542,6 +542,9 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
             webViewProxy.setContainer(this);
         }
 
+        if (!bot) {
+            org.telegram.relay.agent.RelayAgentHooks.onBrowserWebView(webView); // Relay: the agent's document-start prelude
+        }
         onWebViewCreated(webView);
         firstWebView = false;
     }
@@ -4267,7 +4270,13 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                         d("onRenderProcessGone");
                     }
                     try {
-                        if (!AndroidUtilities.isSafeToShow(getContext())) {
+                        // Relay: the agent terminated a frozen page's renderer (it closes the browser itself), or the
+                        // alert cannot show: close the dead page instead of leaving it (docs/relay/AGENT-BROWSER.md §8.2).
+                        org.telegram.relay.agent.RelayAgentHooks.noteRenderGone("browser");
+                        if (org.telegram.relay.agent.RelayAgentHooks.isAgentTerminate() || !AndroidUtilities.isSafeToShow(getContext())) {
+                            if (botWebViewContainer != null && botWebViewContainer.delegate != null) {
+                                botWebViewContainer.delegate.onCloseRequested(null);
+                            }
                             return true;
                         }
                         new AlertDialog.Builder(getContext(), botWebViewContainer == null ? null : botWebViewContainer.resourcesProvider)
@@ -4709,7 +4718,9 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                                     d("newWebView.onRenderProcessGone");
                                 }
                                 try {
-                                    if (!AndroidUtilities.isSafeToShow(getContext())) {
+                                    // Relay: no alert for the agent's own terminate of a frozen page (§8.2).
+                                    org.telegram.relay.agent.RelayAgentHooks.noteRenderGone("popup");
+                                    if (org.telegram.relay.agent.RelayAgentHooks.isAgentTerminate() || !AndroidUtilities.isSafeToShow(getContext())) {
                                         return true;
                                     }
                                     new AlertDialog.Builder(getContext(), botWebViewContainer == null ? null : botWebViewContainer.resourcesProvider)

@@ -1,0 +1,261 @@
+package org.telegram.relay.agent;
+
+import android.content.Intent;
+import android.util.Log;
+import android.webkit.WebView;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+
+import org.relaychat.agent.android.page.ScriptRuntime;
+import org.relaychat.agent.session.AgentHost;
+import org.relaychat.agent.session.Executor;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.UserConfig;
+import org.telegram.relay.bridge.RelayHooks;
+import org.telegram.ui.ArticleViewer;
+import org.telegram.ui.ActionBar.BottomSheetTabs;
+import org.telegram.ui.LaunchActivity;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.concurrent.Callable;
+
+/**
+ * The agent browser's debug remote (afatDebug builds only, {@code RelayAgentDebugHooks}):
+ *
+ * <pre>
+ * adb shell am broadcast -a org.relaychat.DEBUG_AGENT -p org.relaychat.android.debug --es op &lt;op&gt; --es rid &lt;id&gt; [--es k v …]
+ * </pre>
+ *
+ * Ops: {@code state}, {@code allow}, {@code allow-always}, {@code deny}, {@code done}, {@code stop}, {@code forget},
+ * {@code takeover}, {@code giveback}, {@code browse url=}, {@code minimize}, {@code maximize}, {@code close-browser},
+ * {@code js code= which=top|minimized} (the body of an async function in the page's world), {@code ws-reconnect},
+ * {@code input mode=auto|synthetic|native} (the tap strategy, for the pointer-probe table), {@code screen-rect} (the
+ * top page's WebView on screen, for real taps), {@code renderer} (which
+ * WebViews share a renderer), {@code trust} (the prelude's report on the top page). Each answer is
+ * {@code files/relay-agent-<rid>.json} ({@code {ok, op, error?, extra}}) and the logcat line
+ * {@code DEBUG_AGENT <op> ok|failed rid=<rid>} (tag RelayDebug). Ops run off the main thread.
+ */
+public final class RelayAgentDebug {
+    private static final String TAG = "RelayDebug";
+
+    private RelayAgentDebug() {
+    }
+
+    public static void run(final int account, final String op, final Intent intent) {
+        final String rid = intent.getStringExtra("rid") != null ? intent.getStringExtra("rid") : "0";
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                JsonObject out = new JsonObject();
+                out.addProperty("op", op);
+                out.addProperty("rid", rid);
+                JsonObject extra = new JsonObject();
+                boolean ok;
+                try {
+                    ok = handle(account, op == null ? "" : op, intent, extra, out);
+                } catch (Throwable e) {
+                    Log.e(TAG, "DEBUG_AGENT " + op, e);
+                    out.addProperty("error", String.valueOf(e));
+                    ok = false;
+                }
+                out.addProperty("ok", ok);
+                out.add("extra", extra);
+                write(rid, out);
+                Log.i(TAG, "DEBUG_AGENT " + op + " " + (ok ? "ok" : "failed") + " rid=" + rid);
+            }
+        }, "agent-debug");
+        t.start();
+    }
+
+    private static void write(String rid, JsonObject out) {
+        File file = new File(ApplicationLoader.applicationContext.getFilesDir(), "relay-agent-" + rid.replaceAll("[^A-Za-z0-9_-]", "") + ".json");
+        try (FileOutputStream stream = new FileOutputStream(file)) {
+            stream.write(out.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            Log.e(TAG, "DEBUG_AGENT write", e);
+        }
+    }
+
+    private static boolean handle(int account, String op, Intent intent, JsonObject extra, JsonObject out) throws Exception {
+        final RelayAgentCoordinator c = RelayAgentCoordinator.of(account);
+        if (c == null && !op.equals("browse")) {
+            out.addProperty("error", "no agent session for account " + account);
+            return false;
+        }
+        switch (op) {
+            case "state": {
+                JsonObject s = c.session.debugState();
+                for (Map.Entry<String, JsonElement> e : s.entrySet()) extra.add(e.getKey(), e.getValue());
+                extra.addProperty("barView", c.ui.barText());
+                extra.addProperty("browsersMinimized", c.screens.minimizedCount());
+                extra.addProperty("renderGone", RelayAgentHooks.renderGoneCount());
+                extra.addProperty("lastRenderGone", RelayAgentHooks.lastRenderGone());
+                AgentHost.BrowserPage top = c.screens.topPage();
+                extra.addProperty("topHosting", c.screens.hosting(top));
+                extra.addProperty("lastOpen", c.screens.lastOpenDiagnostics);
+                return true;
+            }
+            case "allow":
+                return answer(c, AgentHost.ConsentAnswer.ALLOW, out);
+            case "allow-always":
+                return answer(c, AgentHost.ConsentAnswer.ALWAYS, out);
+            case "deny":
+                return answer(c, AgentHost.ConsentAnswer.DENY, out);
+            case "done":
+                return c.session.finishHandOver();
+            case "stop":
+                c.session.stopAgent(false);
+                return true;
+            case "forget":
+                c.session.stopAgent(true);
+                return true;
+            case "takeover":
+                return c.session.takeOver();
+            case "giveback":
+                return c.session.giveBackPage();
+            case "browse": {
+                final String url = intent.getStringExtra("url");
+                Boolean opened = RelayMain.call(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        if (LaunchActivity.instance == null || url == null) return false;
+                        org.telegram.messenger.browser.Browser.openUrl(LaunchActivity.instance, url);
+                        return true;
+                    }
+                }, Boolean.FALSE);
+                return opened != null && opened;
+            }
+            case "minimize":
+                return c.screens.minimizeShown();
+            case "maximize": {
+                Boolean done = RelayMain.call(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        ArticleViewer v = c.screens.minimizedViewer();
+                        BottomSheetTabs.WebTabData tab = v != null ? c.screens.tab(v) : null;
+                        if (tab == null || c.screens.tabs() == null) return false;
+                        c.screens.tabs().openTab(tab);
+                        return true;
+                    }
+                }, Boolean.FALSE);
+                return done != null && done;
+            }
+            case "close-browser": {
+                AgentHost.BrowserPage top = c.screens.topPage();
+                if (top == null) {
+                    out.addProperty("error", "no browser");
+                    return false;
+                }
+                c.screens.closePage((RelayBrowserHost.Page) top, false);
+                return true;
+            }
+            case "js": {
+                String code = intent.getStringExtra("code");
+                final String which = intent.getStringExtra("which") != null ? intent.getStringExtra("which") : "top";
+                WebView w = RelayMain.call(new Callable<WebView>() {
+                    @Override
+                    public WebView call() {
+                        ArticleViewer v = which.equals("minimized") ? c.screens.minimizedViewer() : c.screens.shownViewer();
+                        return RelayBrowserHost.webView(v);
+                    }
+                }, null);
+                if (w == null || code == null) {
+                    out.addProperty("error", "no " + which + " browser page (or no code)");
+                    return false;
+                }
+                ScriptRuntime r = ScriptRuntime.of(w);
+                long started = android.os.SystemClock.elapsedRealtime();
+                JsonElement value = r.evalAsync(code, 10_000);
+                extra.add("result", value);
+                extra.addProperty("ms", android.os.SystemClock.elapsedRealtime() - started);
+                return value.isJsonObject() && value.getAsJsonObject().has("ok") && value.getAsJsonObject().get("ok").getAsBoolean();
+            }
+            case "ws-reconnect":
+                RelayHooks.debugReconnect(account, true);
+                return true;
+            case "input": {
+                String mode = intent.getStringExtra("mode") != null ? intent.getStringExtra("mode") : "auto";
+                c.session.setInputMode(Executor.InputMode.valueOf(mode.toUpperCase()));
+                extra.addProperty("mode", mode);
+                return true;
+            }
+            case "renderer": {
+                JsonArray list = new JsonArray();
+                for (Map.Entry<WebView, ScriptRuntime> e : ScriptRuntime.all().entrySet()) {
+                    final WebView w = e.getKey();
+                    JsonObject o = new JsonObject();
+                    Object process = e.getValue().renderProcess();
+                    o.addProperty("namespace", e.getValue().namespace.substring(0, 7));
+                    o.addProperty("renderer", process != null ? Integer.toHexString(System.identityHashCode(process)) : "n/a");
+                    o.addProperty("frozen", e.getValue().isFrozen());
+                    o.addProperty("unresponsive", e.getValue().isUnresponsive());
+                    o.addProperty("earlyPrelude", e.getValue().earlyPrelude);
+                    String[] info = RelayMain.call(new Callable<String[]>() {
+                        @Override
+                        public String[] call() {
+                            return new String[]{String.valueOf(w.getUrl()), String.valueOf(w.isAttachedToWindow()), String.valueOf(w.isShown())};
+                        }
+                    }, new String[]{"?", "?", "?"});
+                    o.addProperty("url", info[0]);
+                    o.addProperty("attached", info[1]);
+                    o.addProperty("shown", info[2]);
+                    list.add(o);
+                }
+                extra.add("webViews", list);
+                extra.addProperty("pid", android.os.Process.myPid());
+                return true;
+            }
+            case "screen-rect": {
+                // The top page's WebView on screen (px, the display's logical size), for real `adb shell input tap`s.
+                int[] r = RelayMain.call(new Callable<int[]>() {
+                    @Override
+                    public int[] call() {
+                        WebView w = RelayBrowserHost.webView(c.screens.shownViewer());
+                        if (w == null) return null;
+                        int[] loc = new int[2];
+                        w.getLocationOnScreen(loc);
+                        return new int[]{loc[0], loc[1], w.getWidth(), w.getHeight()};
+                    }
+                }, null);
+                if (r == null) return false;
+                extra.addProperty("x", r[0]);
+                extra.addProperty("y", r[1]);
+                extra.addProperty("width", r[2]);
+                extra.addProperty("height", r[3]);
+                return true;
+            }
+            case "trust": {
+                WebView w = RelayMain.call(new Callable<WebView>() {
+                    @Override
+                    public WebView call() {
+                        return RelayBrowserHost.webView(c.screens.shownViewer());
+                    }
+                }, null);
+                if (w == null) return false;
+                ScriptRuntime r = ScriptRuntime.of(w);
+                extra.add("trust", r.trust());
+                extra.addProperty("earlyPrelude", r.earlyPrelude);
+                return true;
+            }
+            default:
+                out.addProperty("error", "unknown op " + op);
+                return false;
+        }
+    }
+
+    private static boolean answer(RelayAgentCoordinator c, AgentHost.ConsentAnswer a, JsonObject out) {
+        boolean ok = c.session.answerConsent(a);
+        if (!ok) out.addProperty("error", "no permission prompt is up");
+        return ok;
+    }
+
+    /** The selected account (the receiver's default). */
+    public static int selectedAccount() {
+        return UserConfig.selectedAccount;
+    }
+}

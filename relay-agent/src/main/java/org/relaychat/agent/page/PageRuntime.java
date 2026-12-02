@@ -1,0 +1,67 @@
+package org.relaychat.agent.page;
+
+import com.google.gson.JsonElement;
+
+/**
+ * One web page as the agent's code reaches it (docs/relay/AGENT-BROWSER.md §4.1, §4.2). Android: {@code ScriptRuntime}
+ * on a WebView (main world, random namespace, document-start prelude, foreground watchdog); a {@code CdpRuntime} with a
+ * real isolated world could replace it without touching the verbs. Every method blocks the calling thread (never the
+ * main thread) until the page answered.
+ */
+public interface PageRuntime {
+    /** The page's scripts' namespace functions: {@code NS.<function>(args…)}; JsonNull for undefined or null. */
+    JsonElement call(String function, JsonElement... args) throws PageFrozenException;
+
+    /**
+     * The body of an async function run in the page's world (await and return work), its JSON value; the value is
+     * collected by polling (no page-reachable native channel). {@code timeoutMs} bounds the code itself.
+     */
+    JsonElement evalAsync(String functionBody, long timeoutMs) throws PageFrozenException;
+
+    /** A call timed out: every later call fails at once until the page is closed. */
+    boolean isFrozen();
+
+    String url();
+
+    String title();
+
+    boolean isLoading();
+
+    void load(String url);
+
+    boolean canGoBack();
+
+    boolean canGoForward();
+
+    void goBack();
+
+    void goForward();
+
+    void reload();
+
+    /** The visible page as JPEG, at most {@code maxWidth} px wide; null when it cannot be taken. */
+    byte[] screenshotJpeg(int maxWidth, int quality);
+
+    /**
+     * A trusted tap (a real MotionEvent into the WebView) at a point of the viewport in CSS px, scaled with the visual
+     * viewport ({@code vvWidth} CSS px wide, offset {@code vvLeft}, {@code vvTop}); false when the page is not on
+     * screen.
+     */
+    boolean nativeTap(double x, double y, double vvLeft, double vvTop, double vvWidth);
+
+    /** A trusted key (KeyEvent) to the focused element: Enter, Tab, Escape, Backspace, arrows, Space; false if not on screen. */
+    boolean nativeKey(String key);
+
+    /** The page's console since it loaded, or null when it has no capture (websites). */
+    String[] console();
+
+    /**
+     * A command acts on the page from now until {@code false}: the WebView then lets script open windows
+     * ({@code setJavaScriptCanOpenWindowsAutomatically}), so a synthetic click on "Continue with Google" opens its popup
+     * (docs/relay/AGENT-BROWSER.md §8, D2 after review).
+     */
+    void setActing(boolean acting);
+
+    /** Whether a WebView of the page is shown to the person (attached and visible), for native input. */
+    boolean isOnScreen();
+}

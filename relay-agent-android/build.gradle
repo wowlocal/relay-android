@@ -1,0 +1,52 @@
+// relay-agent-android: the Android side of Relay's Agent Browser (docs/relay/AGENT-BROWSER.md §3), Telegram-free:
+// the page runtime on a WebView (document-start prelude, Gepetto + extras from assets under a random namespace,
+// async results, the foreground-only watchdog, native MotionEvent / KeyEvent input, screenshots) and the plain
+// Views the session shows (consent card, agent bar). The pure-Java core (../relay-agent) is compiled in as a
+// source dir, so TMessagesProj gets it through this library and must not add it again.
+//
+// Tools/relay-agent-check.sh fails on any Telegram reference here.
+apply plugin: 'com.android.library'
+
+repositories {
+    google()
+    mavenCentral()
+}
+
+android {
+    namespace 'org.relaychat.agent.android'
+    compileSdkVersion 36
+    buildToolsVersion '36.0.0'
+
+    defaultConfig {
+        minSdkVersion 23
+        targetSdkVersion 36
+        consumerProguardFiles 'consumer-rules.pro'
+    }
+
+    sourceSets {
+        main.java.srcDirs += '../relay-agent/src/main/java'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    // The shared core (../relay-agent) is JVM-tested, which cannot catch minSdk 23 violations: NewApi is fatal here
+    // (docs/relay/AGENT-BROWSER.md §8, "Minor"); Tools/relay-agent-check.sh runs lintDebug.
+    lint {
+        abortOnError true
+        checkOnly 'NewApi', 'InlinedApi', 'WrongThread'
+        fatal 'NewApi'
+    }
+}
+
+// TMessagesProj ships its own fork of RecyclerView: never pull the androidx artifact in.
+configurations.all {
+    exclude group: 'androidx.recyclerview', module: 'recyclerview'
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.14.0'
+    implementation 'com.google.code.gson:gson:2.11.0'
+}

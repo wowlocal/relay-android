@@ -7,6 +7,8 @@ include ':TMessagesProj_AppTests'
 include ':jlatexmath'
 // Relay A8: LiveKit (Kotlin) behind a Java-friendly wrapper, see relay-livekit/build.gradle.
 include ':relay-livekit'
+// Relay Agent Browser: the Telegram-free Android library (the pure-Java core relay-agent/ is compiled into it).
+include ':relay-agent-android'
 project(':jlatexmath').projectDir = file('TMessagesProj/lib/jlatexmath/jlatexmath')
 
 dependencyResolutionManagement {
