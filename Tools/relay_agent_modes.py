@@ -301,12 +301,19 @@ def permissions(r):
     st = r.wait_state(lambda s: s.get("consentVisible") and (s.get("sheetRects") or {}).get("allow"), 30)
     r.check("1. the first open asks", st.get("consentVisible"), st.get("consentPrompt"))
     r.shot("perm-01-consent.png", "The permission sheet (exact iOS text, with the touch-and-hold hint): " + st.get("consentPrompt", ""), "consent", settle=0.8)
-    allow = (st.get("sheetRects") or {}).get("allow")
     used_real = False
-    if allow:
+    menu = {}
+    for attempt in range(2):
+        # The rect read after the sheet's slide-in animation (a rect read while it slides is lower than the button).
+        allow = (d.ui().get("sheetRects") or {}).get("allow")
+        if not allow:
+            break
         d.long_press(allow["cx"], allow["cy"], 800)
-        st2 = r.wait_state(lambda s: (s.get("holdMenu") or {}).get("rect"), 5, op="ui")
+        st2 = r.wait_state(lambda s: (s.get("holdMenu") or {}).get("rect"), 4, op="ui")
         menu = st2.get("holdMenu") or {}
+        if menu.get("rect"):
+            break
+    if menu or allow:
         r.check("   a real touch and hold on Allow opens \"Always Allow <bot>\"", (menu.get("title") or "").startswith("Always Allow "), menu.get("title"))
         r.shot("perm-02-always-allow-menu.png", "Touch and hold on Allow (adb input swipe x y x y 800): the menu \"" + str(menu.get("title")) + "\"", "consent", settle=0.3)
         if menu.get("rect"):

@@ -1,6 +1,6 @@
 # Relay for Android — Agent Browser (design)
 
-Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Phase 1 (B0, B1) is built on `relay-ab-p1`: §9.
+Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Phase 1 (B0, B1) is built on `relay-ab-p1`: §9. Phase 2 (B2, person UX) is built on `relay-ab-p2`: §10.
 This is the build spec for the port of iOS's Relay Agent Browser. The iOS reference is
 `~/Developer/relay-calls-integration/ios-device` on branch `relay/agent-browser` at `d19e9cfb58`, which is read-only from
 here. Its complete design, wire contract and test record is `docs/relay-agent-browser.md` there (cited below as
@@ -1125,7 +1125,7 @@ Screenshots and logs: session scratchpad `report-shots/android/p1-driver/` (`ind
 
 ### 9.9 Known gaps and findings
 
-- **Presence after a reconnect (not agent code):** after a forced WebSocket reconnect (`ws-reconnect`, or `DEBUG_WS
+- **Presence after a reconnect (not agent code):** fixed in phase 2 (§10.6). After a forced WebSocket reconnect (`ws-reconnect`, or `DEBUG_WS
   reset`), Mattermost keeps bob `offline` (checked with `GET /users/<bob>/status` for 10 s) until the app process
   restarts; the plugin then refuses new commands with 409 "the person has no Relay client online". A command already
   claimed finishes. Relay's own presence after reconnects needs a fix (outside B1); a real network change probably hits
@@ -1135,3 +1135,185 @@ Screenshots and logs: session scratchpad `report-shots/android/p1-driver/` (`ind
   HTTP sign-in, popups (B8). The hand-over and take-over core is in and JVM-tested; the bar has Done for a hand-over.
 - `InputConnection` typing fallback not built; a native KeyEvent only in `input mode=native`.
 - §8.4 not exercised on the device; MULTI_PROFILE renderers not measured.
+
+## 10. Phase 2 as built: B2 person UX (2026-12-02)
+
+Branch `relay-ab-p2` (from `relay-agent-browser` at `22dee61f2`). Measured on emulator-5554 (API 35, WebView 124, `wm size
+750x1536`, and once at its own size for dialog hosting), mmdev (Mattermost 11.7.14), plugin 0.7.0 with `EvalAllowedSites
+= *`, bob. Commits: `9efbfc1cd` (Relay presence fix), `07c7c8d46` (person UX).
+
+### 10.1 What is where
+
+| Piece | Files |
+|---|---|
+| Core (JVM) | `session.AgentHost` (`BarState` in iOS's words: title, code line, detail, buttons, `forgettable`; `EvalAnswer`/`EvalPrompt`; `Ui.askEval`, `Ui.setCover`), `session.AgentSession` (eval approval with `policy.EvalGrants`, the eval log, the cover, the code line, Stop / Stop and Forget, `personMaximized`, `personSentRequest`, `answerEval`), `session.Executor.executeEval` (port of `AgentBrowserEval.swift`), `page.EvalCode` (the wrapper, `Run`), `page.PageRuntime.evalAsync(body, timeout, expectedOrigin)`, `page.ForegroundWatchdog` (counts the foreground time it waited) |
+| Android library | `ui.ConsentCard` (hint, touch and hold), `ui.EvalCard`, `ui.HoldMenu` (the touch-and-hold menus in a popup window), `ui.AgentBar` (Take over / Give back / Done / Stop, code line, hint), `ui.AgentCover`, `ui.SheetTheme`; `page.ScriptRuntime.evalAsync` (origin guard, the body in a closure without the agent's names, foreground budget, second signal) |
+| Relay adapters | `RelayAgentUi` (sheets in Telegram `BottomSheet`s with the keyboard watch, the bar's IME placement, the cover, debug rects), `RelayHttpAuth` (the sign-in dialog, pending hosts), `RelayAgentHooks` (+ `onHttpAuthRequest`, `onBrowserMinimized`, `onBrowserRestored`), `RelayAgentCoordinator` (+ `browserMinimized`, `onPersonSentRequest`), `RelayBrowserHost.pendingHttpAuth`, `RelayAgentDebug` (new ops below) |
+| Telegram/Relay patches (`// Relay`, one call each) | BWVC MyWebView's client: `onReceivedHttpAuthRequest` (browser pages, not Mini Apps); `ArticleViewer.Sheet.dismiss(true)` → minimized; `BottomSheetTabs.openTab` → restored; `RelayWrite.createPost` → a post to a bot's DM is a new request; `RelayLive` → `PresenceKeeper` (§10.6) |
+| relay-mattermost | `ws.PresenceKeeper` + `PresenceKeeperTest` (JVM) + `live.PresenceLiveTest` (mmdev, as alice) |
+| Debug remote | new ops: `ui` (bar, cover, sheets, hold menus, sign-in dialog, keyboard, with screen rects for real taps), `eval-once`, `eval-site`, `eval-deny`, `hold-menu which=allow\|stop` (fallback only), `http-auth user= password= \| cancel=1`, `ime-show`, `person-request`, `ws-reconnect fresh=1`, `live`; `state` now has `evalPromptVisible`, `evalPrompt`, `siteGrants`, `trustedBots`, `evalAllowedSites`, `evalLog`, `coverVisible`, `codeLine`, `personMinimized`, and the `ui` fields (`barView` with the hint) |
+| Tools | `Tools/relay-agent-browser-smoke.py` modes from `Tools/relay_agent_modes.py`: `--extras`, `--permissions`, `--eval [--all-sites]`, `--durability`, `--http-auth [--real-site]`, `--keyboard [--tablet]`, `--minimized`; `Tools/relay-agent-presence-check.py`; `Tools/relay-agent-testpage/serve.py` gained `/basic-auth` (admin/admin) |
+
+### 10.2 The person's side, as built
+
+- **Consent** (exact iOS texts): "Let <bot> use your browser?", "It wants to open <host>." when the command has a url, the
+  detail ("It will open pages, read them and tap and type on them in Relay's browser. Its page reads leave out what you
+  type into password fields. You can take the page over or stop it at any time."), "Touch and hold Allow to always allow
+  this bot.". Allow's long press (`View.OnLongClickListener`, measured with `adb shell input swipe x y x y 800`) opens
+  "Always Allow <bot>" in a `HoldMenu`; it saves the bot in `agent_permissions` in the account's kv (`RelayDatabase`,
+  deleted at logout). Don't Allow, a dismiss, a cancel and the deadline answer `denied`.
+- **Bar** (iOS `RelayAgentBrowserBar`): "<bot> is using this page" + activity + [Take over] [Stop]; hand-over: "<bot>
+  handed you the page", "<reason>\nTap Done when you're finished.", [Done]; Take over: "You have the page", "<bot> waits
+  until you give it back · it asked N times.", [Give back]. The code line: "</> Always allowed to run code on <site>"
+  (trusted bot on a listed site; "… on allowed sites" before the device saw a list), "</> Can run its own code on <site>
+  without asking" (site grant). Stop's long press offers "Stop and Forget Permission" only for an always-allowed bot. The
+  bar is a child of `Sheet.windowView` with elevation, 64 dp above the navigation bar, and above the keyboard while one
+  is up (bottom = min(resting, keyboard top − 8 dp), checked before every frame; works when adjustResize already shrank
+  the window view, and in a dialog window). Its buttons call the session off the main thread.
+- **Stop** ends the run (`wait` ends with "then the person stopped you"), answers waiting commands `stopped`, ends a
+  hand-over `stopped`, clears site grants and answers an open code sheet `denied`; the next command asks again even when
+  always allowed (`askNextTime`), and Allow keeps the saved permission. Stop acts on the bots driving this browser. A
+  command that the person stopped while it was starting no longer brings the bar back (found by `PersonUxTest`).
+- **Cover**: an `AgentCover` over `pages[0].webViewContainer` while a command acts, not during a hand-over or Take
+  over. It swallows touches (the agent's native taps go to the WebView directly) and each touch shows "<bot> is working —
+  tap Take over to help" above the bar for 2.5 s. The header and the bar are outside it.
+- **Hand-over / Take over** as phase 1's core (non-blocking `hand_over`, `/v2/handovers/{id}/end` retried 10 min,
+  `browser_closed` checked every second, `app_lost` on relaunch, `pc-<36>-<8>` records). Take over needs the bar (as iOS).
+- **Minimized browsers**: `Sheet.dismiss(true)` is the person's gesture (the agent never minimizes), so it calls
+  `personMinimized`; `openTab` calls `personMaximized`; a post to a bot's DM calls `personSentRequest`; the 30 s gap and
+  `hand_over` bringing it back are phase 1's core.
+- **Keyboard (§4.8, §8.5)**: a sheet hides the keyboard of the activity's and a dialog-hosted browser's focused view
+  (`hideKeyboard` + `WindowInsetsControllerCompat.hide(ime())`), and while it is up a 250 ms watch puts a returning
+  keyboard away again, at most 5 times; the Telegram `BottomSheet` lays its card above the keyboard's height anyway. The
+  composer's draft stays (only the keyboard goes).
+
+### 10.3 Eval, as built
+
+Port of iOS steps 1–6 ("Eval"): the browser permission first; `site_not_allowed` (`approval: refused`) without a sheet
+when the origin does not match `eval_allowed_sites`; a trusted bot (always allowed, holding the browser, not stopped)
+runs at once (`trusted`); a site grant (per bot and origin; cleared by Stop, `close`, a closed browser, the activity's
+destruction) runs at once (`site`); otherwise the code sheet ("Let <bot> run code on this page?", the site, "The bot
+says: <purpose>", "JAVASCRIPT · N LINES" and the scrollable monospaced code, the warning, Don't Allow / Run Once / Allow
+on This Site Until I Close the Browser). Then the run; if the page moved, nothing ran and the device asks again for the
+new origin (3 rounds, then `origin_changed`). Results: `value`, `type`, `console` (≤ 50, `console_dropped`),
+`truncated` + `value_bytes` over 64 KB, `stringified`, `duration_ms`, `origin`, `lines`, `approval`; a throw or a
+timeout gives `ok: false` with `error: {message, stack[, timed_out]}` (and `timed_out` at the top level).
+
+Android differences (deliberate, documented):
+
+- **World honesty (§4.1):** every result says `world: "page"`, plus `world_requested` and, for `isolated`, `note:
+  "Android has no isolated world: the code ran in the page's own world, with the site's scripts"`; the outcome says
+  "(page world)". The sheet's site line always says "· with access to the site's own scripts", since that is what will
+  happen. The bot's function is written in the evaluated script's top scope (a closure that sees none of the agent's
+  names); the slot is reached only from the promise callbacks.
+- **Inlined, never `new Function` (§8.6):** the wrapper source contains the bot's code. Measured on `csp.html`
+  (`script-src 'self'`): the code ran; the page's own `eval('1')` from inside it still throws `EvalError`.
+- **Origin guard first:** the runtime's first statement compares `location.origin` with the approved origin and stops
+  the whole source (a throw) on a mismatch, so code that closes the wrapper's braces cannot run before the check.
+- **Stuck pages (§9's renderer findings, §8.2):** the device waits `timeout_ms + 3 s` of foreground time (iOS's
+  fallback), then a trivial evaluation gets 1 s more (the second signal); only if that fails too is the page frozen,
+  the shared renderer terminated, the browser closed, and the result `page_frozen` with `timed_out`. Measured: `while
+  (true) {}` with `timeout_ms` 2000 answered `page_frozen` after 6.1 s (iOS 5.1 s); the next `open` and `snapshot`
+  worked.
+- **A syntax error** has no message (WebView gives `evaluateJavascript` only `null`): "the code is not valid JavaScript
+  (a syntax error); nothing ran".
+- Bot apps' `approval: app` is wired (`ExecutorHost.isOwnApp`) but no app page exists before B4.
+
+### 10.4 HTTP sign-in
+
+BWVC's `onReceivedHttpAuthRequest` (browser pages only) → `RelayHttpAuth`: a Telegram `AlertDialog` "Sign in to
+<host>", "<host> asks for a user name and password (“<realm>”).", User Name (`TYPE_TEXT_VARIATION_VISIBLE_PASSWORD |
+NO_SUGGESTIONS`: no capitals, no corrections; the default typeface) and Password, Cancel / Sign In (or the keyboard's
+Done) → `handler.proceed` / `cancel`. While it waits, the host is pending for that WebView; `Screens.pendingHttpAuth`
+returns it, the executor stops waiting for the load, `open` says "<host> asks for a user name and password … the page
+has not loaded", and every observation starts `SIGN-IN DIALOG: <host> asks for a user name and password …` with the
+blocker `http_auth`. Measured: `open` of `http://127.0.0.1:8896/basic-auth` answered in 0.6 s (not the 25 s load); the
+person typed admin/admin with real key input, the page loaded; the-internet.herokuapp.com/basic_auth (real site) the same.
+
+### 10.5 The keyboard and both hostings
+
+`--keyboard` (phone, activity hosting) and `--keyboard --tablet` (`wm size reset`: dialog hosting, then `wm size
+750x1536` restored): the composer focused with a draft and the keyboard up (598 px / 736 px); the permission sheet
+came, the keyboard went, the card is wholly on screen; `ime-show` brought the keyboard back under the sheet and the
+watch put it away (1 dismissal); during a hand-over the person tapped the page's e-mail field and typed: the bar and Done
+sat 8 dp above the keyboard and a real tap on Done worked; the code sheet put the page's keyboard away; back in the chat
+the draft was still there. Screenshots `kbd-phone-*`, `kbd-tablet-*`.
+
+### 10.6 Relay presence after a reconnect (the §9.9 bug): root cause and fix
+
+**Root cause** (Mattermost 11.7, `server/channels/app/platform`): a new WebSocket sets the user online at once
+(`NewWebConn` → `SetStatusOnline` in a goroutine), but when the old connection of the same client is unregistered while
+no other connection of the user is active (`web_hub.go`: `areAllInactive` → `QueueSetStatusOffline`), its offline is
+*queued* and lands about 0.5 s later, after the new connection's online. Relay's `MattermostWebSocket.reconnectNow()`
+closes the old socket and opens the new one at once (resumed or fresh alike), so bob ended `offline` while connected
+and receiving events, and nothing set him online until the next fresh connection (an app restart). The plugin then
+refused every new command with 409 `client_unavailable` "the person has no Relay client online". Not agent code.
+
+**Reproduced** before the fix: `Tools/relay-agent-presence-check.py` 15/15 resumed reconnects ended offline (trace
+`0.0:online 0.5:offline`, every command refused); `PresenceLiveTest` (JVM, mmdev, alice, a real `MattermostWebSocket`)
+5/5 `reconnectNow()` ended offline.
+
+**Fix** (`relay-mattermost/…/ws/PresenceKeeper`, wired in `RelayLive`): after every connect the own status is checked
+at 0.3 / 0.6 / 1 / 1.5 / 4 / 10 s and once a minute, and the server's own `status_change` for the user (Mattermost sends
+it to the user's connections) is acted on at once; when the server has us `offline` while the socket is connected, the
+client says it is active over the socket (`user_update_active_status {user_is_active: true, manual: false}` — the
+server's non-manual `SetStatusOnline`, what Mattermost's own clients send). A manual status is the person's choice and
+stays (the server ignores a non-manual online over a manual status; the check skips `manual`). Away and DND are left
+alone.
+
+**Evidence after the fix:** presence check 30 resumed reconnects 0 ended offline, 15 fresh (`fresh=1`) 0 ended offline;
+`PresenceLiveTest` 5/5 online with the keeper (5/5 offline without it, same run); `PresenceKeeperTest` 9 JVM cases
+(the queued offline, a late offline, online/away/DND untouched, a manual offline, disconnected, stale generations, the
+tick, the status event). **Residual:** the queued offline still flips the status for a few tens of milliseconds before
+the status event corrects it; a command that reaches the plugin exactly then is refused (1 of 45 commands sent
+immediately after a forced reconnect in the presence check). Closing that needs a make-before-break reconnect in
+`MattermostWebSocket` (the old socket closed only after the new one registered, which forgoes resume), left as a gap.
+
+### 10.7 Tests and results
+
+All with `RELAY_BROWSER_MM_TOKEN_FILE=<bot token file>` and `--user b4e4o4h1obfwtkep68bfxehb5w --channel
+gncnx4cobbfhzmfxaz9qbj46da --shots <dir>` on emulator-5554 with the debug app signed in as bob. The bot must not be
+always allowed for `--eval` and `--keyboard` (the modes check it and Stop-and-Forget first).
+
+| Test | Command (plus the common arguments) | Result |
+|---|---|---|
+| Check script | `Tools/relay-agent-check.sh` | no Telegram references; JVM 125 tests, 0 failed (`PersonUxTest` 17 new); library assembles, lint (NewApi fatal) clean |
+| relay-mattermost | `cd relay-mattermost && ./gradlew test --tests '*Presence*'` | `PresenceKeeperTest` 9/9; `PresenceLiveTest` (mmdev, alice): without the keeper 5/5 reconnects offline, with it 5/5 online |
+| Presence on the device | `Tools/relay-agent-presence-check.py --iterations 30` (and `--fresh --iterations 15`) | before the fix 15/15 offline; after 0/30 and 0/15 offline; 1 of 45 commands sent the instant after a reconnect refused (§10.6 residual) |
+| Smoke default | `Tools/relay-agent-browser-smoke.py` | 13/13 |
+| Device contract | `Tools/relay-agent-device-contract.py` | 16/16 (phase 1: 15/16, the reconnect case; now passes) |
+| Page checks | `Tools/relay-agent-page-checks.py` | 13/13 |
+| `--extras` | `… --extras` | 33/33 (phone); dialog hosting 31/33, the two failures layout assumptions of a phone-width page (§10.8) |
+| `--permissions` | `… --permissions` | 19/19 in 3 of the last 4 runs; one run failed at the first prompt (the sheet was not seen within 30 s; its log was overwritten by the next run, cause not found); an earlier run 18/19 (a long press while the sheet still slid in; fixed in the test) |
+| `--eval --all-sites` | `… --eval --all-sites` | 22/22 (Run Once, Don't Allow, Allow on This Site + the grant, timeout, throw, 70 KB cut, a DOM node, case 4 asks on localhost:8893, strict CSP, the origin re-check with two sheets, `page_frozen` after 6.1 s then open + snapshot; 12 plugin notes) |
+| `--durability` | `… --durability` | 30/30 (consent after Stop, non-blocking hand-over + note + "tapped Done", reconnect mid-wait and a command right after, presence not offline, a killed bot + cancel 0.2 s, queued cancel, 25 s HOME, 25 s SIGSTOP of the app and its renderer (`su 0 kill -STOP`), 15 s HOME wait, relaunch: `app_restarted` executing and consent, hand-over `app_lost` + note) |
+| `--http-auth --real-site` | `… --http-auth --real-site` | 11/11 (local Basic auth on 8896 + the-internet.herokuapp.com/basic_auth) |
+| `--keyboard` | `… --keyboard`; `wm size reset`, `… --keyboard --tablet`, `wm size 750x1536` | 16/16 activity hosting; 16/16 dialog hosting |
+| `--minimized` | `… --minimized` | 8/8 |
+
+Screenshots and logs (index.json `[{file, caption, step}]`, `runs/*.txt` the console of each mode, `*-checks.json`):
+session scratchpad `report-shots/android/p2-person-ux/`.
+
+### 10.8 Review items (§8) in phase 2
+
+| Item | Status |
+|---|---|
+| 8.5 both hostings; sheets with their own `show()` | done: `--keyboard --tablet` in dialog hosting (16/16); `--extras` in dialog hosting: every person-UX check passed (cover, hint, Take over, Give back); its two layout checks (Card 6 already on a 2560 px screen, the picked category scrolled away by its anchor) are phone-width assumptions |
+| 8.6 the bot's code inlined, strict CSP | done (§10.3, measured on `csp.html`) |
+| 8.4 activity destroyed | exercised by accident on the device: the session logged "browsers gone: the activity was destroyed" and later commands were not claimed in the background; site grants and allowed bots are cleared there too |
+| 8.10 HTTP sign-in `stopWaiting` + `SIGN-IN DIALOG:` | done (§10.4) |
+| 8.9 take-over id | `pc-takeover-…` 48 characters, checked on the device |
+
+### 10.9 Known gaps and findings
+
+- **personSentRequest from a real DM send not exercised on the device:** bob's DM with `agent-browser` is served by the
+  Hermes profile (the bot answers bob there), so a real message would start a model turn; `--minimized` uses the debug
+  op `person-request`, which calls the same session method as `RelayWrite`'s hook. The hook's bot check (DM channel name
+  + `User.isBot`) is untested on the device.
+- **Presence:** the residual window of §10.6.
+- **Eval fallback** 1 s later than iOS (the second signal of §8.2); syntax errors carry no message.
+- **Hold menus** are custom popups (`HoldMenu`), not Telegram's `ActionBarPopupWindow`, so the library stays
+  Telegram-free; they follow the sheet theme.
+- In the dialog hosting on the tablet layout the bar spans the whole browser width (2512 px); when the person types into
+  a field low on the page the bar can cover it (iOS has the same strip above the keys).
+- The bar's background is 94 % opaque (iOS 92 %), so page text shows faintly through it.
