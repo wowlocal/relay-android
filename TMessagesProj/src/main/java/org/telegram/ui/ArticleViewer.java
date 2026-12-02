@@ -16023,6 +16023,7 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
             if (dismissing) return;
             dismissing = true;
             dismissingIntoTabs = tabs;
+            if (tabs) org.telegram.relay.agent.RelayAgentHooks.onBrowserMinimized(ArticleViewer.this); // Relay
             if (tabs) {
                 LaunchActivity.instance.getBottomSheetTabsOverlay().dismissSheet(this);
             } else {

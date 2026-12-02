@@ -283,9 +283,34 @@ final class RelayWrite {
             if (randomId != 0) {
                 account.db().putKv(key, post.id);
             }
+            noteRequestToBot(channelId); // Relay Agent Browser
             return post;
         } finally {
             live.pendingPostIds.remove(draft.pendingPostId);
+        }
+    }
+
+    /**
+     * Relay Agent Browser: the person wrote to a bot in its DM, a new request; a browser they minimized during the bot's
+     * last task comes back on top for the next one (iOS {@code personSentRequest}).
+     */
+    private void noteRequestToBot(String channelId) {
+        try {
+            org.telegram.relay.mattermost.model.Channel channel = path.directory.channel(channelId);
+            if (channel == null || !channel.isDirect()) {
+                return;
+            }
+            String me = account.session.userId;
+            for (String id : channel.name.split("__")) {
+                if (!id.equals(me)) {
+                    org.telegram.relay.mattermost.model.User other = account.cachedUser(id);
+                    if (other != null && other.isBot) {
+                        org.telegram.relay.agent.RelayAgentCoordinator.onPersonSentRequest(account.account);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            // never fails a send
         }
     }
 

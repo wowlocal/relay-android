@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import org.relaychat.agent.page.PageRuntime;
+import org.relaychat.agent.policy.EvalGrants;
 import org.relaychat.agent.policy.Permissions;
 import org.relaychat.agent.store.CommandStore;
 import org.relaychat.agent.store.KeyValueStore;
@@ -112,6 +113,14 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     private boolean cancelStoppedRun;
     private final Set<String> allowedBots = new HashSet<String>();
     private Permissions permissions;
+    /** Site grants and the server's eval list (eval steps 2-5; in memory only, as on iOS). */
+    private final EvalGrants evalGrants = new EvalGrants();
+    private AgentHost.EvalPrompt evalPrompt;
+    /** This session's evals, newest last (debug state; at most 200). */
+    private final JsonArray evalLog = new JsonArray();
+    /** The bar's code line ("</> …"), recomputed after each command and when grants or permissions change. */
+    private String codeLine;
+    private boolean coverUp;
     private AgentCommand activeBot;
     private AgentHost.BrowserPage browser;
     private AgentHost.ConsentPrompt consentPrompt;
@@ -487,6 +496,9 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         if (running != null && running.id.equals(id) && consentPrompt != null) {
             consentPrompt.answer(AgentHost.ConsentAnswer.DENY);
         }
+        if (running != null && running.id.equals(id) && evalPrompt != null) {
+            evalPrompt.answer(AgentHost.EvalAnswer.DENY);
+        }
     }
 
     private void runNext() {
@@ -559,9 +571,6 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         if (command.action.startsWith("app_")) {
             return AgentResult.failure("not_supported", "bot apps are not in Relay for Android yet (" + command.action + ")");
         }
-        if (command.action.equals("eval")) {
-            return AgentResult.failure("not_supported", "eval is not available in Relay for Android yet; read the page with snapshot or extract instead");
-        }
         final AgentHost.BrowserPage top = screens.topPage();
         final boolean noPage = onSession(new Callable<Boolean>() {
             @Override
@@ -572,7 +581,9 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 if (browser == null) {
                     // The browser the person allowed was closed: ask again (unless the bot is always allowed).
                     allowedBots.clear();
+                    evalGrants.clearAll();
                     removeBar();
+                    removeCover();
                 }
                 return top == null && browser == null;
             }
@@ -712,6 +723,8 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 lastDriveAt = clock.elapsedMs();
                 executing = true;
                 takenOverDuringRun = false;
+                updateBar();
+                updateCover();
             }
         });
         AgentResult result;
@@ -722,6 +735,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 @Override
                 public AgentHost.BrowserPage call() {
                     executing = false;
+                    updateCover();
                     return browser;
                 }
             });
@@ -769,12 +783,50 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 }
                 if (command.action.equals("close")) {
                     allowedBots.remove(command.botUserId);
+                    evalGrants.clearBot(command.botUserId);
+                }
+                if (command.action.equals("eval")) {
+                    evalGrants.setAllowedSites(command.evalAllowedSites);
+                    String approval = finalResult.extraString("approval");
+                    if (approval != null) {
+                        JsonObject entry = new JsonObject();
+                        entry.addProperty("time", clock.wallMs());
+                        entry.addProperty("bot", command.botUsername);
+                        entry.addProperty("botUserId", command.botUserId);
+                        entry.addProperty("origin", finalResult.extraString("origin") != null ? finalResult.extraString("origin") : "");
+                        entry.addProperty("approval", approval);
+                        entry.addProperty("codeLength", command.string("code") != null ? command.string("code").length() : 0);
+                        entry.addProperty("ok", finalResult.ok);
+                        evalLog.add(entry);
+                        while (evalLog.size() > 200) evalLog.remove(0);
+                    }
                 }
                 barActivity = "";
+            }
+        });
+        // The code line reads the page's address (the main thread), so it is worked out here, off the session thread.
+        refreshCodeLine();
+        return result;
+    }
+
+    /** Works out the bar's code line for the bot driving the page shown and updates the bar. Runner thread. */
+    private void refreshCodeLine() {
+        final AgentHost.BrowserPage page = onSession(new Callable<AgentHost.BrowserPage>() {
+            @Override
+            public AgentHost.BrowserPage call() {
+                return browser;
+            }
+        });
+        PageRuntime runtime = page != null && page.isAlive() ? page.runtime() : null;
+        final String url = runtime != null && !runtime.isFrozen() ? runtime.url() : null;
+        onSessionRun(new Runnable() {
+            @Override
+            public void run() {
+                codeLine = activeBot != null && url != null
+                        ? evalGrants.barLine(activeBot.botUserId, url, allowedBots, permissions) : null;
                 updateBar();
             }
         });
-        return result;
     }
 
     /** The plugin's take-over record id: {@code pc-} + 36 + {@code -} + 8 (its ids are at most 64, §8.9). */
@@ -886,6 +938,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 barReason = reason;
                 showBar();
                 startPersonTimer();
+                updateCover();
                 return true;
             }
         });
@@ -897,7 +950,9 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             @Override
             public AgentHost.BrowserPage call() {
                 AgentHost.BrowserPage p = browser;
+                evalGrants.clearAll();
                 removeBar();
+                removeCover();
                 browser = null;
                 if (handOverId != null || takenOverSince >= 0) {
                     endPersonControl("browser_closed");
@@ -953,11 +1008,94 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         return page != null ? screens.pendingHttpAuth(page) : null;
     }
 
+    @Override
+    public String approveEval(final AgentCommand command, final String url, final String origin, final String purpose, final String code, final String world) {
+        final String bot = command.botUserId;
+        String decided = onSession(new Callable<String>() {
+            @Override
+            public String call() {
+                if (resolvedIds.contains(command.id) || cancelledIds.contains(command.id)) return "denied";
+                EvalGrants.Decision d = evalGrants.decide(bot, url, command.evalAllowedSites, allowedBots, permissions);
+                if (d == EvalGrants.Decision.TRUSTED) return "trusted";
+                if (d == EvalGrants.Decision.SITE) return "site";
+                if (d == EvalGrants.Decision.REFUSED) return "denied";
+                return null;
+            }
+        });
+        if (decided != null) {
+            return decided;
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AgentHost.EvalAnswer[] answer = {AgentHost.EvalAnswer.DENY};
+        final AgentHost.EvalPrompt prompt = ui.askEval(command.botName(), origin, purpose, code, world, new AgentHost.EvalListener() {
+            @Override
+            public void onAnswer(AgentHost.EvalAnswer a) {
+                answer[0] = a;
+                latch.countDown();
+            }
+        });
+        if (prompt == null) {
+            return "denied";
+        }
+        onSessionRun(new Runnable() {
+            @Override
+            public void run() {
+                evalPrompt = prompt;
+                note("code sheet for " + command.botUsername + " on " + origin);
+            }
+        });
+        try {
+            long wait = Math.max(1_000, command.deadlineMs() - clock.elapsedMs());
+            if (!latch.await(wait, TimeUnit.MILLISECONDS)) {
+                // The bot stops waiting at its deadline: unanswered counts as Don't Allow.
+                prompt.answer(AgentHost.EvalAnswer.DENY);
+            }
+        } catch (InterruptedException e) {
+            prompt.answer(AgentHost.EvalAnswer.DENY);
+            Thread.currentThread().interrupt();
+        }
+        return onSession(new Callable<String>() {
+            @Override
+            public String call() {
+                if (evalPrompt == prompt) evalPrompt = null;
+                note("code sheet " + answer[0].name().toLowerCase() + " for " + command.botUsername);
+                if (resolvedIds.contains(command.id) || cancelledIds.contains(command.id)) return "denied";
+                switch (answer[0]) {
+                    case ONCE:
+                        return "once";
+                    case SITE:
+                        // Only while the bot still holds the browser (Stop may have ended it meanwhile).
+                        if (!evalGrants.grantSite(bot, origin, allowedBots)) return "denied";
+                        codeLine = evalGrants.barLine(bot, url, allowedBots, permissions);
+                        updateBar();
+                        return "site";
+                    default:
+                        return "denied";
+                }
+            }
+        });
+    }
+
+    @Override
+    public boolean isOwnApp(final String url, final String botUserId) {
+        return onSession(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                // Bot apps are phase B4: a page that is a bot's app names its bot.
+                return browser != null && browser.appId() != null && botUserId.equals(browser.appBotUserId());
+            }
+        });
+    }
+
     // MARK: The bar (session thread)
 
     private void showBar() {
         if (browser == null || browser.appId() != null) {
             // A bot app is the person's own tool: no bar over it.
+            return;
+        }
+        if (running != null && !allowedBots.contains(running.botUserId)) {
+            // The person stopped this bot while its command was starting: the bar stays away.
             return;
         }
         barShown = true;
@@ -979,7 +1117,27 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
 
     private AgentHost.BarState barState() {
         String name = activeBot != null ? activeBot.botName() : "Agent";
-        return new AgentHost.BarState(name, barMode, barActivity, barReason, refusedWhilePersonHasPage);
+        boolean forgettable = activeBot != null && permissions != null && permissions.alwaysAllowed.contains(activeBot.botUserId);
+        return new AgentHost.BarState(name, barMode, barActivity, barReason, refusedWhilePersonHasPage, codeLine, forgettable);
+    }
+
+    // MARK: The cover (session thread)
+
+    /** Up while a command acts on the page, except while the person has it (Take over, a hand-over). */
+    private void updateCover() {
+        boolean wanted = executing && takenOverSince < 0 && handOverId == null && browser != null;
+        if (wanted == coverUp) {
+            return;
+        }
+        coverUp = wanted;
+        ui.setCover(browser, wanted, activeBot != null ? activeBot.botName() : "Agent");
+    }
+
+    private void removeCover() {
+        if (coverUp) {
+            coverUp = false;
+            ui.setCover(browser, false, "");
+        }
     }
 
     private final AgentHost.BarActions barActions = new AgentHost.BarActions() {
@@ -1046,7 +1204,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         return onSession(new Callable<Boolean>() {
             @Override
             public Boolean call() {
-                if (takenOverSince >= 0 || handOverId != null || browser == null) {
+                if (takenOverSince >= 0 || handOverId != null || browser == null || !barShown) {
                     return false;
                 }
                 takenOverSince = clock.elapsedMs();
@@ -1061,6 +1219,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 barMode = "person_has_page";
                 updateBar();
                 startPersonTimer();
+                updateCover();
                 return true;
             }
         });
@@ -1080,6 +1239,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 giveBackSeconds = seconds;
                 barMode = "driving";
                 updateBar();
+                updateCover();
                 runNext();
                 return true;
             }
@@ -1100,6 +1260,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 giveBackSeconds = seconds;
                 barMode = "driving";
                 updateBar();
+                updateCover();
                 runNext();
                 return true;
             }
@@ -1190,6 +1351,11 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 }
                 savePermissions(updated);
                 allowedBots.clear();
+                evalGrants.clearAll();
+                codeLine = null;
+                if (evalPrompt != null) {
+                    evalPrompt.answer(AgentHost.EvalAnswer.DENY);
+                }
                 List<AgentCommand> waiting = new ArrayList<AgentCommand>(queue);
                 queue.clear();
                 for (AgentCommand c : waiting) {
@@ -1198,6 +1364,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 endPersonControl("stopped");
                 giveBackNote = null;
                 removeBar();
+                removeCover();
                 note("stopped by the person" + (forget ? " (forget)" : ""));
             }
         });
@@ -1213,7 +1380,13 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             public void run() {
                 browser = null;
                 barShown = false;
+                coverUp = false;
                 allowedBots.clear();
+                evalGrants.clearAll();
+                codeLine = null;
+                if (evalPrompt != null) {
+                    evalPrompt.answer(AgentHost.EvalAnswer.DENY);
+                }
                 if (running != null) {
                     browserGoneIds.add(running.id);
                 }
@@ -1236,6 +1409,35 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 if (page.equals(browser) && lastDriveAt >= 0 && clock.elapsedMs() - lastDriveAt < timing.personMinimizedGapMs) {
                     personMinimized = page;
                     note("browser: the person minimized it while the bot drove; kept minimized");
+                }
+            }
+        });
+    }
+
+    /** The person brought {@code page} back on top: a later minimize starts over. */
+    public void personMaximized(final AgentHost.BrowserPage page) {
+        post(new Runnable() {
+            @Override
+            public void run() {
+                if (page.equals(personMinimized)) {
+                    personMinimized = null;
+                    note("browser: the person brought it back");
+                }
+            }
+        });
+    }
+
+    /**
+     * The person wrote to a bot in its DM: a new request. A page they put away during the last task comes back on top
+     * for the next one.
+     */
+    public void personSentRequest() {
+        post(new Runnable() {
+            @Override
+            public void run() {
+                if (personMinimized != null) {
+                    personMinimized = null;
+                    note("browser: a new request from the person; a minimized browser comes back for it");
                 }
             }
         });
@@ -1268,6 +1470,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         }
         permissions = value;
         value.save(accountStore);
+        updateBar();
     }
 
     // MARK: Answers from outside the sheets (debug remote)
@@ -1278,6 +1481,21 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             @Override
             public AgentHost.ConsentPrompt call() {
                 return consentPrompt;
+            }
+        });
+        if (prompt == null) {
+            return false;
+        }
+        prompt.answer(answer);
+        return true;
+    }
+
+    /** Answers the code sheet as its buttons do; false when none is up. */
+    public boolean answerEval(final AgentHost.EvalAnswer answer) {
+        AgentHost.EvalPrompt prompt = onSession(new Callable<AgentHost.EvalPrompt>() {
+            @Override
+            public AgentHost.EvalPrompt call() {
+                return evalPrompt;
             }
         });
         if (prompt == null) {
@@ -1308,6 +1526,14 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 s.addProperty("queued", queue.size());
                 s.addProperty("consentVisible", consentPrompt != null);
                 if (consentPrompt != null) s.addProperty("consentPrompt", consentPrompt.debugText());
+                s.addProperty("evalPromptVisible", evalPrompt != null);
+                if (evalPrompt != null) s.addProperty("evalPrompt", evalPrompt.debugText());
+                JsonObject eval = evalGrants.debugState(allowedBots, permissions != null ? permissions : Permissions.empty());
+                for (Map.Entry<String, com.google.gson.JsonElement> e : eval.entrySet()) s.add(e.getKey(), e.getValue());
+                s.add("evalLog", evalLog.deepCopy());
+                s.addProperty("coverVisible", coverUp);
+                s.addProperty("codeLine", codeLine != null ? codeLine : "");
+                s.addProperty("personMinimized", personMinimized != null);
                 s.addProperty("handedOver", handOverId != null);
                 s.addProperty("handOverId", handOverId != null ? handOverId : "");
                 s.addProperty("takenOver", takenOverSince >= 0);

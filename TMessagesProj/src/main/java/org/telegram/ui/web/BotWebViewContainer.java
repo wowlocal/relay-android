@@ -4297,6 +4297,16 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                 }
 
                 @Override
+                public void onReceivedHttpAuthRequest(WebView view, android.webkit.HttpAuthHandler handler, String host, String realm) {
+                    // Relay: an HTTP sign-in (Basic/Digest) gets a native dialog instead of the 401 page, and the agent
+                    // is told (blocker http_auth) while it waits (docs/relay/AGENT-BROWSER.md §5 B2).
+                    if (!bot && org.telegram.relay.agent.RelayAgentHooks.onHttpAuthRequest(view, handler, host, realm)) {
+                        return;
+                    }
+                    super.onReceivedHttpAuthRequest(view, handler, host, realm);
+                }
+
+                @Override
                 public boolean shouldOverrideUrlLoading(WebView view, String url) {
                     if (url == null) return false;
                     if (url.trim().startsWith("sms:")) {

@@ -16,6 +16,15 @@ public final class ForegroundWatchdog {
 
     /** True when the latch opened, false when the foreground time ran out. */
     public static boolean await(CountDownLatch latch, long limitMs, Foreground foreground) throws InterruptedException {
+        return await(latch, limitMs, foreground, null);
+    }
+
+    /** {@link #await(CountDownLatch, long, Foreground)}, adding the foreground time counted to {@code spent[0]}. */
+    public static boolean await(CountDownLatch latch, long limitMs, Foreground foreground, long[] spent) throws InterruptedException {
+        return awaitCounting(latch, limitMs, foreground, spent);
+    }
+
+    private static boolean awaitCounting(CountDownLatch latch, long limitMs, Foreground foreground, long[] spent) throws InterruptedException {
         long counted = 0;
         long last = System.nanoTime();
         while (true) {
@@ -26,7 +35,9 @@ public final class ForegroundWatchdog {
             long gap = (now - last) / 1_000_000L;
             last = now;
             if (foreground.isForeground()) {
-                counted += Math.min(gap, 2 * TICK_MS);
+                long add = Math.min(gap, 2 * TICK_MS);
+                counted += add;
+                if (spent != null) spent[0] += add;
             }
             if (counted >= limitMs) {
                 return latch.getCount() == 0;

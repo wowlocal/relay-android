@@ -29,6 +29,7 @@ import org.telegram.relay.mattermost.model.UserStatus;
 import org.telegram.relay.mattermost.ws.ConnectionInfo;
 import org.telegram.relay.mattermost.ws.ConnectionState;
 import org.telegram.relay.mattermost.ws.MattermostWebSocket;
+import org.telegram.relay.mattermost.ws.PresenceKeeper;
 import org.telegram.relay.mattermost.ws.WebSocketEvent;
 import org.telegram.relay.mattermost.ws.WebSocketListener;
 import org.telegram.tgnet.ConnectionsManager;
@@ -112,6 +113,12 @@ final class RelayLive implements WebSocketListener {
     final Set<String> pendingPostIds = Collections.synchronizedSet(new HashSet<String>());
     /** Listeners woken when the socket connects or the network comes back (offline sends). */
     private final List<Runnable> onlineListeners = new ArrayList<>();
+    /**
+     * The own presence after a reconnect: Mattermost queues the old connection's offline behind the new connection's
+     * online, so a fast reconnect left the user offline while connected (docs/relay/AGENT-BROWSER.md §10.6).
+     */
+    private PresenceKeeper presence;
+    private java.util.concurrent.ScheduledExecutorService presenceScheduler;
 
     private RelayLive(RelayBridge bridge, RelayAccount account) {
         this.bridge = bridge;
@@ -131,6 +138,7 @@ final class RelayLive implements WebSocketListener {
         MattermostWebSocket.Configuration config = new MattermostWebSocket.Configuration();
         config.logger = message -> RelayConfig.log(TAG, "ws: " + message);
         socket = account.client.createWebSocket(config, this);
+        startPresenceKeeper();
         registerNetwork();
         if (networkAvailable) {
             setConnectionState(ConnectionsManager.ConnectionStateConnecting);
@@ -167,6 +175,11 @@ final class RelayLive implements WebSocketListener {
             socket.shutdown();
             socket = null;
         }
+        if (presenceScheduler != null) {
+            presenceScheduler.shutdownNow();
+            presenceScheduler = null;
+            presence = null;
+        }
         connected = false;
         org.telegram.relay.agent.RelayAgentCoordinator.stop(account.account); // Relay Agent Browser
         RelayConfig.log(TAG, "live: stopped account=" + account.account);
@@ -174,6 +187,42 @@ final class RelayLive implements WebSocketListener {
 
     boolean isOnline() {
         return started && networkAvailable && connected;
+    }
+
+    private void startPresenceKeeper() {
+        presenceScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "relay-presence-" + account.account);
+            t.setDaemon(true);
+            return t;
+        });
+        final String me = account.session.userId;
+        presence = new PresenceKeeper(new PresenceKeeper.Server() {
+            @Override
+            public boolean isConnected() {
+                MattermostWebSocket s = socket;
+                return started && connected && s != null && s.isConnected();
+            }
+
+            @Override
+            public PresenceKeeper.Status ownStatus() throws Exception {
+                List<UserStatus> list = account.client.userStatuses(Collections.singletonList(me));
+                return list.isEmpty() ? null : new PresenceKeeper.Status(list.get(0).status, list.get(0).manual);
+            }
+
+            @Override
+            public void sayActive() throws Exception {
+                MattermostWebSocket s = socket;
+                if (s != null) {
+                    s.updateActiveStatus(true);
+                }
+            }
+        }, presenceScheduler, message -> RelayConfig.log(TAG, message));
+    }
+
+    /** How often the own presence was corrected after a reconnect (debug). */
+    int presenceCorrections() {
+        PresenceKeeper p = presence;
+        return p != null ? p.corrections() : 0;
     }
 
     MattermostWebSocket socket() {
@@ -345,6 +394,10 @@ final class RelayLive implements WebSocketListener {
             Utilities.stageQueue.postRunnable(() -> MessagesController.getInstance(account.account).getDifference());
         }
         fireOnline();
+        PresenceKeeper p = presence;
+        if (p != null) {
+            p.onConnected();
+        }
         // A8: events are not replayed after a reconnect: the call manager fetches the live calls.
         org.telegram.relay.calls.RelayCallManager calls = org.telegram.relay.calls.RelayCallManager.of(account.account);
         if (calls != null) {
@@ -509,6 +562,11 @@ final class RelayLive implements WebSocketListener {
             return;
         }
         ticks++;
+        PresenceKeeper p = presence;
+        if (p != null && ticks % (60_000 / TICK_MS) == 0) {
+            // Once a minute: an offline the checks after the connect missed (one more request a minute).
+            p.onTick();
+        }
         java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
         try {
             ids.addAll(path.directory.any().dmByUser.keySet());
@@ -933,6 +991,11 @@ final class RelayLive implements WebSocketListener {
         status.lastActivityAt = System.currentTimeMillis();
         account.putStatus(status);
         if (account.session.userId.equals(change.userId)) {
+            PresenceKeeper p = presence;
+            if (p != null) {
+                // Mattermost tells us when it sets us offline: right away, not at the next check (§10.6).
+                p.onOwnStatus(change.status);
+            }
             return;
         }
         TL_update.TL_updateUserStatus u = new TL_update.TL_updateUserStatus();

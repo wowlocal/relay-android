@@ -325,9 +325,14 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
     }
 
     @Override
-    public String pendingHttpAuth(AgentHost.BrowserPage page) {
-        // Phase B2: the HTTP sign-in dialog (no onReceivedHttpAuthRequest upstream yet).
-        return null;
+    public String pendingHttpAuth(final AgentHost.BrowserPage page) {
+        if (!(page instanceof Page)) return null;
+        return RelayMain.call(new Callable<String>() {
+            @Override
+            public String call() {
+                return RelayHttpAuth.pending(webView(((Page) page).viewer));
+            }
+        }, null);
     }
 
     @Override

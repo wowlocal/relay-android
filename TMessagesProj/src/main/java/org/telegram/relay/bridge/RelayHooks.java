@@ -178,7 +178,7 @@ public final class RelayHooks {
         }
         return "online=" + live.isOnline() + " network=" + live.networkAvailable + " catchUpNeeded=" + live.catchUpNeeded
                 + " pts=" + relayAccount.db().pts(org.telegram.relay.account.RelayDatabase.BOX_COMMON)
-                + " sync_at=" + relayAccount.db().kv(RelayLive.KV_SYNC_AT);
+                + " sync_at=" + relayAccount.db().kv(RelayLive.KV_SYNC_AT) + " presenceCorrections=" + live.presenceCorrections();
     }
 
     /** The bridge's dialog id for a Mattermost channel id (debug), or 0. */

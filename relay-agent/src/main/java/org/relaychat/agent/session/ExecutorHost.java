@@ -25,4 +25,15 @@ public interface ExecutorHost {
 
     /** The host whose HTTP sign-in dialog waits for the person over the page, if any. */
     String pendingHttpAuth();
+
+    /**
+     * {@code eval}: whether the bot's code may run on {@code origin} (the page at {@code url}, which the server's list
+     * allows): {@code trusted} (an always-allowed bot), {@code site} (a site grant, or the person's "Allow on This
+     * Site"), {@code once}, or {@code denied} (the person, the deadline, a cancel, Stop). Blocks while the code sheet
+     * is up.
+     */
+    String approveEval(AgentCommand command, String url, String origin, String purpose, String code, String world);
+
+    /** The page at {@code url} is the bot's own app (its code needs no permission: {@code approval: app}). */
+    boolean isOwnApp(String url, String botUserId);
 }

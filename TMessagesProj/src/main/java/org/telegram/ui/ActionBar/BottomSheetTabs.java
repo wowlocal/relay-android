@@ -107,6 +107,7 @@ public class BottomSheetTabs extends FrameLayout {
             }
         }
         if (tab.articleViewer != null) {
+            org.telegram.relay.agent.RelayAgentHooks.onBrowserRestored(tab.articleViewer); // Relay
             BaseFragment fragment = actionBarLayout.getSheetFragment();
             final ArticleViewer articleViewer = tab.articleViewer;
             BottomSheetTabDialog.checkSheet(articleViewer.sheet);

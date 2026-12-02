@@ -202,6 +202,31 @@ public final class RelayAgentCoordinator {
         }
     }
 
+    /** The person minimized ({@code minimized}) or brought back a browser (main thread). */
+    static void browserMinimized(org.telegram.ui.ArticleViewer viewer, boolean minimized) {
+        RelayAgentCoordinator[] all;
+        synchronized (instances) {
+            all = instances.clone();
+        }
+        for (RelayAgentCoordinator c : all) {
+            if (c == null) continue;
+            RelayBrowserHost.Page page = c.screens.new Page(viewer);
+            if (minimized) {
+                c.session.personMinimized(page);
+            } else {
+                c.session.personMaximized(page);
+            }
+        }
+    }
+
+    /** RelayWrite: the person wrote to a bot in its DM (a new request). */
+    public static void onPersonSentRequest(int account) {
+        RelayAgentCoordinator c = of(account);
+        if (c != null) {
+            c.session.personSentRequest();
+        }
+    }
+
     /** The activity went (§8.4): every account's browsers are gone. */
     static void browsersGone(String why) {
         RelayAgentCoordinator[] all;
