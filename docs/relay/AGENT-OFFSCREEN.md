@@ -709,3 +709,92 @@ phone's WebView version; the 60 s hidden-throttling grace on that version; API 3
 | D9 | Activity recreation | Close the page (v1); `MutableContextWrapper` rehosting later, measured first |
 | D10 | Thresholds: gap 180 s (owner), idle close 300 s (iOS), hand-over FGS cap 600 s, pill idle after 20 s | As listed |
 | D11 | Installing plugin 0.8.2 and the Hermes schema on mmdev | Needed only for O2's `declined` end-to-end; Android ships without it |
+
+## Review corrections (Fable, 2026-12-02) — binding for the Android offscreen build
+
+Verdict: Option A (a staged ArticleViewer via `makeSheet`) is sound; these corrections are required before or while
+building. Abbreviations as above; BSTD = `ui/ActionBar/BottomSheetTabDialog.java`. Phase owners mark each one done.
+
+### Blocking
+
+- **B1 Ownership, not "a command is running".** History (§3.6) and the browsing context (§3.8) key off
+  `isBotDriving` (`AgentSession.java:1376-1381`, read at `RelayBrowsing.java:137-149`), true only while a command
+  executes: redirects, SPA routes and late loads during model think time are tagged `person` and land in Recently
+  Visited (BWVC:4243, :5095). Classify by ownership (the viewer has `relayAgent`, a session holds it, the person does not
+  have the page). `RelayAgentCoordinator.forViewer` (:301) uses `viewer.getCurrentAccount()` (fixed at
+  `setParentActivity`, AV:4144): resolve the coordinator from the `relayAgent` owner instead (account switch).
+- **B2 Dialog hosting on watch/unwatch** (§8.5 of AGENT-BROWSER.md is binding). `checkSheet` (BSTD:28-39) hosts the sheet
+  in a dialog on tablets and whenever another window is on top, and `hadDialog` sticks; `putView` (BSTD:154-158)
+  reparents `windowView`. Unwatch must `dialog.detach()` first (as `release()`, AV:16056-16058); a dialog's system Back
+  (BSTD:199-201 → `sheet.dismiss(false)`) counts as unwatch, not close; a notification tap (`AGENT_WATCH`) waits for
+  passcode unlock (LA:1476-1496) and no dialog on top (as RBH:196-209). O0 and O2 exits run in both hostings.
+- **B3 Layout while the activity is stopped.** Views added to a stopped window are not measured or laid out (platform
+  behaviour, to be confirmed): staged popups (OAuth) and reopens during a background run would be 0×0. After adding to
+  the holder, `measure(EXACTLY w, h)` + `layout()` by hand. `--keep-awake` adds "open + popup + screenshot with the
+  screen off".
+- **B4 Telegram clears `FLAG_KEEP_SCREEN_ON`.** `destroyArticleViewer` (AV:6235, also on the agent's own staged popups),
+  AV:6104, `MediaController.java:2621/3088/3433`, `PhotoViewer.java:10238/10990`. Use `setKeepScreenOn(true)` on the
+  `PresenceLayer` view (view-level, independent of the window flag) and report the effective value in
+  `state.keepAwake`.
+- **B5 Native taps reach ungated Chromium UI.** User activation opens `<select>` and date/time/color pickers and the
+  default "Leave site?" dialog (BWVC has no `onJsBeforeUnload`); autofill (dropdown, keyboard suggestions, "Save
+  password?") and the tap sound are likely affected. `Browser.openInExternalApp` (BWVC:4326 → `Browser.java:672`) starts
+  the activity as a side effect, and "return true without acting" would make every http(s) app link unloadable. So:
+  staged http(s) never calls `openInExternalApp` and returns false (only other schemes are cancelled); add
+  `onJsBeforeUnload` → confirm; `IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS` and `setSoundEffectsEnabled(false)` while
+  the bot drives; never native-tap `select` or `input[type=date|time|month|week|color|file]`; cover all of it in
+  `headless.html`. D5 (native-first) waits until this is closed, then native for plain elements only.
+
+### Important
+
+1. Back while watched: `onAttachedBackPressed` runs `pages[0].back()`/`goBack()` before `dismiss(false)`
+   (AV:16118-16127) — while a bot drives, Back unwatches first. `dismissInstant` (AV:15208, from BWVC:4316/4331/4366)
+   bypasses the dismiss hook. Set `dismissing` during unwatch (a second Back within 250 ms re-enters).
+2. `animationsLock` is locked by `open` for the process's first WebView (AV:5626) and unlocked only by `animateOpen`
+   (AV:16218): staged, NotificationCenter posts stall until the 5 s expiry. Unlock in `RelayAgentHooks.stage`.
+3. `relayAgent` as a field cannot reach BWVC (the constructor builds the PageLayouts first, AV:259 → :15117): a setter
+   that pushes the flag into both containers before the lazy `checkCreateWebView`.
+4. Focus was measured fresh only: measure focusable → focused → non-focusable (give back, Done) for IME detach,
+   `commitText` and `hasFocus()` in O0 (check 1b after a take-over round trip and after hand-over Done). `commitText`
+   without focus is proven on WebView 124 only: list it beside `forceVisible` as a risk. Removing `requestFocus`
+   (SR:922-924) is right.
+5. Background claims: the gap timer and the claim gate are atomic on the session thread (a command claimed as the FGS
+   stops must not sit queued until its deadline). In the fallback mode queued and claimed commands fail fast. With the
+   watchdog counting background time, a `forceVisible` regression would make every background command `page_frozen`
+   and terminate the shared renderer (`Executor.java:719`, SR:1098), killing the person's tabs: in the background, no
+   terminate — release and answer an error.
+6. Account switch: release the holds at the switch (a switched-away account cannot claim, `AgentSession.java:340`);
+   D8 changes accordingly. A coordinator re-create (`RelayAgentCoordinator.java:172-197`) stops the session: the stage
+   needs its own reaper for entries without a live session.
+7. FGS: `START_NOT_STICKY` (`RelayKeepAlive.java:62` is sticky — not for this service); stop in `onTaskRemoved`; a
+   dead-man timer in the service itself; `setReferenceCounted(false)` on the wake lock; `PendingIntent.getForegroundService`;
+   API 23–25 use `ContextCompat.startForegroundService` (no fallback needed); the notification is dismissible on API 34+,
+   which loses Stop — handle the dismiss; the keep-alive start exemption is measured on API 35 only.
+8. Wire: `features` is dropped by the copy at `AgentSession.java:338` and by `CommandStore.java:101` — store it with
+   the hand-over (I can't is tapped after the command ended). Fall back from `declined` to `done` only on 400
+   `bad_request`; a 401/403/404 must not become `done`. The 0.8.2 lines cited exist only in the `ios-offscreen`
+   worktree; `ios-device` (and mmdev) is 0.8.1.
+
+### Minor
+
+- The thumbnail's `draw()` runs on the UI thread: only after a result, never while the person touches; give O0's exit a
+  number.
+- The Sheet's `KeyboardNotifier` (AV:15899) sees the person's keyboard while staged (the first Back after watching only
+  hides it).
+- A run ended by the gap in the background leaves a plain "<bot> stopped" notification.
+- O0 (not O3) measures FGS start, `forceVisible` and `commitText` on an API 36 image and at least two WebView versions:
+  they decide the architecture (images and WebView updates per the device rules: reuse what exists).
+
+### Tests added by the review
+
+Both hostings and a tablet; Battery Saver (`settings put global low_power 1`); account switch mid-run; passcode with a
+notification tap; process kill with the FGS up (no restart, nothing held); "Don't keep activities"; a 30 min soak; the
+person's own tab after a background `page_frozen`. Real phone only (§10.5): an autofill service, touch sounds, heads-up
+over the keyguard.
+
+### Decisions after review
+
+D1, D3, D4, D6 (with B2), D7, D9, D10, D11 agreed. D5: after B5, native for plain elements only. D8: release at the
+switch. **D2 (owner decision, asked through the lead):** cap only the background holds (wake lock, `forceVisible`) and
+ask "Still working — Continue / Stop" in the notification at the cap; screen-on in front stays uncapped (the owner's
+override says the whole run until ~3 min without commands; iOS has no cap, but Android's hold runs with the screen off).
