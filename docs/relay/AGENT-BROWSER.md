@@ -891,3 +891,94 @@ or `ios:tools/hermes-relay-browser/relay_browser` is iOS-specific. `relayapp://`
 | D12 | Tab bar | Six tabs, Apps before Settings |
 | D13 | Package names | `org.relaychat.agent.*` (Telegram-free) + `org.telegram.relay.agent.*` (adapters), with R8 keep rules |
 | D14 | Android Relay Lab | Optional, after B4, if iteration speed hurts; needs its own mmdev user |
+
+## 8. Design review corrections (Fable, 2026-12-02) — binding
+
+A critical review (read-only, file:line evidence) found the following. They override anything above that contradicts
+them. Phase owners mark each one done in their phase report.
+
+### Blocking
+
+1. **Presence only from the foreground, selected account** (B6, and B0 wiring). `onConnected` fires on every
+   background reconnect under `RelayKeepAlive` (`RelayLive.java:338`); presence settles every waiting wake
+   (`agentcalls.go:1075`) and Hermes injects a turn (`__init__.py:93`); a retried command that is not acked in the
+   background ends `client_unavailable` and registers a new wake (`__init__.py:329`): a loop of model turns and chat
+   messages. Post `POST /v2/presence` only when `Foreground` is true for the selected account (resume, account switch,
+   `onConnected` while in front). The outbox flush and the apps pull may stay on `onConnected`.
+2. **Every WebView in the process handles `onRenderProcessGone` before any `terminate()`** (B0/B1). Android kills the
+   process when a live WebView's client does not handle it; `WebInstantView.java:435`, `PhotoViewerWebView.java:722`,
+   `WebPlayerView.java:1563`, `WebviewActivity.java:235` have none; BWVC:4268 returns true without closing when
+   `!isSafeToShow`, leaving a dead page. Measure the shared renderer (and whether a MULTI_PROFILE profile gets its own)
+   in B0/B1. Terminate only on a second signal (`onRenderProcessUnresponsive`, or a trivial `evaluateJavascript` that
+   also fails), since a false positive kills every page.
+3. **A minimized browser is detached and paused** (`release()` → `pages[0].pause()` = `WebView.onPause()`, window view
+   removed, AV:16039-16056, AV:15033). Measure detached + `onPause` (timers, `evaluateJavascript` latency, `draw()`).
+   While a bot drives a minimized browser, `resume()` its page (and attach it to the 1 px holder if needed). Define
+   `screenshot` on a minimized browser (holder attach, or an explicit error). Live `page_text` falls back to the kept
+   copy on timeout, never `page_frozen`.
+4. **Activity destroyed while the process lives** (keep-alive service; LA:7187 destroys every browser). On
+   `LaunchActivity.onDestroy` treat all browsers as closed: fail the running command, end hand-overs `browser_closed`,
+   clear allowed bots and site grants; the coordinator holds no View references across it.
+
+### Important
+
+5. **Dialog hosting happens on phones too**: `createArticleViewer` → `checkSheet` (BF:1616); `hasDialogOnTop`
+   (`AndroidUtilities.java:6061-6082`) is true whenever another window of the process is topmost, e.g. a consent sheet
+   still dismissing, and `hadDialog()` then sticks. Wait for the sheet's window to detach before `openBrowser`; report
+   the hosting in `state`; run B1 and B2 in both hostings. Present sheets with their own `show()`, never
+   `BaseFragment.showDialog` (returns null during transitions and dismisses `visibleDialog`, BF:955-972).
+6. **§4.1 honesty and CSP.** Gepetto calls built-ins directly, so the early-captured primitives harden the extras and
+   our own entry points only; Gepetto stays verbatim apart from the namespace. The invariant is: no page-reachable
+   native channel on websites (async results by polling, never a WebMessageListener on browser pages). Install the
+   prelude once per WebView instance (`setupWebView(replaceWith)` re-runs, BWVC:433, guard at :539). The `:hover`
+   emulation uses `adoptedStyleSheets`, not a `<style>` element (`style-src` CSP); the eval wrapper inlines the bot's
+   code in the evaluated source, never `new Function`. Add a strict-CSP test page.
+7. **`relay.fetch` cookies** (B5): OkHttp 4.12's `Cookie` has no SameSite/Partitioned and drops some cookies before
+   the jar; use `CookieJar.NO_COOKIES` plus a network interceptor (runs per redirect hop) that sets `Cookie` from
+   `CookieManager.getCookie(url)` and passes each raw `Set-Cookie` to `setCookie`, then `flush()`.
+8. **Transport and threading.** A per-call read timeout on plugin requests (acks in 5 s tries, as iOS
+   `AgentBrowserSession.swift:255`); separate executor lanes so ack, result and hand-over end never queue behind
+   `?wait=20` long-polls (app calls, widgets); the session is confined to one thread (iOS `@MainActor`); deadlines on
+   `SystemClock.elapsedRealtime() + remaining_ms`; a result is serialized once and the same bytes re-posted (the
+   plugin compares bytes on a retry).
+9. **Wire details.** The take-over record id is `pc-` + first 36 chars of the take-over id + `-` + first 8 of the bot
+   id (`AgentBrowserSession.swift:449`, `:1033`); longer ids exceed `validID`'s 64 (`main.go:266`) and the plugin
+   silently stores nothing. `status` goes through consent (`AgentBrowserSession.swift:384`): in the background ack only
+   `page_text` and `app_report`. A background `app_report` carries `widgets: [{…, rendered: false, reason: "relay in
+   background"}]`. `world: "page"` for an isolated request is safe (the plugin reads only `origin`, `lines`,
+   `approval`, `sites.go:78`; Hermes passes the JSON through).
+10. **Missing iOS behaviours.** `prefers-color-scheme` for apps and widgets follows Relay's theme (Telegram themes do
+    not change `uiMode`: a themed context per WebView; snapshots in both themes). HTTP sign-in's `stopWaiting` and the
+    `SIGN-IN DIALOG:` observation prefix. Kept-text capture on every close path (tab strip close, back,
+    `dismissInstant`, activity destroy; the read is async and `destroy()` follows the animation). The service-worker
+    block on the app profile's controller, not the global one; delete the profile at logout. A `--v1` smoke mode.
+
+### Minor
+
+- `org.relaychat.**` is already kept (`proguard-rules.pro:91`).
+- The Android tap order in §4.0 came from CDP, not a real finger: measure with `adb shell input tap` in B1.
+- "Iframes inherit the prelude, fixing iOS's gap" is unproven: test it before claiming it.
+- Make `NewApi` lint fatal on the library (JVM tests do not catch minSdk 23 violations in the shared core).
+- Serve apps with `Referrer-Policy: no-referrer` (the app id would leak to third parties).
+- The `InputConnection` typing fallback is unmeasured.
+
+### Decisions after review
+
+- **D1/D2:** CDP is not the v1 path (the socket is undocumented and WebView updates outside app releases, so
+  `ScriptRuntime` must exist anyway; BWVC:442 resets `setWebContentsDebuggingEnabled` on every `setupWebView`; devtools
+  hands an adb-authorized host the cookies a non-debuggable app hides). `CdpRuntime` may come later behind
+  `SharedConfig.debugWebView` as a test oracle and opt-in. For popups, turn
+  `setJavaScriptCanOpenWindowsAutomatically(true)` on while a command acts (simpler than guessing which click opens a
+  window); native taps stay for file inputs and similar.
+- **D12:** iOS has five tabs and no Profile (`TelegramRootController.swift:304-314`). Six tabs with Apps before
+  Settings; if labels truncate at 360 dp, Apps replaces Profile.
+
+### Tests added by the review
+
+- Golden tests of the observation text and receipts against iOS output (`SIDEWAYS:`, `hoverable`, `*` are what the
+  Hermes guidance relies on).
+- `--durability`: SIGSTOP must stop the isolated renderer process too (ANR and broadcast-timeout risk); add a
+  HOME-backgrounding case.
+- Assert page state through the debug `js` op, not uiautomator (WebView nodes need accessibility on and uiautomator
+  fails to idle on animating pages). IME screenshots need `show_ime_with_hard_keyboard`.
+- `--agent` flips the shared Hermes profile's config: serialize it with iOS runs (ask the lead first).
