@@ -1,0 +1,308 @@
+package org.relaychat.agent.android.apps;
+
+import android.content.Context;
+import android.os.Build;
+import android.os.Handler;
+import android.os.LocaleList;
+import android.os.Looper;
+import android.util.Log;
+import android.view.ViewGroup;
+import android.webkit.CookieManager;
+
+import com.google.gson.JsonObject;
+
+import org.relaychat.agent.android.page.BrowserUserAgent;
+import org.relaychat.agent.apps.Util;
+import org.relaychat.agent.helpers.BrowserCookies;
+import org.relaychat.agent.helpers.FetchRequest;
+import org.relaychat.agent.helpers.HiddenPage;
+import org.relaychat.agent.helpers.NativeFetch;
+import org.relaychat.agent.helpers.NativeHelpers;
+import org.relaychat.agent.session.Clock;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import okhttp3.Call;
+
+/**
+ * The native helpers on Android (docs/relay/AGENT-BROWSER.md §4.4–§4.6, §5 B5): the core's {@link NativeHelpers} with
+ * the browser's {@link CookieManager} as its cookie store (§8.7: every raw Set-Cookie written back, then
+ * {@code flush()}), {@link HiddenWebPage}s made on the main thread in the activity's content root, the browser's user
+ * agent and the device's languages. The app pages' {@code fetch}, {@code browse} and {@code browse.close} calls run on
+ * the {@code relay-native} pool (never the session's lanes or the agent's, §8.8). Idle kept pages are swept every 30 s.
+ */
+public final class AppNative {
+    private static final String TAG = "RelayNative";
+
+    /** What the host (Relay) gives: the window's content root, the app's name, whether Relay is in front. */
+    public interface Host {
+        /** The view hidden pages are attached to (the activity's content root), or null without a window. Main thread. */
+        ViewGroup hostView();
+
+        Context context();
+
+        String appName(String appId);
+
+        boolean isForeground();
+    }
+
+    private final Host host;
+    private final Clock clock;
+    public final NativeHelpers helpers;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService pool;
+    private boolean sweeping;
+
+    public AppNative(final Host host, HiddenPage.Person person, final Clock clock, String name) {
+        this.host = host;
+        this.clock = clock;
+        final AtomicInteger n = new AtomicInteger();
+        final String prefix = "relay-native-" + name + "-";
+        this.pool = Executors.newCachedThreadPool(new ThreadFactory() {
+            @Override
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, prefix + n.incrementAndGet());
+                t.setDaemon(true);
+                return t;
+            }
+        });
+        BrowserCookies cookies = new BrowserCookies() {
+            @Override
+            public String get(String url) {
+                return CookieManager.getInstance().getCookie(url);
+            }
+
+            @Override
+            public void set(String url, String setCookie) {
+                CookieManager.getInstance().setCookie(url, setCookie);
+            }
+
+            @Override
+            public void flush() {
+                CookieManager.getInstance().flush();
+            }
+        };
+        HiddenPage.Factory factory = new HiddenPage.Factory() {
+            @Override
+            public HiddenPage create(String appId, String key) {
+                HiddenPage page = onMain(new Callable<HiddenPage>() {
+                    @Override
+                    public HiddenPage call() {
+                        ViewGroup root = host.hostView();
+                        if (root == null) return null;
+                        return new HiddenWebPage(root.getContext(), root, clock);
+                    }
+                }, null, 5_000);
+                scheduleSweep();
+                return page;
+            }
+        };
+        NativeHelpers.Environment env = new NativeHelpers.Environment() {
+            @Override
+            public String userAgent() {
+                return BrowserUserAgent.get(host.context());
+            }
+
+            @Override
+            public String acceptLanguage() {
+                return AppNative.acceptLanguage();
+            }
+
+            @Override
+            public String appName(String appId) {
+                return host.appName(appId);
+            }
+
+            @Override
+            public boolean isForeground() {
+                return host.isForeground();
+            }
+        };
+        this.helpers = new NativeHelpers(new NativeFetch(clock), cookies, factory, person, env, clock);
+    }
+
+    static String acceptLanguage() {
+        List<Locale> locales = new ArrayList<Locale>();
+        if (Build.VERSION.SDK_INT >= 24) {
+            LocaleList list = LocaleList.getDefault();
+            for (int i = 0; i < list.size(); i++) locales.add(list.get(i));
+        } else {
+            locales.add(Locale.getDefault());
+        }
+        return FetchRequest.acceptLanguage(locales);
+    }
+
+    /** Handles a page's {@code fetch}, {@code browse} or {@code browse.close}; false for any other op. Main thread. */
+    public boolean handle(final AppWebPage.NativeCall call) {
+        switch (call.op) {
+            case "fetch":
+                pool.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        final Call[] running = new Call[1];
+                        call.onCancel(new Runnable() {
+                            @Override
+                            public void run() {
+                                synchronized (running) {
+                                    if (running[0] != null) running[0].cancel();
+                                }
+                            }
+                        });
+                        JsonObject desc = call.message.has("request") && call.message.get("request").isJsonObject()
+                                ? call.message.getAsJsonObject("request") : null;
+                        NativeHelpers.Answer a = helpers.fetch(call.appId, desc, call.body, call, new NativeFetch.CallHolder() {
+                            @Override
+                            public void set(Call c) {
+                                synchronized (running) {
+                                    running[0] = c;
+                                }
+                                if (call.isCancelled()) c.cancel();
+                            }
+                        });
+                        call.answer(a.head, null, a.body);
+                    }
+                });
+                return true;
+            case "browse":
+                pool.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        JsonObject desc = call.message.has("request") && call.message.get("request").isJsonObject()
+                                ? call.message.getAsJsonObject("request") : null;
+                        NativeHelpers.Answer a;
+                        try {
+                            a = helpers.browse(call.appId, desc, call);
+                        } catch (RuntimeException e) {
+                            Log.e(TAG, "browse", e);
+                            JsonObject o = new JsonObject();
+                            o.addProperty("ok", false);
+                            o.addProperty("error", "bridge");
+                            o.addProperty("message", String.valueOf(e));
+                            call.answer(o, null, null);
+                            return;
+                        }
+                        call.answer(a.head, a.valueJson, null);
+                    }
+                });
+                return true;
+            case "browse.close":
+                pool.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        int closed = helpers.closePages(call.appId, Util.str(call.message, "keep"));
+                        JsonObject o = new JsonObject();
+                        o.addProperty("ok", true);
+                        o.addProperty("closed", closed);
+                        call.answer(o, null, null);
+                    }
+                });
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** The app's last screen closed: its kept pages go. */
+    public void appClosed(final String appId) {
+        pool.execute(new Runnable() {
+            @Override
+            public void run() {
+                helpers.closeApp(appId);
+            }
+        });
+    }
+
+    /** {@code onTrimMemory}: idle kept pages go. */
+    public void trimMemory() {
+        pool.execute(new Runnable() {
+            @Override
+            public void run() {
+                helpers.trimMemory();
+            }
+        });
+    }
+
+    public void stop() {
+        trimMemory();
+        pool.shutdown();
+    }
+
+    private void scheduleSweep() {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (sweeping) return;
+                sweeping = true;
+                main.postDelayed(sweep, 30_000);
+            }
+        });
+    }
+
+    private final Runnable sweep = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                pool.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        helpers.sweep();
+                        final boolean more = helpers.pages() > 0;
+                        main.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (more) {
+                                    main.postDelayed(sweep, 30_000);
+                                } else {
+                                    sweeping = false;
+                                }
+                            }
+                        });
+                    }
+                });
+            } catch (RuntimeException e) {
+                sweeping = false;
+            }
+        }
+    };
+
+    private <T> T onMain(final Callable<T> body, T fallback, long timeoutMs) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            try {
+                return body.call();
+            } catch (Exception e) {
+                Log.e(TAG, "main", e);
+                return fallback;
+            }
+        }
+        final Object[] out = {fallback};
+        final CountDownLatch latch = new CountDownLatch(1);
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    out[0] = body.call();
+                } catch (Exception e) {
+                    Log.e(TAG, "main", e);
+                } finally {
+                    latch.countDown();
+                }
+            }
+        });
+        try {
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        @SuppressWarnings("unchecked") T t = (T) out[0];
+        return t;
+    }
+}

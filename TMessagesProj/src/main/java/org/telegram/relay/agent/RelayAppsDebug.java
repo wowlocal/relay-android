@@ -39,7 +39,10 @@ import java.util.concurrent.Callable;
  * {@code tiles} (the tab's tiles with rects), {@code reveal app=}, {@code ui} (the capsule, the open menu's items and a
  * confirmation's buttons, with rects for real taps), {@code menu which=tile|screen app=} and {@code confirm [cancel=1]}
  * (fallbacks for those taps), {@code fallback on=1|0} (the host-encoded origin instead of a profile, for the next
- * pages). Answers as {@code DEBUG_AGENT}: {@code files/relay-agent-<rid>.json}, logcat {@code DEBUG_APPS <op> ok rid=}.
+ * pages); phase 5: {@code state.native} (hidden pages, stats, log, userAgent) and {@code state.personPage} (the bar's
+ * text and Done / Stop rects), {@code person-done}, {@code person-stop}, {@code native-trim}; phase 6: {@code state.agent}
+ * (outbox, holdOutbox, cacheEntries, stats, presence, log), {@code agent-hold on=1|0}, {@code agent-flush},
+ * {@code agent-cache-clear}. Answers as {@code DEBUG_AGENT}: {@code files/relay-agent-<rid>.json}, logcat {@code DEBUG_APPS <op> ok rid=}.
  */
 final class RelayAppsDebug {
     private RelayAppsDebug() {
@@ -97,11 +100,41 @@ final class RelayAppsDebug {
                 extra.addProperty("addressFocused", Boolean.TRUE.equals(c.screens.addressFocused()));
                 AgentHost.BrowserPage top = c.screens.topPage();
                 extra.addProperty("topPage", top == null ? "none" : top.appId() != null ? "app:" + top.appId() : "browser");
-                JsonObject agent = new JsonObject();
-                agent.add("log", new JsonArray()); // relay.agent is phase 6
+                // Phase 5: the native helpers (pages, stats, log, userAgent) and the person page (the bar's text, rects).
+                extra.add("native", apps.appNative.helpers.debugState());
+                extra.add("personPage", RelayPersonPage.debugState());
+                // Phase 6: relay.agent (outbox, holdOutbox, cacheEntries, stats, presence, log).
+                JsonObject agent = c.agent.debugState();
+                agent.addProperty("foreground", c.appState.isForeground());
+                agent.addProperty("selectedAccount", c.appState.isSelectedAccount());
                 extra.add("agent", agent);
                 return true;
             }
+            case "person-done":
+            case "person-stop": {
+                RelayPersonPage p = RelayPersonPage.current;
+                if (p == null) return fail(out, "no person page is shown");
+                p.finish(op.equals("person-done") ? "done" : "stopped");
+                return true;
+            }
+            case "agent-hold": {
+                boolean on = !"0".equals(intent.getStringExtra("on"));
+                c.agent.outbox.setHold(on);
+                if (!on) c.agent.outbox.flushLater("unhold");
+                extra.addProperty("holdOutbox", on);
+                return true;
+            }
+            case "agent-flush":
+                c.agent.outbox.flush("debug");
+                extra.add("agent", c.agent.debugState());
+                return true;
+            case "agent-cache-clear":
+                c.agent.cache.clear();
+                extra.addProperty("cacheEntries", c.agent.cache.size());
+                return true;
+            case "native-trim":
+                extra.addProperty("closed", apps.appNative.helpers.trimMemory());
+                return true;
             case "tab": {
                 Boolean ok = RelayMain.call(new Callable<Boolean>() {
                     @Override

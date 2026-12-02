@@ -176,7 +176,11 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         shown = true;
         visible = this;
         RelayApps apps = apps();
-        if (apps != null) apps.pullSoon("tab");
+        if (apps != null) {
+            apps.pullSoon("tab");
+            // relay.agent (B6): the outbox goes, and presence when in front (§8.1).
+            apps.owner.agent.presence.onAppsTab();
+        }
         refresh();
         AndroidUtilities.cancelRunOnUIThread(ageTick);
         AndroidUtilities.runOnUIThread(ageTick, 30_000);

@@ -59,7 +59,8 @@ import java.util.concurrent.TimeUnit;
  *   <li>the bridge ({@code app-bridge.js}) at document start for the app hosts only, over an origin-restricted
  *       {@code addWebMessageListener} ({@code __relayNative}): console capture (300 lines, uncaught errors, unhandled
  *       rejections, failed loads), scroll restore across reloads, {@code window.relay}; {@code relay.fetch},
- *       {@code relay.browse} and {@code relay.agent} answer {@code not_supported} until phases 5 and 6;</li>
+ *       {@code relay.browse} and {@code relay.agent} go to the {@link NativeHandler} as {@link NativeCall}s (bodies
+ *       both ways as ArrayBuffer messages, §4.4); a new document or the page's end cancels the calls it made;</li>
  *   <li>{@code prefers-color-scheme} follows Relay's theme (a themed context per WebView, §8.10: Telegram themes do not
  *       change {@code uiMode});</li>
  *   <li>links to http(s) go to the host (Relay's browser); load reports for the agent's {@code app_open} and
@@ -90,6 +91,70 @@ public final class AppWebPage {
 
         /** The WebView was replaced (its renderer went away): the screen puts the new one where the old one was. */
         void onWebViewReplaced(WebView replacement);
+    }
+
+    /**
+     * Where the page's {@code relay.fetch} / {@code relay.browse} / {@code relay.agent} requests go (phases 5, 6): told on
+     * the main thread, answered from any thread with {@link NativeCall#answer}.
+     */
+    public interface NativeHandler {
+        void request(NativeCall call);
+    }
+
+    /** One request of the page: {@code op} ({@code fetch}, {@code browse}, {@code browse.close}, {@code agent}). */
+    public static final class NativeCall implements org.relaychat.agent.agentcalls.AgentCalls.Cancel {
+        public final String appId;
+        public final String op;
+        public final JsonObject message;
+        /** The request's body (relay.fetch), or null. */
+        public final byte[] body;
+        final int rid;
+        final long generation;
+        private final AppWebPage page;
+        private final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+        private final java.util.concurrent.atomic.AtomicBoolean answered = new java.util.concurrent.atomic.AtomicBoolean();
+        private volatile Runnable onCancel;
+
+        NativeCall(AppWebPage page, String op, JsonObject message, byte[] body, int rid, long generation) {
+            this.page = page;
+            this.appId = page.appId;
+            this.op = op;
+            this.message = message;
+            this.body = body;
+            this.rid = rid;
+            this.generation = generation;
+        }
+
+        /** The page aborted it ({@code AbortSignal}), went to a new document, or closed. */
+        @Override
+        public boolean isCancelled() {
+            return cancelled.get();
+        }
+
+        /** Runs at once when the call is cancelled (on whichever thread cancels it). */
+        public void onCancel(Runnable r) {
+            onCancel = r;
+            if (cancelled.get()) r.run();
+        }
+
+        void cancel() {
+            if (cancelled.compareAndSet(false, true)) {
+                Runnable r = onCancel;
+                if (r != null) {
+                    try {
+                        r.run();
+                    } catch (RuntimeException e) {
+                        Log.w(TAG, "cancel " + op, e);
+                    }
+                }
+            }
+        }
+
+        /** The answer: {@code head} (JSON), a browse value spliced in as {@code value} (JSON text), and a body. Any thread. */
+        public void answer(JsonObject head, String valueJson, byte[] body) {
+            if (!answered.compareAndSet(false, true)) return;
+            page.reply(this, head, valueJson, body);
+        }
     }
 
     /** One page load: the version it showed, when, and the errors it logged. */
@@ -140,6 +205,13 @@ public final class AppWebPage {
     private CountDownLatch resetLatch;
     private int rendererRestarts;
     private String startPath = "/";
+    private volatile NativeHandler nativeHandler;
+    /** The document's generation: a new main document cancels the calls of the one before. */
+    private long generation;
+    private JavaScriptReplyProxy replyProxy;
+    private final Map<Integer, NativeCall> calls = new java.util.HashMap<Integer, NativeCall>();
+    /** Request bodies that arrived before their JSON (ArrayBuffer messages: [uint32 rid][bytes]). */
+    private final Map<Integer, byte[]> bodies = new java.util.HashMap<Integer, byte[]>();
 
     private AppWebPage(Context context, String appId, String account, AppRouter.Source source, boolean dark, Purpose purpose, Host host) {
         this.baseContext = context;
@@ -275,6 +347,18 @@ public final class AppWebPage {
         return webView;
     }
 
+    /** Where relay.fetch / relay.browse / relay.agent go; without one they answer {@code not_supported}. */
+    public void setNativeHandler(NativeHandler handler) {
+        nativeHandler = handler;
+    }
+
+    /** Calls in flight (debug state). */
+    public int nativeCalls() {
+        synchronized (lock) {
+            return calls.size();
+        }
+    }
+
     public String pinnedVersion() {
         AppSnapshot p = router.pinned();
         return p != null ? p.version : null;
@@ -387,6 +471,19 @@ public final class AppWebPage {
             console.clear();
             current = new LoadReport(SystemClock.elapsedRealtime(), ++loadSeq);
         }
+        cancelCalls();
+    }
+
+    /** Every call of the document so far is cancelled (a new document, the page's end; iOS: WebKit's stop). */
+    private void cancelCalls() {
+        List<NativeCall> list;
+        synchronized (lock) {
+            generation++;
+            list = new ArrayList<NativeCall>(calls.values());
+            calls.clear();
+            bodies.clear();
+        }
+        for (NativeCall c : list) c.cancel();
     }
 
     private void loadFinished(String failed) {
@@ -579,6 +676,17 @@ public final class AppWebPage {
                 || !"https".equals(sourceOrigin.getScheme())) {
             return;
         }
+        if (message.getType() == WebMessageCompat.TYPE_ARRAY_BUFFER) {
+            byte[] framed = message.getArrayBuffer();
+            if (framed != null && framed.length >= 4) {
+                int rid = java.nio.ByteBuffer.wrap(framed, 0, 4).getInt();
+                synchronized (lock) {
+                    bodies.put(rid, java.util.Arrays.copyOfRange(framed, 4, framed.length));
+                    while (bodies.size() > 32) bodies.remove(bodies.keySet().iterator().next());
+                }
+            }
+            return;
+        }
         if (message.getType() != WebMessageCompat.TYPE_STRING) {
             return;
         }
@@ -586,17 +694,7 @@ public final class AppWebPage {
         if (m == null) return;
         String op = Util.str(m, "op");
         if (op != null) {
-            // relay.fetch / relay.browse (phase 5) and relay.agent (phase 6) are not built yet.
-            JsonObject out = new JsonObject();
-            out.add("id", m.get("id"));
-            out.addProperty("ok", false);
-            out.addProperty("error", "not_supported");
-            String what = op.equals("agent") ? "relay.agent" : op.startsWith("browse") ? "relay.browse" : "relay." + op;
-            out.addProperty("message", what + " is not available in Relay for Android yet");
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-                reply.postMessage(out.toString());
-            }
-            appendConsole("warn: " + what + " is not available in Relay for Android yet (not_supported)");
+            onRequest(op, m, reply);
             return;
         }
         String type = Util.str(m, "type");
@@ -612,6 +710,93 @@ public final class AppWebPage {
                 resetResult = m;
                 if (resetLatch != null) resetLatch.countDown();
             }
+        }
+    }
+
+    private void onRequest(String op, JsonObject m, JavaScriptReplyProxy reply) {
+        int rid = (int) Util.num(m, "rid", -1);
+        replyProxy = reply;
+        if (op.equals("cancel")) {
+            NativeCall c;
+            synchronized (lock) {
+                c = calls.remove(rid);
+            }
+            if (c != null) c.cancel();
+            return;
+        }
+        byte[] body = null;
+        synchronized (lock) {
+            if (m.has("body")) body = bodies.remove(rid);
+        }
+        if (body == null && Util.str(m, "body_b64") != null) {
+            body = Util.base64Decode(Util.str(m, "body_b64"));
+        }
+        NativeCall call;
+        synchronized (lock) {
+            call = new NativeCall(this, op, m, body, rid, generation);
+            calls.put(rid, call);
+        }
+        NativeHandler handler = nativeHandler;
+        if (handler == null || destroyed) {
+            JsonObject out = new JsonObject();
+            out.addProperty("ok", false);
+            out.addProperty("error", "not_supported");
+            String what = op.equals("agent") ? "relay.agent" : op.startsWith("browse") ? "relay.browse" : "relay." + op;
+            out.addProperty("message", what + " is not available on this page");
+            call.answer(out, null, null);
+            return;
+        }
+        try {
+            handler.request(call);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "native " + op, e);
+            JsonObject out = new JsonObject();
+            out.addProperty("ok", false);
+            out.addProperty("error", "bridge");
+            out.addProperty("message", String.valueOf(e));
+            call.answer(out, null, null);
+        }
+    }
+
+    /** Posts a call's answer to the page (main thread): the JSON, then the body as an ArrayBuffer [uint32 rid][bytes]. */
+    void reply(final NativeCall call, final JsonObject head, final String valueJson, final byte[] body) {
+        Runnable send = new Runnable() {
+            @Override
+            public void run() {
+                synchronized (lock) {
+                    calls.remove(call.rid);
+                    if (call.generation != generation) return;
+                }
+                if (destroyed || call.isCancelled() || replyProxy == null) return;
+                JsonObject h = head.deepCopy();
+                h.addProperty("rid", call.rid);
+                boolean buffers = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER);
+                boolean hasBody = body != null && body.length > 0;
+                if (hasBody) {
+                    h.addProperty("body", body.length);
+                    if (!buffers) h.addProperty("body_b64", Util.base64Encode(body));
+                }
+                String text = Util.toJson(h);
+                if (valueJson != null) {
+                    text = text.substring(0, text.length() - 1) + ",\"value\":" + valueJson + "}";
+                }
+                try {
+                    replyProxy.postMessage(text);
+                    if (hasBody && buffers) {
+                        byte[] framed = new byte[body.length + 4];
+                        java.nio.ByteBuffer.wrap(framed, 0, 4).putInt(call.rid);
+                        System.arraycopy(body, 0, framed, 4, body.length);
+                        replyProxy.postMessage(framed);
+                    }
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "reply " + call.op, e);
+                }
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            send.run();
+        } else {
+            main.post(send);
         }
     }
 
@@ -730,6 +915,7 @@ public final class AppWebPage {
         if (destroyed) return;
         destroyed = true;
         policy.cancel();
+        cancelCalls();
         synchronized (lock) {
             lock.notifyAll();
             if (resetLatch != null) resetLatch.countDown();

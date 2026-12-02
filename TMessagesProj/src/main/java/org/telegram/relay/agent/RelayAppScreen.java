@@ -134,6 +134,8 @@ public final class RelayAppScreen extends BaseFragment {
                 if (a != null) a.sync.noteFromHost("renderer gone: " + appId + " reloads in a new web view");
             }
         });
+        // relay.fetch / relay.browse (B5) and relay.agent (B6).
+        page.setNativeHandler(apps.nativeHandler);
         webContainer.addView(page.webView(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         capsule = new AppCapsule(context, new AppCapsule.Listener() {
             @Override

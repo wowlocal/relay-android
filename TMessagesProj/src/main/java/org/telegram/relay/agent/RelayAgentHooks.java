@@ -166,6 +166,30 @@ public final class RelayAgentHooks {
         } catch (Throwable t) {
             Log.e(TAG, "browsing on pause", t);
         }
+        try {
+            // relay.agent: the tell outbox is sent when Relay goes to the background (iOS: a background task).
+            RelayAgentCoordinator.onBackground();
+        } catch (Throwable t) {
+            Log.e(TAG, "outbox on pause", t);
+        }
+    }
+
+    /** LaunchActivity.switchToAccount: the selected account changed (presence for it, §8.1). */
+    public static void onAccountSelected(int account) {
+        try {
+            RelayAgentCoordinator.onAccountSelected(account);
+        } catch (Throwable t) {
+            Log.e(TAG, "account selected", t);
+        }
+    }
+
+    /** LaunchActivity.onTrimMemory / onLowMemory: idle kept hidden pages of relay.browse go. */
+    public static void onTrimMemory(int level) {
+        try {
+            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) RelayAgentCoordinator.onTrimMemory();
+        } catch (Throwable t) {
+            Log.e(TAG, "trim memory", t);
+        }
     }
 
     /** LaunchActivity.onResume: Relay is in front again; the selected account's bot apps are pulled (B4). */

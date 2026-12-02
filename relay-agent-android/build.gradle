@@ -49,4 +49,6 @@ configurations.all {
 dependencies {
     implementation 'androidx.webkit:webkit:1.14.0'
     implementation 'com.google.code.gson:gson:2.11.0'
+    // relay.fetch (docs/relay/AGENT-BROWSER.md §4.5, §8.7): the version the APK already ships through livekit.
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
 }

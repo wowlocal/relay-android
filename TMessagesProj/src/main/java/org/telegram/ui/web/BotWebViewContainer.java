@@ -488,9 +488,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
 
         try {
             String useragent = settings.getUserAgentString();
-            useragent = useragent.replace("; wv)", ")");
-            useragent = useragent.replaceAll("\\(Linux; Android.+;[^)]+\\)", "(Linux; Android " + Build.VERSION.RELEASE + "; K)");
-            useragent = useragent.replaceAll("Version/[\\d\\.]+ ", "");
+            useragent = org.relaychat.agent.android.page.BrowserUserAgent.transform(useragent); // Relay: shared with relay.fetch / relay.browse
             if (bot) {
                 final PackageInfo packageInfo = ApplicationLoader.applicationContext.getPackageManager().getPackageInfo(ApplicationLoader.applicationContext.getPackageName(), 0);
                 final int perf = SharedConfig.getDevicePerformanceClass();

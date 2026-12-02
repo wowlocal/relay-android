@@ -7,11 +7,15 @@
 //   relay.data(key) -> {value, updatedAt} | undefined     relay.allData() -> {etag, updated_at, items}
 //   relay.onData(fn)  (the `relay:data` event: {keys, updatedAt, etag})
 //   relay.info() -> {app, version, name, bot, data_etag, data_updated_at}     relay.age(ms) -> "5 min ago"
-//   relay.fetch / relay.browse / relay.browse.close / relay.agent: through the native channel (phases 5 and 6);
-//   until then they answer not_supported.
+//   relay.fetch(input, init) -> Response, relay.browse(url, fn, opts), relay.browse.close(key),
+//   relay.agent.{tools, call, ask, tell, status} (docs/relay-agent-browser.md "Native helpers", "relay.agent";
+//   docs/relay/AGENT-BROWSER.md §13).
 //
-// The native channel is the WebMessageListener `__relayNative` (origin-restricted to the app hosts; ArrayBuffer-capable).
-// Messages are JSON strings: {type: console|error|reset, ...} one way, {op, id, ...} requests answered {id, ok, ...}.
+// The native channel is the WebMessageListener `__relayNative` (origin-restricted to the app hosts, top frame only).
+// JSON strings: {type: console|error|reset, ...} one way; requests {op, rid, ...} answered {rid, ok, ...}; {op: cancel,
+// rid} (an AbortSignal). Bodies go both ways as ArrayBuffer messages, never base64 (§4.4): [uint32 rid][bytes], the
+// request's sent just before its JSON, an answer's just after its JSON (which says `body: <n>`). Where ArrayBuffer
+// messages are not supported, `body_b64` in the JSON instead.
 (function () {
   if (window.top !== window || window.__relayAppBridge) return;
   Object.defineProperty(window, '__relayAppBridge', {value: true});
@@ -28,18 +32,62 @@
   const post = (m) => { try { const c = native(); if (c) c.postMessage(JSON.stringify(m)); } catch (e) {} };
   const pending = new Map();
   let nextId = 1;
+  const b64 = (bytes) => {
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+  };
+  const unb64 = (b) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0));
   function onNative(e) {
-    if (typeof e.data !== 'string') return;
-    let m;
-    try { m = JSON.parse(e.data); } catch (err) { return; }
-    const p = m && pending.get(m.id);
-    if (p) { pending.delete(m.id); p(m); }
+    const d = e.data;
+    if (typeof d === 'string') {
+      let m;
+      try { m = JSON.parse(d); } catch (err) { return; }
+      const p = m && pending.get(m.rid);
+      if (!p) return;
+      if (m.body > 0 && m.body_b64 === undefined) { p.head = m; return; }
+      pending.delete(m.rid);
+      if (m.body_b64 !== undefined) { m.__bytes = unb64(m.body_b64); delete m.body_b64; }
+      p.resolve(m);
+    } else if (d instanceof ArrayBuffer && d.byteLength >= 4) {
+      const rid = new DataView(d).getUint32(0);
+      const p = pending.get(rid);
+      if (!p || !p.head) return;
+      pending.delete(rid);
+      p.head.__bytes = new Uint8Array(d, 4);
+      p.resolve(p.head);
+    }
   }
-  const request = (op, payload) => new Promise((resolve) => {
-    const id = nextId++;
-    pending.set(id, resolve);
-    if (!native()) { pending.delete(id); resolve({id: id, ok: false, error: 'bridge', message: 'no native channel'}); return; }
-    post(Object.assign({op: op, id: id}, payload || {}));
+  const abortError = () => new DOMException('The operation was aborted.', 'AbortError');
+  // One request to native: resolves with the answer ({ok, ...}, `__bytes` for a body); an AbortSignal rejects at once
+  // with an AbortError and tells native to stop.
+  const request = (op, payload, body, signal) => new Promise((resolve, reject) => {
+    const rid = nextId++;
+    const c = native();
+    if (!c) { resolve({ok: false, error: 'bridge', message: 'no native channel'}); return; }
+    if (signal) {
+      if (signal.aborted) { reject(abortError()); return; }
+      signal.addEventListener('abort', () => {
+        if (!pending.has(rid)) return;
+        pending.delete(rid);
+        post({op: 'cancel', rid: rid});
+        reject(abortError());
+      }, {once: true});
+    }
+    pending.set(rid, {resolve: resolve});
+    const m = Object.assign({op: op, rid: rid}, payload || {});
+    try {
+      if (body && body.byteLength) {
+        const framed = new Uint8Array(body.byteLength + 4);
+        new DataView(framed.buffer).setUint32(0, rid);
+        framed.set(body instanceof Uint8Array ? body : new Uint8Array(body), 4);
+        try { c.postMessage(framed.buffer); m.body = body.byteLength; } catch (err) { m.body_b64 = b64(framed.subarray(4)); }
+      }
+      c.postMessage(JSON.stringify(m));
+    } catch (err) {
+      pending.delete(rid);
+      resolve({ok: false, error: 'bridge', message: String(err && err.message || err)});
+    }
   });
   // Native-initiated work (Reset Data in the page) hands its result back here.
   Object.defineProperty(window, '__relayReport', {value: (o) => post(Object.assign({}, o || {}, {type: 'reset'}))});
@@ -77,9 +125,11 @@
     }
   } catch (e) {}
 
-  const notSupported = (Kind, name, out) => {
+  const helperError = (Kind, name, out) => {
     const e = new Kind(name + ': ' + (out.message || out.error || 'failed'));
     e.code = out.error || 'failed';
+    for (const k of ['blockers', 'url', 'person', 'status']) if (out[k] !== undefined) e[k] = out[k];
+    if (out.stack) e.pageStack = out.stack;
     return e;
   };
   const relay = {
@@ -100,37 +150,102 @@
       return Math.floor(s / 86400) + ' d ago';
     }
   };
-  // The native helpers and relay.agent go through the native channel; Relay for Android answers not_supported until
-  // they are built (relay.fetch / relay.browse: phase 5, relay.agent: phase 6).
+  // Native helpers (docs/relay-agent-browser.md, "Native helpers"): Relay makes the request, or loads the page, with
+  // the cookies of its browser; no CORS.
+  const isBodyInit = (b) => typeof b === 'string' || b instanceof Blob || b instanceof ArrayBuffer || ArrayBuffer.isView(b) || b instanceof FormData || b instanceof URLSearchParams;
   relay.fetch = async (input, init) => {
-    const out = await request('fetch', {url: String(input && input.url || input)});
-    if (!out.ok) throw notSupported(TypeError, 'relay.fetch', out);
-    return out;
+    init = init || {};
+    let url = input, method = 'GET', body = init.body, signal = init.signal;
+    const headers = new Map();
+    const addHeaders = (h) => {
+      if (!h) return;
+      const list = (h instanceof Headers) ? Array.from(h.entries()) : (Array.isArray(h) ? h : Object.keys(h).map((k) => [k, h[k]]));
+      for (const [k, v] of list) headers.set(String(k).toLowerCase(), [String(k), String(v)]);
+    };
+    if (input instanceof Request) {
+      url = input.url; method = input.method; signal = signal || input.signal;
+      addHeaders(input.headers);
+      if (body === undefined && method !== 'GET' && method !== 'HEAD') body = await input.clone().arrayBuffer();
+    }
+    url = String(url instanceof URL ? url.href : url);
+    if (init.method) method = String(init.method);
+    method = method.toUpperCase();
+    addHeaders(init.headers);
+    let payload;
+    if (body !== undefined && body !== null && method !== 'GET' && method !== 'HEAD') {
+      if (isBodyInit(body)) {
+        // The browser encodes it (a form's boundary, a string's charset), as fetch would.
+        const probe = new Request(location.href, {method: 'POST', body: body});
+        const type = probe.headers.get('content-type');
+        if (type && (body instanceof FormData || !headers.has('content-type'))) headers.set('content-type', ['Content-Type', type]);
+        payload = new Uint8Array(await probe.arrayBuffer());
+      } else {
+        payload = new TextEncoder().encode(JSON.stringify(body));
+        if (!headers.has('content-type')) headers.set('content-type', ['Content-Type', 'application/json']);
+      }
+    }
+    const desc = {url: url, method: method, headers: Array.from(headers.values()), redirect: init.redirect || 'follow',
+      credentials: init.credentials === 'omit' ? 'omit' : 'include', timeout: init.timeout || 60000};
+    const m = await request('fetch', {request: desc}, payload, signal);
+    if (!m.ok) throw helperError(TypeError, 'relay.fetch', m);
+    const empty = [101, 103, 204, 205, 304].includes(m.status) || method === 'HEAD';
+    const out = new Headers();
+    for (const [k, v] of m.headers || []) { try { out.append(k, v); } catch (e) {} }
+    const inRange = m.status >= 200 && m.status <= 599;
+    const res = new Response(empty ? null : (m.__bytes || new Uint8Array(0)), {status: inRange ? m.status : 200, headers: out});
+    Object.defineProperty(res, 'url', {value: m.url});
+    Object.defineProperty(res, 'redirected', {value: !!m.redirected});
+    if (!inRange) {
+      Object.defineProperty(res, 'status', {value: m.status});
+      Object.defineProperty(res, 'ok', {value: false});
+    }
+    Object.defineProperty(res, 'relay', {value: {redirects: m.redirects || [], cookiesSaved: m.cookies_saved || 0, ms: m.ms}});
+    return res;
   };
+  const fnSource = (fn, what) => {
+    if (typeof fn === 'function') return fn.toString();
+    if (typeof fn === 'string') return /^\s*(async\b|function\b|\(|[A-Za-z_$][\w$]*\s*=>)/.test(fn) ? fn : 'async function () {\n' + fn + '\n}';
+    throw new TypeError('relay.browse: ' + what + ' must be a function or its source');
+  };
+  const strip = (out) => { delete out.rid; delete out.__bytes; delete out.body; return out; };
   relay.browse = async (url, fn, opts) => {
-    const out = await request('browse', {url: url == null ? null : String(url)});
-    if (!out.ok) { const e = notSupported(Error, 'relay.browse', out); e.name = 'RelayBrowseError'; throw e; }
-    return out.value;
+    opts = opts || {};
+    const desc = {url: url == null ? null : String(url instanceof URL ? url.href : url), fn: fnSource(fn, 'fn'), args: opts.args || [],
+      world: opts.world === 'isolated' ? 'isolated' : 'page', timeout: opts.timeout, show: !!opts.show,
+      interactive: opts.interactive !== false, reload: !!opts.reload, personTimeout: opts.personTimeout};
+    if (opts.keep) desc.keep = opts.keep === true ? desc.url : String(opts.keep);
+    if (opts.waitFor != null) desc.waitFor = typeof opts.waitFor === 'string' ? {selector: opts.waitFor} : {fn: fnSource(opts.waitFor, 'waitFor')};
+    const out = strip(await request('browse', {request: desc}, null, opts.signal));
+    if (!out.ok) {
+      const e = helperError(Error, 'relay.browse', out);
+      e.name = 'RelayBrowseError';
+      throw e;
+    }
+    return opts.detail ? out : out.value;
   };
-  relay.browse.close = async (key) => request('browse.close', {keep: key == null ? null : String(key)});
+  relay.browse.close = async (key) => strip(await request('browse.close', {keep: key == null ? null : String(key)}));
+  // relay.agent (docs/relay-agent-browser.md, "relay.agent"): the app calls its bot through Relay.
   class RelayAgentError extends Error {
     constructor(out) {
-      super('relay.agent: ' + (out.detail || out.message || out.error || 'failed'));
+      super('relay.agent: ' + (out.detail && typeof out.detail === 'string' ? out.detail : out.message || out.error || 'failed'));
       this.name = 'RelayAgentError';
       this.code = out.error || 'failed';
       this.detail = out;
+      if (out.retry_after_ms !== undefined) this.retryAfterMs = out.retry_after_ms;
     }
   }
-  const agentRequest = async (op, payload) => {
-    const out = await request('agent', Object.assign({agent_op: op}, payload));
+  const agentRequest = async (op, payload, opts) => {
+    opts = opts || {};
+    const out = strip(await request('agent', {request: Object.assign({op: op}, payload)}, null, opts.signal));
     if (!out.ok) throw new RelayAgentError(out);
-    return out.value;
+    return opts.detail ? out : out.value;
   };
+  const callOpts = (opts) => ({timeout: opts.timeout, maxAge: opts.maxAge, into: opts.into});
   relay.agent = {
-    tools: (name) => agentRequest('tools', {name: name ? String(name) : undefined}),
-    call: (name, args) => agentRequest('call', {name: String(name), args: args || {}}),
-    ask: (text, opts) => agentRequest('ask', {text: String(text)}),
-    tell: (event, data) => agentRequest('tell', {event: String(event)}),
+    tools: (name, opts) => agentRequest('tools', {name: name ? String(name) : undefined}, opts),
+    call: (name, args, opts) => { opts = opts || {}; return agentRequest('call', Object.assign({name: String(name), args: args || {}}, callOpts(opts)), opts); },
+    ask: (text, opts) => { opts = opts || {}; return agentRequest('ask', Object.assign({text: String(text), data: opts.data === undefined ? null : opts.data, schema: opts.schema}, callOpts(opts)), opts); },
+    tell: (event, data) => agentRequest('tell', {event: String(event), data: data === undefined ? null : data}),
     status: () => agentRequest('status', {})
   };
   window.RelayAgentError = RelayAgentError;

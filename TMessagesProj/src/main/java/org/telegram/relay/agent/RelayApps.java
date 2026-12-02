@@ -64,6 +64,23 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     private FrameLayout resetHolder;
     /** The latest pull's reason and when (debug). */
     volatile String lastPullReason = "";
+    /** relay.fetch / relay.browse (B5): the browser's cookies, hidden pages in the activity's content root. */
+    final org.relaychat.agent.android.apps.AppNative appNative;
+    /** Where the app pages' native calls go: relay.agent to the account's {@link RelayAppAgent}, the rest to {@link #appNative}. */
+    final AppWebPage.NativeHandler nativeHandler = new AppWebPage.NativeHandler() {
+        @Override
+        public void request(AppWebPage.NativeCall call) {
+            if (call.op.equals("agent")) {
+                owner.agent.handle(call);
+            } else if (!appNative.handle(call)) {
+                JsonObject o = new JsonObject();
+                o.addProperty("ok", false);
+                o.addProperty("error", "bad_args");
+                o.addProperty("message", "unknown request " + call.op);
+                call.answer(o, null, null);
+            }
+        }
+    };
 
     RelayApps(RelayAgentCoordinator owner, String userId, PluginTransport transport, Clock clock) {
         this.owner = owner;
@@ -72,6 +89,30 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         FileStore files = new FileStore.Dir(ApplicationLoader.applicationContext.getFilesDir());
         this.cache = new AppCache(files, safe(userId));
         this.sync = new AppSync(transport, cache, clock, this);
+        this.appNative = new org.relaychat.agent.android.apps.AppNative(new org.relaychat.agent.android.apps.AppNative.Host() {
+            @Override
+            public ViewGroup hostView() {
+                // The analogue of iOS's mainWindow.hostView.containerView: the activity's content root (§4.6).
+                LaunchActivity a = LaunchActivity.instance;
+                return a != null && !a.isFinishing() ? (ViewGroup) a.findViewById(android.R.id.content) : null;
+            }
+
+            @Override
+            public android.content.Context context() {
+                return ApplicationLoader.applicationContext;
+            }
+
+            @Override
+            public String appName(String appId) {
+                AppSummary a = sync.app(appId);
+                return a != null && a.name != null && !a.name.isEmpty() ? a.name : appId;
+            }
+
+            @Override
+            public boolean isForeground() {
+                return !ApplicationLoader.mainInterfacePaused;
+            }
+        }, RelayPersonPage.forAccount(owner), clock, String.valueOf(owner.account));
         this.lane = Executors.newSingleThreadExecutor(new ThreadFactory() {
             @Override
             public Thread newThread(Runnable r) {
@@ -96,6 +137,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
 
     void stop() {
         lane.shutdownNow();
+        appNative.stop();
         RelayMain.post(new Runnable() {
             @Override
             public void run() {
@@ -330,6 +372,10 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
 
     void screenClosed(RelayAppScreen s) {
         screens.remove(s);
+        if (screenOf(s.appId) == null) {
+            // The app's last screen: its kept hidden pages go (iOS: with the app's last screen).
+            appNative.appClosed(s.appId);
+        }
         AppSummary a = sync.app(s.appId);
         owner.browsing.appUsed(s.appId, a != null ? a.name : s.appId, a != null ? a.botName() : "", false);
     }

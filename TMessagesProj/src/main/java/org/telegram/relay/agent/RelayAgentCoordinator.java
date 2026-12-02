@@ -43,6 +43,10 @@ public final class RelayAgentCoordinator {
     final RelayBrowsing browsing;
     /** The account's bot apps (B4). */
     final RelayApps apps;
+    /** relay.agent (B6): app calls, the tell outbox, presence. */
+    final RelayAppAgent agent;
+    /** Foreground and the selected account (§8.1, §8.9). */
+    final AgentHost.AppState appState;
     static final String APP_CHANGED_EVENT = "custom_org.relaychat.browser_app_changed";
 
     private RelayAgentCoordinator(final RelayAccount relayAccount) {
@@ -124,6 +128,7 @@ public final class RelayAgentCoordinator {
                 if (ms > 0) Thread.sleep(ms);
             }
         };
+        this.appState = app;
         this.session = new AgentSession(transport, screens, ui, app, accountKv, appKv, clock, null, new AgentSession.Log() {
             @Override
             public void log(String message) {
@@ -132,6 +137,7 @@ public final class RelayAgentCoordinator {
         }, String.valueOf(account));
         this.browsing = new RelayBrowsing(this, relayAccount.session.userId, session.deviceId(), clock);
         this.screens.browsing = browsing;
+        this.agent = new RelayAppAgent(account, RelayApps.safe(relayAccount.session.userId), transport, clock, app, session.deviceId());
         this.apps = new RelayApps(this, relayAccount.session.userId, transport, clock);
         this.session.setApps(apps);
     }
@@ -166,12 +172,15 @@ public final class RelayAgentCoordinator {
                 current.session.stop();
                 current.browsing.stop();
                 current.apps.stop();
+                current.agent.stop();
             }
             created = new RelayAgentCoordinator(relayAccount);
             instances[relayAccount.account] = created;
         }
         created.session.start();
         created.apps.pullSoon("launch");
+        // relay.agent: the outbox goes at launch; presence only if Relay is in front for this account (§8.1).
+        created.agent.presence.onLaunch();
         Log.i(TAG, "[" + relayAccount.account + "] started, device " + created.session.deviceId());
     }
 
@@ -185,6 +194,7 @@ public final class RelayAgentCoordinator {
             current.session.stop();
             current.browsing.stop();
             current.apps.stop();
+            current.agent.stop();
             current.ui.removeBar();
             Log.i(TAG, "[" + account + "] stopped");
         }
@@ -220,14 +230,51 @@ public final class RelayAgentCoordinator {
             c.session.onConnected(resumed);
             // iOS's hello pulls the apps (the outbox and the pull may stay on onConnected, §8.1).
             c.apps.pullSoon(resumed ? "connected (resumed)" : "connected");
+            // Presence only when Relay is in front and this is the selected account (§8.1): PresencePolicy decides.
+            c.agent.presence.onConnected();
         }
     }
 
     /** Relay came to the front (LaunchActivity.onResume): the selected account's apps are pulled. */
     static void onForeground() {
-        RelayAgentCoordinator c = of(UserConfig.selectedAccount);
+        final RelayAgentCoordinator c = of(UserConfig.selectedAccount);
         if (c != null) {
             c.apps.pullSoon("foreground");
+            // After onResume returns: mainInterfacePaused is cleared at its end (presence needs it, §8.1).
+            RelayMain.post(new Runnable() {
+                @Override
+                public void run() {
+                    c.agent.presence.onForeground();
+                }
+            });
+        }
+    }
+
+    /** Relay went to the background (LaunchActivity.onPause): every account's tell outbox is sent. */
+    static void onBackground() {
+        RelayAgentCoordinator[] all;
+        synchronized (instances) {
+            all = instances.clone();
+        }
+        for (RelayAgentCoordinator c : all) {
+            if (c != null) c.agent.presence.onBackground();
+        }
+    }
+
+    /** The person switched to {@code account} (LaunchActivity.switchToAccount): presence for it (§8.1). */
+    static void onAccountSelected(int account) {
+        RelayAgentCoordinator c = of(account);
+        if (c != null) c.agent.presence.onAccountSelected();
+    }
+
+    /** onTrimMemory / onLowMemory: idle kept hidden pages go (each is a WebView). */
+    static void onTrimMemory() {
+        RelayAgentCoordinator[] all;
+        synchronized (instances) {
+            all = instances.clone();
+        }
+        for (RelayAgentCoordinator c : all) {
+            if (c != null) c.apps.appNative.trimMemory();
         }
     }
 

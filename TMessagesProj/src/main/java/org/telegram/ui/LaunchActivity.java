@@ -1241,6 +1241,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         ConnectionsManager.getInstance(currentAccount).setAppPaused(true, false);
         UserConfig.selectedAccount = account;
         UserConfig.getInstance(0).saveConfig(false);
+        org.telegram.relay.agent.RelayAgentHooks.onAccountSelected(account); // Relay: presence for the selected account (§8.1)
 
         checkCurrentAccount();
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.activeAccountChanged, account);
@@ -8652,8 +8653,15 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        org.telegram.relay.agent.RelayAgentHooks.onTrimMemory(level); // Relay: idle relay.browse pages go
+    }
+
+    @Override
     public void onLowMemory() {
         super.onLowMemory();
+        org.telegram.relay.agent.RelayAgentHooks.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE); // Relay
         if (actionBarLayout != null) {
             actionBarLayout.onLowMemory();
             if (AndroidUtilities.isTablet()) {

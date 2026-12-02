@@ -34,6 +34,8 @@ repositories {
 dependencies {
     // The version the Android app ships.
     implementation 'com.google.code.gson:gson:2.11.0'
+    // relay.fetch (docs/relay/AGENT-BROWSER.md §4.5): the version already in the APK (through livekit).
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
 
     testImplementation 'junit:junit:4.13.2'
 }
