@@ -801,3 +801,48 @@ the phone working. The ongoing notification always shows "<bot> is browsing <hos
 working?" prompt (the owner does not want that friction). Hold durations are logged (debug state and logcat) so the
 decision can be revisited with data. The service's dead-man timer (Important 7) is tied to the idle timeout, not to a
 run length.
+
+## Offscreen O0–O1 as built (2026-12-02, branch `relay-ab-off`)
+
+Offscreen is **off by default** (`relay_global` kv `agent_offscreen`; DEBUG `op=offscreen on=1`): with it off, every
+code path is the phases 1–8 one. With it on, a bot's commands go to the account's own **agent page** on the stage.
+
+### What was built
+
+| Piece | Where | Notes |
+|---|---|---|
+| `StageHolder` | lib `android/stage/StageHolder.java` | 1×1, alpha 0.01, clipped, index 0 of `android.R.id.content`, no touches, `FOCUS_BLOCK_DESCENDANTS`, a11y and autofill hidden; children at the window size; measure + layout by hand on add and on window resize (B3) |
+| `RelayAgentWebView` | tg | `MyWebView` subclass made by `setupWebView` when the container has `relayAgentPage`; non-focusable from creation; per-instance `setForceVisible`; `setPersonFocus` (off: clearFocus → hide IME → non-focusable → tell Chromium it is focused again, see below); autofill excluded and sound effects off while the bot drives (B5) |
+| `RelayAgentStage` | tg | entries `{viewer, account, placement STAGED/WATCHED/CLOSED, opener}`; `open` (`makeSheet`, `setRelayAgent`, `open(url)` in one main-thread turn), `stage` (holder add, pages resume, `animateOpen(true, false)` = open progress 1 and `animationsLock` unlocked, Important 2), `watch` (BST.openTab's sequence: `checkSheet`, `addSheet`, `reset`, `setParentActivity`, `attachInternal`, `animateOpen`; pending HTTP sign-in shown), `unwatch` (watched popups first; `dismissing` set; `animateDismiss` → `dialog.detach()` (B2), `removeSheet`, `activeSheets.remove`, holder add, resume, no `release()`), `close`, `release` (watched → the person's browser), `reap` (a stopped or re-created session, Important 6), `activityDestroyed` |
+| AV hooks | `ArticleViewer.java` | field `relayAgent` + `setRelayAgent` (pushes `relayAgentPage` into both containers before the lazy WebView, Important 3); `open`: no `hideKeyboard`, `stage` instead of `sheet.show()`; `attachInternal`: no composer `closeKeyboard`; `Sheet.dismiss`: `onAgentSheetDismiss` first; `onAttachedBackPressed`: `onAgentBack` first (Back unwatches while a bot drives, Important 1) and `relayBackDismiss` before its final `dismiss(false)`; `relaySetDismissing` |
+| BSTD hook | `BottomSheetTabDialog.dismiss` | `onDialogBack`: the dialog's system Back unwatches (B2) |
+| BWVC hooks | `BotWebViewContainer.java` | `relayAgentPage` → `newAgentWebView`; `shouldOverrideUrlLoading`, `onJsAlert/Confirm/Prompt`, new `onJsBeforeUnload`, `onShowFileChooser`, geolocation, `onPermissionRequest`, `onDownloadStart`, `onRenderProcessGone` (no alert) gated by `headless(webView)` (= a STAGED agent page); `onCreateWindow` of an agent page → `openAgentPopup`; history (`doUpdateVisitedHistory`, `saveHistory`) skipped while `botOwnsPage` (B1) |
+| Targeting | core `AgentSession` | `offscreenTarget()`: the last target if alive (agent page, its popup, or an app), else a bot app on top, else the account's agent page; never the person's browser (shown or minimized: nothing maximized, `driving()` never called); `offscreenPage()`: `open`/`navigate` with an address and an app as target → the agent page; no target → `openAgentPage(url ?? person's live address ?? duckduckgo)` |
+| Ownership (B1) | `AgentSession.ownedPage`, `RelayAgentCoordinator.forViewer` | the bot owns its agent page between commands until the person has it; `isBotDriving` answers true for it, so redirects and late loads are the bot's visits; a viewer's coordinator is the `relayAgent` owner's, not `getCurrentAccount()` |
+| `dialogs` | `AgentSession.pageDialog` → `finish` | one-shot array in the next result (alert / confirm / prompt / leave-page / links to other apps / file picker / location / camera / download / crash) |
+| Popups (§3.7) | `RelayAgentStage.openPopup` | `makeSheet` + `relayAgent` + `setOpener` + `open(null)` → staged over the opener, `onPopupOpened` (p8 chain unchanged), `WebViewTransport`; watched when its opener is watched; `window.close()` ends in `destroy()` → entry CLOSED → p8 `popupClosed` |
+| Input (§8, B5, D5) | `Executor`, `ScriptRuntime`, `extras.js` | native taps reach a staged page (gate = attached, not "visible"); `tapInfo.picker` (select, option, date/time/datetime-local/month/week/color/file, their labels): never a native tap on a headless page; default stays synthetic (AUTO's native retry for links/submit only); `nativeKey` never `requestFocus` on an agent page; `type` on an agent page: native tap on a plain field (`prepareNativeText`: input of a text kind or textarea, focused and selected), `nativeText` (KeyEvents for keyable ASCII, `commitText` for the rest, each run in its own main-thread turn), checked with `fieldValue`, synthetic fallback when it does not match |
+| Screenshots | `ScriptRuntime.screenshotJpeg` (unchanged) | staged: PixelCopy refuses (not visible) → `draw()` at the WebView's full size; watched: PixelCopy as before |
+| HTTP sign-in | `RelayHttpAuth` | staged: the challenge stays pending (blocker `http_auth`), no dialog; shown on watch |
+| Idle close | `AgentSession.idleCheck` | a staged agent page with no command for 300 s (`Timing.agentIdleCloseMs`) closes as `close` would; never while watched, running, queued, prompted, handed over or taken over |
+| DEBUG | `RelayAgentDebug` | `offscreen on=0|1`, `stage`, `stage-open url=`, `watch`, `unwatch`, `stage-close`, `force-visible on=`, `person-focus on=`, `native-tap x= y=`, `native-text text=`, `native-key key=`, `thumb n=`, `js which=agent` (and `which=top` = the agent page when nothing is shown and offscreen is on); `state` gains `offscreen`, `placement`, `ownedByBot`, `pendingDialogs`, `stage {entries, holderChildren, holderIndex, watchCount, lastWatch}` |
+
+Not built in O0–O1 (later phases): the pill, cards, attention, request card, notifications (O2); keep-awake, FGS,
+`forceVisible` driven by the session, background claims, watchdog (O3). The background claim policy is unchanged
+(§8.9). `onTrimMemory` closing an idle agent page and `page_crashed` as an error name are not built (a crash is a
+`dialogs` line and the page closes; the next command answers `no_browser`).
+
+### Measured: O0 on API 36 (relay-api36, WebView 133.0.6943.137, 1080×2400, alice, no bot commands)
+
+`Tools/relay-agent-offscreen.py o0 --serial emulator-5556 --dm <alice's DM> --shots …/api36`: **29/29**.
+
+| Check | Result |
+|---|---|
+| staged page, 10 ms timers / rAF per 2 s | 200 / 120, `visible` |
+| viewport staged = watched | 412×807, vv 412×807 @1, dpr 2.625, same media queries |
+| watch / unwatch | watch 2–6 ms (activity hosting), unwatch animation ~260 ms; 10 round trips: same `__loadId`, scroll 1500 kept, still 200/120 after |
+| forceVisible toggled while Relay is hidden (HOME) | off: 3 ticks, 0 frames, `hidden`; on: 201 ticks, 23 frames, `visible`; off again: 3, 0, `hidden` |
+| IME/focus 1b, fresh | composer focused with the keyboard up; agent native tap → trusted `pointerdown(touch)…focus…click(touch)`, field focused; keys + `commitText` typed "héllo 👋 abc"; the person's `input text` went to the composer; keyboard stayed up for the composer |
+| 1b after a take-over round trip (Important 4) | first run: Chromium kept the page blurred after `clearFocus` (`document.hasFocus()` false) and dropped `commitText`; fixed by `onFocusChanged(true)` after making the view non-focusable; then the threaded InputConnection's commits overtook same-turn keys ("hé👋llo"); fixed by one main-thread turn per run; now passes like the fresh case |
+| thumbnail `draw()` (90 px wide, main thread, 20×) | avg 0.57 ms, max 3.3 ms; full-size staged `draw()` 15 ms |
+| probe app FGS start matrix (API 36) | front: FGS; background (HOME 15 s): `ForegroundServiceStartNotAllowedException`; with a keep-alive FGS running: FGS; battery optimisation off: FGS (as API 35) |
