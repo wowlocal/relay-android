@@ -173,6 +173,7 @@ public final class RelayAgentCoordinator {
                 current.browsing.stop();
                 current.apps.stop();
                 current.agent.stop();
+                RelayAgentStage.reap(relayAccount.account); // its agent pages have no session any more (review Important 6)
             }
             created = new RelayAgentCoordinator(relayAccount);
             instances[relayAccount.account] = created;
@@ -196,6 +197,7 @@ public final class RelayAgentCoordinator {
             current.apps.stop();
             current.agent.stop();
             current.ui.removeBar();
+            RelayAgentStage.reap(account);
             Log.i(TAG, "[" + account + "] stopped");
         }
     }

@@ -330,6 +330,21 @@ final class RelayAgentStage {
         if (holder != null && viewer.sheet != null) holder.remove(viewer.sheet.windowView);
     }
 
+    /**
+     * The account's session stopped or was re-created (logout, RelayLive restart): its agent pages have no owner any
+     * more (review Important 6). Staged ones close; a watched one stays as the person's browser. Any thread.
+     */
+    static void reap(final int account) {
+        RelayMain.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Entry e : entries()) {
+                    if (e.account == account && e.opener == null) release(e);
+                }
+            }
+        });
+    }
+
     /** The activity went (§3.5): every staged and watched agent page closes. */
     static void activityDestroyed() {
         for (Entry e : entries()) {

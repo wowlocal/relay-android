@@ -157,6 +157,27 @@ public class OffscreenTargetTest {
     }
 
     @Test
+    public void anIdleStagedPageClosesAndTheNextCommandReopensIt() {
+        FakePlugin plugin = new FakePlugin();
+        org.relaychat.agent.session.AgentSession.Timing t = Fakes.fastTiming();
+        t.agentIdleCloseMs = 600;
+        final Fakes.Device a = new Fakes.Device("off-idle", plugin, new org.relaychat.agent.store.KeyValueStore.Memory(), new org.relaychat.agent.store.KeyValueStore.Memory(), t);
+        a.session.setOffscreen(true);
+        devices.add(a);
+        assertTrue(run(plugin, "open", "{\"url\":\"https://shop.example/\"}").get("ok").getAsBoolean());
+        final Fakes.Page first = a.screens.agent;
+        assertTrue("closed after the idle time", Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return first.closed == 1;
+            }
+        }, 4_000));
+        assertEquals("no_browser", run(plugin, "snapshot", null).get("error").getAsString());
+        assertTrue(run(plugin, "open", "{\"url\":\"https://shop.example/\"}").get("ok").getAsBoolean());
+        assertEquals(2, a.screens.agentOpened.get());
+    }
+
+    @Test
     public void offscreenOffKeepsThePersonsBrowserAsTheTarget() {
         FakePlugin plugin = new FakePlugin();
         Fakes.Device a = new Fakes.Device("off-legacy", plugin);

@@ -74,6 +74,8 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         public long maximizeWaitMs = 1_500;
         /** How long a new browser may take to get its web view. */
         public long openWaitMs = 3_000;
+        /** Offscreen: a staged agent page with no command for this long closes (AGENT-OFFSCREEN §3.5, iOS 5 min). */
+        public long agentIdleCloseMs = 300_000;
     }
 
     /** Commands that only read the page: a minimized browser stays minimized for them. */
@@ -155,6 +157,8 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     private String handOverBot;
     private long handOverSince;
     private long lastDriveAt = -1;
+    /** When the last command finished (offscreen idle close). */
+    private long lastCommandEndAt = -1;
     private AgentHost.BrowserPage personMinimized;
     private long takenOverSince = -1;
     private String takeOverId;
@@ -220,6 +224,51 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 reportWhatTheLastLaunchLeft();
             }
         });
+        long period = Math.max(50, Math.min(30_000, timing.agentIdleCloseMs / 4));
+        try {
+            handoverLane.scheduleAtFixedRate(new Runnable() {
+                @Override
+                public void run() {
+                    post(new Runnable() {
+                        @Override
+                        public void run() {
+                            idleCheck();
+                        }
+                    });
+                }
+            }, period, period, TimeUnit.MILLISECONDS);
+        } catch (RuntimeException ignore) {
+            // shut down
+        }
+    }
+
+    /**
+     * Session thread, offscreen: a staged agent page without a command for {@link Timing#agentIdleCloseMs} closes as the
+     * bot's close would (§3.5); never while a command runs or waits, during a hand-over or take-over, or while watched.
+     * The bot's next command reopens it ({@code open}) or answers no_browser.
+     */
+    private void idleCheck() {
+        AgentHost.BrowserPage p = browser;
+        if (!offscreen || p == null || p.appId() != null || running != null || executing || !queue.isEmpty()
+                || handOverId != null || takenOverSince >= 0 || consentPrompt != null || evalPrompt != null) {
+            return;
+        }
+        long since = Math.max(lastCommandEndAt, lastDriveAt);
+        if (since < 0 || clock.elapsedMs() - since < timing.agentIdleCloseMs) {
+            return;
+        }
+        if (!"staged".equals(screens.placement(p))) {
+            return;
+        }
+        removeBar();
+        removeCover();
+        browser = null;
+        allowedBots.clear();
+        evalGrants.clearAll();
+        codeLine = null;
+        refreshDriving();
+        note("offscreen: the agent page closed after " + (timing.agentIdleCloseMs / 1000) + " s without a command");
+        p.close(false);
     }
 
     /** Logged out or the account's live path stopped: nothing more is claimed or posted. */
@@ -648,6 +697,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             store.clearPhase(command.id);
         }
         running = null;
+        lastCommandEndAt = clock.elapsedMs();
         runNext();
     }
 
