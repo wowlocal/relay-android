@@ -117,6 +117,7 @@ public class BrowserHistory {
 
     public static void pushHistory(BrowserHistory.Entry entry) {
         if (entry == null || entry.meta == null) return;
+        if (entry.url != null && entry.url.startsWith("about:")) return; // Relay: the Browser tile's blank start is not a visit
         preloadHistory();
         BrowserHistory.Entry existingEntry = historyById.get(entry.id);
         if (existingEntry != null) {

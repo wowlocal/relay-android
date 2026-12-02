@@ -252,6 +252,8 @@ def main():
     ap.add_argument("--person-token-file", help="--context: the person's own token (their posts in a shared channel and a DM with a person); else RELAY_PERSON_MM_TOKEN_FILE")
     ap.add_argument("--shared-channel", default="o7iiycoyqtdq5gmtux7cp4fz1w", help="--context: a shared channel the person is in (default: sandbox)")
     ap.add_argument("--person-dm", default="jg4wm9pjr7nhjde1j1x5r1s7qw", help="--context: the person's DM with another person (default: bob and alice)")
+    # Phase 4 (bot apps), Tools/relay_agent_apps.py.
+    ap.add_argument("--apps", action="store_true", help="bot apps: create/push/report/open, the agent on an app, reload, data, rollback, rename, Reset Data, storage, offline, the Browser tile, delete (real taps)")
     a = ap.parse_args()
     global USE_V1
     USE_V1 = a.v1
@@ -266,15 +268,19 @@ def main():
         return
     os.makedirs(a.shots, exist_ok=True)
     device = Device(a.serial)
-    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "context") if getattr(a, m)]
+    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "context", "apps") if getattr(a, m)]
     if modes:
         spec = importlib.util.spec_from_file_location("relay_agent_modes", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_modes.py"))
         mods = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mods)
         failed = []
+        apps_spec = importlib.util.spec_from_file_location("relay_agent_apps", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_apps.py"))
+        apps_mod = importlib.util.module_from_spec(apps_spec)
+        apps_spec.loader.exec_module(apps_mod)
         for m in modes:
             run = mods.Run(a, sys.modules[__name__], device, base, token)
-            failed += (mods.eval_mode if m == "eval" else getattr(mods, m))(run)
+            fn = mods.eval_mode if m == "eval" else apps_mod.apps if m == "apps" else getattr(mods, m)
+            failed += fn(run)
         sys.exit(1 if failed else 0)
     log, index, checks = [], [], []
 

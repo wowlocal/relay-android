@@ -819,9 +819,22 @@ public final class ScriptRuntime implements PageRuntime {
         return b != null && b;
     }
 
+    /** Where a page's console comes from: a bot app's capture (null for websites: {@code console} is not_captured). */
+    public interface ConsoleSource {
+        String[] lines();
+    }
+
+    private volatile ConsoleSource consoleSource;
+
+    /** A bot app's page: its console capture (the {@code console} verb, docs/relay/AGENT-BROWSER.md §5 B4). */
+    public void setConsoleSource(ConsoleSource source) {
+        consoleSource = source;
+    }
+
     @Override
     public String[] console() {
-        return null;
+        ConsoleSource s = consoleSource;
+        return s != null ? s.lines() : null;
     }
 
     // MARK: Native input

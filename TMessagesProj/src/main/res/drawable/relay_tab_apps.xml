@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Relay: the Apps tab icon (four rounded squares, outlined like Telegram's tab icons; iOS square.grid.2x2). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="72"
+    android:viewportHeight="72">
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="5.2"
+        android:strokeLineJoin="round"
+        android:pathData="M17,9.5H25A7.5,7.5 0,0 1,32.5 17V25A7.5,7.5 0,0 1,25 32.5H17A7.5,7.5 0,0 1,9.5 25V17A7.5,7.5 0,0 1,17 9.5Z" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="5.2"
+        android:strokeLineJoin="round"
+        android:pathData="M47,9.5H55A7.5,7.5 0,0 1,62.5 17V25A7.5,7.5 0,0 1,55 32.5H47A7.5,7.5 0,0 1,39.5 25V17A7.5,7.5 0,0 1,47 9.5Z" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="5.2"
+        android:strokeLineJoin="round"
+        android:pathData="M17,39.5H25A7.5,7.5 0,0 1,32.5 47V55A7.5,7.5 0,0 1,25 62.5H17A7.5,7.5 0,0 1,9.5 55V47A7.5,7.5 0,0 1,17 39.5Z" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="5.2"
+        android:strokeLineJoin="round"
+        android:pathData="M47,39.5H55A7.5,7.5 0,0 1,62.5 47V55A7.5,7.5 0,0 1,55 62.5H47A7.5,7.5 0,0 1,39.5 55V47A7.5,7.5 0,0 1,47 39.5Z" />
+</vector>

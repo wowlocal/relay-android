@@ -7232,6 +7232,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     @Override
     protected void onResume() {
         super.onResume();
+        org.telegram.relay.agent.RelayAgentHooks.onAppResumed(); // Relay: bot apps pull on foreground
         WidgetMedia.onAppPaused(false);
         isResumed = true;
         PipCoordinator.getInstance().onActivityResume(this);

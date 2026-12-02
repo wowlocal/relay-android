@@ -16731,6 +16731,23 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
         }
     }
 
+    // Relay: the Apps tab's Browser tile: Telegram's address mode (the field focused, Recently Visited and Bookmarks), as a
+    // tap on the address bar does. False while the page has no web view yet.
+    public boolean relayOpenAddress() {
+        if (actionBar == null || pages == null || pages[0] == null || !pages[0].isWeb() || pages[0].getWebView() == null || actionBar.isAddressing()) return false;
+        boolean clicked = actionBar.performClick();
+        String url = pages[0].getWebView().getUrl();
+        if (clicked && addressBarList != null && (url == null || url.isEmpty() || url.startsWith("about:"))) {
+            addressBarList.relayHideCurrent();
+        }
+        return clicked;
+    }
+
+    // Relay: the address mode is up with its field focused (debug state for the Browser tile).
+    public boolean relayAddressing() {
+        return actionBar != null && actionBar.isAddressing() && actionBar.addressEditText != null && actionBar.addressEditText.hasFocus();
+    }
+
     // Relay: the page a browser shows, for the browsing context: {address, title, kind web|instant}, or null.
     public String[] relayPage() {
         if (pages == null || pages[0] == null) return null;

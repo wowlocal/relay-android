@@ -114,12 +114,15 @@ final class Fakes {
         @Override public byte[] screenshotJpeg(int maxWidth, int quality) { return new byte[]{1, 2, 3}; }
         @Override public boolean nativeTap(double x, double y, double l, double t, double w) { return false; }
         @Override public boolean nativeKey(String key) { return false; }
-        @Override public String[] console() { return null; }
+        /** A bot app's console (null: a website, nothing captured). */
+        volatile String[] consoleLines;
+
+        @Override public String[] console() { return consoleLines; }
         @Override public void setActing(boolean acting) { }
         @Override public boolean isOnScreen() { return false; }
     }
 
-    static final class Page implements AgentHost.BrowserPage {
+    static class Page implements AgentHost.BrowserPage {
         final Runtime runtime = new Runtime();
         volatile boolean alive = true;
         volatile boolean minimized;

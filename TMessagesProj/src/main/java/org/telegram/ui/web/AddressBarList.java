@@ -401,6 +401,12 @@ public class AddressBarList extends FrameLayout {
         listView.scrollToPosition(0);
     }
 
+    // Relay: the Apps tab's Browser tile starts on a blank page: no "about:blank" row above the lists.
+    public void relayHideCurrent() {
+        hideCurrent = true;
+        listView.adapter.update(true);
+    }
+
     private AsyncTask<String, Void, String> lastTask;
     public void setInput(String input) {
         if (lastTask != null) {

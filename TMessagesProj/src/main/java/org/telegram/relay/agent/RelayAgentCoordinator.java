@@ -41,6 +41,9 @@ public final class RelayAgentCoordinator {
     final RelayAgentUi ui;
     /** What the person looked at (browsing context, B3). */
     final RelayBrowsing browsing;
+    /** The account's bot apps (B4). */
+    final RelayApps apps;
+    static final String APP_CHANGED_EVENT = "custom_org.relaychat.browser_app_changed";
 
     private RelayAgentCoordinator(final RelayAccount relayAccount) {
         this.account = relayAccount.account;
@@ -129,6 +132,8 @@ public final class RelayAgentCoordinator {
         }, String.valueOf(account));
         this.browsing = new RelayBrowsing(this, relayAccount.session.userId, session.deviceId(), clock);
         this.screens.browsing = browsing;
+        this.apps = new RelayApps(this, relayAccount.session.userId, transport, clock);
+        this.session.setApps(apps);
     }
 
     /** Once per process: the page runtime's assets, the foreground signal and the window lookup. */
@@ -160,11 +165,13 @@ public final class RelayAgentCoordinator {
             if (current != null) {
                 current.session.stop();
                 current.browsing.stop();
+                current.apps.stop();
             }
             created = new RelayAgentCoordinator(relayAccount);
             instances[relayAccount.account] = created;
         }
         created.session.start();
+        created.apps.pullSoon("launch");
         Log.i(TAG, "[" + relayAccount.account + "] started, device " + created.session.deviceId());
     }
 
@@ -177,6 +184,7 @@ public final class RelayAgentCoordinator {
         if (current != null) {
             current.session.stop();
             current.browsing.stop();
+            current.apps.stop();
             current.ui.removeBar();
             Log.i(TAG, "[" + account + "] stopped");
         }
@@ -195,7 +203,12 @@ public final class RelayAgentCoordinator {
         }
         RelayAgentCoordinator c = of(account);
         if (c != null) {
-            c.session.onEvent(event.event, event.data);
+            if (APP_CHANGED_EVENT.equals(event.event)) {
+                // A hint (B4): the new head is fetched at once, the open app reloads, then a pull brings the list in step.
+                c.apps.onEvent(event.data);
+            } else {
+                c.session.onEvent(event.event, event.data);
+            }
         }
         return true;
     }
@@ -205,6 +218,16 @@ public final class RelayAgentCoordinator {
         RelayAgentCoordinator c = of(account);
         if (c != null) {
             c.session.onConnected(resumed);
+            // iOS's hello pulls the apps (the outbox and the pull may stay on onConnected, §8.1).
+            c.apps.pullSoon(resumed ? "connected (resumed)" : "connected");
+        }
+    }
+
+    /** Relay came to the front (LaunchActivity.onResume): the selected account's apps are pulled. */
+    static void onForeground() {
+        RelayAgentCoordinator c = of(UserConfig.selectedAccount);
+        if (c != null) {
+            c.apps.pullSoon("foreground");
         }
     }
 

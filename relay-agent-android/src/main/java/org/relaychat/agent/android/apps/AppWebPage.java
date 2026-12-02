@@ -1,0 +1,782 @@
+package org.relaychat.agent.android.apps;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.ContextThemeWrapper;
+import android.view.ViewGroup;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+
+import androidx.webkit.JavaScriptReplyProxy;
+import androidx.webkit.WebMessageCompat;
+import androidx.webkit.WebSettingsCompat;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
+
+import org.relaychat.agent.android.page.ScriptRuntime;
+import org.relaychat.agent.apps.AppData;
+import org.relaychat.agent.apps.AppRouter;
+import org.relaychat.agent.apps.AppSnapshot;
+import org.relaychat.agent.apps.AppSummary;
+import org.relaychat.agent.apps.ReloadPolicy;
+import org.relaychat.agent.apps.Util;
+
+import java.io.ByteArrayInputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * One WebView showing a bot app from the device's cache (docs/relay/AGENT-BROWSER.md §4.3, §4.4, §5 B4; port of iOS
+ * {@code RelayAppPage}):
+ *
+ * <ul>
+ *   <li>served at {@code https://<app>.relayapp.invalid/} (or {@code <app>--<tag>} without profiles) by
+ *       {@code shouldInterceptRequest} over {@link AppRouter}: one pinned snapshot per main-document load, no-store,
+ *       no-referrer, {@code /__data}, {@code /__relay/info.json}, the index fallback; any other {@code .relayapp.invalid}
+ *       host (another app) answers 404 and a navigation to it is refused;</li>
+ *   <li>on the account's WebView profile ({@link AppProfiles}), service workers blocked there;</li>
+ *   <li>the bridge ({@code app-bridge.js}) at document start for the app hosts only, over an origin-restricted
+ *       {@code addWebMessageListener} ({@code __relayNative}): console capture (300 lines, uncaught errors, unhandled
+ *       rejections, failed loads), scroll restore across reloads, {@code window.relay}; {@code relay.fetch},
+ *       {@code relay.browse} and {@code relay.agent} answer {@code not_supported} until phases 5 and 6;</li>
+ *   <li>{@code prefers-color-scheme} follows Relay's theme (a themed context per WebView, §8.10: Telegram themes do not
+ *       change {@code uiMode});</li>
+ *   <li>links to http(s) go to the host (Relay's browser); load reports for the agent's {@code app_open} and
+ *       {@code app_report}; a new head reloads after 120 ms ({@link ReloadPolicy}), new data is dispatched as
+ *       {@code relay:data};</li>
+ *   <li>the renderer going away (the agent terminated a frozen page: one renderer for all WebViews, §4.10) recreates the
+ *       WebView and reloads it from the cache.</li>
+ * </ul>
+ *
+ * Views on the main thread; {@link #loadReport}, {@link #waitForLoad}, {@link #clearStorageInPage} and
+ * {@link #runReset} block their (non-main) caller.
+ */
+public final class AppWebPage {
+    private static final String TAG = "RelayApps";
+    public static final int MAX_CONSOLE_LINES = 300;
+    static final String NATIVE_OBJECT = "__relayNative";
+    static final java.util.Set<String> APP_ORIGINS = Collections.singleton("https://*" + AppRouter.HOST_SUFFIX);
+
+    public enum Purpose { SHOW, RESET }
+
+    /** What the screen hosting the page does for it. */
+    public interface Host {
+        /** An http(s) link the app opened: Relay's browser shows it. */
+        void openExternal(String url);
+
+        /** A load finished (the page's screen updates its capsule, the browsing context). */
+        void onLoad(LoadReport report);
+
+        /** The WebView was replaced (its renderer went away): the screen puts the new one where the old one was. */
+        void onWebViewReplaced(WebView replacement);
+    }
+
+    /** One page load: the version it showed, when, and the errors it logged. */
+    public static final class LoadReport {
+        public String version = "";
+        public final long started;
+        public long finished;
+        public final List<String> errors = new ArrayList<String>();
+        public String failed;
+        final long seq;
+
+        LoadReport(long started, long seq) {
+            this.started = started;
+            this.seq = seq;
+        }
+
+        public long durationMs() {
+            return (finished > 0 ? finished : SystemClock.elapsedRealtime()) - started;
+        }
+    }
+
+    private static String bridgeSource;
+
+    public final String appId;
+    public final String account;
+    public final String host;
+    public final Purpose purpose;
+    private final Context baseContext;
+    private final AppRouter.Source source;
+    private final AppRouter router;
+    private final Host hostCallbacks;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ReloadPolicy policy;
+    private volatile boolean dark;
+    private WebView webView;
+    /** The WebView's own profile (false: the default profile, the account in the host). */
+    public final boolean onProfile;
+    private volatile boolean destroyed;
+
+    private final Object lock = new Object();
+    private final List<String> console = new ArrayList<String>();
+    private LoadReport current;
+    private LoadReport lastLoad;
+    private long loadSeq;
+    private int loads;
+    private long headChangedAt = -1;
+    private JsonObject resetResult;
+    private CountDownLatch resetLatch;
+    private int rendererRestarts;
+    private String startPath = "/";
+
+    private AppWebPage(Context context, String appId, String account, AppRouter.Source source, boolean dark, Purpose purpose, Host host) {
+        this.baseContext = context;
+        this.appId = appId.toLowerCase(java.util.Locale.ROOT);
+        this.account = account;
+        this.source = source;
+        this.dark = dark;
+        this.purpose = purpose;
+        this.hostCallbacks = host;
+        this.host = AppProfiles.host(this.appId, account);
+        this.router = new AppRouter(this.appId, this.host, source, "window.__relayReport");
+        this.policy = new ReloadPolicy(new ReloadPolicy.Scheduler() {
+            @Override
+            public ReloadPolicy.Cancellable schedule(final Runnable work, long delayMs) {
+                main.postDelayed(work, delayMs);
+                return new ReloadPolicy.Cancellable() {
+                    @Override
+                    public void cancel() {
+                        main.removeCallbacks(work);
+                    }
+                };
+            }
+        }, new ReloadPolicy.Page() {
+            @Override
+            public String pinnedVersion() {
+                return AppWebPage.this.pinnedVersion();
+            }
+
+            @Override
+            public String headVersion() {
+                return AppWebPage.this.headVersion();
+            }
+
+            @Override
+            public void reloadToHead() {
+                AppWebPage.this.reloadToHead();
+            }
+
+            @Override
+            public void dispatchData() {
+                dispatchDataEvent();
+            }
+        });
+        this.webView = makeWebView();
+        this.onProfile = lastOnProfile;
+    }
+
+    private boolean lastOnProfile;
+
+    /** A new page (main thread); nothing loads until {@link #load}. */
+    public static AppWebPage create(Context context, String appId, String account, AppRouter.Source source, boolean dark, Purpose purpose, Host host) {
+        if (bridgeSource == null) {
+            bridgeSource = asset(context, "relay-agent/app-bridge.js");
+        }
+        return new AppWebPage(context, appId, account, source, dark, purpose, host);
+    }
+
+    static String asset(Context context, String name) {
+        try (java.io.InputStream in = context.getAssets().open(name)) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new IllegalStateException("missing asset " + name, e);
+        }
+    }
+
+    /** A context whose theme (and night mode) says light or dark: WebView's {@code prefers-color-scheme} reads it. */
+    static Context themed(Context base, boolean dark) {
+        ContextThemeWrapper wrapper = new ContextThemeWrapper(base, dark ? android.R.style.Theme_Material_NoActionBar : android.R.style.Theme_Material_Light_NoActionBar);
+        Configuration config = new Configuration();
+        config.uiMode = (base.getResources().getConfiguration().uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
+                | (dark ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO);
+        wrapper.applyOverrideConfiguration(config);
+        return wrapper;
+    }
+
+    @SuppressLint({"SetJavaScriptEnabled", "RequiresFeature"})
+    private WebView makeWebView() {
+        WebView w = new WebView(themed(baseContext, dark));
+        // The profile first: nothing else may be done with a WebView before it gets its profile.
+        lastOnProfile = AppProfiles.apply(w, account);
+        WebSettings s = w.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setSupportMultipleWindows(false);
+        s.setJavaScriptCanOpenWindowsAutomatically(false);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        s.setUseWideViewPort(true);
+        s.setLoadWithOverviewMode(true);
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            // The page's own dark styles (prefers-color-scheme), never Chrome's automatic darkening.
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, false);
+        }
+        w.setBackgroundColor(dark ? 0xFF000000 : 0xFFFFFFFF);
+        w.setOverScrollMode(WebView.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        // The agent's page runtime (its document-start prelude) and the app's console for its `console` verb.
+        ScriptRuntime.onBrowserWebView(w);
+        ScriptRuntime runtime = ScriptRuntime.of(w);
+        if (runtime != null) {
+            runtime.setConsoleSource(new ScriptRuntime.ConsoleSource() {
+                @Override
+                public String[] lines() {
+                    return consoleLines();
+                }
+            });
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(w, bridgeSource, APP_ORIGINS);
+        } else {
+            Log.w(TAG, "no document-start scripts: the bridge is added at page start (console of the first scripts lost)");
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(w, NATIVE_OBJECT, APP_ORIGINS, new WebViewCompat.WebMessageListener() {
+                @Override
+                public void onPostMessage(WebView view, WebMessageCompat message, Uri sourceOrigin, boolean isMainFrame, JavaScriptReplyProxy reply) {
+                    onMessage(message, sourceOrigin, isMainFrame, reply);
+                }
+            });
+        }
+        w.setWebViewClient(new Client());
+        w.setWebChromeClient(new android.webkit.WebChromeClient());
+        return w;
+    }
+
+    public WebView webView() {
+        return webView;
+    }
+
+    public String pinnedVersion() {
+        AppSnapshot p = router.pinned();
+        return p != null ? p.version : null;
+    }
+
+    public String headVersion() {
+        AppSummary app = source.app(appId);
+        return app != null ? app.headVersion() : null;
+    }
+
+    /** The root (or a route such as {@code /#today}) of the app. */
+    public String rootUrl() {
+        return "https://" + host + (startPath != null && startPath.startsWith("/") ? startPath : "/");
+    }
+
+    public void setStartPath(String path) {
+        startPath = path;
+    }
+
+    /** Loads the app's cached head (main thread). */
+    public void load() {
+        if (purpose == Purpose.RESET) {
+            webView.loadUrl("https://" + host + "/__relay/reset");
+        } else {
+            webView.loadUrl(rootUrl());
+        }
+    }
+
+    /** Relay's theme changed: the next load follows it (a new WebView is needed for {@code prefers-color-scheme}). */
+    public boolean isDark() {
+        return dark;
+    }
+
+    // MARK: Changes from sync
+
+    /** A new head: the page reloads 120 ms after the last of a burst (only when it does not show the head yet). */
+    public void headChanged() {
+        synchronized (lock) {
+            headChangedAt = SystemClock.elapsedRealtime();
+        }
+        policy.headChanged();
+    }
+
+    /** New data: {@code relay:data} 80 ms after the last change. */
+    public void dataChanged() {
+        policy.dataChanged();
+    }
+
+    public int reloads() {
+        return policy.reloads();
+    }
+
+    /** Reloads on the cached head, keeping the scroll position (the page's session storage carries it). Main thread. */
+    public void reloadToHead() {
+        if (destroyed) return;
+        final String url = webView.getUrl();
+        if (url == null || loads() == 0 || !isAppUrl(url)) {
+            load();
+            return;
+        }
+        webView.evaluateJavascript("try { sessionStorage.setItem('__relay_scroll', JSON.stringify([window.scrollX, window.scrollY])) } catch (e) {}; 0",
+                new android.webkit.ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String value) {
+                        if (destroyed) return;
+                        String now = webView.getUrl();
+                        if (now != null && isAppUrl(now)) {
+                            webView.reload();
+                        } else {
+                            load();
+                        }
+                    }
+                });
+    }
+
+    boolean isAppUrl(String url) {
+        Uri u = Uri.parse(url);
+        return u.getHost() != null && u.getHost().equalsIgnoreCase(host);
+    }
+
+    /** {@code relay:data} with the keys and when (main thread). */
+    public void dispatchDataEvent() {
+        if (destroyed || loads() == 0) return;
+        AppData data = source.data(appId);
+        if (data == null) return;
+        JsonArray keys = new JsonArray();
+        for (String k : data.keys()) keys.add(k);
+        String script = "window.dispatchEvent(new CustomEvent('relay:data', {detail: {keys: " + keys + ", updatedAt: " + data.updatedAt
+                + ", etag: " + Util.toJson(new JsonPrimitive(data.etag)) + "}})); 0";
+        webView.evaluateJavascript(script, null);
+    }
+
+    // MARK: Loads
+
+    public int loads() {
+        synchronized (lock) {
+            return loads;
+        }
+    }
+
+    public String[] consoleLines() {
+        synchronized (lock) {
+            return console.toArray(new String[0]);
+        }
+    }
+
+    /** The main document's request (WebView's IO thread): a new load starts, with a fresh console. */
+    private void loadStarted() {
+        synchronized (lock) {
+            console.clear();
+            current = new LoadReport(SystemClock.elapsedRealtime(), ++loadSeq);
+        }
+    }
+
+    private void loadFinished(String failed) {
+        LoadReport report;
+        synchronized (lock) {
+            report = current;
+            if (report == null) return;
+            current = null;
+            report.finished = SystemClock.elapsedRealtime();
+            String v = pinnedVersion();
+            report.version = v != null ? v : "";
+            report.failed = failed;
+            loads++;
+            lastLoad = report;
+            lock.notifyAll();
+        }
+        if (hostCallbacks != null) hostCallbacks.onLoad(report);
+    }
+
+    public LoadReport lastLoad() {
+        synchronized (lock) {
+            return lastLoad;
+        }
+    }
+
+    /** Waits (not on the main thread) until a load of {@code version} (any when null) has finished; null after the timeout. */
+    public LoadReport waitForLoad(String version, long timeoutMs) {
+        long end = SystemClock.elapsedRealtime() + Math.max(0, timeoutMs);
+        synchronized (lock) {
+            while (true) {
+                if (lastLoad != null && current == null && (version == null || version.equals(lastLoad.version))) {
+                    return lastLoad;
+                }
+                long left = end - SystemClock.elapsedRealtime();
+                if (left <= 0 || destroyed) return null;
+                try {
+                    lock.wait(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+            }
+        }
+    }
+
+    /**
+     * The agent's load report (iOS {@code loadReport}): waits up to {@code timeoutMs} for the page to show
+     * {@code version} (reloading it when the device's head is that version and nothing is loading or scheduled).
+     */
+    public JsonObject loadReport(String version, long timeoutMs) {
+        long started = SystemClock.elapsedRealtime();
+        boolean kick;
+        synchronized (lock) {
+            kick = !(version.equals(pinnedVersion()) && current == null) && current == null && version.equals(headVersion()) && !policy.reloadPending();
+        }
+        if (kick) {
+            headChanged();
+        }
+        LoadReport report = waitForLoad(version, timeoutMs);
+        JsonObject result = new JsonObject();
+        result.addProperty("open", true);
+        result.addProperty("app", appId);
+        if (report == null) {
+            result.addProperty("reloaded", false);
+            String shown = pinnedVersion();
+            result.addProperty("shown_version", shown != null ? shown : "");
+            result.addProperty("detail", "the open app did not finish loading " + version + " within " + timeoutMs + " ms");
+            result.add("console", tail(30));
+            return result;
+        }
+        result.addProperty("reloaded", true);
+        result.addProperty("version", report.version);
+        result.addProperty("load_ms", report.durationMs());
+        long changed;
+        synchronized (lock) {
+            changed = headChangedAt;
+        }
+        if (changed >= 0 && report.finished >= changed) {
+            result.addProperty("update_to_loaded_ms", report.finished - changed);
+        }
+        result.addProperty("waited_ms", SystemClock.elapsedRealtime() - started);
+        JsonArray errors = new JsonArray();
+        synchronized (lock) {
+            for (String e : report.errors) errors.add(e);
+        }
+        result.add("errors", errors);
+        if (report.failed != null) result.addProperty("failed", report.failed);
+        result.add("console", tail(30));
+        result.addProperty("title", onMain(new java.util.concurrent.Callable<String>() {
+            @Override
+            public String call() {
+                String t = destroyed ? null : webView.getTitle();
+                return t != null ? t : "";
+            }
+        }, ""));
+        return result;
+    }
+
+    private JsonArray tail(int n) {
+        JsonArray a = new JsonArray();
+        synchronized (lock) {
+            for (int i = Math.max(0, console.size() - n); i < console.size(); i++) a.add(console.get(i));
+        }
+        return a;
+    }
+
+    /** The open page's state (debug remote). */
+    public JsonObject debugState() {
+        JsonObject o = new JsonObject();
+        o.addProperty("app", appId);
+        o.addProperty("host", host);
+        o.addProperty("profile", onProfile ? AppProfiles.profileName(account) : "default (account in the host)");
+        String v = pinnedVersion();
+        o.addProperty("version", v != null ? v : "");
+        synchronized (lock) {
+            o.addProperty("loads", loads);
+            o.addProperty("loading", current != null);
+            o.addProperty("consoleLines", console.size());
+            if (lastLoad != null) {
+                o.addProperty("lastLoadMs", lastLoad.durationMs());
+                o.addProperty("lastLoadVersion", lastLoad.version);
+                o.addProperty("lastLoadErrors", lastLoad.errors.size());
+            }
+            o.addProperty("rendererRestarts", rendererRestarts);
+        }
+        o.addProperty("reloads", policy.reloads());
+        o.addProperty("dark", dark);
+        o.add("console", tail(40));
+        return o;
+    }
+
+    // MARK: Storage reset
+
+    /** Reset Data with the page open: the page clears its origin's storage, then reloads. Blocks ≤ timeout. */
+    public JsonObject clearStorageInPage(long timeoutMs) {
+        final CountDownLatch latch = beginReset();
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (destroyed) return;
+                webView.evaluateJavascript("(async () => { " + AppRouter.CLEAR_STORAGE_BODY + " })().then((o) => window.__relayReport(o), (e) => window.__relayReport({error: String(e)})); 0", null);
+            }
+        });
+        JsonObject out = awaitReset(latch, timeoutMs);
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                reloadToHead();
+            }
+        });
+        return out;
+    }
+
+    /** A {@link Purpose#RESET} page: loads the reset page at the app's origin and waits for it. Blocks ≤ timeout. */
+    public JsonObject runReset(long timeoutMs) {
+        final CountDownLatch latch = beginReset();
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!destroyed) load();
+            }
+        });
+        return awaitReset(latch, timeoutMs);
+    }
+
+    private CountDownLatch beginReset() {
+        synchronized (lock) {
+            resetResult = null;
+            resetLatch = new CountDownLatch(1);
+            return resetLatch;
+        }
+    }
+
+    private JsonObject awaitReset(CountDownLatch latch, long timeoutMs) {
+        try {
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        synchronized (lock) {
+            return resetResult;
+        }
+    }
+
+    // MARK: Messages from the page (main thread)
+
+    private void onMessage(WebMessageCompat message, Uri sourceOrigin, boolean isMainFrame, JavaScriptReplyProxy reply) {
+        // Only this app's own top frame: a third-party iframe in the app, or another app, cannot use the channel.
+        if (!isMainFrame || sourceOrigin == null || sourceOrigin.getHost() == null || !sourceOrigin.getHost().equalsIgnoreCase(host)
+                || !"https".equals(sourceOrigin.getScheme())) {
+            return;
+        }
+        if (message.getType() != WebMessageCompat.TYPE_STRING) {
+            return;
+        }
+        JsonObject m = Util.parseObject(message.getData());
+        if (m == null) return;
+        String op = Util.str(m, "op");
+        if (op != null) {
+            // relay.fetch / relay.browse (phase 5) and relay.agent (phase 6) are not built yet.
+            JsonObject out = new JsonObject();
+            out.add("id", m.get("id"));
+            out.addProperty("ok", false);
+            out.addProperty("error", "not_supported");
+            String what = op.equals("agent") ? "relay.agent" : op.startsWith("browse") ? "relay.browse" : "relay." + op;
+            out.addProperty("message", what + " is not available in Relay for Android yet");
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                reply.postMessage(out.toString());
+            }
+            appendConsole("warn: " + what + " is not available in Relay for Android yet (not_supported)");
+            return;
+        }
+        String type = Util.str(m, "type");
+        if ("console".equals(type)) {
+            String level = Util.str(m, "level");
+            appendConsole((level != null ? level : "log") + ": " + orEmpty(Util.str(m, "text")));
+        } else if ("error".equals(type)) {
+            String kind = Util.str(m, "kind");
+            String text = orEmpty(Util.str(m, "text"));
+            appendConsole("resource".equals(kind) ? "error: " + text : (kind != null ? kind : "error") + ": " + text);
+        } else if ("reset".equals(type)) {
+            synchronized (lock) {
+                resetResult = m;
+                if (resetLatch != null) resetLatch.countDown();
+            }
+        }
+    }
+
+    private void appendConsole(String line) {
+        synchronized (lock) {
+            console.add(line.length() > 2000 ? line.substring(0, 2000) : line);
+            while (console.size() > MAX_CONSOLE_LINES) console.remove(0);
+            if (isErrorLine(line) && current != null) {
+                current.errors.add(line);
+            }
+        }
+    }
+
+    public static boolean isErrorLine(String line) {
+        return line.startsWith("error:") || line.startsWith("uncaught:") || line.startsWith("unhandledrejection:");
+    }
+
+    private static String orEmpty(String s) {
+        return s != null ? s : "";
+    }
+
+    // MARK: Serving and navigation
+
+    private final class Client extends WebViewClient {
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            Uri u = request.getUrl();
+            String h = u != null ? u.getHost() : null;
+            if (h == null || !h.toLowerCase(java.util.Locale.ROOT).endsWith(AppRouter.HOST_SUFFIX)) {
+                return null; // the network, as any page (a CORS API works; the native helpers are for the rest)
+            }
+            if (request.isForMainFrame() && h.equalsIgnoreCase(host)) {
+                loadStarted();
+            }
+            AppRouter.Response r = router.respond(h, u.getPath(), request.isForMainFrame());
+            return new WebResourceResponse(r.mimeType(), r.encoding(), r.status, r.reason(), r.headers, new ByteArrayInputStream(r.body));
+        }
+
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            if (!request.isForMainFrame()) {
+                return false;
+            }
+            Uri u = request.getUrl();
+            String scheme = u.getScheme() != null ? u.getScheme().toLowerCase(java.util.Locale.ROOT) : "";
+            String h = u.getHost() != null ? u.getHost().toLowerCase(java.util.Locale.ROOT) : "";
+            if (h.endsWith(AppRouter.HOST_SUFFIX)) {
+                if (h.equals(host)) return false;
+                appendConsole("error: navigation to another app refused: " + u);
+                return true;
+            }
+            if (scheme.equals("http") || scheme.equals("https")) {
+                // Links to websites open outside the app: in Relay's browser.
+                if (hostCallbacks != null) hostCallbacks.openExternal(u.toString());
+                return true;
+            }
+            appendConsole("warn: navigation refused (" + scheme + ": links do not open from apps)");
+            return true;
+        }
+
+        @Override
+        public void onPageStarted(WebView view, String url, Bitmap favicon) {
+            super.onPageStarted(view, url, favicon);
+        }
+
+        @Override
+        public void onPageFinished(WebView view, String url) {
+            super.onPageFinished(view, url);
+            if (url != null && isAppUrl(url)) {
+                loadFinished(null);
+            }
+        }
+
+        @Override
+        public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+            super.onReceivedError(view, request, error);
+            if (request.isForMainFrame()) {
+                String why = android.os.Build.VERSION.SDK_INT >= 23 ? String.valueOf(error.getDescription()) : "error";
+                appendConsole("error: the page failed to load (" + why + ")");
+                loadFinished(why);
+            }
+        }
+
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            // One renderer for every WebView of the app (§4.10): when the agent ends a frozen page's renderer, the app
+            // reloads from the cache in a new WebView. Returning true keeps Relay's process alive (§8.2).
+            Log.w(TAG, "renderer gone for app " + appId + "; reloading it");
+            replaceWebView();
+            return true;
+        }
+    }
+
+    private void replaceWebView() {
+        if (destroyed) return;
+        WebView old = webView;
+        ViewGroup parent = old.getParent() instanceof ViewGroup ? (ViewGroup) old.getParent() : null;
+        int index = parent != null ? parent.indexOfChild(old) : -1;
+        ViewGroup.LayoutParams lp = old.getLayoutParams();
+        synchronized (lock) {
+            rendererRestarts++;
+            current = null;
+        }
+        if (parent != null) parent.removeView(old);
+        old.destroy();
+        webView = makeWebView();
+        if (parent != null) {
+            parent.addView(webView, index, lp != null ? lp : new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        if (hostCallbacks != null) hostCallbacks.onWebViewReplaced(webView);
+        load();
+    }
+
+    /** The page goes (main thread). */
+    public void destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        policy.cancel();
+        synchronized (lock) {
+            lock.notifyAll();
+            if (resetLatch != null) resetLatch.countDown();
+        }
+        if (webView.getParent() instanceof ViewGroup) {
+            ((ViewGroup) webView.getParent()).removeView(webView);
+        }
+        webView.stopLoading();
+        webView.destroy();
+    }
+
+    public boolean isDestroyed() {
+        return destroyed;
+    }
+
+    private <T> T onMain(final java.util.concurrent.Callable<T> body, T fallback) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            try {
+                return body.call();
+            } catch (Exception e) {
+                return fallback;
+            }
+        }
+        final Object[] out = {fallback};
+        final CountDownLatch latch = new CountDownLatch(1);
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    out[0] = body.call();
+                } catch (Exception ignore) {
+                } finally {
+                    latch.countDown();
+                }
+            }
+        });
+        try {
+            latch.await(2, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        @SuppressWarnings("unchecked") T t = (T) out[0];
+        return t;
+    }
+
+    /** Header map helper for tests. */
+    static Map<String, String> headers(AppRouter.Response r) {
+        return r.headers;
+    }
+}

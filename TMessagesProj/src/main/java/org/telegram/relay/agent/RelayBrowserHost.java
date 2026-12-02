@@ -156,6 +156,11 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
             @Override
             public AgentHost.BrowserPage call() {
                 ArticleViewer v = shownViewer();
+                if (v == null) {
+                    // A bot app on top of the stack (B4): the agent's tools act on it.
+                    RelayAppScreen app = RelayApps.topScreen();
+                    if (app != null && app.accountIndex == account) return app.agentPage;
+                }
                 if (v == null) v = minimizedViewer();
                 return v != null ? new Page(v) : null;
             }
@@ -232,6 +237,7 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
         Boolean b = RelayMain.call(new Callable<Boolean>() {
             @Override
             public Boolean call() {
+                if (!(page instanceof Page)) return false;
                 ArticleViewer v = ((Page) page).viewer;
                 return !shown(v) && tab(v) != null;
             }
@@ -244,6 +250,7 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
         RelayMain.call(new Callable<Void>() {
             @Override
             public Void call() {
+                if (!(page instanceof Page)) return null;
                 BottomSheetTabs.WebTabData tab = tab(((Page) page).viewer);
                 BottomSheetTabs tabs = tabs();
                 if (tab != null && tabs != null) {
@@ -252,6 +259,46 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
                 return null;
             }
         }, null);
+    }
+
+    /**
+     * The Apps tab's Browser tile (B4): Relay's browser on a blank page with the address field focused (Telegram's
+     * address mode with its Recently Visited and Bookmarks lists); the blank start is not a visit. Main thread.
+     */
+    void openBrowserTile() {
+        BaseFragment fragment = LaunchActivity.getSafeLastFragment();
+        if (fragment == null) {
+            return;
+        }
+        if (fragment.getParentLayout() instanceof ActionBarLayout && ((ActionBarLayout) fragment.getParentLayout()).getSheetFragment() != null) {
+            fragment = ((ActionBarLayout) fragment.getParentLayout()).getSheetFragment();
+        }
+        final ArticleViewer viewer = fragment.createArticleViewer(false);
+        viewer.open("about:blank");
+        focusAddress(viewer, 0);
+    }
+
+    /** Opens the address mode once the page has its web view (at most 3 s). */
+    private void focusAddress(final ArticleViewer viewer, final int tries) {
+        RelayMain.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!viewer.relayOpenAddress() && tries < 30 && shown(viewer)) {
+                    focusAddress(viewer, tries + 1);
+                }
+            }
+        }, tries == 0 ? 350 : 100);
+    }
+
+    /** Whether the browser shown on top is in address mode now (debug state). */
+    Boolean addressFocused() {
+        return RelayMain.call(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                ArticleViewer v = shownViewer();
+                return v != null && v.relayAddressing();
+            }
+        }, Boolean.FALSE);
     }
 
     /** Minimizes the browser on top (debug remote: as the person's swipe down does). */
@@ -388,6 +435,7 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
         RelayMain.call(new Callable<Void>() {
             @Override
             public Void call() {
+                if (!(page instanceof Page)) return null; // a bot app's screen is on the stack, never paused
                 ArticleViewer v = ((Page) page).viewer;
                 if (v.pages == null || v.pages[0] == null) return null;
                 if (driving && !shown(v) && tab(v) != null) {
@@ -464,6 +512,7 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
             @Override
             public String call() {
                 if (page == null) return "none";
+                if (page instanceof RelayAppScreen.AgentPage) return "app";
                 ArticleViewer v = ((Page) page).viewer;
                 if (shown(v)) return v.sheet.dialog != null ? "dialog" : "activity";
                 if (tab(v) != null) return "minimized";

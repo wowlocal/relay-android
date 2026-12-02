@@ -52,7 +52,17 @@ public final class RelayAgentDebug {
     }
 
     public static void run(final int account, final String op, final Intent intent) {
+        run(account, op, intent, false);
+    }
+
+    /** {@code org.relaychat.DEBUG_APPS} (bot apps, B4): {@link RelayAppsDebug}, answered the same way. */
+    public static void runApps(final int account, final String op, final Intent intent) {
+        run(account, op, intent, true);
+    }
+
+    private static void run(final int account, final String op, final Intent intent, final boolean appsRemote) {
         final String rid = intent.getStringExtra("rid") != null ? intent.getStringExtra("rid") : "0";
+        final String kind = appsRemote ? "DEBUG_APPS" : "DEBUG_AGENT";
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -62,18 +72,19 @@ public final class RelayAgentDebug {
                 JsonObject extra = new JsonObject();
                 boolean ok;
                 try {
-                    ok = handle(account, op == null ? "" : op, intent, extra, out);
+                    ok = appsRemote ? RelayAppsDebug.handle(account, op == null ? "" : op, intent, extra, out)
+                            : handle(account, op == null ? "" : op, intent, extra, out);
                 } catch (Throwable e) {
-                    Log.e(TAG, "DEBUG_AGENT " + op, e);
+                    Log.e(TAG, kind + " " + op, e);
                     out.addProperty("error", String.valueOf(e));
                     ok = false;
                 }
                 out.addProperty("ok", ok);
                 out.add("extra", extra);
                 write(rid, out);
-                Log.i(TAG, "DEBUG_AGENT " + op + " " + (ok ? "ok" : "failed") + " rid=" + rid);
+                Log.i(TAG, kind + " " + op + " " + (ok ? "ok" : "failed") + " rid=" + rid);
             }
-        }, "agent-debug");
+        }, appsRemote ? "apps-debug" : "agent-debug");
         t.start();
     }
 

@@ -1114,6 +1114,42 @@ def context(r):
             db.close()
         return [t[0] for t in rows if t[0]]
 
+    def turn_tool_results(post_id, tries=10):
+        """The tool results of the turn of `post_id` (state.db, read-only): the user row of that post, the assistant
+        rows after it up to the next user row, the tool_call ids they made, and the tool rows answering those ids:
+        [(tool_name, parsed result or the raw text)]. Matched by the turn's own tool_call ids, so a page_text from
+        another turn (or a rolling event list) cannot stand in."""
+        if not post_id or not os.path.exists(state_db):
+            return []
+        for _ in range(tries):
+            db = sqlite3.connect("file:" + state_db + "?mode=ro", uri=True, timeout=5)
+            try:
+                row = db.execute("select id, session_id from messages where platform_message_id = ? and role = 'user' order by id desc limit 1", (post_id,)).fetchone()
+                if row:
+                    nxt = db.execute("select min(id) from messages where session_id = ? and id > ? and role = 'user'", (row[1], row[0])).fetchone()[0] or (1 << 60)
+                    ids = set()
+                    for (calls,) in db.execute("select tool_calls from messages where session_id = ? and id > ? and id < ? and role = 'assistant' and tool_calls is not null", (row[1], row[0], nxt)):
+                        try:
+                            for c in json.loads(calls) or []:
+                                if isinstance(c, dict) and c.get("id"):
+                                    ids.add(c["id"])
+                        except ValueError:
+                            pass
+                    out = []
+                    for name, call_id, content in db.execute("select tool_name, tool_call_id, content from messages where session_id = ? and id > ? and id < ? and role = 'tool'", (row[1], row[0], nxt)):
+                        if call_id not in ids:
+                            continue
+                        try:
+                            out.append((name, json.loads(content)))
+                        except (TypeError, ValueError):
+                            out.append((name, content))
+                    if out or ids:
+                        return out
+            finally:
+                db.close()
+            time.sleep(1.0)
+        return []
+
     def page_text_events():
         return [e for e in events() if e.startswith("page_text")]
 
@@ -1223,10 +1259,14 @@ def context(r):
             turn3 and "minimized" in note3 and ("Kettle $41" in note3 or told_before), {"note": note3[:600], "selection_told_before_in_session": told_before})
     final3 = (replies3[-1] if replies3 else "").lower()
     r.check("the bot answers from the minimized live page ($41; Spoon is the cheapest)", "41" in final3 and "spoon" in final3, replies3[-1:] if replies3 else None)
-    ev = page_text_events()[before:]
-    tools = turn_tools(post3.get("id"))
-    r.check("the bot read the minimized live page (page_text source live, or a snapshot of it)",
-            any(e.endswith(": live") for e in ev) or "client_browser_snapshot" in tools, {"page_text": ev, "tools": tools})
+    # The turn's own tool results in state.db, matched by its tool_call ids (the review: the event list rolls over at 40,
+    # so slicing it by an earlier length could miss the read).
+    results = turn_tool_results(post3.get("id"))
+    live_reads = [res for name, res in results if name == "client_browser_page_text" and isinstance(res, dict) and res.get("source") == "live"]
+    snapshots = [res for name, res in results if name == "client_browser_snapshot" and isinstance(res, dict) and res.get("ok")]
+    r.check("the bot read the minimized live page (its page_text answered source live, state minimized; or a snapshot of it)",
+            any(res.get("state") == "minimized" and "/dynamic" in (res.get("url") or "") for res in live_reads) or bool(snapshots),
+            {"tool_results": [(name, {k: res.get(k) for k in ("ok", "source", "state", "url")} if isinstance(res, dict) else str(res)[:80]) for name, res in results]})
     r.shot("ctx-2c-chat-minimized.png", "The DM: the bot answers about the minimized page", "ask")
     st = d.state()
     prompted, res = r.open_page(url=SHOP, answer="allow", timeout=60)
@@ -1242,8 +1282,47 @@ def context(r):
     r.step("close", {})
     time.sleep(1.5)
 
-    # 4. App context: Phase 4 (bot apps) is not built; the hook is there (debug op app-used) but no app screen exists.
-    print("\n  (case 4, the bot app used last, waits for Phase 4: no app screen on Android yet)")
+    # 4. The bot app used last: the person opens a bot app from the Apps tab and closes it (real taps), then asks.
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("relay_agent_apps", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_apps.py"))
+    _apps = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_apps)
+    x = _apps.Apps(r)
+    status, listed = r.http("GET", PLUGIN + "/v1/apps?user_id=" + a.user)
+    tea = next((y for y in listed.get("apps", []) if y.get("name") == "Tea Timer"), None)
+    if not tea:
+        status, tea = x.create("tea-timer", "Tea Timer", "🫖", "#34c759")
+    tea_id = (tea or {}).get("id")
+    status, _ = x.api("POST", f"/{tea_id}/versions", {"files": {"index.html": __import__("base64").b64encode(
+        ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Tea Timer</title>"
+         "<body style='font:18px system-ui;padding:80px 20px'><h1>Tea Timer</h1><p>Green tea: 2 min · Black tea: 4 min</p>"
+         "<button>Start 3 min</button><!-- run %s --></body>" % run).encode()).decode()}, "message": "context case"})
+    x.remote("pull")
+    x.remote("tab")
+    time.sleep(1.5)
+    tile = x.tile("app:" + tea_id) if tea_id else None
+    if tile:
+        d.tap(tile["frame"]["cx"], tile["frame"]["cy"])  # a real tap on the tile
+    time.sleep(3.0)
+    st4 = x.state()
+    r.check("the person opened the bot app from the Apps tab (a real tap on its tile)", st4.get("openApp") == tea_id, {k: st4.get(k) for k in ("top", "openApp")})
+    r.shot("ctx-4a-app-open.png", "The person opens the bot's “Tea Timer” app from the Apps tab", "app")
+    ui4 = x.ui()
+    if ui4.get("close"):
+        d.tap(ui4["close"]["cx"], ui4["close"]["cy"])  # ✕, a real tap
+    time.sleep(1.5)
+    st4 = x.state()
+    b = browsing()
+    used = b.get("app") or {}
+    r.check("closing it (✕, a real tap) records the app used last (closed)", not st4.get("openApp") and used.get("id") == tea_id and used.get("open") is False, {"open": st4.get("openApp"), "app": used})
+    post4, replies4 = ask("what was I just using?", "4-app")
+    ctx4 = (post4.get("props") or {}).get("relay_context") or {}
+    r.check("the post names the app (relay_context.app: Tea Timer, closed)", (ctx4.get("app") or {}).get("name") == "Tea Timer" and (ctx4.get("app") or {}).get("open") is False, ctx4.get("app"))
+    turn4 = api_content(post4.get("id"))
+    r.check("the turn's note names the app", turn4 and "Tea Timer" in (turn4.get("api_content") or ""), ((turn4 or {}).get("api_content") or "")[:500] if turn4 else None)
+    final4 = (replies4[-1] if replies4 else "").lower()
+    r.check("the bot says its name (Tea Timer)", "tea timer" in final4, replies4[-1:] if replies4 else None)
+    r.shot("ctx-4b-chat-app.png", "The DM: “what was I just using?” and the bot naming the app", "ask")
 
     # 5. A shared channel and a DM with a person get no browsing context (the descriptor has news: the shop).
     if ptoken:

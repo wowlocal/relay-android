@@ -94,4 +94,9 @@ public final class ReloadPolicy {
     public synchronized int reloads() {
         return reloads;
     }
+
+    /** A head reload is scheduled and has not run yet (a load report does not schedule another). */
+    public synchronized boolean reloadPending() {
+        return reloadWork != null;
+    }
 }

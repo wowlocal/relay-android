@@ -227,6 +227,17 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         return who == counter || super.verifyDrawable(who);
     }
 
+    // Relay: whether the label is cut (ellipsized) at its current width (the six-tab check, docs/relay/AGENT-BROWSER.md §4.12).
+    public boolean relayLabelTruncated() {
+        android.text.Layout l = textView.getLayout();
+        return l != null && l.getLineCount() > 0 && l.getEllipsisCount(0) > 0;
+    }
+
+    // Relay: the label as shown (debug state).
+    public String relayLabel() {
+        return String.valueOf(textView.getText());
+    }
+
     public void setCounter(String text, boolean isError, boolean animated) {
         counter.setText(text, animated);
         isHasCounterAnimator.setValue(!TextUtils.isEmpty(text), animated);
@@ -597,7 +608,8 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
 
         // Relay: the Threads and Mentions main tabs (static icons, tinted like the other tabs).
         RELAY_THREADS(TabAnimationType.STATIC, R.drawable.relay_tab_threads),
-        RELAY_MENTIONS(TabAnimationType.STATIC, R.drawable.filled_chatlist_mention);
+        RELAY_MENTIONS(TabAnimationType.STATIC, R.drawable.filled_chatlist_mention),
+        RELAY_APPS(TabAnimationType.STATIC, R.drawable.relay_tab_apps);
 
         public final @RawRes int iconToFilled;
         public final @RawRes int iconToOutline;

@@ -168,6 +168,15 @@ public final class RelayAgentHooks {
         }
     }
 
+    /** LaunchActivity.onResume: Relay is in front again; the selected account's bot apps are pulled (B4). */
+    public static void onAppResumed() {
+        try {
+            RelayAgentCoordinator.onForeground();
+        } catch (Throwable t) {
+            Log.e(TAG, "apps on resume", t);
+        }
+    }
+
     /** "Clear Browsing History" in the browser's menu (WebActionBar): what bots could learn, and Telegram's history. */
     public static void onClearBrowsingHistory(org.telegram.ui.ArticleViewer viewer) {
         try {
@@ -188,6 +197,12 @@ public final class RelayAgentHooks {
             RelayBrowsing.deleteFor(userId);
         } catch (Throwable t) {
             Log.e(TAG, "browsing context delete", t);
+        }
+        try {
+            // The account's bot apps: their cache and their WebView profile (§8.10).
+            RelayApps.deleteFor(userId);
+        } catch (Throwable t) {
+            Log.e(TAG, "apps delete", t);
         }
     }
 

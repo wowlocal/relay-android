@@ -106,6 +106,8 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     private volatile AgentHost.BrowserPage drivingPage;
     private volatile String drivingBot;
     private volatile boolean stopped;
+    /** The account's bot apps (B4); null until the host sets them (app verbs then answer not_supported). */
+    private volatile AgentHost.Apps apps;
 
     // Session-thread state.
     private final ArrayDeque<AgentCommand> queue = new ArrayDeque<AgentCommand>();
@@ -128,6 +130,11 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     private boolean coverUp;
     private AgentCommand activeBot;
     private AgentHost.BrowserPage browser;
+    /**
+     * The running command acts on its bot's own app (iOS {@code runningOnOwnApp}): no permission, eval without a
+     * sheet ({@code approval: app}), no bar (the cover still shows), Stop does not interrupt it.
+     */
+    private boolean runningOnOwnApp;
     private AgentHost.ConsentPrompt consentPrompt;
     private String handOverId;
     private String handOverBot;
@@ -211,6 +218,11 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
 
     public String deviceId() {
         return store.deviceId;
+    }
+
+    /** The account's bot apps (B4): {@code app_open}, {@code app_report} and the agent on an app. */
+    public void setApps(AgentHost.Apps apps) {
+        this.apps = apps;
     }
 
     void post(Runnable r) {
@@ -340,8 +352,8 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
 
     /** Ack lane: claims the command, then queues it on the session thread. */
     private void claimAndQueue(final AgentCommand command) {
-        if (command.action.equals("app_report")) {
-            // A device that shows the app claims its load report first (bot apps are phase B4: none shows it here).
+        if (command.action.equals("app_report") && !showsApp(command.string("app"))) {
+            // A device that shows the app claims its load report first; this one answers only if none does.
             sleep(timing.appReportDelayMs);
         }
         final boolean[] cancelRequested = {false};
@@ -366,6 +378,19 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 queueClaimed(command, cancelRequested[0]);
             }
         });
+    }
+
+    /** Whether this device shows the app now (its screen is open), for the app_report claim. Ack lane. */
+    private boolean showsApp(String appId) {
+        AgentHost.Apps a = apps;
+        if (a == null || appId == null || appId.isEmpty()) {
+            return false;
+        }
+        try {
+            return a.openScreen(appId.toLowerCase(java.util.Locale.ROOT)) != null;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /**
@@ -608,9 +633,32 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             return AgentResult.failure("cancelled", "the bot cancelled this command before it ran");
         }
         if (command.action.startsWith("app_")) {
-            return AgentResult.failure("not_supported", "bot apps are not in Relay for Android yet (" + command.action + ")");
+            return runAppCommand(command);
         }
         final AgentHost.BrowserPage top = screens.topPage();
+        // The bot's own app on top: the person's own tool, no permission (iOS runningOnOwnApp). A website address with
+        // an app on top opens a new browser, which needs the permission as always.
+        final boolean opensWebsite = (command.action.equals("open") || command.action.equals("navigate")) && command.string("url") != null;
+        final AgentHost.BrowserPage ownPage = onSession(new Callable<AgentHost.BrowserPage>() {
+            @Override
+            public AgentHost.BrowserPage call() {
+                AgentHost.BrowserPage p = top != null ? top : (browser != null && browser.isAlive() ? browser : null);
+                runningOnOwnApp = !opensWebsite && p != null && p.appId() != null && command.botUserId.equals(p.appBotUserId());
+                return runningOnOwnApp ? p : null;
+            }
+        });
+        if (ownPage != null) {
+            if (command.action.equals("hand_over")) {
+                onSessionRun(new Runnable() {
+                    @Override
+                    public void run() {
+                        runningOnOwnApp = false;
+                    }
+                });
+                return AgentResult.failure("not_supported", "the page is the person's app: they can use it already; ask them in the chat instead of handing it over");
+            }
+            return execute(command);
+        }
         final boolean noPage = onSession(new Callable<Boolean>() {
             @Override
             public Boolean call() {
@@ -696,6 +744,137 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             });
         }
         return execute(command);
+    }
+
+    // MARK: Bot apps (runner thread)
+
+    /**
+     * {@code app_open {app}}: shows the bot's app (its cached head) so the browser tools act on it; {@code app_report
+     * {app, version, wait_ms?, screenshot?}}: after a push, how the open app loaded that version, or that it is not
+     * open (iOS {@code runAppCommand}). No permission: an app is the person's own tool, made by this bot.
+     */
+    private AgentResult runAppCommand(final AgentCommand command) {
+        String raw = command.string("app");
+        final String appId = raw != null ? raw.trim().toLowerCase(java.util.Locale.ROOT) : "";
+        if (appId.isEmpty()) {
+            return AgentResult.failure("bad_args", command.action + " needs app (the app id)");
+        }
+        final AgentHost.Apps a = apps;
+        if (a == null) {
+            return AgentResult.failure("not_supported", "this Relay has no bot apps (" + command.action + ")");
+        }
+        if (!command.action.equals("app_open") && !command.action.equals("app_report")) {
+            return AgentResult.failure("unknown_action", "unknown app action " + command.action + "; use app_open or app_report");
+        }
+        onSessionRun(new Runnable() {
+            @Override
+            public void run() {
+                store.setPhase(CommandStore.Phase.EXECUTING, command);
+            }
+        });
+        if (a.botOf(appId) == null) {
+            a.pull(command.action + " " + appId);
+        }
+        String bot = a.botOf(appId);
+        if (bot == null) {
+            return AgentResult.failure("app_not_found", "the device has no app " + appId + " (deleted, or not this person's)");
+        }
+        if (!bot.equals(command.botUserId)) {
+            return AgentResult.failure("not_your_app", appId + " was made by another bot");
+        }
+        String version = command.string("version");
+        if (version != null && !version.isEmpty()) {
+            a.ensureVersion(appId, version);
+        }
+        String name = a.nameOf(appId);
+        String head = a.headOf(appId) != null ? a.headOf(appId) : "";
+        if (command.action.equals("app_open")) {
+            final AgentHost.AppPage screen = a.show(appId);
+            if (screen == null) {
+                return AgentResult.failure("unavailable", "the app cannot be shown now");
+            }
+            onSessionRun(new Runnable() {
+                @Override
+                public void run() {
+                    if (browser != null && !screen.equals(browser)) {
+                        removeBar();
+                    }
+                    browser = screen;
+                    note("app_open " + appId + " for " + command.botUsername);
+                }
+            });
+            JsonObject report = screen.loadReport(head, 8_000);
+            report.remove("waited_ms");
+            boolean ok = report.has("reloaded") && report.get("reloaded").getAsBoolean();
+            AgentResult result = ok
+                    ? AgentResult.ok("showing " + name + " (" + appId + " " + (head.isEmpty() ? "no version" : head) + ") on the person's phone; the browser tools (snapshot, click, type, screenshot, console, eval) now act on it")
+                    : AgentResult.failure("not_reloaded", "showing " + name + " (" + appId + ") on the person's phone, but " + (report.has("detail") ? report.get("detail").getAsString() : "it did not finish loading"));
+            PageRuntime runtime = screen.runtime();
+            if (runtime != null) {
+                result.url = runtime.url();
+                result.title = runtime.title();
+            }
+            for (Map.Entry<String, com.google.gson.JsonElement> e : report.entrySet()) result.extra.add(e.getKey(), e.getValue());
+            if (ok) {
+                // Through the executor: the agent's indexes then name this observation's elements.
+                result = executor.attachObservation(result);
+            }
+            return result;
+        }
+        // app_report
+        String want = version != null && !version.isEmpty() ? version : head;
+        Integer waitArg = command.integer("wait_ms");
+        long wait = Math.min(Math.max(waitArg != null ? waitArg : 3_000, 200), 15_000);
+        boolean background = !app.isForeground();
+        com.google.gson.JsonArray widgets = a.widgetReports(appId, want, background);
+        AgentHost.AppPage screen = a.openScreen(appId);
+        if (screen == null) {
+            AgentResult result = AgentResult.ok(name + " is not open on the person's phone; " + want
+                    + " is cached there (its icon in the Apps tab shows New or Updated) and loads when they open it");
+            result.extra.addProperty("open", false);
+            result.extra.addProperty("app", appId);
+            result.extra.addProperty("cached_version", a.cachedVersion(appId));
+            if (widgets != null) {
+                result.extra.add("widgets", widgets);
+                result.outcome += "; " + describeWidgets(widgets);
+            }
+            return result;
+        }
+        JsonObject report = screen.loadReport(want, wait);
+        boolean reloaded = report.has("reloaded") && report.get("reloaded").getAsBoolean();
+        int errors = report.has("errors") && report.get("errors").isJsonArray() ? report.getAsJsonArray("errors").size() : 0;
+        AgentResult result = reloaded
+                ? AgentResult.ok("the open app reloaded " + want + " in " + (report.has("load_ms") ? report.get("load_ms").getAsString() : "0") + " ms with " + errors + " error" + (errors == 1 ? "" : "s"))
+                : AgentResult.failure("not_reloaded", report.has("detail") ? report.get("detail").getAsString() : "the open app did not reload");
+        for (Map.Entry<String, com.google.gson.JsonElement> e : report.entrySet()) result.extra.add(e.getKey(), e.getValue());
+        if (widgets != null) {
+            result.extra.add("widgets", widgets);
+            result.outcome += "; " + describeWidgets(widgets);
+        }
+        PageRuntime runtime = screen.runtime();
+        if (runtime != null) {
+            result.url = runtime.url();
+            Boolean shot = command.bool("screenshot");
+            if (shot != null && shot) {
+                result.imageJpeg = runtime.screenshotJpeg(900, 70);
+            }
+        }
+        return result;
+    }
+
+    /** One line about the widgets of an app_report (iOS {@code describeWidgets}, shortened). */
+    static String describeWidgets(com.google.gson.JsonArray widgets) {
+        int rendered = 0;
+        String reason = null;
+        for (com.google.gson.JsonElement e : widgets) {
+            JsonObject w = e.getAsJsonObject();
+            if (w.has("rendered") && w.get("rendered").getAsBoolean()) {
+                rendered++;
+            } else if (reason == null && w.has("reason")) {
+                reason = w.get("reason").getAsString();
+            }
+        }
+        return widgets.size() + " widget" + (widgets.size() == 1 ? "" : "s") + ", " + rendered + " rendered" + (reason != null ? " (" + reason + ")" : "");
     }
 
     /** Asks the person (blocking the runner) until they answer, the bot cancels, or the deadline. */
@@ -841,6 +1020,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                     }
                 }
                 barActivity = "";
+                runningOnOwnApp = false;
             }
         });
         // The code line reads the page's address (the main thread), so it is worked out here, off the session thread.
@@ -995,6 +1175,10 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             public AgentHost.BrowserPage call() {
                 AgentHost.BrowserPage p = browser;
                 evalGrants.clearAll();
+                if (p == null && runningOnOwnApp) {
+                    // close as a bot's first command on its own app: the session has not taken the page yet.
+                    p = screens.topPage();
+                }
                 removeBar();
                 removeCover();
                 browser = null;
@@ -1022,7 +1206,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 if (personHasPage()) {
                     return "the person took the page over";
                 }
-                if (running != null && !allowedBots.contains(running.botUserId)) {
+                if (running != null && !allowedBots.contains(running.botUserId) && !runningOnOwnApp) {
                     return "the person stopped you";
                 }
                 return null;
@@ -1125,8 +1309,8 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         return onSession(new Callable<Boolean>() {
             @Override
             public Boolean call() {
-                // Bot apps are phase B4: a page that is a bot's app names its bot.
-                return browser != null && browser.appId() != null && botUserId.equals(browser.appBotUserId());
+                // The page the command acts on is the bot's own app (its screen names its bot).
+                return runningOnOwnApp && browser != null && browser.appId() != null && botUserId.equals(browser.appBotUserId());
             }
         });
     }
@@ -1605,6 +1789,8 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 s.addProperty("handOverId", handOverId != null ? handOverId : "");
                 s.addProperty("takenOver", takenOverSince >= 0);
                 s.addProperty("browserOpen", browser != null);
+                s.addProperty("browserApp", browser != null && browser.appId() != null ? browser.appId() : "");
+                s.addProperty("runningOnOwnApp", runningOnOwnApp);
                 s.addProperty("hosting", hosting);
                 s.addProperty("deviceId", store.deviceId);
                 JsonObject pending = new JsonObject();

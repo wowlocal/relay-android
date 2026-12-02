@@ -537,6 +537,11 @@ public final class AppSync {
         return null;
     }
 
+    /** A line in the sync log from the host (reloads, resets, deletes), with the same ms stamps. Any thread. */
+    public void noteFromHost(String text) {
+        note(text);
+    }
+
     private void note(String text) {
         String stamp = new SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT).format(new Date(clock.wallMs()));
         synchronized (this) {

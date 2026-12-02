@@ -227,6 +227,53 @@ public final class AgentHost {
         void setCover(BrowserPage page, boolean up, String botName);
     }
 
+    /** A bot app's screen (B4): a page screen whose load reports the app verbs read. */
+    public interface AppPage extends BrowserPage {
+        /**
+         * Waits up to {@code timeoutMs} for the page to finish loading {@code version} (reloading it when it shows
+         * another version and the device's head is that one) and describes the load, iOS {@code loadReport}:
+         * {@code {open: true, app, reloaded, version, load_ms, update_to_loaded_ms?, waited_ms, errors, failed?, console,
+         * title}}, or {@code {open: true, app, reloaded: false, shown_version, detail, console}} when it did not.
+         */
+        com.google.gson.JsonObject loadReport(String version, long timeoutMs);
+    }
+
+    /**
+     * The account's bot apps as the session's app verbs need them ({@code app_open}, {@code app_report}; docs
+     * relay-agent-browser.md "The agent on an app"). Blocking calls; never on the main thread.
+     */
+    public interface Apps {
+        /** The bot that made the app, or null when this device does not list it. */
+        String botOf(String appId);
+
+        /** The app's name ("" when unknown). */
+        String nameOf(String appId);
+
+        /** The app's head as the device lists it ("" before the first push), or null when unknown. */
+        String headOf(String appId);
+
+        /** The version of the head snapshot cached on this device, or "". */
+        String cachedVersion(String appId);
+
+        /** Pulls the list, heads and data now. */
+        void pull(String reason);
+
+        /** Makes {@code version} the app's head on this device (fetched if needed); false when it could not be. */
+        boolean ensureVersion(String appId, String version);
+
+        /** The app's screen shown on this device (on the main stack), or null. */
+        AppPage openScreen(String appId);
+
+        /** Shows the app's screen (its cached head) on top; null when it cannot be shown now. */
+        AppPage show(String appId);
+
+        /**
+         * The widgets {@code version} declares, each {@code {id, size, rendered, reason?, shown_in_tab}}, or null when
+         * it declares none ({@code background}: Relay is not in front, so nothing renders, §8.9).
+         */
+        com.google.gson.JsonArray widgetReports(String appId, String version, boolean background);
+    }
+
     /** The app's state, for what may be claimed now. */
     public interface AppState {
         /** The app is in front (Relay: !ApplicationLoader.mainInterfacePaused). */

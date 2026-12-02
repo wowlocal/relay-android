@@ -520,10 +520,17 @@ final class RelayAgentUi implements AgentHost.Ui {
                     cover = null;
                     return;
                 }
-                if (!(page instanceof RelayBrowserHost.Page)) return;
-                ArticleViewer viewer = ((RelayBrowserHost.Page) page).viewer;
-                if (viewer.pages == null || viewer.pages[0] == null || !viewer.pages[0].isWeb()) return;
-                ViewGroup container = viewer.pages[0].webViewContainer;
+                ViewGroup container;
+                if (page instanceof RelayAppScreen.AgentPage) {
+                    // A bot app (B4): no bar, but the cover over its web view while a command runs.
+                    container = ((RelayAppScreen.AgentPage) page).screen().webContainer();
+                    if (container == null) return;
+                } else {
+                    if (!(page instanceof RelayBrowserHost.Page)) return;
+                    ArticleViewer viewer = ((RelayBrowserHost.Page) page).viewer;
+                    if (viewer.pages == null || viewer.pages[0] == null || !viewer.pages[0].isWeb()) return;
+                    container = viewer.pages[0].webViewContainer;
+                }
                 if (cover != null && cover.getParent() == container) return;
                 if (cover != null) AndroidUtilities.removeFromParent(cover);
                 coverBot = botName;

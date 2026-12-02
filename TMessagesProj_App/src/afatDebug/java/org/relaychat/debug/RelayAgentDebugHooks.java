@@ -17,11 +17,14 @@ import org.telegram.messenger.UserConfig;
  *
  * <pre>
  * adb shell am broadcast -a org.relaychat.DEBUG_AGENT -p org.relaychat.android.debug --es op state --es rid 42
+ * adb shell am broadcast -a org.relaychat.DEBUG_APPS -p org.relaychat.android.debug --es op state --es rid 43
  * </pre>
  * See {@code org.telegram.relay.agent.RelayAgentDebug} (ops run on their own thread; the answer is files/relay-agent-<rid>.json).
  */
 public class RelayAgentDebugHooks extends ContentProvider {
     public static final String ACTION_AGENT = "org.relaychat.DEBUG_AGENT";
+    /** Bot apps (B4): {@code org.telegram.relay.agent.RelayAppsDebug}. */
+    public static final String ACTION_APPS = "org.relaychat.DEBUG_APPS";
 
     @Override
     public boolean onCreate() {
@@ -30,11 +33,16 @@ public class RelayAgentDebugHooks extends ContentProvider {
             return false;
         }
         IntentFilter filter = new IntentFilter(ACTION_AGENT);
+        filter.addAction(ACTION_APPS);
         BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context c, Intent intent) {
                 String op = intent.getStringExtra("op");
-                org.telegram.relay.agent.RelayAgentDebug.run(UserConfig.selectedAccount, op, intent);
+                if (ACTION_APPS.equals(intent.getAction())) {
+                    org.telegram.relay.agent.RelayAgentDebug.runApps(UserConfig.selectedAccount, op, intent);
+                } else {
+                    org.telegram.relay.agent.RelayAgentDebug.run(UserConfig.selectedAccount, op, intent);
+                }
             }
         };
         if (Build.VERSION.SDK_INT >= 33) {
