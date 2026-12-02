@@ -38,7 +38,9 @@ from test_a4_live import Rest, wait_until, read_app_file  # noqa: E402
 from test_a7a_threads_links import ui_state, has_text  # noqa: E402
 
 PROBE = "[relay-e2e tabs]"
-LABELS = ("Chats", "Threads", "Mentions", "Settings", "Profile", "Contacts", "Calls")
+# Apps (bot apps, docs/relay/AGENT-BROWSER.md §4.12) is the sixth tab since the Agent Browser port (phase 4).
+LABELS = ("Chats", "Threads", "Mentions", "Apps", "Settings", "Profile", "Contacts", "Calls")
+BAR = ["Chats", "Threads", "Mentions", "Apps", "Settings", "Profile"]
 
 
 def shot(d, name):
@@ -236,7 +238,7 @@ def main():
         h = screen_height(d)
         nodes = d.dump()
         labels, _ = bar(d, nodes)
-        check.ok("tab bar: Chats · Threads · Mentions · Settings · Profile", labels == ["Chats", "Threads", "Mentions", "Settings", "Profile"], str(labels))
+        check.ok("tab bar: Chats · Threads · Mentions · Apps · Settings · Profile", labels == BAR, str(labels))
         header_threads = [n for n in nodes if (n.desc.startswith("Threads") or n.text == "Threads") and n.bounds[3] < h * 0.8]
         check.ok("chat list header has no Threads button", not header_threads, str(header_threads))
         threads_tab = next((n for n in nodes if n.desc.startswith("Threads") and n.bounds[1] > h * 0.8), None)
@@ -380,7 +382,7 @@ def main():
         st = wait_until(lambda: (lambda s: s if "collapsed reply threads are off" in str(s.get("empty")) else None)(tabs_state(d)), timeout=15)
         check.ok("CRT off: the Threads tab says so", st is not None, str(tabs_state(d).get("empty")))
         labels, _ = bar(d)
-        check.ok("CRT off: the Threads tab stays", labels == ["Chats", "Threads", "Mentions", "Settings", "Profile"], str(labels))
+        check.ok("CRT off: the Threads tab stays", labels == BAR, str(labels))
         check.ok("CRT off: no Threads badge", (st or {}).get("badge") == "-", str((st or {}).get("badge")))
         shot(d, "threads-crt-off")
         set_crt(alice, True)
@@ -397,7 +399,7 @@ def main():
         tap_tab(d, "Mentions", wait=3)
         shot(d, "mentions-dark")
         labels, _ = bar(d)
-        check.ok("dark theme: tab bar intact", labels == ["Chats", "Threads", "Mentions", "Settings", "Profile"], str(labels))
+        check.ok("dark theme: tab bar intact", labels == BAR, str(labels))
         d.broadcast("org.relaychat.DEBUG_TABS", op="theme", dark="0")
         time.sleep(4)
         tap_tab(d, "Chats", wait=2)
