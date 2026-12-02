@@ -1,0 +1,893 @@
+# Relay for Android — Agent Browser (design)
+
+Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Nothing is built yet.
+This is the build spec for the port of iOS's Relay Agent Browser. The iOS reference is
+`~/Developer/relay-calls-integration/ios-device` on branch `relay/agent-browser` at `d19e9cfb58`, which is read-only from
+here. Its complete design, wire contract and test record is `docs/relay-agent-browser.md` there (cited below as
+**iOS §<section>**). This document repeats the contract only where Android has to decide something; for everything
+else, iOS § is the spec.
+
+Paths below are relative to this repo unless they start with `ios:`. Abbreviations for the Telegram files cited most
+often (all under `TMessagesProj/src/main/java/org/telegram/`):
+
+| Abbr. | File |
+|---|---|
+| AV | `ui/ArticleViewer.java` (16,747 lines) |
+| BWVC | `ui/web/BotWebViewContainer.java` (5,584) |
+| BST | `ui/ActionBar/BottomSheetTabs.java` |
+| BF | `ui/ActionBar/BaseFragment.java` |
+| LA | `ui/LaunchActivity.java` |
+| MTA | `ui/MainTabsActivity.java` |
+| MC | `messenger/MessagesController.java` |
+| BR | `messenger/browser/Browser.java` |
+| WAB | `ui/web/WebActionBar.java` |
+
+---
+
+## 1. Goal and scope
+
+A Hermes bot that chats with a person in Mattermost drives the in-app browser of that person's **Relay for Android**
+exactly as it drives Relay for iOS today. It uses the same server plugin `org.relaychat.browser` (0.7.0, contract v2) and
+the same Hermes plugin `relay_browser` (0.9.0), and **neither of them changes** (§7 lists the few places where Android
+behaviour differs from what their texts say). The same bot tools work against an Android phone unchanged.
+
+Scope is everything iOS has (iOS §Pieces … §Widgets):
+
+1. **Driver and contract v2 transport.** Gepetto's page observation plus page-agent's extras (taps, hover with `:hover`
+   emulation and `hoverable`, rich text editors, sliders, sideways scrolling, agent indexes), every verb of iOS §Wire
+   contract, claim / ack (`device_id`, 8 s window, `remaining_ms`), results posted again until the deadline,
+   cancel (`cancel` event, `cancel_came_late`), one command at a time in arrival order, saved phases and the
+   `app_restarted` report, a foreground-only watchdog with `page_frozen`, WebSocket replay dedup (500 ids), the v1
+   fallback for `contract_version` 1.
+2. **Person UX.** A consent sheet ("Let <bot> use your browser?") whose Allow can be touched and held for **Always
+   Allow <bot>**, saved per account. The agent bar has Take over / Give back / Stop / Done, and a touch and hold on Stop
+   gives "Stop and Forget Permission". A cover with the "<bot> is working" hint. The non-blocking hand-over, with
+   `person_in_control` and take-over records. **Eval**, gated by the allowlist the plugin sends in the command, with the
+   code sheet, per-origin site grants, trusted (always-allowed) bots and the origin re-check. Sheets and the bar are
+   never under the keyboard. The HTTP sign-in dialog shows as the blocker `http_auth`. The minimized-browser rules apply
+   (a person-minimized browser stays minimized for 30 s of the bot's task).
+3. **Browsing context.** Visits (a ring of 30), kept page texts (6), the app used last and the live browser's state;
+   `props.relay_context` on the person's DM posts to bots; the `page_text` verb; "Clear Browsing History" in the
+   browser's menu.
+4. **Bot apps.** Apps and versions on the plugin, served per origin with live reload (a 120 ms debounce), a data
+   channel (`relay.data` / `onData`), the **Apps** tab with the Browser tile, an app screen with its capsule menu,
+   `app_open`, `app_report` and `console`.
+5. **Native helpers.** `relay.fetch` uses the browser's cookies, with Set-Cookie written back. `relay.browse` runs a
+   pool of hidden pages; when a page needs the person it shows to them with the bar in its hand-over form.
+6. **relay.agent.** `tools`, `call`, `ask`, `tell` and `status`, a result cache, the tell outbox and presence
+   (`POST /v2/presence`).
+7. **Widgets.** Declared in `relay.json` (S/M/L), laid out on a 4-column grid with a stable order, backed by pooled
+   web views with snapshots, drawn on glass. Widgets can be interactive. A tile morphs into its app. A DEBUG scroll
+   benchmark posts to `/v2/debug/bench`.
+8. **Sign-in popups** that keep `window.opener`.
+
+Product rules are those of iOS: a personal tool, no prompts for apps, the bot's own app needs no permission
+(`approval: app`), and page reads never carry password, card or one-time-code values.
+
+## 2. What the Android codebase gives us (evidence)
+
+### 2.1 The in-app browser
+
+- **Opening a link.** `Browser.openUrl` (BR:365) runs Relay's link interception first (BR:369-377, `RelayLinks`). It
+  then opens in-app only when `inappBrowser` holds (BR:500-505), which requires
+  `MessagesController.isWebBrowserOpenInApp(url)` (MC:25412) and therefore a non-null `webBrowserSettings`.
+  `openInTelegramBrowser` (BR:563-581) first tries `BottomSheetTabs.tryReopenTab(url)`. Failing that, it calls
+  `fragment.getArticleViewer().open(url)` or `createArticleViewer(false).open(url)` (BF:1595).
+- **⚠ In-app may be off in Relay today.** The bridge answers `account.getWebBrowserSettings` with
+  `webBrowserSettingsNotModified` (`relay/bridge/RelayStubs.java:42`), and the fetcher then calls back with `null`
+  (MC:25560-25561). With no cached settings, `webBrowserSettings` stays `null`, so `isWebBrowserInAppEnabled()` (MC:25408)
+  and `isWebBrowserOpenInApp()` both return false. Link taps then go to the **external** browser, and popups take the
+  plain-WebView path (below). This needs a probe on a fresh install. In any case Relay must answer a real
+  `TL_webBrowserSettings` with `open_external_browser = false` and no exceptions, which is phase B0 (§5).
+- **Browser objects.** One browser is one `ArticleViewer` shown as a sheet (`ArticleViewer.Sheet`, AV:15873, attached
+  to a fragment through `BF.addSheet`). It has two `PageLayout`s (`pages[0]` on top, AV:14991) for page transitions,
+  plus `pagesStack`. A web page is `PageLayout.TYPE_WEB` (AV:2040-2044). Each page holds a `BotWebViewContainer`
+  (`webViewContainer`, AV:15112), which owns a `BotWebViewContainer.MyWebView` (BWVC:3951) inside a
+  `WebViewSwipeContainer`. `pages[0].getWebView()` is the page on top. `getLastWebView()` (AV:2054) creates one if
+  missing, so the agent never calls it just to look.
+- **The browser on top.** `LaunchActivity.getSafeLastFragment()` (LA:9073), then `BF.getLastSheet()` (BF:157), which is
+  an `ArticleViewer.Sheet` when `isShown()`. `BF.getArticleViewer()` (BF:1578) also looks in the sheet fragment of an
+  `ActionBarLayout`. All attached browsers are in `ArticleViewer.activeSheets` (AV:244; added in `attachInternal`
+  AV:15983, removed AV:16064).
+- **Minimize, restore, close.** `Sheet.dismiss(true)` (AV:16022) minimizes into `BottomSheetTabsOverlay` and from there
+  into `BottomSheetTabs`. `saveState()` (AV:15927) makes a `WebTabData` with `articleViewer` set (BST:938, field
+  BST:990). `release()` (AV:16039) **pauses the page** (`PageLayout.pause()` → `WebView.onPause()`) and **removes the
+  window view from its parent**, so a minimized browser's WebView is detached and paused. Minimized tabs live in the
+  static per-account map `BottomSheetTabs.tabs` (BST:252, `getTabs(account)` BST:291). Restore is
+  `BottomSheetTabs.openTab(tab)` (BST:100-117: `addSheet`, `attachInternal`, `animateOpen`). Close is
+  `Sheet.dismiss(false)` or `tabs.tryRemoveTabWith(articleViewer)` (BST:404). `ArticleViewer.close(byBackPress, force)`
+  is at AV:5983.
+- **Dialog windows.** `BottomSheetTabDialog.checkSheet` (`ui/ActionBar/BottomSheetTabDialog.java:28-39`) puts the browser
+  sheet into its **own Dialog window** on tablets (`AndroidUtilities.isTablet()`), when a dialog is already on top, or
+  when the sheet had a dialog before. Our sheets and the bar must work in both hostings. The test AVD
+  `ntsd-xplat-api35` uses the `pixel_tablet` profile, but it runs with `wm size 750x1536` at 320 dpi (375 dp wide), so
+  `isTablet()` is false and the sheet is activity-hosted there; the dialog-hosted case is checked once with the override
+  removed (`wm size reset`) and restored afterwards.
+- **Page lifecycle.** Each of these has a hook point:
+  - `onPageStarted` (BWVC:4377) calls `onURLChanged` (BWVC:4399).
+  - `onPageCommitVisible` (BWVC:~4210) and `onPageFinished` (BWVC:4406) both inject Telegram's own `R.raw.webview_ext`
+    and `webview_share` into the **main world** (BWVC:4225, BWVC:4429). `onPageFinished` also sets `isPageLoaded` and
+    records history (`saveHistory` BWVC:5070 → `BrowserHistory.pushHistory`).
+  - `onReceivedTitle` (BWVC:4653) and `onProgressChanged` (BWVC:4789).
+  - The ArticleViewer overrides `onURLChanged` (AV:15128), `onTitleChanged` (AV:15148) and
+    `setWebViewProgressListener` (AV:15176).
+  - `onRenderProcessGone` (BWVC:4263) shows an "update Chrome" alert and closes the page.
+  - `shouldOverrideUrlLoading` (BWVC:4291) handles `tel:`, intents and other apps.
+- **No HTTP sign-in.** Nothing in the tree overrides `onReceivedHttpAuthRequest` (grep: none). WebView's default cancels
+  the request, so a Basic/Digest site shows its 401 body. iOS has a native dialog here (iOS §HTTP sign-in).
+- **Popups.** `setSupportMultipleWindows(true)` is set (BWVC:466), but `setJavaScriptCanOpenWindowsAutomatically` is never
+  set, so it keeps its default of **false**. `onCreateWindow` (BWVC:4672-4746):
+  - With in-app on, it makes a new `ArticleViewer` with `createArticleViewer(true)`, calls `setOpener(MyWebView.this)`
+    (AV:14983 → BWVC:418-423) and hands the new WebView over through `WebViewTransport`.
+  - With in-app off, it makes a bare `WebView` whose first navigation goes to `onOpenUri` and is destroyed, which
+    **severs the opener**.
+  - `onCloseWindow` (BWVC:4749) closes the popup.
+  - **⚠ First-request replay:** for a popup (`!bot && opener != null && firstRequest`) `shouldInterceptRequest` re-fetches
+    the first request with `HttpURLConnection` (BWVC:4140-4203). That replay has **no WebView cookies** and **no POST
+    body**, because `WebResourceRequest` carries neither. This is the Android analogue of iOS's "popup loaded its address
+    itself" bug (iOS §Sign-in popups).
+- **WebView setup** (`setupWebView`, BWVC:432-552):
+  - One `CookieManager` for all browsers, with third-party cookies on (BWVC:448-451).
+  - DOM storage and `setSavePassword` are on.
+  - The UA strips `; wv` and `Version/` (BWVC:489-500).
+  - Debugging follows `SharedConfig.debugWebView` (BWVC:442).
+  - Every browser page gets the JavaScript interface `TelegramWebviewProxy` (BWVC:538-540).
+  - Bot (Mini App) web views instead use `WebViewCompat.addWebMessageListener` and `addDocumentStartJavaScript`
+    (BWVC:1469-1490). That is the in-tree precedent for both APIs; `androidx.webkit:webkit:1.14.0` is already a
+    dependency (`TMessagesProj/build.gradle:57`).
+- **Address bar and menu.**
+  - `WebActionBar.showAddress(boolean, boolean)` (WAB:919) is the address mode with `AddressBarList` (history and
+    bookmarks).
+  - The menu items are Forward / Bookmark / History / Bookmarks (WAB:225-247).
+  - What is not an address goes to `SearchEngine.getCurrent()` (AV:4453, AV:4492; `ui/web/SearchEngine.java:118`).
+    Android has a search engine setting, so iOS's DuckDuckGo fallback is not ported.
+  - `BrowserHistory.clearHistory()` is at `ui/web/BrowserHistory.java:170`.
+- **BotWebViewSheet** (`ui/bots/`) is Telegram's Mini App sheet: the same `BotWebViewContainer` with `bot = true`, which
+  also minimizes into `BottomSheetTabs` (`WebTabData.props`, `webView`). Relay's bot apps do **not** reuse it: its
+  bridge, theme and lifecycle are Telegram Mini App semantics. Apps get their own screen (§3).
+
+### 2.2 Relay's session, events and storage
+
+- **WebSocket events.** `RelayLive` holds one per account. `onEvent` (`relay/bridge/RelayLive.java:354-368`) routes
+  `custom_org.relaychat.calls_*` straight to `RelayCallManager.onSocketEvent` **on the socket thread, before**
+  `bridge.post` (the serial bridge executor). `onConnected` (`:338-352`) runs on every connect, resumed or not, and calls
+  `calls.onSocketConnected()`. This is the precedent: `custom_org.relaychat.browser_*` gets the same early branch (an
+  8 s ack window must not queue behind a history catch-up), and `onConnected` stands in for iOS's `hello` (apps pull,
+  presence, outbox flush). Resume replays missed events (`ws/MattermostWebSocket`, `connection_id` +
+  `sequence_number`; `relay-mattermost/README.md`).
+- **Plugin REST.** `MattermostClient.plugin(method, pluginId, path, JsonElement body)`
+  (`relay-mattermost/…/MattermostClient.java:916`) returns a `PluginResponse` with status and text body; non-2xx is
+  returned, not thrown. The path may carry a query string: the URL is concatenated at `:1032`. The default read timeout
+  is 30 s (`:79`), which covers `?wait=20`. The precedent is `RelayCallsClient.request` (`…/calls/RelayCallsClient.java:279`),
+  a pure-Java plugin client with JVM tests.
+- **Per-account state.**
+  - `RelayAccount.get(account)` gives `client`, `session.userId` and `db()`.
+  - `RelayDatabase.kv/putKv/deleteKv` (`relay/account/RelayDatabase.java:111-125`, table `kv`) lives in
+    `relay-<n>.db`, which logout deletes (`RelayAuth.java:260`, `:343` → `deleteFiles` `:290`). That is the right home
+    for Always Allow, matching iOS's account Postbox, which a logout deletes too.
+  - Calls keep a per-account device id in kv (`RelayCallManager.java:116-124`).
+- **App-wide state.** SharedPreferences `relay_global` (`relay/account/RelaySessionStore.java:73`) holds the agent's
+  device id.
+- **Posting.** Every post goes through `RelayWrite.createPost(channelId, message, rootId, fileIds, props, randomId)`
+  (`relay/bridge/RelayWrite.java:265-289`), which deduplicates by kv `sent:<random_id>`. `props` is already a parameter
+  (the voice marker, `:655-665`). Text sends call it at `:346`, media at `:782`.
+- **Bots.** The `User.isBot` field (`relay-mattermost/…/model/User.java:36`) is read with `account.cachedUser(id)`
+  (`RelayAccount.java:115`). DM partners are in `RelayDirectory.Snapshot.dmByUser` (`relay/bridge/RelayDirectory.java:50`).
+- **Foreground.** `ApplicationLoader.mainInterfacePaused` (`messenger/ApplicationLoader.java:70`) and
+  `LaunchActivity.onPause/onResume` (LA:6919, LA:7231). `RelayKeepAlive` (a foreground service) can keep the
+  **WebSocket alive in the background**, unlike iOS (§4.10).
+- **Tabs.** In `MainTabsActivity`, Relay positions are at MTA:98-117 (`TABS_COUNT` 5), tab views at MTA:339-345, the bar
+  order at MTA:362, pages at MTA:848-851 (`RelayMainTabs.createTab`), and the bar's max width is 328 dp (MTA:337).
+  Telegram's glass is `BlurredBackgroundDrawableViewFactory` with `setLiquidGlassEffectAllowed(true)` (MTA:396-401;
+  liquid only on API 33+, MTA:1269). `SizeNotifierFrameLayout` already uses `RenderEffect` (`:999`).
+- **Debug hooks.** Each suite has a `ContentProvider` in `TMessagesProj_App/src/afatDebug/java/org/relaychat/debug/`
+  that registers a receiver for `org.relaychat.DEBUG_*`. Examples are `RelayTabsDebugHooks` and its manifest entry
+  `TMessagesProj_App/src/afatDebug/AndroidManifest.xml`. The provider calls into
+  `TMessagesProj/…/relay/RelayDebug*.java`, which writes `files/<name>`. The harness (`Tools/relay-e2e/relaye2e.py`:
+  `broadcast`, `wait_log`, and `read_app_file` via `run-as`, `test_a4_live.py:68`) reads it. `RelayDebug.openUrl` is
+  already "a tapped link" (`DEBUG_OPEN_URL`).
+
+### 2.3 Gradle
+
+- `settings.gradle` includes `:TMessagesProj*`, `:jlatexmath` and `:relay-livekit` (an Android library, Kotlin, `api
+  'io.livekit:livekit-android:2.30.0'`).
+- `relay-mattermost/` is **not** a Gradle module of the root project. It is a standalone `java-library` build for its JVM
+  tests, and the app compiles its sources directly through `sourceSets.main.java.srcDirs +=
+  '../relay-mattermost/src/main/java'` (`TMessagesProj/build.gradle:143`). Sources avoid APIs that minSdk 23 lacks
+  (`relay-mattermost/README.md`).
+- **OkHttp 4.12.0 is already in the APK**, transitively: livekit-android declares it in its API variant (Gradle module
+  metadata), and `relay-livekit` re-exports livekit with `api`. HTTP in Relay code is `HttpURLConnection` so far.
+- **TMessagesProj excludes `androidx.recyclerview`** (`TMessagesProj/build.gradle:46`) because it ships its own fork in
+  `TMessagesProj/src/main/java/androidx/recyclerview/widget/`. A library module must not pull in the androidx artifact,
+  or there will be duplicate classes.
+- R8 keeps `org.telegram.relay.**` (`TMessagesProj/proguard-rules.pro`, docs/relay/BUILD.md). New packages outside it
+  need their own keep rules (Gson models).
+
+## 3. Module structure
+
+The lesson of iOS `d19e9cfb58`, which split the Apps runtime into a Telegram-free core: put the feature in plain
+modules, give them host interfaces, and keep the Telegram adapters thin. The iOS host protocols to mirror are
+`ios:submodules/RelayAgentSession/Sources/RelayAgentSession/AgentSessionHost.swift` (`AgentPluginSession`,
+`AgentSessionScreens`, `AgentSessionPresenting`, `AgentPermissionsStore`) and
+`ios:submodules/RelayApps/Sources/RelayAppsCore/RelayAppsHost.swift` (account key, plugin transport, theme, glass, UI
+hosts, layout).
+
+```
+relay-agent/                         pure Java (java-library, standalone build like relay-mattermost; JVM tests)
+  org.relaychat.agent.wire           contract v2 + v1 models and clients over PluginTransport
+  org.relaychat.agent.session        AgentSession state machine + host interfaces
+  org.relaychat.agent.policy         consent, Always Allow, Stop scope, eval sites/grants/trust
+  org.relaychat.agent.store          command phases, dedup ids, hand-over waits (over KeyValueStore)
+  org.relaychat.agent.observe        PageSnapshot model, the model-facing description, receipts, new-element stars
+  org.relaychat.agent.context        browsing context store + relay_context descriptor builder
+  org.relaychat.agent.apps           app models, relay.json manifest, sync logic, layout state + grid packer,
+                                     agent-call client, result cache, tell outbox, presence
+relay-agent-android/                 Android library (com.android.library, in settings.gradle; Telegram-free)
+  org.relaychat.agent.android.page   AgentWebPage (inject, call, async results, watchdog), executor verbs, eval,
+                                     NativeInput (MotionEvent/KeyEvent), screenshots
+  org.relaychat.agent.android.ui     AgentBar, AgentCover, sheet cards (consent, eval) as plain Views
+  org.relaychat.agent.android.apps   app WebView factory, request router (shouldInterceptRequest), bridge,
+                                     RelayFetch (OkHttp + CookieManager), RelayBrowse (hidden page pool), AppView
+                                     (+capsule), AppsGridView, WidgetHost, Morph, ScrollBenchmark, Glass interface
+  src/main/assets/relay-agent/       page-script.js (Gepetto), extras.js, app-bridge.js, widget.js, LICENSE-*
+TMessagesProj/…/org/telegram/relay/agent/   thin Telegram adapters
+  RelayAgentCoordinator              per account: wires session ⇄ RelayLive, MattermostClient, screens, sheets, kv
+  RelayBrowserHost                   ArticleViewer/BottomSheetTabs as the session's Screens; listener for AV/BWVC patches
+  RelayAgentSheets                   Telegram BottomSheet shell + Theme colours for the sheet cards
+  RelayAppsTab / RelayAppScreen      the Apps tab page (BaseFragment) and the app screen fragment
+  RelayAgentGlass                    BlurredBackgroundDrawableViewFactory as the core's Glass
+  RelayContextHooks                  RelayWrite.createPost hook (relay_context, personSentRequest)
+  RelayAgentDebug                    DEBUG remote (+ afatDebug RelayAgentDebugHooks provider)
+```
+
+How the build wires it:
+
+- `relay-agent/build.gradle` is a copy of `relay-mattermost/build.gradle`: gson only, JUnit 4, a `liveTest` task
+  against mmdev, and outputs on X5. Its sources follow the same minSdk 23 rules. It does **not** depend on
+  relay-mattermost: the adapter turns `WebSocketEvent` into `(name, JsonObject)` and `MattermostClient.plugin` into
+  `PluginTransport`. The core then tests against a fake transport alone, and the Android lib never sees Telegram.
+- `relay-agent-android/build.gradle` follows `relay-livekit/build.gradle` (compileSdk 36, minSdk 23, Java 17). It has
+  `sourceSets.main.java.srcDirs += '../relay-agent/src/main/java'` (so the app gets the core through the library, and
+  TMessagesProj must **not** add it too), and these dependencies:
+  - `implementation 'androidx.webkit:webkit:1.14.0'`
+  - `implementation 'com.google.code.gson:gson:2.11.0'`
+  - `implementation 'com.squareup.okhttp3:okhttp:4.12.0'` (the version already in the APK, so no growth)
+  - `consumerProguardFiles` keeping `org.relaychat.agent.**`
+  - no `androidx.recyclerview` (the grid is a custom `ViewGroup` in a `ScrollView`; iOS also uses a custom layout)
+- `settings.gradle` gains `include ':relay-agent-android'`, and `TMessagesProj/build.gradle` gains
+  `implementation project(':relay-agent-android')`.
+- `Tools/relay-agent-check.sh`, like `ios:tools/relay-lab-check.sh`, fails on any `import org.telegram` or
+  `org.telegram.` reference under `relay-agent/` and `relay-agent-android/`, runs the JVM tests and assembles the library.
+
+Host interfaces (Java, in `org.relaychat.agent.session`; Android types only in the Android lib's extensions of them):
+
+| Interface | Role | Relay adapter |
+|---|---|---|
+| `PluginTransport` | `Response request(String method, String path, byte[] body, int timeoutMs)` → status + bytes, or null on transport failure | `MattermostClient.plugin` (JSON body; the app data PUT body is JSON too) on a dedicated executor, never the bridge's |
+| `PluginEvents` | `subscribe(listener)`: `onEvent(name, JsonObject)` for `custom_org.relaychat.browser_*`, and `onConnected(resumed)` | the early branch in `RelayLive.onEvent` (:358) and `onConnected` (:338) |
+| `KeyValueStore` (account), `KeyValueStore` (app) | small JSON blobs | `RelayDatabase.kv` / SharedPreferences `relay_global` |
+| `FileStore` | the apps cache, snapshots and the browsing context on disk | `files/relay-apps/<userId>/`, `files/relay-browsing/<userId>.json` (deleted at logout) |
+| `Clock`, `Foreground` | time; whether the app is in front (for the watchdog and claims) | `System.currentTimeMillis`; `!ApplicationLoader.mainInterfacePaused` + LA onPause/onResume |
+| `Screens` (Android lib) | `topPage()`, `openBrowser(url)`, `isMinimized/maximize`, `pendingHttpAuth`, `isShown`, `closeShownPage`, `openApp/appScreens`, `windowContainer()`, `browserUserAgent()`, `pageText(cmd)` | `RelayBrowserHost` (§2.1) |
+| `Presenting` (Android lib) | `sheetTheme()`, `appsTheme()`, `present(SheetCard)` | Telegram `BottomSheet` (a Dialog window, so it sits above a dialog-hosted browser) + `Theme` keys |
+| `PermissionsStore` | Always Allow | kv `agent_permissions` |
+| `Glass` (Android lib) | a glass surface behind a widget and the morph | Telegram's factory (liquid on 33+), else the lib's `RenderEffect` (31+) or flat-fill default |
+
+Optional (open decision D14): a `relay-agent-lab/` app module on the Android lib, like iOS's Relay Lab. A change to the
+library in TMessagesProj costs about 48 s of javac, dex and packaging plus an install (docs/relay/BUILD.md); a lab app
+would rebuild in seconds. It would need its own mmdev user (alice), since bob, carol and dave are taken (§6).
+
+### 3.1 Mapping: iOS piece → Android
+
+`ios:RAB` = `submodules/RelayAgentBrowser/Sources/RelayAgentBrowser`, `ios:RAS` = `submodules/RelayAgentSession/Sources`,
+`ios:RA` = `submodules/RelayApps/Sources`. "core" = `relay-agent/` (pure Java), "lib" = `relay-agent-android/`, "tg" =
+`TMessagesProj/…/org/telegram/relay/agent/`.
+
+| iOS file (lines) | Role | Android | Telegram / Relay hook points |
+|---|---|---|---|
+| `ios:RAB/Vendor/PageScript.swift` (1048) | Gepetto's page script (MIT), verbatim | lib `assets/relay-agent/page-script.js`, extracted verbatim; namespace renamed at load time (§4.1) | the prelude through a hook in `setupWebView` (BWVC:432) |
+| `ios:RAB/PageScriptExtras.swift` (684) | taps, hover/`:hover`, editors, sideways, indexes | lib `assets/relay-agent/extras.js`; the tap sequence parameterized per platform (§4.2) | — |
+| `ios:RAB/Vendor/PageSnapshot.swift` (268) | snapshot model and the model-facing text | core `observe.PageSnapshot` | — |
+| `ios:RAB/AgentPage.swift` (360) | evaluate in the `relay-agent` world, watchdog, settle, blockers, screenshot | lib `page.AgentWebPage` (+ `ForegroundWatchdog` in core) | `pages[0].getWebView()` (AV:14991); `Foreground` from LA:6919/7231 |
+| `ios:RAB/AgentBrowserExecutor.swift` (470) | verbs, receipts, `AgentPageHost` | core `session.Executor` (logic, receipts) + lib `page.AndroidPageDriver` (DOM, input, screenshots) | — |
+| `ios:RAB/AgentBrowserEval.swift` (413) | site patterns, eval wrapper, value description | core `policy.EvalSites` + `policy.EvalPolicy`; lib `page.EvalRunner` | — |
+| `ios:RAB/AgentBrowserCommand.swift` (186) | command and result model | core `wire.AgentCommand`, `wire.AgentResult` | — |
+| `ios:RAS/RelayAgentSession/AgentBrowserSession.swift` (1338) | claim, queue, delivery, cancel, the person in control, relaunch, consent, eval policy, `app_open/report`, helpers' environment, bar, cover | core `session.AgentSession` (state machine, no Android types) + lib `ui.*` driven through `Presenting` | — |
+| `ios:RAS/RelayAgentSession/AgentSessionHost.swift` (145) | host protocols | core `session.*` interfaces + lib `Screens`, `Presenting`, `Glass` (§3) | — |
+| `ios:RAS/RelayAgentSession/AgentSessionStore.swift` (123) | phases, hand-overs, dedup | core `store.CommandStore` over `KeyValueStore` | `RelayDatabase.kv` (`relay/account/RelayDatabase.java:111-125`) |
+| `ios:RAS/RelayAgentSession/AgentBrowserBar.swift` (247) | the agent bar | lib `ui.AgentBar` | added to `Sheet.windowView` (AV:16334) above `ime()` |
+| `ios:RAS/RelayAgentSession/AgentSheetView.swift` (462) | consent and code sheet cards | lib `ui.ConsentCard`, `ui.EvalCard` | presented in a Telegram `BottomSheet` by tg `RelayAgentSheets` |
+| `ios:RAS/RelayAgentSession/AgentPersonPage.swift` (81) | the person page for `relay.browse` | lib `apps.PersonPage` | `Screens.openBrowser` |
+| `ios:RAS/RelayAgentSessionRelay/RelayAgentBrowserCoordinator.swift` (503) | Relay's host: navigation, `BrowserScreen`, sheets, prefs, plugin session | tg `RelayAgentCoordinator` + `RelayBrowserHost` | `RelayLive.onEvent` :358 / `onConnected` :338; `MattermostClient.plugin` :916; `BF.getLastSheet` :157; `createArticleViewer` BF:1595; `BottomSheetTabs.tabs/openTab/tryRemoveTabWith` BST:252/100/404; `Sheet.dismiss` AV:16022 |
+| `ios:RAS/RelayAgentSessionRelay/RelayAgentSheetController.swift` (68) | Telegram sheet shell | tg `RelayAgentSheets` | `ui/ActionBar/BottomSheet`, `Theme` |
+| `ios:RAS/RelayAgentSessionRelay/RelayBrowsingContext.swift` (367) | visits, kept pages, descriptor | core `context.BrowsingContext` + `context.DescriptorBuilder`; tg `RelayContextHooks` | AV:15128/15148 (URL, title); `Sheet.dismiss/release` AV:16022/16039; `RelayWrite.createPost` :265-289; `User.isBot` |
+| `ios:RAS/RelayAgentSessionRelay/RelayAgentBrowserDebug.swift` (417) | DEBUG remote | tg `RelayAgentDebug` + afatDebug `RelayAgentDebugHooks` | `TMessagesProj_App/src/afatDebug/AndroidManifest.xml` |
+| iOS `BrowserUI` (`BrowserScreen.relayAgentWebView`, `relayPendingHTTPAuthHost`, `relayFocusAddressOnAppear`, popups) | the browser's hooks | patches marked `// Relay` calling tg `RelayBrowserHost` | `onReceivedHttpAuthRequest` (new, in BWVC's client near :4263); `onCreateWindow` BWVC:4672; first-request replay BWVC:4140; `showAddress` WAB:919; menu WAB:225-247 |
+| iOS `RelayBrowserWebsiteData.swift` | the browser's store and UA | lib `apps.BrowserIdentity` (UA transform factored out of BWVC:489-500; default profile `CookieManager`) | BWVC:448-451, :489-500 |
+| iOS `MattermostSync/…/RelayAgentBrowser.swift` | event routing and plugin requests | tg `RelayAgentCoordinator.Transport` | `RelayLive.java:354-368`; `MattermostClient.plugin` |
+| `ios:RA/RelayAppsCore/RelayAppModels.swift` (300) | app, version, manifest models | core `apps.*` | — |
+| `ios:RA/RelayAppsCore/RelayAppsManager.swift` (628) | sync, cache, badges | core `apps.AppSync` + `apps.AppCache` over `FileStore` | `onConnected` (hello), LA:7231 (foreground) |
+| `ios:RA/RelayAppsCore/RelayAppPage.swift` (992) | scheme handler, bridge and widget scripts, reset page | lib `apps.AppRouter` (shouldInterceptRequest), `assets/app-bridge.js`, `assets/widget.js` | — |
+| `ios:RA/RelayAppsCore/RelayAppNative.swift` (1045) | relay.fetch / relay.browse | lib `apps.RelayFetch` (OkHttp), `apps.RelayBrowse` + `HiddenPagePool` | `Screens.windowContainer()` = LA content root |
+| `ios:RA/RelayAppsCore/RelayAppAgent.swift` (482) | relay.agent device side | core `apps.AgentCalls`, `apps.TellOutbox`, `apps.CallCache`; lib bridge ops | presence on `onConnected`/foreground/tab |
+| `ios:RA/RelayAppsCore/RelayAppView.swift` (723), `RelayApps/RelayAppScreen.swift` (149) | the app screen and capsule | lib `apps.AppView`; tg `RelayAppScreen` (BaseFragment) | `presentFragment` on the main stack |
+| `ios:RA/RelayApps/RelayAppsTabController.swift` (224), `RelayAppsRelayHost.swift` (94) | the Apps tab and its host | tg `RelayAppsTab` + `RelayMainTabs` | MTA:98-117, :339-345, :362, :848 |
+| `ios:RA/RelayAppsCore/RelayAppsGrid*.swift` (279 + 94 + 700), `RelayAppsTiles.swift` (448) | grid, packer, tiles | core `apps.GridPacker`, `apps.LayoutState`; lib `apps.AppsGridView` (custom ViewGroup, no RecyclerView) | — |
+| `ios:RA/RelayAppsCore/RelayWidgetHost.swift` (902) | widget pool, window, snapshots | lib `apps.WidgetHost` | `onRenderProcessGone` handling |
+| `ios:RA/RelayAppsCore/RelayAppMorph.swift` (67) | tile → app morph | lib `apps.Morph` | — |
+| `ios:RA/RelayAppsCore/RelayScrollBenchmark.swift` (517) | DEBUG benchmark | lib `apps.ScrollBenchmark` (Choreographer, FrameMetrics) | long press on the Apps title |
+| `ios:RA/RelayAppsCore/RelayAppsHost.swift` (167) | Apps host protocols | lib `apps.AppsHost` (theme, glass, UI host, layout) | tg `RelayAgentGlass` (MTA:396-401 factory) |
+| `ios:infra/relay-browser` | server plugin | **unchanged** | — |
+| `ios:tools/hermes-relay-browser/relay_browser` | Hermes plugin | **unchanged** | — |
+| `ios:tools/relay-agent-browser-smoke.py`, `relay-browser-popups-check.py`, `relay-e2e-campaign.py`, `relay-remote.py` | tests and remote | `Tools/relay-agent-browser-smoke.py` (+ `--popups`), `Tools/relay-agent-e2e-campaign.py`, broadcast remote (§5) | `Tools/relay-e2e/relaye2e.py` (`Device`, `broadcast`, `wait_log`) |
+
+## 4. Android-specific decisions
+
+Each decision lists its options and a recommendation. **[pending probe]** means a measurement by the parallel probe
+agent decides it, and the recommendation is the default if the probe does not refute it.
+
+### 4.0 Probe results (2026-12-02, emulator-5554, WebView 124)
+
+Measured by a standalone probe app (source, driver and raw logs: session scratchpad `android-ab/probes/`, `RESULTS.md`).
+They settle the **[pending probe]** marks below; where a mark remains, the item was not measured.
+
+| Question | Result | Decision |
+|---|---|---|
+| CDP from inside the app | The app connects to its own `@webview_devtools_remote_<pid>` over `LocalSocket` (1.3–6.4 ms), debuggable and release builds alike; another app's uid is refused by SELinux (`connectto` denied). Chromium 124 `devtools_auth.cc` admits root, shell and the app's own uid only. `Runtime.evaluate` 0.6–0.8 ms; `Input.dispatchTouchEvent` 10–16 ms per event with the full trusted sequence; `insertText` trusted `beforeinput`/`input`; `Page.createIsolatedWorld` + `Runtime.addBinding` in that world work and a tampering page cannot reach them; `Network` / `Fetch` see POST bodies. Coordinates are CSS px. Not proven: whether `setWebContentsDebuggingEnabled(false)` holds on a user build (this image forces devtools on). | **Not the v1 path** (§4.2): it needs devtools on for every WebView of the app in release builds, which lets any adb-authorized computer inspect the person's signed-in pages. Kept as a measured option (`CdpRuntime`) for the owner to decide; the page-runtime interface is written so it can be added without touching the executor. |
+| Native MotionEvent input | (from the CDP run: the trusted touch order on Android Chrome is `pointerover, pointerenter, pointerdown(touch), touchstart, pointerup(touch), touchend, mouseover, mousedown, focus, mouseup, click(pointerType touch)`) | The synthetic tap sequence for Android follows this order (`click` with `pointerType: "touch"`, unlike iOS's `mouse`). |
+| App origin | `https://<id>.relayapp.invalid/` served from `shouldInterceptRequest`: secure context, own origin, localStorage, IndexedDB, OPFS, Cache API, cookies, workers, ES modules, `crypto.subtle`, `pushState`; two apps isolated (separate counters, cross-app fetch blocked by CORS, cross-origin iframe read throws). `relayapp://` gives the one origin `relayapp://` for every app (shared storage), not secure, no OPFS / Cache / SW, `fetch` and `pushState` fail; `addWebMessageListener` and document-start rules reject custom schemes. | **`https://<id>.relayapp.invalid/`** (§4.3). |
+| Persistence across force-stop / process death | IndexedDB and OPFS survive a kill 50 ms after the write; localStorage writes of the last 1–2 s can be lost; Cache API writes lost unless the process lives 11–20 s; cookies lost without `CookieManager.flush()`. | Documented for bots (guidance already says IndexedDB for what matters); Relay calls `CookieManager.flush()` after `relay.fetch` Set-Cookie write-back and in `onPause`. |
+| POST bodies | `shouldInterceptRequest` sees method and headers, never the body (confirmed). | Bridge per §4.4. |
+| Bridge throughput | `addWebMessageListener` with ArrayBuffer (`WEB_MESSAGE_ARRAY_BUFFER` supported): 8 MB page→native 8–15 ms, native→page 9–14 ms; base64 strings 120–1230 ms; tiny round trip 0.7 ms (`addJavascriptInterface` 0.25 ms). | ArrayBuffer messages both ways; the one-shot intercepted GET for bodies is not needed (§4.4). |
+| Document-start scripts | `DOCUMENT_START_SCRIPT` supported, runs before any page script; origin rules apply per frame; `"*"` reaches cross-origin iframes. A page overriding `JSON.stringify`, `Array.prototype.map`, `querySelectorAll`, `click`, `dispatchEvent`, `Function.prototype.call` did not break a script that captured them at document start behind a frozen, non-configurable property; the same API as a plain window property was replaced. | §4.1 (a) as written. |
+| `evaluateJavascript` size | not truncated: 200 KB 5.7 ms, 10 MB 140 ms. | Observations go back as the return value. |
+| Popups | Relay's debug app has the in-app browser **off** (`DEBUG_OPEN_URL` opened Chrome; the settings stub). Telegram's `onCreateWindow` + `WebViewTransport` pattern, reproduced in the probe app, keeps `window.opener` (popup sign-in, blank-then-navigated, a written window, `popup.closed`). A popup WebView that loaded anything before `setWebView` crashes (`IllegalArgumentException`). Telegram's first-request re-fetch drops a form POST's body. | §4.9 as written: in-app on (B0), no re-fetch (B8). |
+| Blur | `RenderEffect` blurs the view it is set on (the WebView itself worked); a sibling cannot blur what is behind it. Static blur: frame p50 23 → 32 ms, janky 0.6% → 13% (emulator). | Glass is drawn from the static backdrop image (blurred once into a bitmap) or Telegram's factory, never a live `RenderEffect` over web content (§4.7). |
+| Throttling | rAF runs at full rate (~120 / 2 s) for any **attached** WebView: 1×1 px, alpha 0.01 or 0, covered, off screen; detached or `INVISIBLE` decays to ~6 / 2 s. 10 ms timers ~200 / 2 s in every state; `setOffscreenPreRaster` changes nothing. | Hidden pages and the widget holder: attached, 1 px (§4.6). |
+| Not measured | app in the background; one renderer process for all WebViews and `terminate()`; MULTI_PROFILE behaviour (the feature is reported supported); `WebStorage.deleteOrigin` on IndexedDB/OPFS; `getCookie` for HttpOnly / localhost. | Measured in the phase that needs it (B1 frozen pages, B4 profiles and reset, B5 cookies). |
+
+### 4.1 No isolated world (D1)
+
+Android WebView has no `WKContentWorld`, so everything injected runs in the page's main world. iOS relies on the
+isolated world: the page cannot read or rewrite `__gepetto`, so observations come from our code (iOS:AgentPage.swift:7-9).
+Eval `world: isolated` and `relay.browse` `opts.world: 'isolated'` mean the same thing there.
+
+- **(a) Main world, hardened (recommended).**
+  - A random namespace per WebView instance (`__r<16 hex>`) replaces `__gepetto` in the vendored script. This is a
+    mechanical rename at load time; the source stays verbatim.
+  - A document-start script, `WebViewCompat.addDocumentStartJavaScript(webView, prelude, {"*"})` installed on every
+    browser WebView in `setupWebView` (BWVC:432) through a Relay hook, **captures the primitives** the scripts use
+    before any page script runs: `Element.prototype.getBoundingClientRect`, `querySelectorAll`, `dispatchEvent`, event
+    constructors, `JSON`, `Map`, `WeakRef`, `MutationObserver`, `getComputedStyle`, `elementFromPoint`. It stores them
+    in a non-configurable, non-enumerable property under the random name.
+  - Gepetto and the extras are then evaluated lazily, as on iOS (iOS:AgentPage.swift:58-64), and use only the captured
+    primitives.
+  - On WebViews without `DOCUMENT_START_SCRIPT`, fall back to lazy capture. A page that patched those prototypes first
+    can then lie; record that as `observation_trust: low` in the debug state.
+  - Since iframes inherit document-start scripts, this also fixes iOS's open gap "same-origin iframes are observed only
+    after the script is injected there".
+  - Residual risk: a hostile page can detect the namespace and tamper with what it is shown. This is accepted and
+    documented. The Hermes guidance already treats page content as data, never instructions.
+- (b) CDP `Page.createIsolatedWorld` (§4.2) gives a real isolated world, but only with CDP.
+- **Eval on Android:** both worlds run in the main world. `world: isolated` runs the code in a fresh closure with no
+  access to our namespace. The result says what really happened: `world: "page"`, plus `world_requested: "isolated"`
+  and `note: "Android has no isolated world"`. Hermes and the plugin pass the result through unchanged (§7).
+- **Async calls:** Android has no `callAsyncJavaScript`. `evaluateJavascript` returns a Promise as `{}`.
+  - **(a) Recommended:** each async call gets an id. The script stores its settled value in a slot under the namespace,
+    and native polls it with `evaluateJavascript` every 50 ms (cheap and synchronous), bounded by the watchdog.
+  - (b) `addWebMessageListener` with a random object name pushes the result. It is faster, but the object is
+    page-visible and spoofable unless a per-session secret is captured at document start. Use (b) only if the probe
+    shows polling costs more than about 30 ms per call. **[pending probe: per-call latency of (a) vs (b)]**
+
+### 4.2 Input: synthetic events, native MotionEvents, or CDP (D2)
+
+iOS dispatches synthetic events matched to a real finger, as measured on the simulator (iOS §Taps). On Android the app
+owns the view and has a third way: `webView.dispatchTouchEvent(MotionEvent…)` and `dispatchKeyEvent` produce
+**trusted** input (`isTrusted`, user activation) without CDP.
+
+| | Synthetic JS (iOS's way) | Native MotionEvent/KeyEvent into the WebView | CDP self-connection |
+|---|---|---|---|
+| Trusted / user activation | no | yes | yes (`Input.dispatchTouchEvent`) |
+| `window.open` from a click (popups, §4.9) | blocked: `JavaScriptCanOpenWindowsAutomatically` is false (BWVC:461-480 never sets it) | works | works |
+| `<input type=file>`, fullscreen, clipboard | no | yes | yes |
+| Works on a minimized or hidden page | yes | no (needs layout on screen; the cover must not eat it, so dispatch on the WebView itself, below the cover) | yes |
+| Element behind an overlay or off screen | dispatch to the element | hits whatever is at the point; scroll it into view first | same as native |
+| Typing into editors | Gepetto + `execCommand` | `InputConnection.commitText` through the WebView's IME connection (real `beforeinput`/`input`) | `Input.insertText` |
+| Network capture | no | no | `Network.*` |
+| Cost | none | small | `setWebContentsDebuggingEnabled(true)` (global: every WebView is debuggable from adb); connect to `@webview_devtools_remote_<pid>` over `LocalSocket`, find the target by URL; fragile, more code |
+
+- **Recommendation:**
+  - **Hybrid.** Synthetic events stay the default, for parity, determinism, and pages that are not on screen.
+  - **Native MotionEvent taps** apply when the target is on screen and the action needs activation: a click whose target
+    is a link with `target=_blank`, has an `onclick` that may open a window, is a file input, or after a synthetic click
+    that changed nothing. Typing that the page refuses gets `InputConnection` as a fallback. All of this is behind a
+    per-command flag in the debug state so the smoke suite can compare.
+  - **CDP is not in v1** (measured feasible, §4.0): it would need `setWebContentsDebuggingEnabled(true)` in release
+    builds. The driver talks to the page through a `PageRuntime` interface (evaluate, async call, input) so a
+    `CdpRuntime` with a real isolated world can replace `ScriptRuntime` later if the owner accepts that exposure.
+- **Touch order on Android Chrome differs from iOS WebKit and must be measured. [pending probe]** Run
+  `ios:tools/relay-agent-browser-testpage/pointer-probe.html` on the emulator with a real finger
+  (`adb shell input tap`, which goes through InputDispatcher) and log the event sequence and `pointerType`. Expected
+  differences from iOS:
+  - pointer events before touch events;
+  - `click` as a `PointerEvent` with `pointerType: "touch"` (iOS: `mouse`);
+  - `(hover: none)` and `(pointer: coarse)`, with `maxTouchPoints` 5 or 10;
+  - `touchend` cancel semantics.
+
+  The synthetic tap sequence in `extras.js` becomes platform-parameterized, with Android's sequence set from that log.
+  The iOS table (p1–p7) is re-run in all three strategies, and the extras keep the `:hover` emulation and `hoverable`
+  unchanged.
+- Telegram's `webview_ext.js`, injected into every browser page, watches whether touches are consumed so it can drive
+  its swipe-to-close and back gestures. Native MotionEvent drags must not trigger them: the cover or bar disables the
+  `WebViewSwipeContainer` gestures while a command runs.
+
+### 4.3 Bot-app origin and storage (D3)
+
+- **(a) Fake https host, recommended.** The app is served at `https://<app-id>.relayapp.invalid/`.
+  - The router is our own `shouldInterceptRequest` in the app WebView's client. `WebViewAssetLoader` takes only one
+    domain; its `PathHandler` pattern is reused.
+  - `https` makes it a secure context (`crypto.subtle`, `randomUUID`, workers, ES modules).
+  - Each app is its own origin, with its own `localStorage`, IndexedDB and OPFS.
+  - `.invalid` never resolves, so a request that slips past the router fails instead of leaking to DNS.
+  - `history.pushState` works.
+- (b) A custom scheme (`relayapp://`) is what iOS does, but on Android WebView an unregistered scheme gets an opaque
+  (`null`) origin: no storage, not secure. **Rejected** unless the probe shows otherwise.
+- **Per-account separation:**
+  - **(a)** WebView multi-profile (`WebViewFeature.MULTI_PROFILE`, androidx.webkit 1.9+): one `Profile` named
+    `relay-apps-<userId>` per account for app web views. It has its own cookies and storage and is separate from the
+    browser's default profile, as iOS keeps one `WKWebsiteDataStore(forIdentifier:)` per account.
+  - **(b)** Fallback where unsupported: encode the account in the host, `https://<app-id>--<userId[0:8]>.relayapp.invalid/`.
+  - Recommend (a) with (b) as the fallback. **[pending probe: MULTI_PROFILE on the emulator's
+    WebView; per-origin storage isolation; persistence across versions, reload, relaunch]**
+- **Service workers:** iOS has none. On Android, block them for the app hosts: a `ServiceWorkerControllerCompat` client
+  that answers the app hosts with 404, so a worker never bypasses the router.
+- **Reset Data:** the iOS approach (a page at the origin clears its own storage, `/__relay/reset`) ports as is.
+  `WebStorage.deleteOrigin` is a possible shortcut. **[pending probe: does it clear IndexedDB/OPFS]**
+- **Rules** are those of iOS §Device (RelayApps), Handler rules:
+  - `Cache-Control: no-store`;
+  - each main-document load is pinned to one snapshot of the app's files;
+  - an extensionless path that is not a file answers `index.html`;
+  - `/__data`, `/__data/<key>` (with `X-Relay-Updated-At`) and `/__relay/info.json`.
+
+### 4.4 The bridge for request bodies (D4)
+
+`shouldInterceptRequest` has no POST body, so `relay.fetch` uploads, `relay.browse` descriptors and `relay.agent` calls
+cannot use iOS's `POST /__relay/*` to the scheme handler.
+
+- **Recommended:**
+  - Requests use `WebViewCompat.addWebMessageListener(appWebView, "__relayNative", rules = {"https://*.relayapp.invalid"})`.
+    The rules confine it to app origins; `sourceOrigin` names the app and `isMainFrame` comes with it, so a third-party
+    iframe in an app cannot call it.
+  - Messages are JSON `{op, id, …}`. Request bodies go as an `ArrayBuffer` message (`WebMessageCompat.TYPE_ARRAY_BUFFER`,
+    feature `WEB_MESSAGE_ARRAY_BUFFER`), else as base64 chunks.
+  - Response bodies come back as an `ArrayBuffer` reply on the same channel (`JavaScriptReplyProxy.postMessage(byte[])`;
+    8 MB in 9–14 ms measured, §4.0) after a JSON head `{id, status, url, redirected, headers}`. (The earlier idea, a
+    one-shot `fetch('/__relay/body/<token>')` through the router, stays the fallback where ArrayBuffer messages are
+    unsupported.)
+  - The JS side then builds `new Response(body, {status, statusText, headers})` and defines the own properties `url` and
+    `redirected` on it (`instanceof Response` stays true). This also serves 3xx for `redirect: 'manual'`, which
+    `WebResourceResponse` cannot carry.
+  - Cancel: `AbortSignal` posts `{op: cancel, id}`. `onPageStarted` of the app WebView cancels everything of the previous
+    document generation (iOS: WebKit's `stop`).
+- `addJavascriptInterface` is rejected: it cannot tell the calling origin or frame (the comment at BWVC:520-522 says the
+  same), and it is synchronous.
+- **[pending probe: ArrayBuffer messages on the target WebViews; round trip of 8 MB up and down]**
+
+### 4.5 `relay.fetch` and cookies (D5)
+
+- **Recommended:** OkHttp 4.12.0 (already in the APK, §2.3) in the Android lib.
+  - Its `CookieJar` reads `CookieManager.getInstance().getCookie(url)`, which includes HttpOnly cookies, and writes back
+    every `Set-Cookie` with `CookieManager.setCookie(url, header)`. OkHttp calls the jar for **every redirect hop**,
+    which is iOS's per-hop rule. `flush()` follows at the end.
+  - `followRedirects` is set per `init.redirect`; `Call.cancel()` serves abort and the timeout.
+  - The UA is the browser's transformed UA (BWVC:489-500, factored into a shared helper), with `Accept: */*` and
+    `Accept-Language` from the device unless set. There is no `Origin` header and no CORS.
+  - The 64 MB cap and errors (`invalid_url`, `network`, `timeout`, `redirect`, `too_large`, `bridge`) follow iOS
+    §Native helpers.
+- `HttpURLConnection` (the relay-mattermost precedent) also works, but needs a manual redirect loop and cookie handling
+  per hop, and offers neither HTTP/2 nor clean cancellation.
+- `CookieManager.getCookie` returns `name=value` pairs only, with no attributes. The browser's own cookie selection
+  (path, secure, domain) is applied by CookieManager for the URL given, which is the same behaviour iOS gets. SameSite
+  does not filter anything, as in a top-level navigation.
+- `credentials: 'omit'` means no jar.
+- **[pending probe: `getCookie` includes HttpOnly and `localhost`/`127.0.0.1` secure cookies; a Set-Cookie written back
+  is visible to the browser at once]**
+
+### 4.6 Hidden pages for `relay.browse` (D6)
+
+- A WebView on the browser's default profile, with the browser's UA, sized to the window, inside a 1 px holder
+  (`FrameLayout`, alpha 0.01, `IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS`, no touches).
+- The holder is attached to `LaunchActivity`'s content root (`Screens.windowContainer()`, the analogue of iOS's
+  `mainWindow.hostView.containerView`), so the page is in the real view hierarchy.
+- Media never autoplays, other-app links are cancelled, and a new window opens in the same page.
+- At most 4 hidden pages (busy plus kept). A kept page closes after 5 minutes idle, with the app's last screen, in
+  `onTrimMemory`, or when broken.
+- Chromium throttles by view visibility and window focus, not by alpha.
+- The person page (blocker or `opts.show`) opens Relay's browser (`Screens.openBrowser`) with the bar in hand-over form.
+  Done or close continues; Stop answers `cancelled`.
+- **[pending probe: rAF and 10 ms timer counts in 2 s with `session-server.py /throttle`, for attached 1 px vs
+  detached; with the app in the background]**
+
+### 4.7 Glass (D7)
+
+- Widget tiles: a transparent WebView (`setBackgroundColor(TRANSPARENT)`) over a `Glass` view.
+- The Relay adapter supplies Telegram's `BlurredBackgroundDrawableViewFactory`: liquid glass on API 33+, frosted
+  otherwise (MTA:396-401, MTA:1269). The tab bar already looks like that, so the tiles match it.
+- The library default is a `RenderEffect` blur (API 31+) of the static backdrop gradient, or a flat translucent fill
+  below 31.
+- As on iOS, the backdrop is a static gradient made from the apps' colours (not animated).
+- The benchmark measures all three (`apps do=glass glass=liquid|blur|none`). A device on API 31–32 gets frosted, not liquid.
+
+### 4.8 The keyboard (D8)
+
+- **Sheets (consent, eval, the Always Allow and Stop menus):**
+  - They are Telegram `BottomSheet`s, which are Dialog windows above the activity and above a dialog-hosted browser.
+  - When one appears, the keyboard goes away: `AndroidUtilities.hideKeyboard(focusedView)` on the activity's and the
+    browser dialog's current focus, and `WindowInsetsControllerCompat.hide(ime())`. This is repeated at most 5 times if
+    the IME comes back while a sheet is up.
+  - The card sits above `WindowInsetsCompat.Type.ime()` regardless.
+  - The composer's draft is kept, since only focus moves.
+- **The agent bar:**
+  - It is a child of the browser's `Sheet.windowView` (a `SizeNotifierFrameLayout`, AV:16334).
+  - It is laid out above `max(navigationBar, ime)` from `WindowInsetsCompat`. `Sheet`'s `KeyboardNotifier` (AV:15896)
+    already tracks the height.
+  - Done and Give back stay reachable while the person types on the page.
+- **[pending probe: IME insets inside a `BottomSheetTabDialog` window vs the activity; the sheet over a focused
+  composer]**
+
+### 4.9 Popups (D9)
+
+1. B0: in-app browser settings on (§2.1). Without them, `onCreateWindow` takes the bare-WebView path (BWVC:4700-4744),
+   which severs the opener.
+2. **Skip the first-request replay** in Relay mode (BWVC:4140): replaying loses cookies and POST bodies (a form POST
+   with `target=_blank`). Keep the COOP/COEP danger check through `onPageStarted` headers if needed, or drop it in Relay.
+3. The popup is a second `ArticleViewer` over the opener (`createArticleViewer(true)`). The opener's sheet stays
+   attached underneath, not minimized as on iOS. Check that `postMessage` reaches it and that its `popup.closed` poll
+   runs. **[pending probe]**
+4. A popup needs user activation (§4.2): an agent `click` on "Continue with Google" uses a native tap.
+5. The session's `topPage()` returns the popup (the topmost `ArticleViewer.Sheet`), and `close` of the popup returns the
+   opener.
+6. Port `ios:tools/relay-browser-popups-check.py` as smoke mode `--popups`. It drives `oauth-opener.html` on
+   127.0.0.1:8893 and `oauth-provider.html` on localhost:8893; both reach the Mac through `adb reverse`.
+
+### 4.10 Device id, phases, relaunch, watchdog, background, replay (D10)
+
+- **Device id:** `android-<uuid>` in `relay_global` (`agent_device_id`), app-wide as on iOS. It appears in acks, results
+  and `relay_context.device_id`.
+- **Phases** (`queued`, `consent`, `executing`, `delivering`) per claimed command, the dedup ids (500) and the
+  hand-overs bots wait on go in the account's kv as small JSON. At bridge start the core answers each live claim
+  `app_restarted` with its phase and ends the hand-overs `app_lost`, as on iOS.
+- **Watchdog:**
+  - 10 s per page call, plus eval timeout + 3 s, counted only while `Foreground` is true (0.25 s ticks; a gap counts as
+    one tick).
+  - **Frozen pages differ on Android:** all WebViews of an app usually share **one renderer process**, so a
+    `while (true)` in one page stalls every page: the browser, apps, widgets and hidden pages. Closing the WebView does
+    not stop it.
+  - The recovery is `WebViewCompat.getWebViewRenderProcess(webView).terminate()` (API 29+; feature
+    `WEB_VIEW_RENDERER_TERMINATE`). Every WebView then gets `onRenderProcessGone`: the browser closes (`page_frozen`),
+    apps and widgets reload from their snapshots, and hidden pages answer `page_crashed`.
+  - Telegram's "Chrome crashed" alert (BWVC:4263-4288) must be suppressed for an agent-initiated terminate (a Relay
+    flag checked there).
+  - `WebViewRenderProcessClient.onRenderProcessUnresponsive` (API 29) is an earlier signal.
+  - **[pending probe: one renderer for all WebViews on the emulator; does a busy loop block other
+    WebViews; terminate() behaviour]**
+- **Background:** `RelayKeepAlive` can keep the socket up in the background, so Android may receive a command while
+  Relay is not in front. iOS never does: its socket is gone.
+  - **Recommended:** do not ack page commands while `Foreground` is false. The ack window lapses, the bot gets
+    `client_unavailable`, Hermes registers a presence wake, and Relay's `POST /v2/presence` on resume wakes the bot.
+    This is the existing iOS flow with no plugin change.
+  - Commands that need no UI are still answered in the background: `page_text`, `status`, and `app_report` for a closed
+    app (`{open: false, cached_version}`).
+  - A command already claimed when the app goes to the background keeps running; its watchdog pauses.
+- **Replay:** a resumed socket replays events. The command-id dedup makes a replayed `command` a no-op. A connection
+  that was not resumed loses commands sent while down (`client_unavailable`), as on iOS.
+
+### 4.11 Screenshots (D11)
+
+`screenshot` (and `annotate`), the person-visible check and the widget snapshots need bitmaps.
+
+- **(a)** `PixelCopy.request(window, webViewRectOnScreen, bitmap)` (API 26+): exactly what is on screen. The bar
+  overlaps the page bottom, so crop it; the cover is transparent anyway. The browser's window is the Dialog's window
+  when the sheet is dialog-hosted.
+- **(b)** `webView.draw(Canvas)` into an ARGB bitmap: keeps transparency for widget snapshots and works when no window
+  is visible, but fails or comes out blank for detached (minimized) WebViews.
+- Recommend (a) for the browser and app screens, and (b) for widget snapshots and hidden pages.
+- **[pending probe: (b) on a hardware-accelerated WebView in a 1 px holder; cost per frame]**
+
+### 4.12 The tab bar (D12)
+
+iOS has Chats · Threads · Mentions · Apps · Settings (ios:submodules/TelegramUI/Sources/TelegramRootController.swift:304-315).
+Android has Profile as well.
+
+- **Recommended:** six tabs, Chats · Threads · Mentions · **Apps** · Settings · Profile.
+  - A new `INDEX_RELAY_APPS` (6) and `POSITION_RELAY_APPS` (3).
+  - Settings moves to 4 and Profile to 5, with `TABS_COUNT` 6 and `tabs` 7 long.
+  - `relayOrder` and `indexToPosition` gain the new entries (MTA:98-117, :339-345, :362), and
+    `createBaseFragmentAt` returns `RelayAppsTab` (MTA:848).
+  - The max width (MTA:337) is raised to fit six on a 360 dp phone (checked with `wm size` on the emulator).
+  - `GlassTabView.TabAnimation` gets `RELAY_APPS`, as with `RELAY_THREADS`.
+  - The badge counts New and Updated apps.
+- Alternatives: the Browser tile as the only entry, with Apps behind Settings (not iOS parity), or Apps replacing
+  Mentions (no).
+- **[pending probe: label truncation with six tabs on 360 dp]**
+
+## 5. Phases
+
+Each phase merges on its own and ends green on the emulator (emulator-5554), with the regression of `test_tabs.py`,
+A5 and A7a (the files it touches) plus its own suite. `Tools/relay-agent-browser-smoke.py` is a port of
+`ios:tools/relay-agent-browser-smoke.py`. It keeps the bot side (REST as `agent-browser`, contract v2, `--one`) and the
+same mode names. It swaps the device side:
+
+- AXe becomes `adb shell input tap/swipe/text/keyevent`;
+- `simctl` becomes `adb` (`am force-stop` / `am start`, `screencap`, `kill -STOP` under `adb root` on the google_apis
+  image);
+- `relay-remote.py` becomes the broadcast remote (below);
+- the accessibility tree comes from uiautomator, where WebView content shows as nodes.
+
+The test pages and `session-server.py` are served from the iOS repo, read-only (`RELAY_AGENT_TESTPAGE=` path), behind
+`adb reverse tcp:8893 tcp:8893` and `tcp:8894`.
+
+**Debug remote.**
+- `adb shell am broadcast -a org.relaychat.DEBUG_AGENT --es op <do> --es rid <id> [--es k v …]` covers every iOS
+  `agent-browser do=` op: `state`, `allow`, `allow-always`, `deny`, `done`, `stop`, `forget`, `takeover`, `giveback`,
+  `eval-once`, `eval-site`, `eval-deny`, `ws-reconnect`, `browse url=`, `minimize`, `maximize`, `close-browser`,
+  `select text=`, `context`, `clear-history`, `js code= which=top|minimized`, and `frames` (not needed: `screencap`
+  does not wait for a frame).
+- `org.relaychat.DEBUG_APPS --es op <do>` covers every iOS `apps do=` op.
+- Each answer is `files/relay-agent-<rid>.json` plus the logcat line `DEBUG_AGENT <op> ok rid=<id>`. A per-request
+  `rid` avoids iOS's one-command-file collision.
+- The receivers live in `TMessagesProj_App/src/afatDebug/…/RelayAgentDebugHooks.java` (the `RelayTabsDebugHooks`
+  pattern) and call `org.telegram.relay.agent.RelayAgentDebug`. They are never in release builds.
+
+### B0. Ground work
+
+- **Deliverables:**
+  - `RelayStubs` answers a real `TL_webBrowserSettings` (in-app on, no exceptions; §2.1).
+  - Module skeletons and Gradle wiring (§3); `Tools/relay-agent-check.sh`.
+  - The coordinator installed per account from `RelayLive` start/stop, with the early event branch and `onConnected`.
+  - `PluginTransport` on a dedicated executor.
+  - The debug hooks skeleton (`state`), the smoke harness skeleton and `--one`.
+  - Probe results folded into §4.
+- **Tests:**
+  - A link tap opens the in-app browser on a fresh install, checked with `DEBUG_OPEN_URL` plus `state`.
+  - `relay-agent` JVM: event decoding and transport fakes.
+- **Exit:** `assembleAfatDebug` passes with the new modules, and the check script passes.
+
+### B1. Driver and contract v2 transport
+
+- **Deliverables:**
+  - Core: the command model and the v2 client (send ack with retries within the 8 s window; the deadline from
+    `remaining_ms`; results posted again on failure until the deadline; idempotent 204; 409 drops; cancel queued vs
+    running; v1 path for `contract_version` 1). Also the queue (one at a time, arrival order), the store (phases, 500
+    dedup ids), the relaunch report, `PageSnapshot` and its description and receipts (port of
+    `ios:…/Vendor/PageSnapshot.swift` and the executor's receipt logic), and the agent index → ref map semantics.
+  - Android lib: `AgentWebPage` (document-start prelude, lazy Gepetto + extras from assets with the random namespace,
+    async results, the 10 s foreground watchdog, frozen handling per §4.10) and every verb of iOS §Wire contract:
+    `open`, `navigate`, `snapshot`, `click`, `type`, `select`, `set_checked`, `scroll` (all directions, with `index`),
+    `scroll_to`, `press` (sliders), `back`, `forward`, `reload`, `extract`, `screenshot` (`annotate`), `wait`, `close`,
+    `status`, `hover`, and `console` (`not_captured` on websites).
+  - Basic consent (Allow / Don't Allow), the ringed element, and the bar's status text.
+  - Adapter `RelayBrowserHost`:
+    - top / open / minimized / maximize / close over §2.1;
+    - `open` reuses the browser on top, else the minimized one, else opens a new one;
+    - every command except the read-only ones maximizes first (iOS §On the device).
+  - `no_browser` answered at once without a prompt.
+- **Tests:**
+  - JVM: every claim, result and cancel path against a fake plugin, modelled on the plugin's `v2_test.go` cases (two
+    devices, a late ack, cancel outcomes, a duplicate id, a deadline passed during delivery, replayed events, relaunch
+    phases).
+  - Smoke default mode (the test shop), `--one`.
+  - The pointer-probe measurement (§4.2) recorded in this doc.
+- **Exit:** the shop flow passes. The p1–p7 table is filled for Android, with the chosen strategy per pattern.
+
+### B2. Person UX
+
+- **Deliverables:**
+  - The consent sheet with its exact iOS texts, and Allow's touch and hold (`View.OnLongClickListener` → a popup with
+    "Always Allow <bot>") saved in kv.
+  - Stop (and touch and hold: "Stop and Forget Permission"), with `askNextTime`; Stop acts on the bots driving this
+    browser.
+  - The bar: Take over / Give back / Stop / Done; "You have the page"; "it asked N times".
+  - The cover: a transparent `View` over the `webViewContainer` that consumes touches only while a command acts, with
+    the 2.5 s hint. The browser header and the bar keep working.
+  - The non-blocking hand-over: `hand_over` answers at once; `POST /v2/handovers/{id}/end` retried for up to 10
+    minutes; `browser_closed` checked every second; take-over records; `taken_over` results; and "The person had the
+    page for Ns…".
+  - **Eval:**
+    - the plugin's allowlist pattern rules, with JVM tests on the same patterns as `parseSites`;
+    - trusted bots, site grants and the origin re-check (at most 3 rounds);
+    - the code sheet (Don't Allow / Run Once / Allow on This Site Until I Close the Browser);
+    - `value`, `type`, `console`, `truncated`, `duration_ms`, timeout, and `page_frozen`;
+    - `approval` once / site / trusted / denied / refused / app;
+    - the `world` honesty from §4.1.
+  - The HTTP sign-in: a Relay patch adds `onReceivedHttpAuthRequest` to MyWebView's client, showing a Telegram
+    `AlertDialog` with user name and password (no autocapitalize or autocorrect) and `handler.proceed`. It exposes the
+    pending host, and the executor answers the blocker `http_auth`.
+  - The minimized-browser rules (`personMinimized`, 30 s, a DM request, `hand_over` brings it back), keyboard handling
+    (§4.8), and the foreground-only watchdog.
+- **Tests:** `--extras`, `--permissions`, `--eval --all-sites` (the server has `EvalAllowedSites = *`; §6),
+  `--durability` (the SIGSTOP case under `adb root`), and keyboard screenshots with the composer focused.
+- **Exit:** all four modes pass. No sheet is ever under the IME, in both activity and dialog hosting (the emulator at its phone override and once with `wm size reset`).
+
+### B3. Browsing context
+
+- **Deliverables:**
+  - Core `context`: visits (ring of 30, same origin+path merge, kinds `web`/`instant`, who drove), kept pages (6;
+    2,000 / 8,000 / 500 characters), the app used last, the live state (`foreground`, `minimized`, `background`,
+    `closed`).
+  - The descriptor builder: ≤ 2 KB, a 6 h cutoff, the per-DM signature, title and selection sanitising, the JSON shape
+    of iOS §Browsing context.
+  - Adapter feeds:
+    - AV `onURLChanged`/`onTitleChanged` (AV:15128/15148);
+    - `Sheet.dismiss` / minimize / close (snapshots taken before `release()` pauses the page);
+    - `LaunchActivity.onPause`;
+    - IV pages (`TYPE_ARTICLE`) as `instant`, with address and title only.
+  - `RelayWrite.createPost` hook: for a DM (`type == "D"`) whose partner is a bot (`cachedUser(peer).isBot`), merge
+    `relay_context` into `props`. Commit the "sent" signature only after `createPost` succeeds, which improves on
+    iOS's "rebuilt post goes without it". Then call `personSentRequest()`.
+  - `page_text {url?}` (live / snapshot / `no_text` / `unknown_page`, no permission, beside the queue).
+  - "Clear Browsing History" in the WAB menu (WAB:225-247), clearing ours and `BrowserHistory.clearHistory()`.
+- **Tests:**
+  - JVM: descriptor size and cutoffs, signature, sanitising, merge rules.
+  - Smoke `--context` with the real model, which needs bob allowed by the relaybrowser profile (§7). Shared channels
+    and DMs with people carry nothing.
+- **Exit:** the `--context` cases pass, and the turn's note in `api_content` matches iOS's format.
+
+### B4. Bot apps and the Apps tab
+
+- **Deliverables:**
+  - Core `apps`: models, sync (pull on install, `onConnected`, foreground and tab shown; `app_changed` as a hint; a new
+    head fetched at once; a 120 ms reload debounce), the cache under `files/relay-apps/<userId>/`, and badges.
+  - Android lib:
+    - app WebView factory (profile per §4.3, router, bridge script from `ios:…/RelayAppPage.swift:499` with the
+      transport swapped for §4.4);
+    - console capture (300 lines), the scroll restore, and `relay.data` / `allData` / `onData` / `info` / `age`;
+    - `AppView` with the capsule (⋯: Ask <bot>, Reload, Reset Data, Delete App; ✕);
+    - `AppsGridView` icons and the Browser tile.
+  - The Browser tile opens an `ArticleViewer` on `about:blank` in address mode (`WebActionBar.showAddress(true, true)`,
+    WAB:919), with `about:blank` kept out of `BrowserHistory`.
+  - Adapter: the Apps tab (§4.12), `RelayAppScreen` (a fragment on the main stack, so the coordinator's `topPage()` sees
+    it), Ask <bot> (opens the DM), and confirmations through Telegram's `AlertDialog`.
+  - Verbs: `app_open`, `app_report` (a device not showing the app waits 0.5 s before claiming), `console`, and eval on
+    the bot's own app (`approval: app`, no bar). `hand_over` on an app answers `not_supported`.
+  - Links to http(s) open outside the app (in Relay's browser).
+- **Tests:** JVM (sync decisions, cache layout, manifest/`info.json`); smoke `--apps`.
+- **Exit:** `--apps` passes, and push → report takes ≤ 0.5 s on the emulator (iOS: 0.19–0.20 s).
+
+### B5. Native helpers
+
+- **Deliverables:** `relay.fetch` (§4.4, §4.5) and `relay.browse` (§4.6: worlds per §4.1, args, `waitFor`, settle at
+  350 ms quiet with an 8 s cap, blockers, `keep` / `close`, `interactive: false`, `show`, `personTimeout`, the person
+  page with the bar, the error codes of iOS §Native helpers, `apps do=state` `native`).
+- **Tests:** smoke `--native-helpers`: real taps for the sign-in, the GitHub contributions count against the Mac's
+  fetch, 8 MB binary with SHA-256, and the hidden page's frame rate.
+- **Exit:** the mode passes, and the measured hidden-page throttling is written down.
+
+### B6. relay.agent
+
+- **Deliverables:**
+  - Core: the app-call client (UUID per call; `POST /v2/app-calls?wait=20`, then `GET …?wait=20`; retries every 2 s
+    until the call's time + 15 s; cancel unless `into`), the cache (SHA-256 key, 120 entries, 256 KB each, on disk),
+    the tell outbox (send at once and on launch, foreground, `onConnected` and the Apps tab; 24 h; keep on 429/5xx),
+    `status`, and presence (`POST /v2/presence {device_id}` on the same triggers).
+  - Android: `relay.agent` in the bridge script with `RelayAgentError`.
+  - Debug ops: `agent-hold`, `agent-flush`, `agent-cache-clear`.
+- **Tests:**
+  - JVM: retry, cache, outbox and dedup.
+  - Smoke `--agent` against the relaybrowser profile's real worker. **Note:** the `app_worker: false` case switches the
+    profile's config and restores it, which is the iOS script's own behaviour.
+- **Exit:** `--agent` passes, and a presence wake settles after a relaunch.
+
+### B7. Widgets
+
+- **Deliverables:**
+  - Core: the `relay.json` parser (the plugin's rules, minus what the device cannot use), `LayoutState` (stable order,
+    removed, fresh), and the first-fit packer (S at even columns, M/L at 0; 4 columns, 8 when ≥ 700 dp).
+  - Android lib:
+    - `WidgetHost`: pool keyed (app, widget, size); window ±0.5 screen; 8 live; LRU of 4; **no WebView created or torn
+      down while scrolling**.
+    - Snapshots per theme in `files/relay-apps/<userId>/<app>/widgets/`; recovery when the renderer dies.
+    - The widget document-start script (classes, viewport, CSS variables, `relay.widget`, the ready gate).
+    - The data and refresh rules; interactive widgets (the control-click rule; the listener on `<html>`).
+    - Glass (§4.7), and the morph: an animator over the screen snapshot, 360 ms `PathInterpolator(0.2f, 0f, 0f, 1f)`,
+      the app pushed without the stack's slide, prewarm on touch-down, a left-edge pan scrubbing back.
+    - `app_report` widgets with the contact sheet, and the menus (Size / Remove / Show Widget).
+    - The DEBUG scroll benchmark: a `Choreographer` frame callback and `Window.addOnFrameMetricsAvailableListener`
+      (API 24), flings with `OverScroller`, `POST /v2/debug/bench`, and the long press on the Apps title.
+- **Tests:** JVM packer and manifest; smoke `--widgets`; the benchmark Quick matrix on the emulator; the owner's phone run comes later
+  (the lead ships builds to the owner; agents never touch real phones).
+- **Exit:** `--widgets` passes. The default policy (`live` / `snapshotWhileScrolling` / `snapshotOnly`) and the glass
+  are decided by the owner's phone run against iOS's pass bar (hitch < 5 ms/s, p99 ≤ 16.7 ms, max ≤ 33 ms).
+
+### B8. Sign-in popups
+
+- **Deliverables:** §4.9 1-6, and the popup minimize recorded as the person's.
+- **Tests:** smoke `--popups` (popup, blank then navigated, `document.write`, a form POST `target=_blank` to `/echo`, the
+  person closing the popup, redirect mode).
+- **Exit:** all cases pass with real taps. Not required: a real Google or Apple sign-in, which needs the owner's account.
+
+The end-to-end campaign (`ios:tools/relay-e2e-campaign.py`, the real model, real taps) is ported last as
+`Tools/relay-agent-e2e-campaign.py`, reading Hermes's `state.db` read-only. It is run once B3 is in, and again at the end.
+
+## 6. Test environment
+
+- **Server:** mmdev at `http://127.0.0.1:8065`; on the device `http://localhost:8065` through
+  `adb reverse tcp:8065 tcp:8065`, plus `tcp:8893` (test shop and popups) and `tcp:8894` (`session-server.py`).
+  Cleartext is allowed in debug builds (docs/relay/BUILD.md).
+- **Plugin:** `org.relaychat.browser` 0.7.0 is installed, with `EvalAllowedSites = *`. Android does not change server
+  settings, which are shared with iOS runs: eval cases run as `--eval --all-sites`, where case 4 asks instead of
+  refusing.
+- **Users:** Android signs in as **bob**; carol is the iOS simulator and dave is the iOS Relay Lab. The first ack claims
+  a command, so a user must never be signed in to two agent-capable clients at once. Two consequences:
+  - bob is also used by older Android suites (`test_tabs.py` adds bob as a second account; A7b runs with `--user bob`).
+    Do not run those on another emulator with this build while the agent suites run, or that instance may claim bob's
+    commands.
+  - The harness's precheck lists bob's sessions (`GET /users/<bob>/sessions` as admin) and warns about other devices.
+- **Bot:** `agent-browser` (Hermes profile `relaybrowser`), and bob's DM with it (created by the harness).
+- **Devices:** only emulator-5554 (`ntsd-xplat-api35`, API 35, WebView 124, `pixel_tablet` hardware running with the
+  `wm size 750x1536` override at 320 dpi, i.e. a 375 dp phone layout). Keep the serial across runs; create nothing new.
+  The dialog-hosted (tablet) browser is checked once with `wm size reset`, then the override is restored. Real phones
+  (the owner's Pixel 10, the Samsung) are **off-limits** to agents: the lead ships builds to the owner, so the benchmark
+  on a real 120 Hz screen and real-finger checks are owner steps, listed as unverified.
+- **Build:** `Tools/relay-build.sh --reverse -s emulator-5554 -l`; outputs on X5, or a worktree's own
+  `relay.buildRoot` when X5 is slow (docs/relay/PROGRESS.md, DM threads note).
+
+## 7. Risks, open questions, and frozen components
+
+**No server-plugin or Hermes-plugin code change is needed** for parity; nothing found in `ios:infra/relay-browser/server`
+or `ios:tools/hermes-relay-browser/relay_browser` is iOS-specific. `relayapp://` appears only in comments (`apps.go:4`,
+`:115`), and `device_id` is opaque to both. Items to flag:
+
+1. **Hermes profile configuration (not code):** for `--context`, `--agent` and the campaign through bob's DM, the
+   relaybrowser profile's `MATTERMOST_ALLOWED_USERS` must include bob. This is an owner-approved `.env` change in the
+   profile; the plugin is untouched.
+2. **Frozen text that is inaccurate on Android:**
+   - `client_browser_eval`'s schema says `isolated` (the default) "sees the DOM but not the site's own JavaScript"
+     (`relay_browser/__init__.py:636-637`), and `APP_GUIDANCE` says the same of `relay.browse` `opts.world`
+     (`apps.py:85-86`). On Android both run in the page world (§4.1), and the result says so.
+   - `WIDGET_GUIDANCE` says sizes "in points … like iOS home-screen widgets" (`apps.py:36-43`), which is cosmetic; dp
+     match.
+
+   Fixing the wording would be a Hermes change, so it is **left as is** unless the owner opens it.
+3. **Shared renderer** (§4.10): one stuck page can stall every WebView, and recovery kills them all. This is a UX
+   regression against iOS for widgets and apps. Measure; if confirmed, eval's 3 s fallback and the 10 s watchdog stand,
+   with the terminate path.
+4. **Main-world trust** (§4.1): a hostile page can see and tamper with the agent's script. Mitigated, not solved; CDP
+   isolated worlds are the only full fix.
+5. **In-app browser off by default** (§2.1) and the **popup first-request replay** (BWVC:4140): both are upstream
+   behaviours Relay must patch (B0, B8).
+6. **No HTTP sign-in dialog** upstream (§2.1): B2 adds one, a new upstream patch.
+7. **Tablet dialog hosting** (`BottomSheetTabDialog`): the bar, cover, sheets and screenshots must handle the browser in
+   its own Dialog window (tablets, or a dialog already on top). Checked on the emulator with `wm size reset`.
+8. **Six tabs** (§4.12) may truncate labels on 360 dp.
+9. **Background claims** (§4.10): the recommendation leaves `client_unavailable` to the bot while Relay is in the
+   background even though the socket is up. A local notification ("<bot> wants to use your browser") would be a v2
+   addition; it needs no plugin change.
+10. **Gesture conflicts:** Telegram's swipe-to-close and back (`webview_ext.js`, `WebViewSwipeContainer`) versus agent
+    scrolls and native drags.
+11. **Memory:** 8–12 live widget WebViews share one renderer, which is lighter than iOS's processes but means one main
+    thread. The benchmark decides the policy.
+12. **Multi-account:** commands are per user, and the coordinator is per account (`RelayAccount`). Only the selected
+    account's browser is driven; a command for a non-selected account is not acked while another account is shown.
+    This is new to Android: iOS Relay drives one account at a time too. Recommended: ack only on the selected account.
+13. **Upstream drift:** every Telegram patch is marked `// Relay` and kept to a call into `org.telegram.relay.agent`
+    (as in the tabs work), so rebases stay small.
+
+### Open decisions (for the lead)
+
+| # | Decision | Recommendation |
+|---|---|---|
+| D1 | Page script without an isolated world | **Decided:** main world, random namespace, primitives captured at document start (probe: tamper-proof against prototype overrides); CDP isolated worlds measured feasible but not in v1 (release devtools exposure; owner decision) |
+| D2 | Input | **Decided:** synthetic by default in Android Chrome's measured order, native MotionEvent/KeyEvent when activation is needed or a synthetic action changed nothing |
+| D3 | App origin and per-account storage | **Decided:** `https://<app>.relayapp.invalid` (probe); MULTI_PROFILE per account checked in B4, host-encoded fallback |
+| D4 | Bodies bridge | **Decided:** WebMessageListener with ArrayBuffer both ways (8 MB in ~10 ms) |
+| D5 | HTTP for relay.fetch | OkHttp 4.12.0 (already in the APK) with a CookieManager jar |
+| D6 | Hidden pages | WebViews in a 1 px holder in the activity's content root, measured for throttling |
+| D7 | Glass | Telegram's factory (liquid ≥ 33), RenderEffect ≥ 31, flat below |
+| D8 | Keyboard | Telegram BottomSheet dialogs, hide IME on show, layout above `ime()` insets |
+| D9 | Popups | In-app settings on, no first-request replay, native tap for activation |
+| D10 | Background | Don't ack page commands while backgrounded; presence wakes the bot |
+| D11 | Screenshots | PixelCopy on screen, `draw()` for widgets and hidden pages |
+| D12 | Tab bar | Six tabs, Apps before Settings |
+| D13 | Package names | `org.relaychat.agent.*` (Telegram-free) + `org.telegram.relay.agent.*` (adapters), with R8 keep rules |
+| D14 | Android Relay Lab | Optional, after B4, if iteration speed hurts; needs its own mmdev user |
