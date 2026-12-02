@@ -437,6 +437,17 @@ def apps(r):
         if pulled.get("ok"):
             break
         time.sleep(1.5)
+    # The WebSocket comes back on its own schedule after the relaunch: commands need it (and bob online at the plugin).
+    live, status = "", ""
+    end = time.time() + 90
+    while time.time() < end:
+        live = (r.d.remote("live").get("extra") or {}).get("live", "")
+        _, st_ = r.http("GET", f"/api/v4/users/{a.user}/status")
+        status = st_.get("status", "")
+        if "online=true" in live and status == "online":
+            break
+        time.sleep(1.0)
+    r.check("…the WebSocket is back and the person online at the server", "online=true" in live and status == "online", {"live": live, "status": status})
     reverse = d.adb("reverse", "--list")
     r.check("back online: adb reverse tcp:8065 restored, the pull succeeds, the status goes", "tcp:8065" in reverse and pulled.get("ok") and not x.state().get("offlineShown"), reverse.strip())
 

@@ -1,6 +1,6 @@
 # Relay for Android — Agent Browser (design)
 
-Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Phase 1 (B0, B1) is built on `relay-ab-p1`: §9. Phase 2 (B2, person UX) is built on `relay-ab-p2`: §10. Phase 3 (B3, browsing context) is built on `relay-ab-p3`: §11.
+Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Phase 1 (B0, B1) is built on `relay-ab-p1`: §9. Phase 2 (B2, person UX) is built on `relay-ab-p2`: §10. Phase 3 (B3, browsing context) is built on `relay-ab-p3`: §11. Phase 4 (B4, bot apps and the Apps tab) is built on `relay-ab-p4`: §12.
 This is the build spec for the port of iOS's Relay Agent Browser. The iOS reference is
 `~/Developer/relay-calls-integration/ios-device` on branch `relay/agent-browser` at `d19e9cfb58`, which is read-only from
 here. Its complete design, wire contract and test record is `docs/relay-agent-browser.md` there (cited below as
@@ -1484,7 +1484,7 @@ api_content of turns 1 and 2, consoles and checks: session scratchpad `report-sh
 ### 11.7 Known gaps and findings
 
 - **Bot app used last** (`--context` case 4) waits for phase 4's app screen; the hook and the descriptor's `app` entry
-  exist.
+  exist. (Done in phase 4: §12.5.)
 - **`background` live state** has no Android trigger (§11.2); **`document` kind** is never produced (no document
   viewer in AV).
 - **The close is deferred** up to 2.5 s (close reads measured 49–204 ms) for a web page in the history: the WebView lives that
@@ -1522,3 +1522,199 @@ lead's log: `wait` took 39 s), and the Send tap hit the browser instead of the c
 After the fixes, on one build: `--context` **32/32 three times in a row** (2 checks added). Also `--minimized` 8/8,
 `--extras` 33/33, smoke 13/13, `--keyboard` 20/20, and JVM 136/136. Consoles: `report-shots/android/p3-context/runs/`
 (`context-review-rerun-{1,2,3}.txt`).
+
+## 12. Phase 4 as built: B4 bot apps and the Apps tab (2026-12-02)
+
+Branch `relay-ab-p4` (from `relay-agent-browser` at `28178484f`). Measured on emulator-5554 (API 35, WebView 124, `wm size
+750x1536`), mmdev, plugin 0.7.0, bob; apps made through the plugin's REST API as the bot for bob in the DM.
+
+### 12.1 What is where
+
+| Piece | Files |
+|---|---|
+| Core (JVM) | `session.AgentHost.Apps` / `AppPage` (what the app verbs need from the host), `session.AgentSession` (`app_open`, `app_report`, the agent on its own app: `runningOnOwnApp`, the claim delay only when the app is not shown), `apps.ReloadPolicy.reloadPending()`, `apps.AppSync.noteFromHost()` (the host's lines in the sync log, same ms stamps). The rest of `apps/` (written before this phase) is used unchanged. |
+| Android library | `apps.AppWebPage` (the app WebView: profile, router, bridge, console, load reports, reload/data/reset, renderer recovery), `apps.AppProfiles` (one WebView profile per account, the service-worker block, delete at logout, the host-encoded fallback), `apps.AppsGridView` (GridPacker placement), `apps.AppTileView` (icon, name, badge, data age; the Browser tile), `apps.AppCapsule` (⋯ │ ✕); asset `relay-agent/app-bridge.js`; `page.ScriptRuntime.setConsoleSource` (an app's console for the `console` verb) |
+| Relay adapters | `RelayApps` (per account: AppSync over the plugin, the cache, the apps lane, pulls, the open screens, Reset Data, Delete, Ask <bot>, `AgentHost.Apps`), `RelayAppScreen` (a fragment on the main stack: the app, the capsule and its menu, the confirmations, the agent's `AppPage`), `RelayAppsTab` (the tab's page), `RelayAppsTabs` (the tab bar's badge and label check), `RelayAppsDebug`; `RelayBrowserHost` (`topPage` returns the app screen on top; `openBrowserTile`), `RelayAgentUi.setCover` (over the app's web view), `RelayAgentCoordinator` (creates `RelayApps`, routes `custom_org.relaychat.browser_app_changed`, pulls on connect and foreground), `RelayAgentHooks` (`onAppResumed`, logout deletes the apps cache and profile) |
+| Telegram/Relay patches (`// Relay`) | `MainTabsActivity` (six tabs, `INDEX_RELAY_APPS` 6 / `POSITION_RELAY_APPS` 3, Settings 4, Profile 5, an explicit index→position map, max width 375 dp, the badge watcher, `relayShowApps`), `GlassTabView` (`TabAnimation.RELAY_APPS`, `relayLabelTruncated`), drawable `relay_tab_apps`, string `RelayAppsTab`, `ArticleViewer.relayOpenAddress` / `relayAddressing` (the Browser tile: a tap on the address bar, as the person's), `AddressBarList.relayHideCurrent` (no "about:blank" row), `BrowserHistory.pushHistory` (about: is not a visit), `LaunchActivity.onResume` → `onAppResumed` |
+| Debug remote | `org.relaychat.DEBUG_APPS --es op <op> --es rid <id>` (same receiver as DEBUG_AGENT, same answer files; logcat `DEBUG_APPS <op> ok rid=`): `state` (list, cache, badges, sync log with ms stamps, layout, `open`, `openApp`, `top`, `topPage`, the open app's version/loads/console, `tabBadge`, `tabLabels`, `offline`/`offlineShown`, `profiles`, `blockedWorkers`, `historyHasBlank`, `agent.log` — empty until phase 6), `tab`, `open app= [load_ms=]`, `close [app=]`, `pull`, `reset app=`, `delete app=`, `js app= code= [timeout=]` (`extra.value` and `extra.result`), `browser-tile`, `screen-rect [app=]`, `tiles`, `reveal app=`, `ui` (capsule, open menu items, a confirmation's buttons, all with screen rects), `menu which=tile\|screen app=` and `confirm [cancel=1]` (fallbacks), `fallback on=1\|0` (host-encoded origins for new pages) |
+| Tools | `Tools/relay_agent_apps.py` (`--apps`), `Tools/relay_agent_modes.py` `--context` (the minimized-read check by the turn's tool_call ids; case 4) |
+
+### 12.2 App pages, as built
+
+- **Origin and profile.** `WebViewFeature.MULTI_PROFILE` is supported on this WebView: every app WebView is put on the
+  profile `relay-apps-<userId>` (`WebViewCompat.setProfile` before anything else), at `https://<id>.relayapp.invalid/`.
+  The host-encoded fallback (`<id>--<userId[0:8]>.relayapp.invalid` on the default profile) is built and selectable
+  (`fallback on=1`) but was not needed. Measured: `isSecureContext` true; two apps have separate localStorage and
+  IndexedDB (a second app starts at 0 while the first holds 3, its writes do not reach the first); the origin and the
+  storage survive new versions, a rollback, a rename and `am force-stop` + relaunch (IndexedDB 3 → 3; localStorage was
+  also kept in that run, but §4.0's 1–2 s window applies to it).
+- **The renderer (§8.2's open question): the apps profile gets its own renderer process.** With an app and a browser
+  page open, `DEBUG_AGENT renderer` reports two different `WebViewRenderProcess` objects and `ps` shows two
+  `sandboxed_process0` processes. A website's busy loop therefore no longer stalls the apps, and the agent's
+  `terminate()` of a frozen website leaves apps alone. Every app WebView still handles `onRenderProcessGone` (it is
+  replaced by a new WebView and reloads from the cache), as §8.2 requires.
+- **Router.** `shouldInterceptRequest` answers every `*.relayapp.invalid` request through `AppRouter.respond(host, path,
+  isForMainFrame)` (one pinned snapshot per main-document load); anything else goes to the network (a CORS API works,
+  as on iOS). Another app's host answers 404; a main-frame navigation to it is refused (console: "error: navigation to
+  another app refused"); a link to http(s) opens Relay's browser over the app (checked: the app screen stays under it
+  and is on top again when the browser closes). Measured headers: `Cache-Control: no-store`, `Referrer-Policy:
+  no-referrer`.
+- **Service workers** are blocked on the apps profile's own `ServiceWorkerController` (not the global one): a worker
+  script request for an app host answers 404. Measured: `navigator.serviceWorker.register('/sw.js')` with an `sw.js` in
+  the version is refused, `blockedWorkers` counts it.
+- **The bridge** (`app-bridge.js`, port of iOS `bridgeScript`) is a document-start script for `https://*.relayapp.invalid`
+  in the top frame only, talking over `addWebMessageListener("__relayNative", {"https://*.relayapp.invalid"})`; native
+  accepts a message only from the page's own host, https, main frame. Console lines (log/info/warn/error/debug),
+  uncaught errors (`uncaught: … at /x.js:1:9`), unhandled rejections and failed loads (`error: failed to load
+  /missing.js`) are kept natively per load (300 lines) for load reports and `console` (measured: a version with all
+  three gives all three in `app_report.errors`). The scroll position is restored across reloads (session storage;
+  measured: scrolled to 900, ⋯ → Reload, back at 900). `window.relay`: `data`, `allData`, `onData`, `info`, `age`, and
+  the `relay:data` event. `relay.fetch`, `relay.browse` (+ `.close`) and `relay.agent` are wired to the native channel
+  and answer `not_supported` (`TypeError` / `RelayBrowseError` / `RelayAgentError` with `code: "not_supported"`); phases
+  5 and 6 fill them. Messages are JSON strings; ArrayBuffer messages are not used yet (phase 5's bodies).
+- **`prefers-color-scheme`** follows Relay's theme: each app WebView is created with a themed context
+  (`Theme.Material[.Light]` and the night `uiMode` bit), algorithmic darkening off. Measured: light → `false`, Relay's
+  dark theme (DEBUG_TABS `theme dark=1`) → `true`. A theme change applies to the next opened screen.
+- **Reset Data** clears the origin from a page at the origin, as iOS: in the open page (then it reloads), else a hidden
+  page on `/__relay/reset` in a 1 px holder. Measured: localStorage `null` and IndexedDB 0 after the reset (both were
+  set). `WebStorage.deleteOrigin` was **not** used (not proven to clear IndexedDB/OPFS on a profile; the page approach
+  is proven).
+
+### 12.3 Sync, the tab and the screen, as built
+
+- **Sync** (`RelayApps` over the core `AppSync`, on its own lane `apps-<n>`): a pull at launch (coordinator start),
+  on every WebSocket connect (resumed or not; presence is not posted here, §8.1), on `LaunchActivity.onResume` and when
+  the Apps tab shows. `app_changed` goes from RelayLive's early branch to the apps lane (not the session): a new head is
+  fetched at once, open screens reload after 120 ms (`ReloadPolicy`), new data is fetched and dispatched as
+  `relay:data` 80 ms later, then a pull. Cache under `files/relay-apps/<userId>/`; logout deletes it and the profile
+  (after the screens closed; WebView refuses to delete a profile in use).
+- **Offline:** measured by removing `adb reverse tcp:8065`, force-stopping and relaunching (an open OkHttp connection
+  survives the reverse's removal): the launch pull and later pulls fail, the tab shows "Offline · apps open from this
+  device" and the app opens from the cache with its storage. The reverse is restored in a `finally` and the next pull
+  succeeds.
+- **The tab (§4.12, D12):** six tabs Chats · Threads · Mentions · **Apps** · Settings · Profile. At 375 dp
+  (`wm size 750x1536`, 320 dpi) no label is cut (measured per tab: `relayLabelTruncated` false for all six), so the
+  D12 fallback (Apps replacing Profile) was **not** applied. The tab bar's max width is 375 dp (Telegram: 328) so six
+  fit a phone. The badge counts New and Updated apps (measured 1 after a push; opening the app clears its badge).
+- **The grid:** 4 columns (8 over 700 dp), the layout's stable order through `GridPacker` (widget items are in the
+  layout and are skipped when drawing: phase 7), the Browser tile first (globe on grey, "Browser"), each app's icon
+  (emoji on its colour, 60 dp, 14 dp corners), name, NEW / UPDATED badge, and the status line (green/orange/red "●
+  data 3m", else "updated 2h", or "no version yet"), refreshed every 30 s while shown; the empty text when there is no
+  app. Touch and hold: a Telegram `ItemOptions` menu titled "<name> · by <bot> · <head>" with Ask <bot>, Reset Data,
+  Delete (red); both confirmed with a Telegram `AlertDialog` (iOS's texts). Ask <bot> opens the DM of the app's
+  `channel_id`.
+- **The Browser tile:** a tap opens Relay's browser (`createArticleViewer` + `open("about:blank")`) and then taps its
+  address bar (`relayOpenAddress`): Telegram's own address mode with the field focused, the keyboard up and the Recently
+  Visited / Bookmarks lists, without the "about:blank" current-page row. `about:` never enters `BrowserHistory`
+  (measured `historyHasBlank` false) nor the browsing context. Measured with real input: tile tap → `top
+  BrowserScreen`, `addressFocused` true; `adb shell input text '127.0.0.1:8893/index.html'` + Enter loads it; the agent's
+  `snapshot` on that browser works (after the permission, as on any browser). Telegram's address mode sends what is not
+  an address to its search engine (iOS needed its own DuckDuckGo rule).
+- **The app screen:** a `BaseFragment` on the main stack (so `topPage()` sees it; swipe-back off, Back and ✕ close it),
+  the WebView under the status bar at full width and height, the capsule (88 × 34 dp, translucent, hairline) 8 dp below
+  the status bar and 10 dp from the right. ⋯ opens an `ItemOptions` menu titled "<name> · <version>[ · data <age>]" with
+  Ask <bot>, Reload, Reset Data, Delete App (red). Opening records the app in the browsing context (`appUsed … open`),
+  closing records it closed; opening marks it seen (badge cleared).
+
+### 12.4 The agent on an app, as built
+
+- `topPage()` is the browser shown on top, else the app screen on top of the stack, else the minimized browser.
+- On its own app (`runningOnOwnApp`, iOS's rule: not an `open`/`navigate` with a url, and the page's app was made by
+  this bot) a command runs without the permission; eval answers `approval: app` without the code sheet and without a
+  note; no bar is shown, the cover goes over the app's web view while the command acts; Stop does not interrupt it;
+  `hand_over` answers `not_supported`; `close` as the first command closes the app.
+- `open {url}` with an app on top opens a new browser (with the permission). Another bot's app is treated like a
+  website (permission, code sheet).
+- `app_open {app}`: pulls once if the app is unknown, `not_your_app` for another bot's, shows the cached head (an
+  open screen of the app on top is reused), waits ≤ 8 s for the load and answers the load report plus the observation
+  (through the executor, so indexes work).
+- `app_report {app, version, wait_ms?, screenshot?}`: with the app's screen open, waits up to `wait_ms` (200–15000,
+  default 3000) for that version: `{reloaded, version, load_ms, update_to_loaded_ms, waited_ms, errors, console,
+  title}` (`not_reloaded` otherwise); with none, `{open: false, app, cached_version}`. A device not showing the app
+  sleeps 0.5 s before claiming. In the background it is claimed (§8.9) and, when the version declares widgets, carries
+  `widgets: [{id, size, rendered: false, reason: "relay in background", shown_in_tab}]` (in front: `reason: "widgets are
+  not rendered by Relay for Android yet"` until phase 7).
+- `console {last?}`: the app's lines; websites still `not_captured`.
+
+### 12.5 Tests and results
+
+Common arguments: `RELAY_BROWSER_MM_TOKEN_FILE=<bot token file> Tools/relay-agent-browser-smoke.py --user
+b4e4o4h1obfwtkep68bfxehb5w --channel gncnx4cobbfhzmfxaz9qbj46da --shots <dir>`, emulator-5554, the final APK of
+`relay-ab-p4` (`Tools/relay-build.sh -s emulator-5554 -l`).
+
+| Test | Command (plus the common arguments) | Result |
+|---|---|---|
+| Check script | `Tools/relay-agent-check.sh` | no Telegram references; JVM 144 tests, 0 failed (`AppVerbsTest` 8 new); library assembles, lint (NewApi fatal) clean |
+| JVM: app verbs | `AppVerbsTest` | app_report closed (`open: false`, `cached_version`), in the background (claimed; widgets `rendered: false`, "relay in background"); app_open → observation, then snapshot / eval (`approval: app`, no sheet) / console without the permission, no bar, the cover up and down; hand_over `not_supported`; a report for a version not shown → `not_reloaded`; a website address over the app → a new browser with the permission; unknown app → one pull then `app_not_found`, `not_your_app`, ids lowercased, `bad_args`; another bot's app → permission + code sheet; `close` first on the own app closes it |
+| `--apps` | `… --apps` | **51/51** (final run 4, with the online wait added after run 2), 50/50 (runs 1 and 3) and 49/50 (run 2: a harness race, below). Covers every case of iOS `apps_cases` plus: the six tabs and their labels, the tile and tab badges, the origin / secure context / light scheme, no bar on the own app, `hand_over` refused, the capsule's menu (real tap), `/__relay/info.json` + `no-store` + `no-referrer`, the not_supported stubs, the service-worker block, scroll restore (Reload, real taps), navigation to another app refused, a website link in Relay's browser over the app, Reset Data with real taps (⋯, Reset Data, the confirmation; localStorage and IndexedDB), two apps' storage, a broken version's three errors in `app_report`, force-stop persistence, offline (the status, open from cache), back online, the Browser tile (real tap, address focused, typed address loads, agent snapshot, no about:blank in history), Delete with a real touch and hold, the id not reused, dark tab and app |
+| Smoke default | `…` | 13/13 |
+| `--extras` | `… --extras` | 33/33 |
+| `--permissions` | `… --permissions` | 19/19 |
+| `--context` (real model) | `RELAY_PERSON_MM_TOKEN_FILE=<bob's token file> … --context` | **37/37**, including the fixed check and the new case 4 |
+
+**Push → report** (`--apps`, the push's HTTP call to the `app_report` result on the bot's side, app open on the
+device): 0.226 / 0.170 / 0.183 / 0.222 s (iOS 0.19–0.20 s; exit ≤ 0.5 s). `update_to_loaded_ms` 134–163, `load_ms`
+11–35. The device's sync log (ms stamps) for one push: `17:30:46.909 event version … v2` → `.918 fetched v2: 3 files,
+9 ms` → `47.075 loaded v2 in 25 ms` (166 ms after the event: the 120 ms debounce plus the load).
+
+**The `--context` fix (§11.8 lead rerun).** The check "the bot read the minimized live page" sliced the session's event
+list by an index taken before the turn; that list keeps the last 40 events, so once older events rolled out the slice
+missed the turn's `page_text`. It now reads the turn's own tool results from state.db (read-only): the user row of the
+post, the assistant rows up to the next user row, the `tool_call` ids they made, and the tool rows answering those ids;
+it passes when a `client_browser_page_text` result there says `source: live`, `state: minimized` on the `/dynamic`
+page (or a snapshot). Checked against the lead's rerun: post `sr39448f8jg78rs6m4fdw7fxoc` → row 3804 `{ok: true,
+source: live, state: minimized, url: …/dynamic?run=1796225893}`, so that run's check now passes; and in this phase's run.
+
+**Case 4 (the bot app used last).** The "Tea Timer" app (made by the bot for bob through the plugin, a new version each
+run), a real tap on its tile in the Apps tab, ✕ with a real tap → the context records `{id: tea-timer, name: Tea Timer,
+bot: Agent Browser, open: false}`; "what was I just using?" typed and sent from Relay's composer carried
+`relay_context.app` with it, and the turn's note (state.db row 3827):
+
+```
+Relay app: “Tea Timer” (app id tea-timer, made by Agent Browser; used just now)
+```
+
+The bot: "You were just using **Tea Timer**, the Relay app made by Agent Browser. The **Relay Agent Test Shop** was an
+earlier browser page that Agent Browser controlled."
+
+**Run 2's failure** (`client_unavailable` on the Browser tile's snapshot) came right after the offline case: the app was
+relaunched without the reverse, and the next command was sent before its WebSocket was back. `--apps` now waits for the
+live socket and bob online at the server before going on (a check of its own); run 4 passed 51/51.
+
+Screenshots (`index.json`: the Apps tab light, dark and with the badge, the app screen with its capsule and menu, a live
+reload, Reset Data, offline, the Browser tile's focused address mode and the loaded page, the tile menu, a website link
+from an app, the dark app, case 4), consoles of every run (`runs/*.txt`), latencies (`runs/apps-*-latency.json`),
+checks: session scratchpad `report-shots/android/p4-apps/`.
+
+### 12.6 Review items (§8) in phase 4
+
+| Item | Status |
+|---|---|
+| 8.10 service-worker block on the app profile's controller | done; measured (`register` refused, `blockedWorkers`) |
+| 8.10 profile deleted at logout | done (`AppProfiles.delete` after the screens close); not exercised on the device (a logout of bob would sign him out of the test device) |
+| 8.10 `prefers-color-scheme` follows Relay's theme | done for app pages (themed context per WebView); measured light and dark; widgets are phase 7 |
+| 8.2 render-gone for every WebView; MULTI_PROFILE renderers | app WebViews recover by replacement; measured: the apps profile has its own renderer process |
+| 8.9 background `app_report`, `widgets … rendered: false` | done; JVM-tested (`AppVerbsTest`) |
+| Minor: `Referrer-Policy: no-referrer` | measured on `/__relay/info.json` |
+| D12 six tabs, Apps before Settings; fallback if cut at 375 dp | six tabs, no label cut (measured), fallback not needed |
+
+### 12.7 Known gaps and findings
+
+- **Widgets** (phase 7): the layout keeps widget items and `GridPacker` places them, but the tab does not draw them; an
+  `app_report` lists a version's widgets as not rendered. No morph between tile and screen (phase 7).
+- **`relay.fetch`, `relay.browse`, `relay.agent`** answer `not_supported` (phases 5, 6); ArrayBuffer messages are not
+  used yet. `state.agent.log` is always empty.
+- **`WebStorage.deleteOrigin`** not measured (Reset Data uses the page at the origin, which is proven).
+- **Logout** deletes the apps cache and the profile; not exercised on the device (it would sign bob out of the test
+  emulator).
+- **Label truncation** measured at 375 dp only (the task's width; the emulator stays at `wm size 750x1536`), not at 360
+  dp (§8's D12 wording). At 375 dp the tab bar used its normal text size with no label cut.
+- **The app screen is not edge-to-edge**: the app starts below the status bar, so `env(safe-area-inset-top)` is 0 on
+  Android (iOS apps draw under it). Swipe-back is off on the app screen (Back and ✕ close it; iOS has a left-edge pan).
+- **A theme change** reaches an open app on its next opening (a WebView's `prefers-color-scheme` comes from its
+  context); the tab follows at once.
+- **`app_open` while a browser sheet is shown** pushes the app's screen under the sheet (the browser stays the top page);
+  not exercised.
+- File choosers, downloads and permission requests (camera, geolocation) inside apps are not handled.
+- The tile shows "updated <age>" from the app's `updated_at` until data arrives (iOS's rule); the age refreshes every
+  30 s while the tab shows.
