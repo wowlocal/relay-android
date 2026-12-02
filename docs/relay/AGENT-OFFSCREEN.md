@@ -1,6 +1,6 @@
 # Relay for Android — Agent Browser offscreen (port plan)
 
-Status: requirements and measurement plan (2026-12-02). The design follows the iOS doc `docs/relay-agent-offscreen.md`
+Status: requirements, measurements (pass 1, pass 2) and the Android design for review (2026-12-02; last section). The design follows the iOS doc `docs/relay-agent-offscreen.md`
 (iOS repo, being written and reviewed); this file collects what the owner asked for Android and what is measured
 already, so the port can start as soon as that design lands. `AGENT-BROWSER.md` is the spec of what is built.
 
@@ -86,3 +86,626 @@ when a session starts (Relay visible, or keep-alive running); a command arriving
 keep-alive keeps §4.10's rule (not acked → `client_unavailable` + presence wake) or asks via a notification tap.
 Not proven on the emulator: OEM battery managers, real Doze timing and CPU suspend, `forceVisible` on other WebView
 versions, `MutableContextWrapper` rehosting across activity recreation.
+
+## Android design (port of the iOS offscreen design)
+
+Status: design for review (2026-12-02), not built. It ports `docs/relay-agent-offscreen.md` in the iOS worktree
+`ios-offscreen` (branch `relay/agent-offscreen`, cited as **iOS-off §<section>**), including its Review and the
+owner's keep-awake override, onto what is built on `relay-agent-browser` (AGENT-BROWSER.md §9–§14) and phase 8 on
+`relay-ab-p8` (popups, §15 there). AGENT-BROWSER.md §8 stays binding. Where this section contradicts §4.8 (sheets
+take the keyboard) or §4.10 (no page commands in the background), this section wins once built, and only while the
+offscreen setting is on.
+
+Abbreviations as in AGENT-BROWSER.md (AV, BWVC, BST, BF, LA), plus: **RBH** `relay/agent/RelayBrowserHost.java`,
+**RAU** `relay/agent/RelayAgentUi.java`, **AS** `relay-agent/…/session/AgentSession.java`, **SR**
+`relay-agent-android/…/page/ScriptRuntime.java`. "tg" = `TMessagesProj/…/org/telegram/relay/agent/`, "lib" =
+`relay-agent-android/`, "core" = `relay-agent/`. Line numbers are `relay-agent-browser` at `edb6e8de8`.
+
+### 1. What changes for the person
+
+| Today (Android, phases 1–8) | Offscreen (default on) |
+|---|---|
+| A bot's `open` creates a full-height ArticleViewer sheet on top (RBH:193 `openBrowser`); every command except reads maximizes a minimized browser (AS:1094-1103). | The bot's page is a **staged** ArticleViewer that is never shown. A **pill** floats over Relay (thumbnail, bot, site, activity). The person keeps chatting, typing and switching tabs. |
+| The person minimizes to get back to the chat. | Nothing to minimize. Tapping the pill **watches live**: the same page moves into a normal browser sheet, no reload. Swipe-down, Back or the bar's ⌄ puts it back on the stage; the agent goes on. |
+| Consent and code questions are Telegram `BottomSheet` dialogs that take the keyboard (RAU:113, §10.2). | **Cards** under the status bar, non-blocking, never touching the keyboard. Touch-and-hold Allow still gives Always Allow. The code sheet opens only on the person's **Review…**. |
+| `hand_over` shows the bar's hand-over form on the browser on top. | The pill pulses (accent ring, one haptic, edge glow); in the background the FGS notification turns into "<bot> needs you" with the bot's `message`. Opening shows the page with the bot's **request card**: message, Done / I can't / Stop, the element ringed. |
+| The screen locks mid-task; in the background the page is throttled at once, frozen ~10 s after Relay becomes cached, network cut in ~5 s (pass 2 (c)). | While the agent works: screen kept on in front; a `specialUse` FGS ("<bot> is browsing…", Stop) + partial wake lock + `forceVisible` keep the task running through a lock or an app switch. |
+
+The person's own browsing (link taps, their sheets, their minimized tabs) is unchanged and is never driven by a bot.
+
+### 2. iOS → Android map
+
+| iOS piece (iOS-off "What was built") | Android | Where |
+|---|---|---|
+| `AgentOffscreenStage` (view at index 0 of the root container, alpha 0.01) | `StageHolder` (lib, a `FrameLayout`) + `RelayAgentStage` (tg: entries, placement, watch/unwatch) | index 0 of `android.R.id.content`, behind `LaunchActivity.frameLayout` (LA:472-475) |
+| `BrowserScreen` staged, pushed when watched | a staged `ArticleViewer` (never `addSheet`ed while staged), shown through BST.openTab's attach sequence when watched | AV:408 `makeSheet`, BST:109-118 |
+| `relayHeadless` (deny-by-default closures) | `ArticleViewer.relayAgent` + `RelayAgentHooks.headless(WebView)` checked at each BWVC/AV presenting call (§3.6) | BWVC, AV |
+| `relayMinimizeOverride` | `RelayAgentHooks.onAgentSheetDismiss` first in `Sheet.dismiss(boolean)` | AV:16027 |
+| `relayOpenOffscreen` (popups on the stage) | branch at the top of BWVC `onCreateWindow` for a staged opener | BWVC:4689 (p8: :4704) |
+| — (WKWebView has no focus problem) | `RelayAgentWebView extends BotWebViewContainer.MyWebView`: non-focusable from creation, per-instance `forceVisible` | tg; created at BWVC:446 |
+| `AgentPresenceOverlay`, `AgentPresenceChip`, `AgentPromptCard`, `AgentEdgeGlowView` | lib `ui.PresenceLayer`, `ui.AgentPill`, `ui.PromptCard`, `ui.EdgeGlow` | child of `LaunchActivity.frameLayout`, after `fireworksOverlay` (LA:516-517) |
+| `AgentRequestCard`, `AgentText.clean` | lib `ui.RequestCard`; core `policy.AgentText` | on the watched page's `sheet.windowView` |
+| `AgentKeepAwake` + `pushIdleTimerExtension` + `beginBackgroundTask` | core `session.KeepAwake` (state machine) + tg `RelayAgentAwake` (screen flag, wake lock, FGS, forceVisible) + tg `RelayAgentService` (FGS) | manifest §6.5 |
+| local notifications | the FGS's own notification (two channels) | `RelayAgentService` |
+| `AgentBrowserCommand.features` | core `wire.AgentCommand.features` | `AgentCommand.decode` (AgentCommand.java:62) |
+| bar ⌄ | lib `ui.AgentBar` gains ⌄ (`onHide`) | RAU:305 |
+| DEBUG `agent-browser do=watch…` | `org.relaychat.DEBUG_AGENT --es op watch…` (§10.2) | `RelayAgentDebug` |
+
+### 3. Where the agent's page lives
+
+#### 3.1 Options weighed
+
+| | A. Staged ArticleViewer (**chosen**) | B. Bare WebView, adopted by an ArticleViewer when watched | C. A tab in `BottomSheetTabs` |
+|---|---|---|---|
+| Cookies / profile | default `CookieManager`, third-party on (BWVC:448-451): the person's sign-ins, as iOS's shared data store | same if it is a `MyWebView`; a plain `WebView` needs the same setup copied | same |
+| Telegram's own hooks we already rely on | all of them: prelude (BWVC:544), HTTP sign-in (BWVC:4298 → `RelayHttpAuth`), render-gone (BWVC:4264), browsing context (AV:14978 `onBrowserPage`), p8's popup chain (BWVC:4704, `beforeBrowserDestroy`) | `MyWebView`'s clients live inside Telegram's class (BWVC:3995-5050) and read `botWebViewContainer`, null while bare; or our own clients, re-implementing all of the left column | as A |
+| Popups (p8) | unchanged machinery: a second staged ArticleViewer over the opener (§3.7) | Chromium needs a new WebView per popup through `WebViewTransport`, each to be adopted later | breaks: `release()` detaches and pauses |
+| Watching | BST.openTab's attach sequence (reparent 4–15 ms, measured pass 2 (a)); the person gets Telegram's browser with address bar and back for a take-over | `BWVC.replaceWebView` (BWVC:363) exists, but `setupWebView` destroys the container's own web view first (BWVC:434-437) and no AV entry point opens a page around an existing view: a new seam through AV's page stack | `openTab` as is |
+| Side effects to gate | AV's `open` hides keyboards (AV:5550 ff.), `attachInternal` closes the chat composer's keyboard (AV:15968-15973), BWVC presents dialogs: a closed list (§3.6) | fewer while bare, but every one comes back at adoption | the strip itself is visible and closable |
+| Viewport | staged = watched (both are the AV's web container under its action bar; Relay's holder measured 375×688, pass 2) | window-sized while bare, then the AV's smaller size: a relayout on every watch | — |
+
+A is iOS's choice (iOS-off "The stage"; the review's B was weighed there and kept as the fallback) and on Android it is
+mostly built: RBH:434-480 already moves a minimized AV's `sheet.windowView` into a 1 px holder and resumes it, measured
+at 200 timer ticks and 120 frames per 2 s (§9.5). B is the fallback if the headless list in §3.6 keeps growing. C is
+rejected, and the agent's page must never appear in the tab strip.
+
+#### 3.2 The stage
+
+`StageHolder` (lib, Telegram-free) replaces RBH's private `holder` (RBH:431, :457-480):
+
+- `FrameLayout`, 1×1 px, `setAlpha(0.01f)`, `setClipChildren(true)`, `IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS`,
+  `setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS)`, `dispatchTouchEvent` → false (a touch at pixel 0,0 must not
+  reach the page);
+- added at **index 0** of `android.R.id.content`, behind `LaunchActivity.frameLayout`. Measured "covered" = full rate
+  (pass 2 (c) table). Index 0 also keeps it behind everything for accessibility and the (0,0) pixel;
+- each child (a staged `sheet.windowView`) gets `LayoutParams(content.getWidth(), content.getHeight())`, never
+  `MATCH_PARENT` (pass 2 (a): 4×4 viewport, scroll lost). An `OnLayoutChangeListener` on the content view resizes the
+  children on rotation, split screen and IME-free window changes;
+- `StageHolder.install(Activity)` runs before every attach (the activity can change, §3.5), the iOS review's #6;
+- children are stacked in z-order: the agent page, then its staged popups on top.
+
+The minimized-browser path of RBH (`driving`, `readerResume`) keeps its own use of the holder: the person's minimized
+browser for `page_text` reads and for the offscreen-off mode.
+
+#### 3.3 Creating the agent's page
+
+`RelayAgentStage.open(account, url)` (tg, main thread):
+
+1. `fragment` = the sheet fragment as in RBH:216-222.
+2. `viewer = ArticleViewer.makeSheet(fragment)` (AV:408). **Not** `createArticleViewer` (BF:1595): that `addSheet`s
+   (the person's Back would reach the hidden page through BF:157 `getLastSheet`) and runs
+   `BottomSheetTabDialog.checkSheet` (dialog hosting, §8.5).
+3. `viewer.relayAgent = account` (new public field, `// Relay`), set **before** `open`. It makes:
+   - the PageLayout's `BotWebViewContainer` (AV:15117) carry `relayAgentPage = true`, so `setupWebView` creates
+     `new RelayAgentWebView(…)` instead of `new MyWebView(…)` at BWVC:446 (one ternary, `// Relay`);
+   - `open(…)` (AV:5550) skip both `hideKeyboard` calls and replace its `sheet.show()` (the call in the
+     `sheet != null` branch near AV:5779) with `RelayAgentHooks.stage(sheet)`: `StageHolder.add(sheet.windowView)`,
+     `pages[0/1].resume()`, and none of `attachInternal`: no composer `closeKeyboard` (AV:15968-15973), no
+     `activeSheets` entry, no fragment layout.
+4. All of it in one main-thread turn with the load, so no WebView callback ever sees a detached page (pass 2:
+   a page loaded while Relay was cached laid out at 0×0, frozen).
+
+`RelayAgentWebView` (tg, `org.telegram.relay.agent`; `MyWebView` is Telegram's class, so the subclass cannot live in
+the lib):
+
+- constructor: `setFocusable(false)`, `setFocusableInTouchMode(false)` (pass 2 (d): from creation, or a native tap
+  raises the person's keyboard and steals their composer);
+- `setForceVisible(boolean)`, per instance (the probe's was static): stored, then
+  `onWindowVisibilityChanged(getWindowVisibility())` and `onVisibilityChanged(this, getVisibility())` are called
+  again so the change reaches Chromium at once. Toggling while Relay is hidden is **not measured** (the probe set the
+  flag before going to the background): O0 measures it;
+- overrides `onWindowVisibilityChanged` / `onVisibilityChanged` to pass `VISIBLE` while forced (probe
+  `OffscreenActivity.java:58-68`);
+- `setPersonFocus(boolean on)`: on → focusable (the person has the page, §8); off → `clearFocus()`,
+  `InputMethodManager.hideSoftInputFromWindow(getWindowToken(), 0)`, **then** `setFocusable(false)` (pass 2 (d): the
+  other order leaves the IME attached).
+
+#### 3.4 Placement state (iOS review #1)
+
+`RelayAgentStage.Entry {ArticleViewer viewer; int account; Placement placement (STAGED | WATCHED | CLOSED); List<Entry>
+popups}`, one root entry per account. The session's page object is `RelayAgentStage.AgentPage implements
+AgentHost.BrowserPage`, compared by viewer; `isAlive()` = placement ≠ CLOSED and the viewer is not destroyed (RBH's
+`Page.isAlive` reads `activeSheets`, which never holds a staged viewer). The session drops a page that is not alive
+before every command (`dropClosedAgentPage`). A watched page removed by something other than our paths (a fragment
+stack reset, an account switch's rebuild) goes back to the stage if its view is alive; the activity's destruction
+closes it (§3.5).
+
+#### 3.5 Lifecycle edges
+
+- `LaunchActivity.onDestroy` (hook LA:7119, §8.4): every staged and watched agent page is CLOSED (`dismissInstant`),
+  the running command fails `no_browser`, a hand-over ends `browser_closed`, keep-awake releases. Rehosting through
+  `MutableContextWrapper` is not in v1 (not measured, pass 2 "What the emulator cannot tell").
+- `onTrimMemory` (LA:8658 hook): an idle agent page (no command for 60 s, no hand-over, not watched) closes at
+  `TRIM_MEMORY_RUNNING_CRITICAL` and above; a working one stays.
+- Idle close (iOS 5 min): no command for **300 s** → the page closes as `close` would. Never during a hand-over, a
+  take-over, an open card, or while watched. The bot's next command reopens it (`open`) or answers `no_browser`.
+- Process death: the existing relaunch report (`app_restarted`, hand-overs `app_lost`, AS:1710).
+
+#### 3.6 Headless while staged (deny by default)
+
+Each Telegram call that presents something checks `RelayAgentHooks.headless(webView)` (true for a STAGED
+`RelayAgentWebView`) first. What the bot learns goes into a one-shot `dialogs` array on the next result (iOS-off
+"The protocol"); blockers go into the observation as today.
+
+| Call | Today | Staged |
+|---|---|---|
+| `onJsAlert` BWVC:4528 | `AlertDialog` over the chat | `result.confirm()`; `dialogs += "alert: <text>"` |
+| `onJsConfirm` BWVC:4549, `onJsPrompt` BWVC:4577 | `AlertDialog` | `result.cancel()`; `dialogs += "confirm (cancelled): <text>"` |
+| `onReceivedHttpAuthRequest` BWVC:4298 → `RelayHttpAuth.onRequest` | dialog | kept pending (`RelayHttpAuth.pending`, :170), not shown; blocker `http_auth` and `SIGN-IN DIALOG:` as §10.4; shown when the page is watched |
+| `shouldOverrideUrlLoading` BWVC:4306 (`tel:`, `Browser.openInExternalApp`, `intent:`, other schemes, `Browser.isInternalUri` → t.me/tg) | opens another app or navigates Relay | cancelled (return true without acting); `intent:` with `browser_fallback_url` still loads the fallback; `dialogs += "link to another app cancelled: <scheme>"` |
+| `onShowFileChooser` BWVC:4780 | system picker | `filePathCallback.onReceiveValue(null)`, return true; `dialogs += "file picker cancelled"` |
+| `onPermissionRequest` BWVC:4865 (camera, microphone), `onGeolocationPermissionsShowPrompt` BWVC:4818 | sheet | `request.deny()` / `callback.invoke(origin, false, false)` |
+| `onDownloadStart` BWVC:5034 | confirmation sheet | dropped; `dialogs += "download not started: <file>"` |
+| `onCreateWindow` BWVC:4689 | a visible AV (`createArticleViewer(true)`) | a staged popup (§3.7) |
+| `onRenderProcessGone` BWVC:4264 | alert (already suppressed for the agent's terminate) | no alert; page CLOSED; result `page_crashed` |
+| long-press menu (MyWebView ctor, BWVC:4001) | link sheet | not reachable (agent taps are 60 ms; native long-press is not an agent verb) |
+| AV `open` keyboard hiding, `attachInternal` composer keyboard | hides the person's keyboard | skipped (§3.3) |
+| AV programmatic minimize `sheet.dismiss(true)` (AV:3940, :3948 internal links, :15199 `onCloseToTabs`, :4963, :5126, :5160) | to the tab strip | cannot happen while staged (the links above are cancelled); while watched it is an unwatch (§4.4) |
+| media | autoplays (`mediaTypesRequiringUserActionForPlayback` has no Android twin) | `WebSettings.setMediaPlaybackRequiresUserGesture(true)` while staged |
+| Telegram history (`saveHistory` → `BrowserHistory.pushHistory`, BWVC:4243) | the person's Recently Visited | skipped while `isBotDriving`; the browsing context records the visit as the bot's (already, `RelayBrowsing.java:137-149`) |
+
+A test page `Tools/relay-agent-testpage/headless.html` triggers every row (O1 exit).
+
+#### 3.7 Popups on the stage (phase 8)
+
+At the top of BWVC `onCreateWindow` (BWVC:4689; p8 adds its hook at :4704): if `headless(MyWebView.this)`,
+`RelayAgentStage.openPopup(opener)` makes the popup exactly as §3.3 (`makeSheet`, `relayAgent`, `setOpener`,
+`open((String) null)`), stacks its `windowView` over the opener in the holder, hands `getLastWebView()` to the
+`WebViewTransport`, and calls p8's `RelayAgentHooks.onPopupOpened(popup, opener)`. Everything after that is p8
+unchanged: `RBH.notePopup`/`openerOf`, `AgentSession.liveBrowser`/`moveTo`, `beforeBrowserDestroy` → `popupClosed`.
+The opener stays attached under it, so `popup.closed` polls and `postMessage` run (p8's requirement). A staged popup
+closes by `dismissInstant()`. Watching shows the top of the stack; when a watched popup closes, its opener is shown in
+its place. A popup opened while the agent's page is watched is created by Telegram's normal path and belongs to the
+agent's stack (its opener chain reaches the agent's root entry), so an unwatch takes it to the stage too.
+
+#### 3.8 The rest of the comparison
+
+- **Cookies, sign-ins:** the person's, as iOS (one website data store). A bot that wants the person's page gets its
+  address from the browsing context and opens it in its own page.
+- **History:** not written while a bot drives (§3.6); while the person has the page (take-over, hand-over) it is.
+- **Browsing context:** visits by the bot are already tagged `bot` with its name (`RelayBrowsing.java:137-149`). The
+  live browser of `relay_context` stays the person's: `RelayBrowsing.java:298` reads `shownViewer` /
+  `minimizedViewer`, which never see a staged page; a watched agent page is the live one while watched.
+- **HTTP auth:** §3.6; shown when watched.
+- **Minimize / tabs:** an agent page never enters `BottomSheetTabs` while a session holds it. When the session ends
+  while it is watched (Stop, the bot's `close` answered while watched stays the person's, iOS review #8), the page
+  stays as the person's ordinary browser and `relayAgent` is cleared, so its later minimize goes to the strip as any
+  browser. When the session ends while staged, the page closes.
+- **Several bots:** one agent page per account (iOS). A second allowed bot takes it over, as with the one browser
+  before; the pill names the bot that drives now.
+- **Several accounts:** the holder is per activity, the pages per account. Only the selected account claims (§7.12).
+  The pill shows the selected account's page. On an account switch the other account's staged page stays until its
+  idle close; its keep-awake holds count in the process-wide hold (§6).
+- **`relay.browse`, `relay.fetch`, widgets, bot apps:** unchanged. `app_open` stays visible on purpose; commands on the
+  bot's own app on top stay visible with the cover. `relay.browse`'s person page (`RelayPersonPage`) stays as is.
+
+#### 3.9 The offscreen setting
+
+`AgentSession.offscreen` (default **on**), kv `agent_offscreen` in `relay_global`, DEBUG `op=offscreen on=0|1`. Off =
+everything as phases 1–8 (the escape hatch while the stage is new on phones). `state` reports it.
+
+### 4. Target selection and the session
+
+#### 4.1 Rules (iOS-off "One agent page per account", review #8 precedence)
+
+1. `open` / `navigate` with a URL → the agent's page (made on the stage if there is none). An app on top never takes a
+   website (as AS:654 today).
+2. `app_open` → the bot's app, visible; it becomes the last target.
+3. Any other command → the **last target** if alive (the agent's page, or the app `app_open` showed).
+4. No last target → the bot's own app on top (AS:651-674, no permission), else the agent's page.
+5. Nothing → `no_browser`, its detail naming the person's live address from the browsing context: "…; the person's
+   browser shows <url>: open it, or read it with page_text".
+6. `open` without a URL and no agent page → the agent's page at the person's live address, else
+   `https://duckduckgo.com/` (AS:1126 today).
+
+The person's own browsers (shown or minimized) are never a target while offscreen is on. `screens.maximize` (AS:1098),
+`personMinimized` / `personMaximized` (AS:1667-1690) and the 30 s gap apply only with offscreen off.
+
+#### 4.2 Core changes
+
+- `AgentHost.Screens` gains `BrowserPage agentPage()`, `BrowserPage openAgentPage(String url)`, `void watch(BrowserPage)`,
+  `void unwatch(BrowserPage)`, `String placement(BrowserPage)` (`staged | watched | closed`). `topPage()` remains for
+  rule 4 and offscreen off.
+- `AS.agentPage(open, url)` (AS:1070-1157) branches on `offscreen`: rules above; `screens.driving(page, …)` is not
+  called for an agent page (nothing to resume).
+- `AgentHost.Ui` gains the presence calls (§5) and `AgentHost.Awake` (§6). The cards keep the `ConsentPrompt` /
+  `EvalPrompt` contracts, so `askConsent`/`askEval` callers (AS:892, the eval path) do not change.
+- `AgentCommand` gains `Set<String> features` (decoded in `decode`, AgentCommand.java:62).
+- Executor `hand_over` (Executor.java:337) reads `message` and `index` (§9).
+
+### 5. The indicator, watching, the cards
+
+#### 5.1 The presence layer
+
+`ui.PresenceLayer` (lib): a `FrameLayout` `MATCH_PARENT`, not clickable, added as the **last child of
+`LaunchActivity.frameLayout`** (after `fireworksOverlay`, LA:516-517). A non-clickable parent returns false, so
+touches outside the pill and the cards reach the siblings below (Android dispatches to the next sibling). It is over
+every fragment, the person's own browser sheet (activity-hosted, inside `drawerLayoutContainer`) and the tab strip
+overlay. It reads `WindowInsetsCompat` (status bar, navigation bar, `ime()`, display cutout) and the main tabs' bar
+height to keep the pill and cards clear of them.
+
+**Not over dialog windows** (Telegram `BottomSheet`s and `AlertDialog`s, a dialog-hosted browser on tablets,
+§8.5): v1 accepts it; when attention starts while `AndroidUtilities.hasDialogOnTop` (RBH:184) is true, the
+"needs you" notification is also posted as a heads-up (§5.6). Open decision D6.
+
+#### 5.2 The pill
+
+`ui.AgentPill`, about 44 dp high, capsule, elevation, Relay theme colours through `SheetTheme`:
+
+- a 30×40 dp thumbnail: `SR.drawToBitmap` of the agent's WebView with the canvas pre-scaled to 90 px width, after
+  each command and every 2 s while one runs, nothing while idle; dropped to every 5 s if one draw takes > 50 ms (cost
+  unmeasured, O0 measures);
+- a status dot: blue while a command runs, grey between commands, accent in attention;
+- "<bot> · <host>" over the activity line (`AS.activity`, the bar's text today); "Needs you: <message>" in attention;
+- an "Awake" glyph while keep-awake holds (§6);
+- a card badge (count) when a card is put away.
+
+States: **working** (a run with commands), **idle** (no command for > 20 s, still in the run), **attention**
+(hand-over, an unanswered card put away, `relay.browse`'s person page is not here), **done** ("✓ <bot> finished",
+2.5 s, then gone; after the bot's `close`, Stop, idle close). Visible while the account's session has an agent page
+and the page is staged; hidden while watched (the bar is there instead). Default place: trailing edge, 35 % from the
+top; draggable to either edge and up or down, kept above the IME and the tabs; the place is remembered per device
+(`relay_global` `agent_pill_pos`). Content description: "<bot> is browsing <host>. Double-tap to watch."
+
+- **Tap** → `screens.watch(page)`.
+- **Touch and hold** → `ui.HoldMenu` (exists, §10.1): Watch, Take over (watches first, then `AS.takeOver`, iOS review
+  #8), Stop, Stop and Forget Permission (always-allowed bots only).
+
+#### 5.3 Attention
+
+On `hand_over`: the pill's ring pulses (a `ValueAnimator` on a stroke + shadow, 1.2 s); `ui.EdgeGlow` (a 2 dp accent
+stroke drawn by the presence layer, 35 % alpha, breathing); one
+`performHapticFeedback(HapticFeedbackConstants.REJECT)` (API 30+, `LONG_PRESS` below; follows the system setting).
+It stays until the page is watched, the hand-over ends, or the bot cancels. No repeated haptic. In the background:
+§5.6.
+
+#### 5.4 Watching
+
+`RelayAgentStage.watch(entry)` (main thread), BST.openTab's sequence without the tab:
+`StageHolder.remove(windowView)`, `BottomSheetTabDialog.checkSheet(sheet)`, `fragment.addSheet(sheet)`,
+`sheet.reset()`, `viewer.setParentActivity(activity, fragment)`, `sheet.attachInternal(fragment)` (with
+`relayAgent` set, its composer `closeKeyboard` is skipped: the person chose to watch, but their draft and focus stay),
+`sheet.animateOpen(true, true, null)`; placement WATCHED; pending HTTP sign-in shown; the pill hides; the bar shows
+(RAU:305, already attached to `sheet.windowView`). Measured: 4–15 ms reparent, no reload, scroll kept.
+
+`unwatch(entry)`: `animateDismiss` (the close animation, not the tab one), then in its completion `fragment.removeSheet`,
+`activeSheets.remove`, `StageHolder.add(windowView)`; **no** `release()` (it pauses, AV:16051-16056); the person's
+focus on the page ends (`setPersonFocus(false)` unless they still have it, §8). Placement STAGED; the pill returns.
+
+Routing in `Sheet.dismiss(boolean tabs)` (AV:16027): `if (RelayAgentHooks.onAgentSheetDismiss(viewer, tabs,
+relayBackDismiss)) return;` — for an agent page held by a session: `dismiss(true)` (swipe-down, every programmatic
+minimize) → unwatch; `dismiss(false)` reached from Back at the first page (AV:16134, the action bar's back AV:4557,
+which set `relayBackDismiss`) → unwatch; any other `dismiss(false)` (✕, `close()` AV:5992, an external-app link
+AV:3928) → close the page: the permission ends (`allowedBots` as AS:681-687), a hand-over ends `browser_closed`.
+After the session no longer holds the page, the hook passes through.
+
+On the watched page the person can:
+
+| Action | Effect |
+|---|---|
+| look, scroll | while a command acts, the cover swallows touches with the "tap Take over to help" hint, as §10.2 |
+| Take over / Give back (bar) | as today; while taken: `setPersonFocus(true)`; Give back: `setPersonFocus(false)` |
+| Done / I can't / Stop (request card, §5.5) | hand-over end |
+| Stop (bar, hold: Forget) | as today; the page stays as the person's ordinary browser (§3.8) |
+| ⌄, swipe down, Back at the first page | unwatch; the agent goes on |
+| ✕ | close the agent's page |
+
+#### 5.5 Cards
+
+`ui.PromptCard` (lib): full width minus 12 dp, under the status bar, in the presence layer, accent stripe tying it to
+the pill. **No focusable children and never `requestFocus`**: the person's composer keeps focus and the keyboard
+stays; the layer places cards above `ime()` when the keyboard is up. Buttons are armed 0.7 s after the card appears
+(iOS review #9). Swipe up puts a card away (the pill keeps a badge; tap brings it back). One card at a time, queued.
+Unanswered at the command's deadline = Don't Allow, as the sheets (AS:922-926); the result's detail says nobody
+answered. Bot text (name, purpose, message) goes through `AgentText.clean` (bidi and invisible format characters
+removed, capped at 300 chars) and the page's real host stands beside it.
+
+| Card | Content | Buttons |
+|---|---|---|
+| permission | "<bot> wants to use your browser" / "It wants to open <host>", the old detail behind "More" | Don't Allow / Allow; touch-and-hold Allow → `HoldMenu` "Always Allow <bot>" (as `ConsentCard`, §10.2) |
+| code | "<bot> wants to run code on <host>" / "The bot says: <purpose>" / first 3 lines | Don't Allow / Review… → the existing `EvalCard` in a Telegram `BottomSheet` (RAU:281), which keeps §4.8's keyboard rule because the person asked for it |
+
+The **request card** (`ui.RequestCard`, lib) sits on the watched page's `sheet.windowView` above the bar: the bot's
+avatar (Relay's, else initials), name, "on <host>", the message (else `reason`, else "<bot> needs you to finish
+something on this page. Tap Done when you're finished."), and Done, **I can't** (only when the hand-over command's
+`features` has `handover_declined`), Stop. At the top of the page, or at the bottom when the ringed element is in the
+top half; a chevron collapses it to one line. `index` → `PageRuntime` highlight (the ring agent taps use) and scroll
+into view; the ring lives in the page, so a navigation removes it. During a hand-over the bar shows no Done of its own
+(the card carries it); Take over / Give back stay on the bar for a normal drive.
+
+#### 5.6 Notifications (the background counterpart)
+
+Owned by `RelayAgentService` (§6). Channels: `relay_agent_browsing` ("Agent browsing", `IMPORTANCE_LOW`) and
+`relay_agent_needs_you` ("Agent needs you", `IMPORTANCE_HIGH`).
+
+| State | Notification | Tap | Actions |
+|---|---|---|---|
+| WORKING | ongoing, `CATEGORY_PROGRESS`, `FOREGROUND_SERVICE_IMMEDIATE`, "<bot> is browsing…", text "<host> · <activity>" (updated ≤ every 2 s, `setOnlyAlertOnce`) | open Relay and watch (`LaunchActivity` intent `org.relaychat.AGENT_WATCH`, extra account, handled by a hook next to LA:1566 after resume) | Stop |
+| WAITING_PERSON (hand-over) | same id, high channel, `CATEGORY_REMINDER`, "<bot> needs you", text = the cleaned `message`; lock screen `VISIBILITY_PRIVATE` with a public version "An agent needs you" | open Relay and watch with the request card | I can't (only with `handover_declined`), Stop |
+| eval card waiting in the background | high channel, "<bot> wants to run code on <host>" | open Relay with the code card | — |
+
+No "Done" action: Done means "I did it on the page" (iOS parity). Notification actions go to the service by explicit
+`PendingIntent` (`FLAG_IMMUTABLE`), which also makes them an FGS start exemption. Without `POST_NOTIFICATIONS` the FGS
+still runs (pass 2 (e)2) but there is no background counterpart: `state` reports `notificationsAllowed`.
+
+### 6. Keep-awake (the owner's override)
+
+#### 6.1 What is held when
+
+Core `session.KeepAwake` (pure Java, JVM-tested, the probe's `Session.java` made host-agnostic), one per process,
+holds counted per account session; tg `RelayAgentAwake` implements `AgentHost.Awake` over Android.
+
+| State | Entered on | Holds | Left on |
+|---|---|---|---|
+| IDLE | start; every release | nothing (asserted: `INVARIANT` in `state`, as the probe) | the first command executed on the agent's page after consent (a consent wait never starts a run) |
+| WORKING | a run | `FLAG_KEEP_SCREEN_ON` on LaunchActivity's window (effective only while visible; re-applied at the LA:7236 hook); FGS `specialUse` + the WORKING notification; `PARTIAL_WAKE_LOCK` `relay:agent` acquired with a timeout, re-armed at each command start to `remaining_ms + 210 s`; `forceVisible` on the agent's page and its staged popups | hand-over → WAITING_PERSON; release triggers below |
+| WAITING_PERSON | `hand_over` | the FGS with the "needs you" notification only: no screen flag, no wake lock, no `forceVisible` (the owner: released during a hand-over) | Done → WORKING (re-acquire); I can't, Stop, `browser_closed` → IDLE; **10 min** → the FGS stops and a plain notification "<bot> needs you" stays (the hand-over itself stays open, as today) |
+
+Release triggers (→ IDLE, everything released): Stop (bar, pill, notification), the bot's `close`, the page closing,
+`denied`, `page_frozen` / `page_crashed`, **180 s without a command** (counted from the last result delivered;
+cancelled by a claim; a running command holds), a single command running past its deadline + 30 s, the activity's
+destruction, logout, the offscreen setting turned off. Held also in Battery Saver (the owner's "also in Low Power
+Mode"). Not released on an app switch or a screen lock: that is the point of the FGS. A relaunch starts IDLE; process
+death releases everything (measured).
+
+Safety caps: the wake lock's own timeout (it cannot outlive a dead state machine by more than one command's
+`remaining_ms` + 210 s); the 180 s gap; the hand-over FGS cap. No absolute run cap in v1 (the owner's "while working");
+see D2.
+
+DEBUG: `op=keep-awake-gap s=` shortens the gap; `state.keepAwake = {state, reason, since, screenFlag, wakeLockHeld,
+fgs, fgsStartError, forceVisible, notificationsAllowed}`.
+
+#### 6.2 FGS start rules and the fallback
+
+A run starts with a command executed after consent, so Relay is normally in front (allowed). Other cases:
+
+- Relay in the background with a run already WORKING or WAITING_PERSON: the FGS is already up; nothing to start.
+- WAITING_PERSON → WORKING by Done: the person is in Relay (foreground), or the FGS is still up.
+- The FGS was stopped by the 10 min cap or killed by an OEM, and a command must run in the background: `startForegroundService`
+  may throw `ForegroundServiceStartNotAllowedException` (API 31+; `IllegalStateException` on 26–30). Measured
+  exemptions: Relay visible, a notification action, battery optimisation off, a visible overlay window (API 35), and an
+  FGS already running (`RelayKeepAlive`).
+
+Fallback when the start throws or Relay is below API 26: the run continues only while Relay is in front (iOS
+behaviour): screen flag only; on leaving the foreground, one notification "<bot> paused: Relay is in the background,
+so the task on <host> is paused. Open Relay to let it continue." (a plain notification, low channel); page commands
+are not claimed in the background (§7, row 3); coming back takes the notification away. `state.keepAwake.fgsStartError`
+records why.
+
+`RelayAgentService.onStartCommand` always calls `startForeground` first (even if the state went IDLE meanwhile, then
+`stopSelf()`), or `startForegroundService` followed by an early `stopService` crashes with "did not then call
+startForeground". Typing as `RelayKeepAlive` does: API 34+ `startForeground(id, n,
+FOREGROUND_SERVICE_TYPE_SPECIAL_USE)`; below 34 `startForeground(id, n)` (the type constant does not exist there).
+
+#### 6.3 Manifest (`TMessagesProj/src/main/AndroidManifest.xml`)
+
+```xml
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+<service
+    android:name="org.telegram.relay.agent.RelayAgentService"
+    android:exported="false"
+    android:foregroundServiceType="specialUse">
+    <property
+        android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+        android:value="An assistant the user allowed is operating a web page in the app on the user's behalf while the user does something else; an ongoing notification shows it and stops it." />
+</service>
+```
+
+`FOREGROUND_SERVICE` (:25), `WAKE_LOCK` (:38) and `POST_NOTIFICATIONS` (:66) are declared already. No
+`SYSTEM_ALERT_WINDOW`.
+
+#### 6.4 Policy note
+
+`specialUse` is the honest type (pass 2 (e)2): `dataSync` shares 6 h/24 h with Relay's six `dataSync` services,
+`shortService` ends at ~3 min, `remoteMessaging` is for messages. On Google Play it needs a Play Console declaration
+of the use case (the subtype text above), reviewed by Google; off Play (the owner's own builds) nothing is needed.
+Android vitals also counts long partial wake locks: long agent runs will show there. targetSdk is 36
+(`TMessagesProj/build.gradle:168`) while every measurement is API 35: O3 re-runs the FGS start matrix on an API 36
+image.
+
+### 7. Background command policy
+
+Replaces §4.10's rule while offscreen is on. `AppState` gains `runBot()` (the bot whose run holds the FGS, or null)
+and the claim gate at AS:340 becomes:
+
+| Relay | Run | Claimed |
+|---|---|---|
+| in front (selected account) | any | everything, as today |
+| background or screen off | WORKING or WAITING_PERSON with the FGS up | the run's bot: every page command, `hand_over` (WAITING_PERSON: answered `person_in_control` at once, as AS:1427), `eval` (trusted or site-granted runs at once; one that needs the code card is claimed, the card waits and the eval notification goes out, unanswered = `denied` at the deadline), `close`, `status`; other bots: only `page_text`, `app_report` (they need consent) |
+| background | none, or the FGS failed to start | `page_text`, `app_report` only (AS:82 `BACKGROUND`, §8.9), as today |
+
+**Watchdog.** `ForegroundWatchdog` counts only foreground time (SR `configure`, coordinator :151). With `forceVisible`
+the page runs at full rate in the background, so its `Foreground` becomes `!mainInterfacePaused || KeepAwake.working()`;
+otherwise a page frozen in the background never times out and a command holds the wake lock until its deadline. Without
+the FGS it stays foreground-only (the page is throttled or frozen then).
+
+**Presence (§8.1) and wake loops.** Nothing here posts `POST /v2/presence`: it stays foreground and selected-account
+only. The FGS starting or stopping, a notification action, and socket reconnects under the FGS post none. The cases:
+
+1. A run in the background claims its bot's commands, so the bot gets results, not `client_unavailable`, and no wake
+   is registered.
+2. The run ends in the background (gap, Stop in the notification, a crash): later commands are not claimed →
+   `client_unavailable` → Hermes registers one wake → it fires only when the person opens Relay (presence on resume).
+   One model turn, as today.
+3. Stop clears `allowedBots` (AS:1600), so the bot's next command needs consent and is not claimed in the background:
+   case 2, never a loop of prompts.
+4. A notification's Stop or I can't does not open the activity, so it posts no presence; the hand-over end goes
+   through `/v2/handovers/{id}/end` as today.
+
+### 8. Input, IME, focus, screenshots, the cover
+
+**Native input works on the stage** (pass 2 (b)): `SR.visible()` (SR:885) refuses native input for a page in the
+holder (alpha product ≤ 0.5, a 1 px parent) and gates `nativeTap` (SR:849). For a `RelayAgentWebView` the gate becomes
+"attached" (`isAttachedToWindow`, width/height > 0). Clicks: **native `MotionEvent` first** when the element's centre
+hit-tests to it or a descendant (`elementFromPoint` in the same observation call), synthetic otherwise (an overlay on
+top); **never both for one click** (§9.3: a retry ran a handler twice). The pointer-probe table is re-run offscreen in
+O1 (D5).
+
+**Keys and text.** `nativeKey` (SR:913) calls `w.requestFocus()` (SR:923) when the WebView is not focused: **removed
+for agent pages** (with a non-focusable WebView it fails anyway, but while the person has the page it would move native
+focus). Typing: `dispatchKeyEvent` per key for ASCII printable characters, Enter, Tab and Backspace;
+`onCreateInputConnection(new EditorInfo()).commitText(text, 1)` for any other Unicode (measured "héllo 👋", trusted
+`beforeinput`/`input`); the current synthetic path stays the fallback when the field's value did not change. Both
+need the WebView non-focusable (or natively focused): true by construction.
+
+**IME and focus rules.**
+
+1. The agent's WebView is non-focusable from creation and while staged, always; the holder blocks descendant focus.
+2. Watched while a bot drives: still non-focusable; the cover takes the person's touches.
+3. Watched while the person has the page (Take over, hand-over): `setPersonFocus(true)`; the person types with their
+   own keyboard; the bar and the request card keep clear of it (`RelayBarPlacement`).
+4. Give back, Done, I can't, Stop, unwatch: `setPersonFocus(false)` in the order of §3.3.
+5. Cards never take focus or the keyboard (§5.5); only the code sheet after Review hides it (§4.8).
+6. AV `open`'s and `attachInternal`'s keyboard calls are skipped for agent pages (§3.3, §5.4).
+7. Unmeasured: whether the person's IME shrinks a staged page's `visualViewport` (iOS: yes, everywhere). O0 measures
+   it; a staged WebView is not the IME target, so Android probably does not.
+
+**Screenshots.** Staged: `SR.drawToBitmap` (`draw()` of the WebView, SR:~1047), full size (the image is the
+WebView's size = the watched viewport). Watched: PixelCopy as today (`SR.visible` true, the bar and request card
+cropped through `Host.overlays`, RBH:537, which gains the request card). `draw()` in the background with no frames
+(rAF 1–5/s) is unmeasured: O3 checks a screenshot taken with the screen locked.
+
+**The cover** exists only on a watched page while a command acts (RAU:514 becomes a no-op for a staged page). The
+agent's native taps go to the WebView directly, under the cover (pass 2 (b): `dispatchTouchEvent` on the WebView
+bypasses siblings).
+
+### 9. The wire
+
+All additive; nothing the bot already sends changes meaning.
+
+| Item | Device | Server plugin | Hermes |
+|---|---|---|---|
+| `hand_over {reason, message?, index?}` | reads both from `args`; `message` cleaned (`AgentText`), shown on the card and in the notification; `index` → highlight | passes `args` through unchanged (`commands.go:168`): **0.8.1 needs nothing** | `client_browser_hand_over` gains `message` and `index` + guidance (prepared in the iOS worktree, `relay_browser/__init__.py:623-626`), **not installed**; old bots send `reason` only and the card shows it |
+| `features` in the command event | `AgentCommand.features`; "I can't" (card and notification) only when the `hand_over` command carried `handover_declined` | 0.8.2 sends `features: ["handover_declined"]` (`commands.go:176`, `:188`); 0.8.1 sends none | — |
+| hand-over end `declined` | I can't → `POST v2/handovers/{id}/end {state: "declined"}`; the next result begins "The person tapped I can't after Ns." (`giveBackNote`) | 0.8.2 validates it and posts "<person> couldn't do it…" (`handover.go:36-37`); 0.8.1 answers 400 | the watcher's `declined` text (`__init__.py:91`); an older Hermes maps unknown states to "expired" |
+| `dialogs` in results | one-shot array (§3.6) | passes results through | passes JSON through |
+
+**Against 0.8.1 (mmdev today):** "I can't" is never shown, so `declined` is never sent; the request card offers Done
+and Stop, and the person can answer in the chat. Defensive fallback (iOS parity): if `declined` gets a 4xx,
+`endPersonWait` re-posts `done` once. Today it returns on any status < 500 (AS:1550), so this is a change there. No
+`person_watching` field (iOS review #11).
+
+**Flags for the frozen plugins (not assumed):**
+
+- Rollout order for `declined` (iOS-off): Hermes first, then server 0.8.2, then devices. Installing 0.8.2 on mmdev
+  needs the lead's OK; the Android device code must not depend on it.
+- The Hermes `message`/`index` schema change is a Hermes edit (the relaybrowser profile loads the plugin live): until
+  it is installed, Android only ever sees `reason`.
+- No other server or Hermes change is needed for Android offscreen. Background claiming (§7) uses the same ack window
+  and results; the plugin cannot tell offscreen from on screen.
+- Frozen text that becomes inaccurate: the Hermes hand-over outcome string is the device's own (Executor.java:343,
+  "they see your reason and a Done button"); it is updated on the device to "they see your message on a card over the
+  page…". Nothing in Hermes is edited for it.
+
+### 10. Migration, tests, phases
+
+#### 10.1 Kept, changed, removed (offscreen on)
+
+- **Kept:** the contract, claim/ack, queue, executor, consent and eval policy (only their presentation moves), the
+  bar and cover (on a watched page), hand-over / take-over core, p8's popup chain, the browsing context, `relay.*`
+  helpers, apps and widgets, §8.1 presence, the relaunch report, the render-gone handling, RBH's holder for the
+  person's minimized browser (`page_text` reads; offscreen off).
+- **Changed:** target selection (§4.1); consent and code sheets → cards (the code sheet behind Review); `hand_over` →
+  attention + request card; the claim gate (§7); the watchdog's `Foreground` (§7); native input gate and `nativeKey`
+  focus (§8); `endPersonWait`'s 4xx handling (§9); AV `open`/`attachInternal`/`dismiss` and BWVC `onCreateWindow`,
+  `setupWebView` and the presenting callbacks gain `// Relay` checks (§3).
+- **Removed (offscreen on):** maximizing a minimized browser for a command (AS:1094-1103); `openBrowser` on the main
+  stack for bot commands (AS:1126); the person-minimized 30 s rule; consent hiding the keyboard (RAU:113-128 for the
+  permission card).
+- **The person's own browsing:** unchanged; a regression check proves it (O1 exit).
+
+#### 10.2 Tests
+
+JVM (core): `KeepAwakeTest` (every probe e3 sequence: done, stop, error, notification Stop, gap, a command past its
+deadline, hand-over → Done → done, hand-over cap, hand-over → Stop, double start/done, consent wait does not start a
+run, invariant after every IDLE); `OffscreenTargetTest` (§4.1 rules 1–6, the person's browser never chosen);
+`BackgroundClaimTest` (§7 table, no claim after Stop); `HandOverWireTest` (`message`/`index` passed, `features`
+gating, `declined`, the 4xx → `done` fallback once, `AgentText.clean`).
+
+Smoke (`Tools/relay-agent-browser-smoke.py`, modes in `Tools/relay_agent_modes.py`; cards and the pill answered by
+real `adb shell input tap` at rects from `op=ui`, never only `do=allow`, iOS review #12; DEBUG switches reset at the
+end of each mode; evidence in scratchpad `report-shots/android/offscreen/` with `index.json`):
+
+- **`--offscreen`** (new; iOS-off "Testing" 1–7): (1) a bot opens the test shop, searches, adds to the cart while the
+  harness scrolls bob's DM and types and sends; the chat stays frontmost (`state.stage: staged`, screenshot: chat +
+  pill). (1b) the IME/focus regression: composer focused, keyboard up; the bot clicks and types into a page input
+  (native tap + keys + `commitText` with an emoji); the person's next `input text` lands in the composer, the page
+  input holds only the bot's text, `dumpsys input_method` `mInputShown` stays true and the served view stays the
+  composer. (2) `screenshot`/`snapshot` full size and right while staged. (3) tap the pill → watched, `__loadId`
+  unchanged, the bar; swipe down and Back → staged while a `wait` then a `click` run, both answer; ✕ closes and the
+  next command is `no_browser`. (4) the permission card over the chat while the harness types in the composer
+  (keyboard stays up), Allow by tap; touch-and-hold → Always Allow; the code card → Review → code sheet → Run Once.
+  (5) a hand-over with `message` and `index` while bob is in a chat: glow (screenshot), the haptic (DEBUG event), the
+  pill tap shows the request card with the message and the ring, Done ends it (`done`); Relay in the background: the
+  notification's text is the message (`dumpsys notification`), its tap opens the watched page. (5b) "I can't" absent
+  against 0.8.1; with a `features` override (`op=features add=handover_declined`, DEBUG only) it posts `declined`, the
+  4xx falls back to `done`. (6) popups on the stage (p8's `oauth-opener.html`): the popup never shows, the opener
+  receives the result. (7) the headless page (§3.6): every row's answer and `dialogs` line.
+- **`--keep-awake`** (new; emulator-5554 only, never a real phone): the e3 matrix inside Relay, checked from
+  `dumpsys power` (wake lock), `dumpsys activity services` (FGS), `dumpsys notification` (channel), `dumpsys window`
+  (`KEEP_SCREEN_ON`) after each step, `INVARIANT ok` every time; a 120 s run with `adb shell input keyevent
+  KEYCODE_SLEEP` and another with an app switch (Settings, then HOME: Relay cached) on `offscreen.html` (the probe page
+  copied to `Tools/relay-agent-testpage/`): 100 ms timer ~10/s, fetches over `10.0.2.2` 120/120, the bot's commands
+  answered, then released in every end state; a frozen page in the background answers `page_frozen` in ~13 s; settings
+  restored as pass 2 did (`screen_off_timeout`, `stay_on_while_plugged_in`, `dumpsys battery reset`, `deviceidle
+  unforce`).
+- **`--background`** (new): §7's table; `Tools/relay-agent-presence-check.py` extended: no presence POST from the
+  background (DEBUG log), one Hermes wake after a run ended in the background, none during a run.
+- **Existing modes** pass with offscreen on: default, `--extras`, `--permissions`, `--eval`, `--durability`,
+  `--http-auth` (the sign-in dialog appears only when watched), `--keyboard` (now: the permission card leaves the
+  keyboard up; the code sheet after Review hides it), `--context` (bot visits tagged `bot`; the person's live browser
+  unchanged), `--apps`, `--native-helpers`, `--widgets`, `--popups`. Modes that tap the page (`--extras`' cover hint,
+  Take over) watch first (`op=watch`). `--minimized` runs with `offscreen on=0` and, with it on, checks that the
+  person's minimized browser is never touched (`__loadId`, url, still minimized).
+
+#### 10.3 Phases
+
+| Phase | Deliverables | Exit |
+|---|---|---|
+| **O0** stage | `RelayAgentWebView`, `StageHolder`, `RelayAgentStage` (open, watch, unwatch, placement), AV/BST/BWVC hooks of §3.3 and §5.4, DEBUG `offscreen`, `watch`, `unwatch`, `js which=agent`, state fields; offscreen default **off** | in Relay: staged page 10 ms timers ~200/2 s and rAF ~120/2 s; viewport staged = watched; 10 watch/unwatch round trips without reload, scroll kept; `forceVisible` toggled while hidden takes effect; the IME/focus check (1b) with a native tap and `commitText`; thumbnail `draw()` cost measured; the person's screen never shows the page (screenshots) |
+| **O1** session | §4 targeting, §3.6 headless gates, §3.7 popups, §8 input and screenshots, `dialogs` | smoke default, `--extras`, `--eval`, `--http-auth`, `--popups`, `--context` pass with the chat frontmost; headless page all rows; pointer-probe p1–p7 offscreen; the person's own browser untouched |
+| **O2** presence | pill, cards, attention, request card, I can't, notifications in front, ⌄ on the bar; JVM `HandOverWireTest` | `--offscreen` 1–5b with real taps; `--keyboard` as amended |
+| **O3** keep-awake | `KeepAwake`, `RelayAgentAwake`, `RelayAgentService`, manifest, §7 claim gate and watchdog, background notifications, the paused fallback | JVM `KeepAwakeTest`, `BackgroundClaimTest`; `--keep-awake`, `--background`; FGS start matrix on API 36 |
+| **O4** default on | offscreen default on, every existing mode green, AGENT-BROWSER.md §16 "as built", the real-phone checklist (§10.5) handed to the owner | full suite green on emulator-5554 |
+
+#### 10.4 Risks
+
+1. **`forceVisible` rides on WebView internals** (`AwContents` window visibility): a WebView update can change it.
+   Checked on 124 only; O3 re-checks after any WebView update, and `state` reports the page's `visibilityState`.
+2. **ArticleViewer is big and presents UI in many places**: a missed path shows UI over the person's chat (fail-open).
+   Mitigated by the deny list, the headless test page, and a DEBUG assertion that logs any `Dialog.show()` while a
+   staged page has a running command. Fallback: option B (§3.1).
+3. **Battery:** a full-rate page with a partial wake lock while the screen is off. Bounded by the 180 s gap; no
+   absolute cap (D2).
+4. **Shared renderer** (§9.5): the agent's busy page stalls the person's browser and widgets; terminate kills theirs
+   too. Unchanged, but now invisible to the person while it happens.
+5. **Activity recreation** closes the agent's page mid-task (v1).
+6. **OEM battery managers** kill or freeze FGS apps regardless (pass 2 "cannot tell").
+7. **Play review of `specialUse`** if Relay ships on Play.
+8. **Notifications denied:** no background counterpart for a hand-over; only the pill when the person returns.
+9. **Dialogs over the pill** (D6).
+10. **Upstream drift:** more `// Relay` lines in AV and BWVC; each stays one call into `org.telegram.relay.agent`.
+
+#### 10.5 Only on a real phone
+
+OEM battery managers (Samsung sleeping apps, Xiaomi autostart, Pixel adaptive battery); real Doze timing and CPU
+suspend over a long run; a secure keyguard (PIN) with the screen off: does the renderer keep running and does
+`FLAG_KEEP_SCREEN_ON` behave; heads-up and lock-screen display of "needs you"; the haptic; thermal and battery cost of a
+120 s+ run; GPU and memory cost of a window-sized hidden WebView plus `relay.browse` pages; `forceVisible` on the
+phone's WebView version; the 60 s hidden-throttling grace on that version; API 36 FGS rules if the phone runs 16.
+
+### 11. Open decisions (for the lead)
+
+| # | Decision | Recommendation |
+|---|---|---|
+| D1 | Start a new run from the background (an always-allowed bot, `RelayKeepAlive` running, so the FGS start is allowed) | **No** in v1: runs start in front; later behind a setting |
+| D2 | An absolute cap on keep-awake (e.g. 60 min of WORKING with no touch from the person) | Add it (iOS left it out); the owner's override only speaks of the 3 min gap |
+| D3 | WAITING_PERSON keeps the FGS for 10 min, then a plain notification | Yes |
+| D4 | A Done action in the "needs you" notification | No (Done means "done on the page"); I can't and Stop only |
+| D5 | Native clicks first offscreen (with the hit-test guard) instead of §9.3's synthetic default | Yes, after the O1 pointer-probe table shows no regression |
+| D6 | Pill and cards over dialog windows | v1 activity window only, plus the heads-up when attention starts under a dialog |
+| D7 | Watch view: Telegram's full browser sheet vs a smaller watch sheet | The full sheet (it is the take-over surface; no new full-screen work) |
+| D8 | Account switch with a staged page | Leave it staged until its idle close; no claims meanwhile |
+| D9 | Activity recreation | Close the page (v1); `MutableContextWrapper` rehosting later, measured first |
+| D10 | Thresholds: gap 180 s (owner), idle close 300 s (iOS), hand-over FGS cap 600 s, pill idle after 20 s | As listed |
+| D11 | Installing plugin 0.8.2 and the Hermes schema on mmdev | Needed only for O2's `declined` end-to-end; Android ships without it |
