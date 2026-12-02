@@ -1495,3 +1495,30 @@ api_content of turns 1 and 2, consoles and checks: session scratchpad `report-sh
   temporarily unavailable" and gave up after 5 cycles. `--context` now treats ⏳ posts as status, not as the answer.
 - The keyboard is left up in the DM after `--context` (the composer keeps its focus); harmless for later suites, which
   focus what they need.
+
+### 11.8 Lead review: the minimized case (2026-12-02)
+
+The lead's independent `--context` rerun got 26/30: all four failures in the minimized case (not kept minimized; the
+post said `foreground`; so the note did not say minimized). **Root cause (harness):** before minimizing, the mode
+waited for "the permission sheet, or any bar text". `barView` also reported a bar still attached to an earlier,
+closed browser's detached window view, so the wait ended at once. The person then minimized while the bot's `wait`
+was still waiting for the permission sheet. That is before the bot's task began, so the browser was not kept
+minimized (iOS's rule as well). Once the sheet was allowed, the `wait` maximized the browser over the chat (the
+lead's log: `wait` took 39 s), and the Send tap hit the browser instead of the composer. **Fixes:**
+
+- `RelayAgentUi`: `barView` / `barText` report only a bar attached to a window.
+- `--context` minimizes only once `runningAction == wait` and the cover is up (answering the sheet meanwhile). It
+  checks `topHosting: minimized` right after the minimize and again before the person writes.
+- **App bug found on the way:** the first command on a browser the session had not known before (one the person
+  opened) ran without the cover. The cover was decided when the command started, before `agentPage` adopted the
+  browser. `updateCover()` now also runs when the browser is adopted. JVM:
+  `theCoverIsUpForTheFirstCommandOnABrowserTheSessionDidNotKnow` (fails without the fix).
+- Hermes (frozen) quotes a selection only once per session (`format_note`: `selection != told["selection"]`). The
+  bot's session goes on across runs, so after the first run the minimized-case note says "open, minimized" without
+  re-quoting "Kettle $41". The post still carries it, and that is checked separately. The note check accepts a
+  selection the same session already heard (measured: state.db rows 3751, 3768, 3785, all "minimized", none
+  re-quoting the selection).
+
+After the fixes, on one build: `--context` **32/32 three times in a row** (2 checks added). Also `--minimized` 8/8,
+`--extras` 33/33, smoke 13/13, `--keyboard` 20/20, and JVM 136/136. Consoles: `report-shots/android/p3-context/runs/`
+(`context-review-rerun-{1,2,3}.txt`).
