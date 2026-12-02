@@ -98,6 +98,7 @@ public final class RelayAgentDebug {
                 AgentHost.BrowserPage top = c.screens.topPage();
                 extra.addProperty("topHosting", c.screens.hosting(top));
                 extra.addProperty("lastOpen", c.screens.lastOpenDiagnostics);
+                extra.addProperty("minimizedInHolder", c.screens.inHolder());
                 return true;
             }
             case "allow":
@@ -169,8 +170,29 @@ public final class RelayAgentDebug {
                     return false;
                 }
                 ScriptRuntime r = ScriptRuntime.of(w);
+                // resume=1: as while a bot drives a minimized browser (§8.3), the paused page is resumed for the call.
+                boolean resume = "1".equals(intent.getStringExtra("resume"));
+                AgentHost.BrowserPage page = null;
+                if (resume) {
+                    page = RelayMain.call(new Callable<AgentHost.BrowserPage>() {
+                        @Override
+                        public AgentHost.BrowserPage call() {
+                            ArticleViewer v = which.equals("minimized") ? c.screens.minimizedViewer() : c.screens.shownViewer();
+                            return v != null ? c.screens.new Page(v) : null;
+                        }
+                    }, null);
+                    if (page != null) c.screens.driving(page, true);
+                }
                 long started = android.os.SystemClock.elapsedRealtime();
-                JsonElement value = r.evalAsync(code, 10_000);
+                JsonElement value;
+                try {
+                    value = r.evalAsync(code, intent.getStringExtra("timeout") != null ? Long.parseLong(intent.getStringExtra("timeout")) : 10_000);
+                } catch (org.relaychat.agent.page.PageFrozenException e) {
+                    extra.addProperty("frozen", e.getMessage());
+                    return false;
+                } finally {
+                    if (page != null) c.screens.driving(page, false);
+                }
                 extra.add("result", value);
                 extra.addProperty("ms", android.os.SystemClock.elapsedRealtime() - started);
                 return value.isJsonObject() && value.getAsJsonObject().has("ok") && value.getAsJsonObject().get("ok").getAsBoolean();

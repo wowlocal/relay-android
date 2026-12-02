@@ -281,6 +281,16 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
                         RelayAgentHooks.agentTerminating();
                         boolean killed = r.terminateRenderer();
                         android.util.Log.w("RelayAgent", "frozen page: renderer terminate " + (killed ? "done" : "not available"));
+                        if (killed) {
+                            // All browsers share the renderer (measured, §4.10): a minimized one died with it but is not
+                            // told while detached. Its tab would restore a dead page: it goes too.
+                            RelayMain.postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    closeDeadMinimized();
+                                }
+                            }, 500);
+                        }
                     }
                 }
                 if (shown(v)) {
@@ -296,6 +306,24 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
         }, null);
     }
 
+    /** Main thread: removes minimized browsers whose WebView has no renderer any more (API 29+). */
+    void closeDeadMinimized() {
+        BottomSheetTabs tabs = tabs();
+        if (tabs == null || android.os.Build.VERSION.SDK_INT < 29
+                || !androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.GET_WEB_VIEW_RENDERER)) {
+            return;
+        }
+        ArrayList<BottomSheetTabs.WebTabData> dead = new ArrayList<BottomSheetTabs.WebTabData>();
+        for (BottomSheetTabs.WebTabData t : tabs.getTabs(account)) {
+            WebView w = t.articleViewer != null ? webView(t.articleViewer) : null;
+            if (w != null && androidx.webkit.WebViewCompat.getWebViewRenderProcess(w) == null) dead.add(t);
+        }
+        for (BottomSheetTabs.WebTabData t : dead) {
+            tabs.removeTab(account, t, true);
+            android.util.Log.w("RelayAgent", "closed a minimized browser that died with the terminated renderer");
+        }
+    }
+
     @Override
     public String pendingHttpAuth(AgentHost.BrowserPage page) {
         // Phase B2: the HTTP sign-in dialog (no onReceivedHttpAuthRequest upstream yet).
@@ -308,6 +336,9 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
         return null;
     }
 
+    /** The 1 px holder a minimized browser's window view is attached to while a bot drives it (§8.3). */
+    private android.widget.FrameLayout holder;
+
     @Override
     public void driving(final AgentHost.BrowserPage page, final boolean driving) {
         RelayMain.call(new Callable<Void>() {
@@ -316,15 +347,55 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
                 ArticleViewer v = ((Page) page).viewer;
                 if (v.pages == null || v.pages[0] == null) return null;
                 if (driving && !shown(v) && tab(v) != null) {
-                    // §8.3: a minimized browser is paused; the bot's command needs its timers and its answers.
+                    // §8.3, measured: a minimized browser is detached and paused (3 timer ticks and 1 frame in 2 s
+                    // instead of 200 and 121); resuming alone does not help while it is detached. So its window view
+                    // goes into a 1 px holder in the activity (attached, invisible, no touches) and the page resumes.
+                    attachToHolder(v);
                     v.pages[0].resume();
                     resumed.put(v, Boolean.TRUE);
-                } else if (!driving && resumed.remove(v) != null && !shown(v)) {
-                    v.pages[0].pause();
+                } else if (!driving && resumed.remove(v) != null) {
+                    detachFromHolder(v);
+                    if (!shown(v)) v.pages[0].pause();
                 }
                 return null;
             }
         }, null);
+    }
+
+    private void attachToHolder(ArticleViewer v) {
+        if (v.sheet == null || v.sheet.windowView == null || v.sheet.windowView.getParent() != null || LaunchActivity.instance == null) {
+            return;
+        }
+        android.view.ViewGroup content = LaunchActivity.instance.findViewById(android.R.id.content);
+        if (content == null) return;
+        if (holder == null || holder.getParent() != content) {
+            org.telegram.messenger.AndroidUtilities.removeFromParent(holder);
+            holder = new android.widget.FrameLayout(content.getContext());
+            holder.setAlpha(0.01f);
+            holder.setClipChildren(true);
+            holder.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            holder.setFocusable(false);
+            content.addView(holder, new android.widget.FrameLayout.LayoutParams(1, 1));
+        }
+        int w = Math.max(1, content.getWidth()), h = Math.max(1, content.getHeight());
+        holder.addView(v.sheet.windowView, new android.widget.FrameLayout.LayoutParams(w, h));
+    }
+
+    private void detachFromHolder(ArticleViewer v) {
+        if (holder != null && v.sheet != null && v.sheet.windowView != null && v.sheet.windowView.getParent() == holder) {
+            holder.removeView(v.sheet.windowView);
+        }
+    }
+
+    /** Whether a minimized browser is in the holder now (debug state). */
+    boolean inHolder() {
+        Boolean b = RelayMain.call(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                return holder != null && holder.getChildCount() > 0;
+            }
+        }, Boolean.FALSE);
+        return b != null && b;
     }
 
     @Override

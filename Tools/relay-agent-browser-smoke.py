@@ -93,7 +93,7 @@ class Device:
         res = subprocess.run([ADB, "-s", self.serial] + list(args), capture_output=True, timeout=timeout)
         return res.stdout if binary else res.stdout.decode(errors="replace")
 
-    def remote(self, op, timeout=25, **extras):
+    def remote(self, op, wait=25, **extras):
         """One debug-remote op; its answer file (files/relay-agent-<rid>.json) as a dict."""
         rid = uuid.uuid4().hex[:10]
         cmd = ["am", "broadcast", "-a", "org.relaychat.DEBUG_AGENT", "-p", PACKAGE, "--es", "op", op, "--es", "rid", rid]
@@ -101,7 +101,7 @@ class Device:
             cmd += ["--es", key, "'%s'" % str(value).replace("'", "'\\''")]
         with self.lock:
             self.adb("shell", " ".join(cmd))
-        end = time.time() + timeout
+        end = time.time() + wait
         while time.time() < end:
             raw = self.adb("shell", "run-as %s cat files/relay-agent-%s.json" % (PACKAGE, rid))
             if raw.startswith("{"):
@@ -137,7 +137,7 @@ class ConsentAnswerer:
 
     def run(self):
         while not self.stop.is_set():
-            state = self.device.remote("state", timeout=10).get("extra") or {}
+            state = self.device.remote("state", wait=10).get("extra") or {}
             if state.get("consentVisible"):
                 if self.shots and self.answered == 0:
                     time.sleep(0.8)

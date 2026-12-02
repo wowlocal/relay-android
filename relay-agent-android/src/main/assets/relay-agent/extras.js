@@ -695,8 +695,15 @@
     for (var x = n; x; x = x.parentNode) { if (x.id === '__gep_overlay' || x.id === HOVER_STYLE) return true; }
     return false;
   }
-  try {
-    new MutationObserver(function (list) {
+  var observedDocs = new WeakSet();
+  function observeDoc(doc) {
+    if (!doc || observedDocs.has(doc)) return;
+    observedDocs.add(doc);
+    try {
+      new MutationObserver(onMutations).observe(doc.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+    } catch (e) {}
+  }
+  function onMutations(list) {
       for (var i = 0; i < list.length; i++) {
         var m = list[i];
         if (m.type === 'attributes' && (m.attributeName === 'data-gep-ref' || m.attributeName === HOVER_ATTR)) continue;
@@ -710,8 +717,9 @@
         pageChanges++;
         return;
       }
-    }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
-  } catch (e) {}
+  }
+  // The top document now; a same-origin frame's document when the agent first aims at an element in it (tapInfo).
+  observeDoc(document);
   try {
     var pageOpen = window.open;
     if (typeof pageOpen === 'function') {
@@ -725,6 +733,7 @@
   NS.tapInfo = function (target) {
     var el = resolve(target);
     if (!el) return { ok: false, error: 'no element for ' + target };
+    observeDoc(el.ownerDocument);
     reveal(el);
     var p = probePoint(el), off = { x: 0, y: 0 };
     try {
@@ -739,9 +748,16 @@
     var inFrame = off.x !== 0 || off.y !== 0;
     var covered = !hit || !(hit === el || flatContains(el, hit) || (inFrame && hit.tagName === 'IFRAME'));
     var file = el.matches('input[type=file]') || (el.matches('label') && el.control && el.control.matches('input[type=file]'));
+    // A second, trusted tap after a synthetic one that changed nothing only where the browser's own default action
+    // was expected and did not happen (a link, a submit button, a summary): a script handler that changed nothing
+    // visible (a request, an in-memory toggle) would otherwise run twice.
+    var href = el.matches('a[href]') ? (el.getAttribute('href') || '').trim().toLowerCase() : null;
+    var retryable = (href !== null && href !== '' && href.charAt(0) !== '#' && href.indexOf('javascript:') !== 0) ||
+      (el.matches('button[type=submit], button:not([type]), input[type=submit], input[type=image]') && !!el.form) ||
+      el.matches('summary');
     var vv = window.visualViewport;
     return { ok: true, x: x, y: y, onScreen: x >= 0 && y >= 0 && x <= vw && y <= vh && !covered, covered: covered,
-             activation: !!file, vvLeft: vv ? vv.offsetLeft : 0, vvTop: vv ? vv.offsetTop : 0, vvWidth: vv ? vv.width : vw,
+             activation: !!file, retryable: retryable, vvLeft: vv ? vv.offsetLeft : 0, vvTop: vv ? vv.offsetTop : 0, vvWidth: vv ? vv.width : vw,
              innerWidth: vw, tag: el.tagName.toLowerCase() };
   };
 

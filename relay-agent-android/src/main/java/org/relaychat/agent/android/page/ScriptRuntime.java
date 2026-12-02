@@ -85,6 +85,11 @@ public final class ScriptRuntime implements PageRuntime {
     /** The prelude was installed at document start (else lazily: a page that patched built-ins first can lie). */
     public final boolean earlyPrelude;
     private volatile boolean frozen;
+    /**
+     * The renderer the page froze in (API 29+): all WebViews of the app share one, so a page that only waited behind
+     * another page's busy loop counts as frozen with it, and is not any more once its WebView has a new renderer.
+     */
+    private volatile Object frozenRenderer;
     private volatile boolean unresponsive;
     private volatile String lastFrozenReason = "";
     private final AtomicInteger asyncIds = new AtomicInteger();
@@ -273,7 +278,7 @@ public final class ScriptRuntime implements PageRuntime {
 
     /** One evaluation with the watchdog; a timeout is checked with a trivial probe before the page counts as frozen. */
     JsonElement evaluate(String script) throws PageFrozenException {
-        if (frozen) {
+        if (isFrozen()) {
             throw new PageFrozenException("frozen: " + lastFrozenReason);
         }
         long started = SystemClock.elapsedRealtime();
@@ -285,6 +290,7 @@ public final class ScriptRuntime implements PageRuntime {
                 String probe = evaluateRaw("1", PROBE_TIMEOUT_MS);
                 if (probe == null || unresponsive) {
                     frozen = true;
+                    frozenRenderer = renderProcess();
                     lastFrozenReason = "no answer in " + ANSWER_TIMEOUT_MS + " ms of foreground time, then a trivial probe failed" + (unresponsive ? " (renderer unresponsive)" : "");
                     Log.w(TAG, "page frozen (" + namespace + "): " + lastFrozenReason);
                     throw new PageFrozenException(lastFrozenReason);
@@ -412,6 +418,15 @@ public final class ScriptRuntime implements PageRuntime {
 
     @Override
     public boolean isFrozen() {
+        if (frozen && frozenRenderer != null) {
+            Object now = renderProcess();
+            if (now != null && now != frozenRenderer) {
+                // A new renderer (the frozen one was terminated and the page loaded again): it answers again.
+                frozen = false;
+                frozenRenderer = null;
+                unresponsive = false;
+            }
+        }
         return frozen;
     }
 
@@ -536,7 +551,7 @@ public final class ScriptRuntime implements PageRuntime {
         Boolean b = onMain(new OnMain<Boolean>() {
             @Override
             public Boolean run(WebView w) {
-                return w.isAttachedToWindow() && w.isShown() && w.getWidth() > 0 && w.getHeight() > 0 && w.getWindowVisibility() == View.VISIBLE;
+                return visible(w) && w.getWindowVisibility() == View.VISIBLE;
             }
         }, 2_000);
         return b != null && b;
@@ -556,7 +571,7 @@ public final class ScriptRuntime implements PageRuntime {
         onMain(new OnMain<Void>() {
             @Override
             public Void run(final WebView w) {
-                if (!(w.isAttachedToWindow() && w.isShown() && w.getWidth() > 0) || vvWidth <= 0) {
+                if (!visible(w) || vvWidth <= 0) {
                     done.countDown();
                     return null;
                 }
@@ -586,6 +601,23 @@ public final class ScriptRuntime implements PageRuntime {
             Thread.currentThread().interrupt();
         }
         return ok[0];
+    }
+
+    /**
+     * Attached, shown and really visible: a minimized browser driven in its 1 px holder (alpha 0.01) is attached and
+     * "shown" but not on screen, so no native input and no PixelCopy there (draw() instead).
+     */
+    static boolean visible(View w) {
+        if (!w.isAttachedToWindow() || !w.isShown() || w.getWidth() <= 0 || w.getHeight() <= 0) {
+            return false;
+        }
+        float alpha = 1f;
+        for (Object p = w; p instanceof View; p = ((View) p).getParent()) {
+            View v = (View) p;
+            alpha *= v.getAlpha();
+            if (v.getWidth() <= 1 || v.getHeight() <= 1) return false;
+        }
+        return alpha > 0.5f;
     }
 
     static MotionEvent touch(long downTime, long eventTime, int action, float x, float y) {
@@ -706,7 +738,7 @@ public final class ScriptRuntime implements PageRuntime {
             @Override
             public Void run(WebView w) {
                 Window window = host != null ? host.windowFor(w) : null;
-                if (window == null || !w.isAttachedToWindow() || w.getWidth() == 0 || !w.isShown()) {
+                if (window == null || !visible(w)) {
                     latch.countDown();
                     return null;
                 }
@@ -789,7 +821,7 @@ public final class ScriptRuntime implements PageRuntime {
      * onRenderProcessGone. False when unsupported.
      */
     public boolean terminateRenderer() {
-        if (!frozen || Build.VERSION.SDK_INT < 29 || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_TERMINATE)) {
+        if (!isFrozen() || Build.VERSION.SDK_INT < 29 || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_TERMINATE)) {
             return false;
         }
         Boolean b = onMain(new OnMain<Boolean>() {

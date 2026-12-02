@@ -27,8 +27,9 @@ import java.util.regex.Pattern;
  * new elements next time, its elements name the indexes in status lines.
  *
  * <p>Input (docs/relay/AGENT-BROWSER.md §4.2): synthetic events by default, in Android Chrome's order (extras.js); a real
- * MotionEvent / KeyEvent when the target needs activation (a file input) or a synthetic tap or key changed nothing on
- * the page. {@link #inputMode} forces one strategy (the debug remote's {@code input} op, for the pointer-probe table).
+ * MotionEvent when the target needs activation (a file input), or once more after a synthetic tap that changed nothing
+ * where the browser's own default action was expected (a link, a submit button, a summary: never a script handler,
+ * which could run twice). Keys are synthetic; a real KeyEvent only in the NATIVE mode. {@link #inputMode} forces one strategy (the debug remote's {@code input} op, for the pointer-probe table).
  */
 public final class Executor {
     public enum InputMode { AUTO, SYNTHETIC, NATIVE }
@@ -394,7 +395,8 @@ public final class Executor {
             return r;
         }
         page.waitForSettle();
-        if (mode == InputMode.AUTO && canNative && !page.isFrozen()) {
+        boolean retryable = info != null && AgentPage.isTrue(info.get("retryable"));
+        if (mode == InputMode.AUTO && canNative && retryable && !page.isFrozen()) {
             int changesAfter = page.changes();
             if (changesBefore >= 0 && changesAfter == changesBefore && nz(runtime.url()).equals(urlBefore) && !runtime.isLoading()) {
                 // Nothing on the page reacted (a handler that wants a trusted event): a real finger.
@@ -412,24 +414,17 @@ public final class Executor {
         return runtime.nativeTap(num(info, "x"), num(info, "y"), num(info, "vvLeft"), num(info, "vvTop"), num(info, "vvWidth"));
     }
 
-    /** A key: synthetic (Gepetto, sliders in the extras), then a real KeyEvent when nothing on the page reacted (AUTO). */
+    /**
+     * A key: synthetic (Gepetto; sliders in the extras), or a real KeyEvent in the NATIVE input mode. AUTO does not
+     * retry a key natively: a page's keydown handler that changed nothing visible (a request) would run twice.
+     */
     private AgentPage.ActionResult press(AgentPage page, PageRuntime runtime, String key, String urlBefore) {
-        InputMode mode = inputMode;
-        if (mode == InputMode.NATIVE && runtime.isOnScreen() && runtime.nativeKey(key)) {
+        if (inputMode == InputMode.NATIVE && NATIVE_KEYS.contains(key) && runtime.isOnScreen() && runtime.nativeKey(key)) {
             lastInput = "native";
             return new AgentPage.ActionResult(true, "", null, null);
         }
-        int changesBefore = page.changes();
-        AgentPage.ActionResult r = page.press(key);
         lastInput = "synthetic";
-        if (r.ok && mode == InputMode.AUTO && runtime.isOnScreen() && changesBefore >= 0) {
-            page.waitForSettle(250, 2000);
-            if (page.changes() == changesBefore && nz(runtime.url()).equals(urlBefore) && !runtime.isLoading()
-                    && NATIVE_KEYS.contains(key) && runtime.nativeKey(key)) {
-                lastInput = "synthetic+native";
-            }
-        }
-        return r;
+        return page.press(key);
     }
 
     static final Set<String> NATIVE_KEYS = new HashSet<String>(Arrays.asList("Enter", "Tab", "Escape", "Backspace", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Space"));
