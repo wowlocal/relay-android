@@ -4484,7 +4484,10 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
                         if (uri != null && TextUtils.equals(uri.getScheme(), "javascript")) return;
                         if (spans.length > 0 && start == 0 && end > 0 || uri != null && uri.getScheme() != null) {
                             if (uri != null && uri.getScheme() == null && uri.getHost() == null && uri.getPath() != null) {
-                                url = Browser.replace(uri, "https", null, uri.getEncodedPath(), "/");
+                                // Relay: keep a typed address's path (Telegram made the whole text the host and appended
+                                // "/": en.wikipedia.org/wiki/Moka_pot opened …/Moka_pot/).
+                                String typed = org.relaychat.agent.context.TypedAddress.https(url);
+                                url = typed != null ? typed : Browser.replace(uri, "https", null, uri.getEncodedPath(), "/");
                             }
                             page.getWebView().loadUrl(url);
                         } else {
