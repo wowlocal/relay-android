@@ -675,9 +675,8 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         final boolean noPage = onSession(new Callable<Boolean>() {
             @Override
             public Boolean call() {
-                if (browser != null && !browser.isAlive()) {
-                    browser = null;
-                }
+                // A sign-in popup that closed hands the browser back to its opener (§4.9): the same permission.
+                liveBrowser();
                 if (browser == null) {
                     // The browser the person allowed was closed: ask again (unless the bot is always allowed).
                     allowedBots.clear();
@@ -1416,8 +1415,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         if (handOverId == null && takenOverSince < 0) {
             return false;
         }
-        if (browser == null || !browser.isAlive()) {
-            browser = null;
+        if (liveBrowser() == null) {
             endPersonControl("browser_closed");
             return false;
         }
@@ -1663,6 +1661,75 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         return b != null ? b : "Agent";
     }
 
+    // MARK: Sign-in popups (docs/relay/AGENT-BROWSER.md §4.9, §15)
+
+    /**
+     * Session thread: the session's browser, or, when it was a popup that closed, the opener it came from (the
+     * person allowed that browser; the popup was part of it). Null when no browser is left. The bar goes along.
+     */
+    private AgentHost.BrowserPage liveBrowser() {
+        if (browser == null || browser.isAlive()) {
+            return browser;
+        }
+        AgentHost.BrowserPage opener = screens.openerOf(browser);
+        if (opener == null) {
+            browser = null;
+            return null;
+        }
+        moveTo(opener, "popup: closed; back on its opener");
+        return browser;
+    }
+
+    /** Session thread: the session acts on {@code page} now; the bar (and a cover that is up) follow it. */
+    private void moveTo(AgentHost.BrowserPage page, String why) {
+        boolean bar = barShown;
+        boolean cover = coverUp;
+        removeBar();
+        if (cover) {
+            coverUp = false;
+            ui.setCover(browser, false, "");
+        }
+        browser = page;
+        if (bar) {
+            showBar();
+        }
+        updateCover();
+        note(why);
+    }
+
+    /**
+     * A page opened a window over {@code opener} (a sign-in popup: Telegram's second browser over it, the opener
+     * attached and running underneath, not minimized). When the session acts on the opener, the popup is its page now:
+     * the bar goes to it (an agent's {@code click} on "Continue with Google" lands here before its result). Any thread.
+     */
+    public void popupOpened(final AgentHost.BrowserPage popup, final AgentHost.BrowserPage opener) {
+        post(new Runnable() {
+            @Override
+            public void run() {
+                if (opener.equals(browser)) {
+                    moveTo(popup, "popup: a window opened over the bot's browser; it is the top page");
+                } else {
+                    note("popup: a window opened over a browser the session does not drive");
+                }
+            }
+        });
+    }
+
+    /**
+     * A popup closed ({@code window.close()}, the person's close or Back, the bot's {@code close}). When the session
+     * acted on it, the opener is its page again, with the bar. Any thread.
+     */
+    public void popupClosed(final AgentHost.BrowserPage popup) {
+        post(new Runnable() {
+            @Override
+            public void run() {
+                if (popup.equals(browser)) {
+                    liveBrowser();
+                }
+            }
+        });
+    }
+
     /** The person minimized the browser while a bot drove it: its next commands leave it minimized. */
     public void personMinimized(final AgentHost.BrowserPage page) {
         post(new Runnable() {
@@ -1776,6 +1843,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             }
         });
         final String hosting = screens.hosting(page != null ? page : screens.topPage());
+        final boolean onPopup = page != null && screens.openerOf(page) != null;
         return onSession(new Callable<JsonObject>() {
             @Override
             public JsonObject call() {
@@ -1803,6 +1871,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 s.addProperty("browserApp", browser != null && browser.appId() != null ? browser.appId() : "");
                 s.addProperty("runningOnOwnApp", runningOnOwnApp);
                 s.addProperty("hosting", hosting);
+                s.addProperty("browserIsPopup", onPopup);
                 s.addProperty("deviceId", store.deviceId);
                 JsonObject pending = new JsonObject();
                 for (Map.Entry<String, String> e : store.phases().entrySet()) pending.addProperty(e.getKey(), e.getValue());

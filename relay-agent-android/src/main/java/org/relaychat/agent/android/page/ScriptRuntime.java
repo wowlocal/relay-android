@@ -797,12 +797,26 @@ public final class ScriptRuntime implements PageRuntime {
         }, 2_000);
     }
 
+    /** The page's own setting while a command acts (restored after); null while none acts. Main thread. */
+    private Boolean windowsBefore;
+
+    /**
+     * D2 (§8): while a command acts, script may open windows without a gesture, so a synthetic click on "Continue with
+     * Google" opens its popup; the setting the page had comes back after (Telegram's browser leaves it false).
+     */
     @Override
     public void setActing(final boolean acting) {
         onMain(new OnMain<Void>() {
             @Override
             public Void run(WebView w) {
-                w.getSettings().setJavaScriptCanOpenWindowsAutomatically(acting);
+                android.webkit.WebSettings settings = w.getSettings();
+                if (acting) {
+                    if (windowsBefore == null) windowsBefore = settings.getJavaScriptCanOpenWindowsAutomatically();
+                    settings.setJavaScriptCanOpenWindowsAutomatically(true);
+                } else if (windowsBefore != null) {
+                    settings.setJavaScriptCanOpenWindowsAutomatically(windowsBefore);
+                    windowsBefore = null;
+                }
                 return null;
             }
         }, 2_000);

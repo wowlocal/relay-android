@@ -91,6 +91,61 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
         }
     }
 
+    // MARK: Sign-in popups (docs/relay/AGENT-BROWSER.md §4.9, §15; main thread)
+
+    /** popup → the browser whose page opened it (BWVC.onCreateWindow). Weak both ways: a closed browser goes. */
+    private static final WeakHashMap<ArticleViewer, java.lang.ref.WeakReference<ArticleViewer>> OPENERS =
+            new WeakHashMap<ArticleViewer, java.lang.ref.WeakReference<ArticleViewer>>();
+
+    /** The browser showing {@code webView} (its page on top or the one under it), or null. */
+    static ArticleViewer viewerOf(WebView webView) {
+        if (webView == null) return null;
+        for (ArticleViewer v : ArticleViewer.activeSheets) {
+            if (v.pages == null) continue;
+            for (ArticleViewer.PageLayout page : v.pages) {
+                if (page != null && page.isWeb() && page.getWebView() == webView) return v;
+            }
+        }
+        return null;
+    }
+
+    /** Records that {@code openerView}'s page opened {@code popup}; its browser, or null when it is not one. */
+    static ArticleViewer notePopup(ArticleViewer popup, WebView openerView) {
+        ArticleViewer opener = viewerOf(openerView);
+        if (opener != null && opener != popup) {
+            OPENERS.put(popup, new java.lang.ref.WeakReference<ArticleViewer>(opener));
+            return opener;
+        }
+        return null;
+    }
+
+    /** The browser that opened {@code viewer} (alive or not), or null when it is not a popup. */
+    static ArticleViewer openerViewer(ArticleViewer viewer) {
+        java.lang.ref.WeakReference<ArticleViewer> ref = viewer != null ? OPENERS.get(viewer) : null;
+        return ref != null ? ref.get() : null;
+    }
+
+    boolean alive(ArticleViewer v) {
+        return ArticleViewer.activeSheets.contains(v) || tab(v) != null;
+    }
+
+    @Override
+    public AgentHost.BrowserPage openerOf(final AgentHost.BrowserPage page) {
+        if (!(page instanceof Page)) return null;
+        return RelayMain.call(new Callable<AgentHost.BrowserPage>() {
+            @Override
+            public AgentHost.BrowserPage call() {
+                ArticleViewer v = openerViewer(((Page) page).viewer);
+                // The nearest opener still alive (a popup's popup whose opener closed: its opener).
+                for (int i = 0; v != null && i < 8; i++) {
+                    if (alive(v)) return new Page(v);
+                    v = openerViewer(v);
+                }
+                return null;
+            }
+        }, null);
+    }
+
     // MARK: Lookups (main thread)
 
     static WebView webView(ArticleViewer viewer) {

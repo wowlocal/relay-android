@@ -295,6 +295,20 @@ public final class RelayAgentCoordinator {
         }
     }
 
+    // MARK: Sign-in popups (B8, docs/relay/AGENT-BROWSER.md §4.9)
+
+    /** Main thread: a page of {@code opener} opened {@code popup} (a second browser over it). */
+    static void popupOpened(org.telegram.ui.ArticleViewer popup, org.telegram.ui.ArticleViewer opener) {
+        RelayAgentCoordinator c = forViewer(opener);
+        if (c != null) c.session.popupOpened(c.screens.new Page(popup), c.screens.new Page(opener));
+    }
+
+    /** Main thread: the popup {@code popup} is closing. */
+    static void popupClosed(org.telegram.ui.ArticleViewer popup) {
+        RelayAgentCoordinator c = forViewer(popup);
+        if (c != null) c.session.popupClosed(c.screens.new Page(popup));
+    }
+
     // MARK: Browsing context (B3)
 
     /** The coordinator of the account a browser belongs to (its ArticleViewer's account, else the selected one). */

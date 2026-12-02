@@ -130,6 +130,22 @@ public final class RelayAgentHooks {
         RelayAgentCoordinator.browsersGone("the activity was destroyed");
     }
 
+    // MARK: Sign-in popups (docs/relay/AGENT-BROWSER.md §4.9, §15)
+
+    /**
+     * BWVC.onCreateWindow with the in-app browser on: {@code popup} is the second browser Telegram made over the page
+     * of {@code opener} (before its WebView exists: nothing may load into it before {@code setWebView}). Main thread.
+     */
+    public static void onPopupOpened(org.telegram.ui.ArticleViewer popup, WebView opener) {
+        try {
+            org.telegram.ui.ArticleViewer openerViewer = RelayBrowserHost.notePopup(popup, opener);
+            Log.i(TAG, "popup opened over " + (openerViewer != null ? "a browser" : "an unknown web view"));
+            if (openerViewer != null) RelayAgentCoordinator.popupOpened(popup, openerViewer);
+        } catch (Throwable t) {
+            Log.e(TAG, "popup opened", t);
+        }
+    }
+
     // MARK: Browsing context (docs/relay/AGENT-BROWSER.md §5 B3, §11)
 
     /** ArticleViewer.updateTitle: the browser's address or title may have changed (main thread). */
@@ -148,6 +164,12 @@ public final class RelayAgentHooks {
      * to be kept and will run again by itself (at most 2.5 s later); the caller returns at once.
      */
     public static boolean beforeBrowserDestroy(org.telegram.ui.ArticleViewer viewer) {
+        try {
+            // A popup closed (window.close(), the person, the bot): its opener is the session's page again (§4.9).
+            if (viewer != null && RelayBrowserHost.openerViewer(viewer) != null) RelayAgentCoordinator.popupClosed(viewer);
+        } catch (Throwable t) {
+            Log.e(TAG, "popup closed", t);
+        }
         try {
             if (viewer == null || viewer.sheet == null) return false;
             RelayAgentCoordinator c = RelayAgentCoordinator.forViewer(viewer);

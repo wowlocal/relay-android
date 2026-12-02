@@ -8,6 +8,8 @@
   /tamper.html  a page that replaces the built-ins the agent uses (getBoundingClientRect, querySelectorAll,
                 dispatchEvent, click, JSON.stringify, Array.prototype.map) before and after load
   /frames.html  a same-origin iframe with a button (does the document-start prelude reach iframes?)
+  /popup-cookies.html  a window.open GET and a target=_blank POST to session-server.py's /echo on localhost:8894 (phase 8:
+                the popup's first request keeps cookies and the body; serve this on localhost:<port>)
   /basic-auth   HTTP Basic authentication (user admin, password admin), like the-internet's /basic_auth: 401 with
                 WWW-Authenticate until the browser sends the right credentials (the HTTP sign-in dialog, phase 2)
 """
