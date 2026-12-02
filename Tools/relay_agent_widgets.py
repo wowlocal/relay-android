@@ -196,6 +196,9 @@ def widgets(r):
             y1 = wstate().get("scrollY", 0)
             taps_after_pan = wjs(app_id, "tap", "return localStorage.getItem('smoke.taps')")
             r.check("5. a vertical pan that starts on the interactive widget scrolls the tab (and is no click)", y1 > y0 and taps_after_pan == "2", {"scrollY": [y0, y1], "taps": taps_after_pan})
+            stats = wstate().get("stats", {})
+            r.check("5. no widget page was made or torn down while the tab scrolled", stats.get("createdWhileScrolling", 0) == 0 and stats.get("tornDownWhileScrolling", 0) == 0,
+                    {k: stats.get(k, 0) for k in ("created", "tornDown", "createdWhileScrolling", "tornDownWhileScrolling")})
             x.remote("tab-scroll", y="0")
             time.sleep(1.0)
             frame = tile_frame(f"widget:{app_id}/tap:s") or frame
@@ -289,16 +292,29 @@ def widgets(r):
         r.check("6c. a long left-edge pan closes the app into its tile (the way back's morph)", "close_done" in st.get("morph", {}).get("last", {}), {"top": st.get("top"), "last": st.get("morph", {}).get("last")})
         time.sleep(1.0)
 
+        # 6d. The tile is gone while the app is open (removed; the grid here is too short to scroll it off screen): the
+        # way back scales to 0.85 and fades.
+        x.remote("tap", app=app_id, widget="listen")
+        wait_for(lambda: (x.remote("morph-state").get("extra") or {}).get("morph", {}).get("screen", {}).get("state") == "open", 6)
+        x.remote("widget-remove", app=app_id, widget="listen")
+        time.sleep(0.8)
+        x.remote("close", app=app_id)
+        st = wait_for(lambda: (lambda s: s if s.get("top") != "RelayAppScreen" and "close_done" in s.get("morph", {}).get("last", {}) else None)(x.remote("morph-state").get("extra") or {}), 8) or {}
+        gc = st.get("morph", {}).get("geometry", {}).get("close", {})
+        r.check("6d. the tile not on screen: the way back scales away (no rect to land on)", gc.get("scaleAway") is True and "close_done" in st.get("morph", {}).get("last", {}), gc)
+        x.remote("widget-show", app=app_id, widget="listen")
+        time.sleep(1.5)
+
         # 6b. Frames of a slowed morph (×10): screencaps while it opens and closes.
         x.remote("morph-slow", factor="10")
         x.remote("tap", app=app_id, widget="listen")
         for i, delay in enumerate([0.25, 0.9, 1.6, 2.6, 4.2]):
             time.sleep(delay - (0 if i == 0 else [0.25, 0.9, 1.6, 2.6, 4.2][i - 1]))
-            r.shot(f"widgets-06-morph-open-{i + 1}.png", f"The morph ×10, opening: frame {i + 1} (≈{int(delay * 100)} ms of a 360 ms morph after the 120 ms gate)", "morph", settle=0)
+            r.shot(f"widgets-06-morph-open-{i + 1}.png", f"The morph slowed ×10 (morph-slow), opening out of the listen tile: a screencap {delay} s after the tap", "morph", settle=0)
         x.remote("close", app=app_id)
         for i, delay in enumerate([0.4, 1.2, 2.2, 4.0]):
             time.sleep(delay - (0 if i == 0 else [0.4, 1.2, 2.2, 4.0][i - 1]))
-            r.shot(f"widgets-06-morph-close-{i + 1}.png", f"The morph ×10, closing back into the tile: frame {i + 1}", "morph", settle=0)
+            r.shot(f"widgets-06-morph-close-{i + 1}.png", f"The morph slowed ×10, closing back into the tile (its snapshot fading in over the last 35%): a screencap {delay} s after the close", "morph", settle=0)
         x.remote("morph-slow", factor="1")
         time.sleep(1.0)
 

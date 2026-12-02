@@ -373,6 +373,7 @@ public final class WidgetHost {
         e.themeOld = false;
         e.loadStarted = SystemClock.elapsedRealtime();
         count("created");
+        if (scrolling) count("createdWhileScrolling"); // only the agent's report may (it waits for no scroll)
         if (e.tile != null && !e.parked) {
             e.tile.adopt(page.webView());
         } else {
@@ -407,6 +408,7 @@ public final class WidgetHost {
         if (e.tile != null) e.tile.showSnapshot(e.snapshot);
         page.destroy();
         count("tornDown");
+        if (scrolling) count("tornDownWhileScrolling");
     }
 
     // MARK: Tiles

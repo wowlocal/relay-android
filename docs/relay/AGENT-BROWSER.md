@@ -1,6 +1,6 @@
 # Relay for Android — Agent Browser (design)
 
-Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Phase 1 (B0, B1) is built on `relay-ab-p1`: §9. Phase 2 (B2, person UX) is built on `relay-ab-p2`: §10. Phase 3 (B3, browsing context) is built on `relay-ab-p3`: §11. Phase 4 (B4, bot apps and the Apps tab) is built on `relay-ab-p4`: §12. Phases 5 and 6 (B5 native helpers, B6 relay.agent) are built on `relay-ab-p5`: §13.
+Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Phase 1 (B0, B1) is built on `relay-ab-p1`: §9. Phase 2 (B2, person UX) is built on `relay-ab-p2`: §10. Phase 3 (B3, browsing context) is built on `relay-ab-p3`: §11. Phase 4 (B4, bot apps and the Apps tab) is built on `relay-ab-p4`: §12. Phases 5 and 6 (B5 native helpers, B6 relay.agent) are built on `relay-ab-p5`: §13. Phase 7 (B7, widgets) is built on `relay-ab-p7`: §14.
 This is the build spec for the port of iOS's Relay Agent Browser. The iOS reference is
 `~/Developer/relay-calls-integration/ios-device` on branch `relay/agent-browser` at `d19e9cfb58`, which is read-only from
 here. Its complete design, wire contract and test record is `docs/relay-agent-browser.md` there (cited below as
@@ -1896,3 +1896,224 @@ Screenshots (`index.json`: `[{file, caption, step}]`): session scratchpad `repor
 - `RelayBarPlacement` repeats the agent bar's placement rules (RelayAgentUi was left untouched to keep phase 2's
   `--keyboard` results valid); merging the two is a cleanup for later.
 
+## 14. Phase 7 as built: B7 widgets (2026-12-02)
+
+Branch `relay-ab-p7` (from `relay-agent-browser` at `1abf1b6a6`). Measured on emulator-5554 (API 35, WebView 124, `wm size
+750x1536`, 320 dpi: a 375 dp phone; headless, software GL), mmdev with the server plugin reporting **0.8.1** (`mmctl --local
+plugin list`, recorded by each `--widgets` run; the lead's brief said 0.8.0: another workstream updated it, backward
+compatible, nothing here depends on it), bob; apps made through the plugin's REST API as the bot for bob in the DM. No
+model runs (`--agent`, rerun because the bridge changed, uses the relaybrowser profile's live worker).
+
+### 14.1 What is where
+
+| Piece | Files |
+|---|---|
+| Core (JVM) | `apps.WidgetKey` (app, widget, size; `app/widget:s`), `apps.WidgetPool` (the window: viewport ±0.5 screen nearest first; the plan: 8 live, LRU of 4, the rest torn down, snapshotOnly; `showsLive` per policy), `apps.WidgetReports` (the ready report, overflow, `background`, the per-widget report, iOS's `describeWidgets` outcome, the snapshot metadata), `apps.ScrollBench` (the quick / full / smoke matrices, the test grid and its pages, the frame pacer, the results text). `session.AgentHost.Apps`: `widgetReports(app, version, background, timeoutMs)`, `widgetSheet(app)`, `showsWidgetsOf(app)`; `session.AgentSession`: `app_report` renders widgets first (≥ 4 s), `screenshot: "widgets"` (or `true` with the app closed) is the contact sheet, the claim is at once for a device showing the app **or its widgets on the Apps tab**. `AppManifest`, `LayoutState`, `GridPacker`, `GridItem`, `AppSync` are used **unchanged**. |
+| Android library | `apps.WidgetHost` (pool, window, holder, snapshots, refresh rules, reports, contact sheet, debug), `apps.WidgetTileView` (glass, web container, snapshot, placeholder), `apps.WidgetCellView` (tile + name + NEW; taps, touch and hold, the interactive widget's touches), `apps.Glass` (the factory interface, the backdrop image, the library's blur and flat glass), `apps.AppMorph` (the stage, the morph, the left-edge pan, the hand-over probe), `apps.AppsScrollView` (scroll start/stop), `apps.ScrollBenchmark` + `apps.BenchApps` (the DEBUG benchmark and its local apps), `apps.WidgetTheme`; `AppWebPage` gains `Purpose.WIDGET` (entry URL, transparent, no scrolling, the widget script, widget messages, data/refresh/settled asks, theme), `AppsGridView` (slot, glass and morph frames; views kept across rebuilds), `AppTileView` (the icon hidden for the morph, its picture); assets `relay-agent/widget.js` (new), `app-bridge.js` (a request hook: widgets count relay.fetch / relay.browse in flight, never relay.agent) |
+| Relay adapters | `RelayAppsTab` (the grid with widgets, backdrop, glass, menus, the morph's tiles, PixelCopy pictures, prewarm, the title's touch and hold, the benchmark's grid, theme changes), `RelayAppScreen` (the stage, start path, the custom transition = the morph, a close during the open, the prewarmed page, the pan's underlay), `RelayApps` (the account's `WidgetHost`, widget reports and sheet, `showsWidgetsOf`, prewarm, sync events → widgets, app closed → refresh, the benchmark's source), `RelayAgentGlass` (Telegram's `BlurredBackgroundDrawableViewFactory` over the backdrop), `RelayAppsDebug` (the ops below) |
+| Telegram/Relay patches | none new: the morph uses `BaseFragment.onCustomTransitionAnimation`, which Telegram already has (the tab stays live under the app for the whole transition) |
+| Tools | `Tools/relay_agent_widgets.py` (`--widgets`, `--scrollbench quick|full|smoke`), flags in `relay-agent-browser-smoke.py` |
+
+### 14.2 The tab, as built
+
+- **Grid** (iOS metrics on dp): 4 columns (8 over 700 dp), gutter 20; at 375 dp a column is 68.5 dp, S glass 157×157,
+  M 334×157, L 334×334 (S at even columns, M/L at 0, icons fill: `GridPacker`). Each widget's glass is at the top of its
+  slot (2 or 4 icon rows), corner 22 dp (S) / 24 dp, the app's name below, a green NEW badge while it is fresh. The
+  layout's stable order (`LayoutState`, persisted per account by `AppSync`, unchanged) is drawn as is; the grid keeps
+  each item's view across rebuilds (a widget's WebView never leaves the window because the tab refreshed).
+- **Menus** (Telegram `ItemOptions` with a swipe-back submenu): a widget: Size ▸ (its sizes, the current checked) when it
+  has more than one, Remove Widget, then Ask <bot>, Reset Data, Delete; an icon: Show Widget ▸ <name> for its hidden
+  widgets, then the same three.
+- **Backdrop**: a 60 px wide image from the first three apps' colours (pastel in light, deep in dark), rendered once per
+  theme, size and colours, under the scroll view (it does not move). **Glass** (§4.7): Telegram's
+  `BlurredBackgroundDrawableViewFactory` (the tab bar's) with the backdrop recorded once into render nodes (liquid: the
+  lens on API 33+; frosted: a second node with `setBlur`), its static source the backdrop blurred once into a bitmap;
+  each tile's drawable takes its part by its place in the tab (`ViewPositionWatcher`). Below Android 12 the library's
+  blur of the backdrop bitmap; `none` a flat translucent fill. No `RenderEffect` over web content. **On this emulator
+  Telegram's own blur is off** (`LiteMode.FLAG_CHAT_BLUR`, a device-class default), so `liquid` draws Telegram's
+  drawable over the static blurred backdrop: the lens itself is unverified here (the owner's phone).
+
+### 14.3 Widget pages, as built
+
+- One WebView per (app, widget, size) on the account's apps profile (its own renderer, §12.2), loaded top level at
+  `https://<app>.relayapp.invalid/<entry>?widget=<id>&size=<s>`: the app's storage, data, helpers, console and load
+  reports unchanged. Transparent, no scrollbars or overscroll, no wide viewport or zoom, no long-press menu or
+  selection; `prefers-color-scheme` from a themed context per WebView (§8.10); the agent's prelude as on app pages.
+- At document start, after the bridge (`widget.js`): iOS's script (classes, viewport tag, zero-specificity defaults,
+  `--relay-*` colours, `relay.widget`, the ready gate, `__relayWidgetSettled`, counted `relay:data` listeners, the
+  interactive click rule). Android differences: relay.fetch / relay.browse go over the native channel, not `/__relay/*`
+  fetches, so the bridge tells the widget script of each such call (never relay.agent); the native side asks through
+  one entry point (`__relayWidgetAsk`: data → event / reload / none, refresh → event / reload, settled with a token).
+- **Theme change**: the CSS variables and `relay-dark` change in place at once (`__relayWidgetTheme`), the document-start
+  script is replaced; **`prefers-color-scheme` needs a new WebView on Android** (it comes from the context), so each
+  page is made again behind its snapshot (the other theme's snapshot if one is on disk). Measured in dark: `prefers-color-
+  scheme: dark` true, `relay-dark`, `--relay-text` white.
+- A main-frame navigation to another page of the app (a link, `location.href`) is cancelled and opens the app there;
+  `relay.widget.open(path)` likewise (both with the morph). Measured.
+
+### 14.4 Pool, window and snapshots, as built
+
+- `WidgetHost` per account, keyed (app, widget, size). Tiles show entries; the WebView moves between its tile and a 1 px
+  holder in the activity's content root without reloading. The window is computed by the tab when it scrolled ≥ 40 dp
+  or stopped (`WidgetPool.window`), the plan applied only when the grid does not scroll (`AppsScrollView`: stopped = no
+  finger and no position change for 120 ms). Measured: `createdWhileScrolling` and `tornDownWhileScrolling` stay 0.
+- **Snapshots**: `draw()` of the WebView into an ARGB bitmap (§4.11 b), only of a page on screen in its tile and
+  settled (iOS's rule), after every ready and after data / refresh events, never while scrolling; PNG + JSON (version,
+  data etag, width, height, time, `rev` 2, settled) in `files/relay-apps/<user>/<app>/widgets/<widget>-<size>-<light|dark>`
+  on a disk thread. **Measured: `draw()` costs 1–2 ms on average, 4–8 ms at most** (S/M tiles; the probe question of
+  §4.11). Shown at once when the tab opens (measured after a relaunch), while a page reloads or refreshes, offline, and
+  after the renderer died: `onRenderProcessGone` (the apps profile's renderer, `widget-kill` = `terminate()`) → the page
+  is made again in a new WebView behind its snapshot and comes back ready (measured; every app page and widget of the
+  account recovers, since they share that renderer).
+- **The contact sheet's pages** draw in a window-sized holder behind the activity's views (alpha 0.01), not the 1 px one.
+- Policies `live` / `snapshotWhileScrolling` / `snapshotOnly` (`widget-policy`); interactive widgets live under all.
+  Default `live` until the owner's phone run decides.
+
+### 14.5 Taps and the morph, as built
+
+- A plain widget is tapped as a whole (the cell intercepts every touch; its WebView never sees one): touch-down prewarms
+  the app's page in the holder and takes the tile's picture (`PixelCopy` of its window rect), the tap morphs the app
+  open at the widget's `open`; touch and hold is the menu. **Interactive** (`"interactive": true`): the page gets the
+  touches; a click on a control (or one the page cancelled) stays in the widget and counts as using the app (browsing
+  context, measured), any other click opens the app (measured with `adb shell input tap`); touch and hold still opens the
+  menu (the page gets a cancel). **A vertical pan on an interactive widget scrolls the tab**: the WebView keeps its
+  parents from intercepting (measured: the scroll view never took it), so the cell takes the pan past the touch slop,
+  cancels it in the page and scrolls / flings the tab itself (measured: the tab scrolled, no click counted).
+- **The morph**: the app screen is pushed with Telegram's custom transition (`onCustomTransitionAnimation`), so the tab
+  stays live under it for the whole open and close (iOS's "live tab under the app"). The screen's root is a
+  transparent stage: a dim of the list colour (0 → 1) and the app's card, laid out full size, scaled to the tile and
+  placed on it with a rounded clip; 360 ms, `PathInterpolator(0.2, 0, 0, 1)`; the tile's picture cross-fades into the
+  app over the first 35%; the gate starts it at the first load or after 120 ms (an app not loaded by then fades in when
+  it is). Rects are window coordinates measured when used; the real tile hides while its picture flies. ✕, Back or the
+  agent's `close` run the way back into the tile's **current** rect with its stored snapshot (the landing picture, then
+  the page cross-fades in after the app's close refreshed it), or scale to 0.85 and fade when the tile is not on screen
+  (measured). **The morph runs on its own frame clock**: the emulator has `animator_duration_scale 0`, under which a
+  `ValueAnimator` jumps to its end (the first runs had a 1 ms "morph").
+- **A close during the open** (Telegram's stack ignores it while a transition runs) runs when the open lands (found by
+  `--widgets`: the agent's `close` right after a widget's `open`).
+- **The left-edge pan**: a pan from the left 20 dp scrubs the way back over a picture of the tab; released past 35% (or
+  flung) it closes with the morph, else it springs back (both measured). **Android gesture navigation** keeps the
+  screen edges for Back: the stage excludes the middle 200 dp of the left edge (`setSystemGestureExclusionRects`,
+  Android's limit per edge); Back from the rest of the edge closes the app with the same morph.
+- Measured marks (ms from a real tap, prewarmed): `push` 3, `first_load` 3–22, `morph_start` 20–33, `open_done`
+  395–418; the hand-over probe (one picture of the tile per frame, open and close): 0 violations. `morph-slow factor=10`
+  frames are in the screenshots.
+
+### 14.6 The agent, as built
+
+- `app_report` renders the widgets first, whether or not the app is open, waiting ≤ max(wait_ms, 4 s): each `{id, name,
+  size, sizes, interactive, shown_in_tab, rendered_by: tile|offscreen, rendered, version, ready: signal|auto|timeout,
+  ready_ms, errors, console, overflow {x, y, viewport, content}, background}`; by the live tile when it is on screen
+  (its snapshot is taken again), else in the holder (a parked page goes there and back). In the background:
+  `rendered: false, reason: "relay in background"` (measured with HOME). The outcome is iOS's (`widgets: bad@s auto
+  101 ms, 1 error, overflows: content 157×324 in 157×157, opaque background; …`). `screenshot: "widgets"` (or `true`
+  with the app closed) is one JPEG: every widget at its size in light and dark on a gradient with a glass-like card and
+  its label. Claimed at once by a device that shows the app or the Apps tab with one of its widgets (JVM), others wait
+  0.5 s.
+
+### 14.7 The scroll benchmark, as built
+
+Touch and hold the Apps title (0.8 s, DEBUG builds) → Quick (9 runs) / Full (37 runs), or `apps do=scrollbench
+matrix=quick|full|smoke`. The test grid (local apps, never synced: `relay-bench-local` with up to 12 widgets S/M/L —
+a label, a number, an SVG sparkline; one CSS-animated in `+anim` — and 64 icons) replaces the real grid; per
+configuration: pages torn down, settle (tiles on screen ready or showing snapshots, ≤ 6 s, ≥ 1 s), a warm pass (half a
+screen per 0.7 s), then 5 × down and up flings at 4000 dp/s with `OverScroller` (turning under 120 dp/s or at an end),
+driven by the `Choreographer` frame callback that measures it (vsync dt against the display's budget: dropped when
+dt > 1.5 budgets, hitch = Σ max(0, dt − budget) per second), plus `Window.addOnFrameMetricsAvailableListener` (each
+frame's TOTAL_DURATION). The real grid comes back, the results card shows (Close), the JSON is posted (`POST
+/v2/debug/bench`; the bot reads it with `GET ?user_id=`, measured). Full = 4 widget counts × 3 glasses × 3 policies + the
+animated run = 37 (the design's count; iOS's code now skips 0 widgets under the snapshot policies).
+
+**Results on emulator-5554 (indicative only: headless, software GL, a shared host).** Two Quick runs, each cell
+"run 1 / run 2": run 1 (`apps do=scrollbench`, 181 s, report `i1q4oh`, host load average 12.9 at the start, 55 over five
+minutes), run 2 (the real touch and hold on the title → Quick, 176 s, report `a32jgc`, load 10.5 → 15.9). 60 Hz display,
+budget 16.7 ms. **0/9 pass in both** (the bar: hitch < 5 ms/s, p99 ≤ 16.7 ms, max ≤ 33 ms); a smoke run between them gave
+0 widgets 60 fps, 0 ms/s, max 16.7 ms (passing) and 8 live widgets on liquid 43 fps, 281 ms/s.
+
+| Configuration (Quick) | fps | p99 ms | max ms | hitch ms/s | dropped | max live pages |
+|---|---|---|---|---|---|---|
+| 0w liquid live | 59.5 / 57.0 | 16.7 / 50.0 | 33.3 / 83.3 | 7.7 / 50.2 | 2 / 13 | 0 / 0 |
+| 4w liquid live | 58.6 / 52.3 | 33.3 / 50.0 | 33.3 / 100.0 | 23.5 / 129.2 | 12 / 66 | 4 / 4 |
+| 8w liquid live | 51.7 / 54.6 | 66.7 / 50.0 | 166.7 / 83.3 | 137.9 / 89.4 | 116 / 75 | 5 / 5 |
+| 12w liquid live | 57.5 / 52.8 | 33.3 / 66.7 | 66.7 / 116.7 | 41.7 / 120.2 | 35 / 101 | 4 / 4 |
+| 8w blur live | 59.4 / 59.4 | 16.7 / 16.7 | 33.3 / 33.3 | 9.5 / 9.5 | 8 / 8 | 5 / 5 |
+| 8w none live | 58.1 / 59.1 | 33.3 / 16.7 | 150.0 / 83.3 | 31.0 / 14.3 | 26 / 12 | 5 / 5 |
+| 8w liquid snapshotWhileScrolling | 54.9 / 59.6 | 33.3 / 16.7 | 50.0 / 33.3 | 84.6 / 6.0 | 71 / 5 | 5 / 5 |
+| 8w liquid snapshotOnly | 56.7 / 57.8 | 33.3 / 33.3 | 83.3 / 50.0 | 54.8 / 36.9 | 46 / 31 | 0 / 0 |
+| 8w liquid live +anim | 54.6 / 50.1 | 33.3 / 83.3 | 116.7 / 133.3 | 90.6 / 165.7 | 76 / 139 | 5 / 5 |
+
+What the emulator shows, with that caveat: the same configuration moves by an order of magnitude between runs (0 widgets:
+0, 7.7 and 50 ms/s), so only gross effects are readable: live WebViews moving under scroll cost the most (each is
+composited every frame in software GL), `snapshotWhileScrolling` and the library's `blur` were the steadiest, and
+Telegram's drawable (`liquid`, here its static path) was not cheaper than the library's blur. FrameMetrics' TOTAL_DURATION
+p50 was 23–45 ms in every run including 0 widgets (frames are pipelined on this GPU; the vsync dt is the measure, as on
+iOS). Nothing here decides the default policy or glass: that is the owner's phone run (§5 B7 exit), which this build
+makes possible (DEBUG build, touch and hold the Apps title, results posted for the bot).
+
+### 14.8 Debug remote (`org.relaychat.DEBUG_APPS`)
+
+iOS's list: `widgets` (the host: window, live, LRU, entries with readiness, overflow, background, snapshot (and on
+disk), version, where the page is; stats; log; `tiles: [{item, frame: [x, y, w, h]}]` px, a widget's glass, an icon's
+slot — the campaign's scenario 14 format, kept), `tap app= [widget=]` (the UI's path, with the morph), `widget-policy
+policy=`, `glass glass=liquid|blur|none` (answers the effective glass), `widget-js app= widget= [size=] code=`
+(`extra.value`), `widget-kill [app= widget=]`, `widget-size`, `widget-remove`, `widget-show`, `tab-scroll y=` (dp),
+`reveal app= [widget=]`, `morph-slow factor=`, `morph-state` (`last` marks, `geometry` open/close/landed, `probe`
+open/close, the stage), `scrollbench matrix=`, `bench-state` (+ the results card's text), and Android's `bench-close`,
+`bench-cancel`. `state` gains `layout`, `widgetsRemoved`, `widgetsFresh` (already there), `manifests`, `widgets`,
+`bench`, `morph`, and `url` of the open app.
+
+### 14.9 Tests and results
+
+Common: `RELAY_BROWSER_MM_TOKEN_FILE=<bot token file> Tools/relay-agent-browser-smoke.py --user
+b4e4o4h1obfwtkep68bfxehb5w --channel gncnx4cobbfhzmfxaz9qbj46da --shots <dir>`, emulator-5554, the APK of `relay-ab-p7`
+(`Tools/relay-build.sh --reverse -s emulator-5554 -l`).
+
+| Test | Command (plus the common arguments) | Result |
+|---|---|---|
+| Check script | `Tools/relay-agent-check.sh` | no Telegram references; JVM **178 tests, 0 failed** (`WidgetsTest` 10 new, `AppVerbsTest` +2); library assembles; lint (NewApi fatal) clean |
+| `--widgets` | `… --widgets` | **55/55** (final run, the final APK). Earlier runs drove fixes: 26/39 (swipe-back submenus crashed: `makeOptions(…, swipeback=true)`; widget-js had no prelude), 38/40 (`animator_duration_scale 0` made the morph instant: its own frame clock; the tab missed theme changes), 43/44 (a vertical pan on an interactive widget did not scroll), 28/44 (a benchmark results card left on the tab took the taps: `bench-close`), 49/52 and 51/53 (a close during the open morph was ignored; the system Back gesture took the left-edge pan: gesture exclusion), 54/55 (the scale-away case needed a tile that is really off screen) |
+| `--scrollbench quick` | `… --scrollbench quick` | 6/6 checks (finished 9/9 runs, posted, read back by the bot, the title's touch and hold and its menu, the results card) — the frame numbers are in §14.7: 0/9 pass on the emulator |
+| Smoke default | `…` | 13/13 |
+| `--apps` | `… --apps` | 51/51 |
+| `--native-helpers` | `… --native-helpers` | 44/44 (the bridge's request path changed) |
+| `--agent` (live worker) | `RELAY_PERSON_MM_TOKEN_FILE=<bob's token file> … --agent --state-db ~/.hermes/profiles/relaybrowser/state.db` | 35/35 |
+
+`--widgets` covers iOS's `widgets_cases` 1–10 and adds: NEW badges on the tiles, the manifests in `state`, `rendered_by`,
+"never read → left alone", the interactive widget's use in the browsing context, a vertical pan on it, no page made while
+scrolling, a navigation and `relay.widget.open`, a close during the open, the left-edge pan (spring back, close, a held
+frame), the scale-away, the refresh on close (onRefresh / reload), real touch and hold → Size ▸ Medium and the icon's
+Show Widget ▸ Naive, the new head on v2, the background report, snapshots at a relaunch, dark (`prefers-color-scheme`,
+`relay-dark`, `--relay-text`). Measured there: a data push reached both widgets in 0.18–0.63 s (the remote's round trips
+included); widget create → ready 36–190 ms (local pages); `draw()` snapshots 1–2 ms avg, 4–8 ms max.
+
+Screenshots (`index.json`: `[{file, caption, step}]`), consoles and the benchmark JSON: session scratchpad
+`report-shots/android/p7-widgets/`.
+
+### 14.10 Review items (§8) in phase 7
+
+| Item | Status |
+|---|---|
+| 8.10 `prefers-color-scheme` per Relay's theme for widgets; snapshots in both themes | done (themed context; a page is made again on a theme change); measured dark; light and dark snapshot files written |
+| 8.9 background `app_report` widgets `rendered: false, reason: "relay in background"` | done; measured on the device (HOME) and JVM |
+| 8.2 every WebView handles `onRenderProcessGone` | widget pages are app pages: replaced and reloaded behind their snapshots; measured with `terminate()` |
+| §4.0 no live `RenderEffect` over web content; attached pages run at full rate | glass from the static backdrop (render nodes / bitmap); the holder is attached, 1 px |
+| §4.11 (b) `draw()` for widget snapshots | done; measured 1–2 ms avg (the pending probe) |
+
+### 14.11 Deviations and known gaps
+
+- **Emulator numbers are only indicative** (headless, software GL, a loaded host: the load average is recorded with
+  each run). The pass bar is for the owner's phone run; on the emulator even 0 widgets misses it under load.
+- **`prefers-color-scheme` cannot change in place** on Android: a theme change makes each widget page again (behind its
+  snapshot); the CSS variables do change in place first.
+- **Telegram's blur is off on this emulator** (LiteMode): `liquid` drew Telegram's drawable over the static blurred
+  backdrop; the lens (API 33+, blur on) is unverified until the owner's phone.
+- **The left-edge pan works in the middle 200 dp of the edge** (Android's gesture-exclusion limit); elsewhere the
+  system Back closes the app (with the morph).
+- **Not exercised on the device**: "tab back after more than a minute → refresh" (implemented as iOS: `tabAppeared`),
+  the ready gate's 5 s `timeout` path, `relay.widget.onSize`, widgets in a split screen / rotation (no `rotate` op:
+  iOS-only), the Full matrix, 8 columns (> 700 dp).
+- The renderer is shared by every app page and widget of the account (§12.2): a `widget-kill` ends them all, and all
+  recover (iOS kills one web content process).
+- The interactive widget's long press shows the menu after the platform's long-press timeout (500 ms on this image);
+  the title's touch and hold is 0.8 s as iOS.
+- Server and Hermes plugins: no change needed.
