@@ -1487,7 +1487,7 @@ api_content of turns 1 and 2, consoles and checks: session scratchpad `report-sh
   exist.
 - **`background` live state** has no Android trigger (§11.2); **`document` kind** is never produced (no document
   viewer in AV).
-- **The close is deferred** up to 2.5 s (measured 49–312 ms) for a web page in the history: the WebView lives that
+- **The close is deferred** up to 2.5 s (close reads measured 49–204 ms) for a web page in the history: the WebView lives that
   long after the sheet went. Not measured: a page whose read times out (the cap ends it).
 - The hand-over text rule (b) and the unwrapped code (c) differ from iOS on purpose (§11.4).
 - The inset (a) applies in both hostings but was measured only in activity hosting (`--keyboard --tablet` not re-run).
