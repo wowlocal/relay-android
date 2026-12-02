@@ -157,6 +157,20 @@ public class PresenceKeeperTest {
     }
 
     @Test
+    public void theServersOwnStatusEventCorrectsAtOnce() throws Exception {
+        FakeServer server = new FakeServer();
+        PresenceKeeper keeper = new PresenceKeeper(server, scheduler, null, new long[]{60_000});
+        server.connected = true;
+        server.status = "offline";
+        keeper.onOwnStatus("online");
+        Thread.sleep(100);
+        assertEquals("offline", server.status);
+        keeper.onOwnStatus("offline");
+        Thread.sleep(150);
+        assertEquals("online", server.status);
+    }
+
+    @Test
     public void theTickChecksToo() throws Exception {
         FakeServer server = new FakeServer();
         PresenceKeeper keeper = new PresenceKeeper(server, scheduler, null);

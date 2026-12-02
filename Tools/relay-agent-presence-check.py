@@ -36,31 +36,39 @@ def main():
         code, body = smoke.http(base, token, "POST", "/api/v4/users/status/ids", [a.user])
         return body[0]["status"] if code == 200 and isinstance(body, list) and body else "?(%s)" % code
 
-    rows, offline = [], 0
+    rows, offline, early_bad = [], 0, 0
     print("before:", status())
     for i in range(a.iterations):
         d.remote("ws-reconnect", fresh="1" if a.fresh else "0")
         t0 = time.time()
+        early = {}
+        th = __import__("threading").Thread(target=lambda: early.update(smoke.command(base, token, a.user, a.channel, "status", None, 15)))
+        th.start()
         trace = []
         while time.time() - t0 < a.settle:
             trace.append((round(time.time() - t0, 1), status()))
-            time.sleep(0.5)
+            time.sleep(0.1)
+        th.join(20)
         final = status()
         r = smoke.command(base, token, a.user, a.channel, "status", None, 15)
         refused = r.get("http") == 409 or "online" in str(r.get("error") or r.get("detail") or "")
+        early_refused = early.get("http") == 409 or "online" in str(early.get("error") or early.get("detail") or "")
         bad = final == "offline" or refused
+        rows_early = early_refused
         offline += bad
         changes = []
         for t, s in trace:
             if not changes or changes[-1][1] != s:
                 changes.append((t, s))
-        rows.append({"i": i + 1, "trace": changes, "final": final, "command": r.get("outcome") or r.get("error") or r.get("detail"), "http": r.get("http"), "offline": bad})
-        print("%2d  %-60s final=%-8s command=%s%s" % (i + 1, " ".join("%s:%s" % c for c in changes), final,
-                                                       (r.get("outcome") or r.get("error") or "")[:40], "  <-- OFFLINE" if bad else ""))
-    print("\n%d/%d iterations ended with bob offline" % (offline, a.iterations))
+        early_bad += rows_early
+        rows.append({"i": i + 1, "trace": changes, "final": final, "command": r.get("outcome") or r.get("error") or r.get("detail"), "http": r.get("http"),
+                     "offline": bad, "command_right_after": early.get("outcome") or early.get("error"), "refused_right_after": rows_early})
+        print("%2d  %-60s final=%-8s right after: %-22s later: %s%s" % (i + 1, " ".join("%s:%s" % c for c in changes), final,
+                                                       (early.get("outcome") or early.get("error") or "")[:22], (r.get("outcome") or r.get("error") or "")[:30], "  <-- OFFLINE" if bad else ""))
+    print("\n%d/%d iterations ended with bob offline; %d/%d commands sent right after the reconnect were refused" % (offline, a.iterations, early_bad, a.iterations))
     if a.out:
-        json.dump({"fresh": a.fresh, "iterations": a.iterations, "offline": offline, "rows": rows}, open(a.out, "w"), indent=1)
-    sys.exit(1 if offline else 0)
+        json.dump({"fresh": a.fresh, "iterations": a.iterations, "offline": offline, "refused_right_after": early_bad, "rows": rows}, open(a.out, "w"), indent=1)
+    sys.exit(1 if offline or early_bad else 0)
 
 
 if __name__ == "__main__":

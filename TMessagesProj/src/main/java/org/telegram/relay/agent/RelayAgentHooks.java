@@ -79,6 +79,40 @@ public final class RelayAgentHooks {
     }
 
     /**
+     * BWVC's onReceivedHttpAuthRequest for a browser page: the native sign-in dialog (main thread); false lets WebView
+     * cancel as before.
+     */
+    public static boolean onHttpAuthRequest(WebView view, android.webkit.HttpAuthHandler handler, String host, String realm) {
+        try {
+            return RelayHttpAuth.onRequest(view, handler, host, realm);
+        } catch (Throwable t) {
+            Log.e(TAG, "http auth", t);
+            return false;
+        }
+    }
+
+    /**
+     * ArticleViewer.Sheet.dismiss(true): the browser goes into the tab strip. The agent never minimizes, so this is the
+     * person's own gesture (or the debug remote standing in for it).
+     */
+    public static void onBrowserMinimized(org.telegram.ui.ArticleViewer viewer) {
+        try {
+            RelayAgentCoordinator.browserMinimized(viewer, true);
+        } catch (Throwable t) {
+            Log.e(TAG, "minimized", t);
+        }
+    }
+
+    /** BottomSheetTabs.openTab of a browser: it comes back on top. */
+    public static void onBrowserRestored(org.telegram.ui.ArticleViewer viewer) {
+        try {
+            RelayAgentCoordinator.browserMinimized(viewer, false);
+        } catch (Throwable t) {
+            Log.e(TAG, "restored", t);
+        }
+    }
+
+    /**
      * LaunchActivity.onDestroy: the keep-alive service may keep the process (and the sessions) alive, but every browser
      * is gone with the activity (docs/relay/AGENT-BROWSER.md §8.4).
      */

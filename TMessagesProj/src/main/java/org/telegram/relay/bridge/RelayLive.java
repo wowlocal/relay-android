@@ -991,6 +991,11 @@ final class RelayLive implements WebSocketListener {
         status.lastActivityAt = System.currentTimeMillis();
         account.putStatus(status);
         if (account.session.userId.equals(change.userId)) {
+            PresenceKeeper p = presence;
+            if (p != null) {
+                // Mattermost tells us when it sets us offline: right away, not at the next check (§10.6).
+                p.onOwnStatus(change.status);
+            }
             return;
         }
         TL_update.TL_updateUserStatus u = new TL_update.TL_updateUserStatus();

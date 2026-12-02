@@ -1,13 +1,24 @@
 package org.telegram.relay.agent;
 
 import android.app.Activity;
+import android.app.Dialog;
+import android.graphics.Rect;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
 
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+
+import com.google.gson.JsonObject;
+
 import org.relaychat.agent.android.ui.AgentBar;
+import org.relaychat.agent.android.ui.AgentCover;
 import org.relaychat.agent.android.ui.ConsentCard;
+import org.relaychat.agent.android.ui.EvalCard;
+import org.relaychat.agent.android.ui.HoldMenu;
 import org.relaychat.agent.android.ui.SheetTheme;
 import org.relaychat.agent.session.AgentHost;
 import org.telegram.messenger.AndroidUtilities;
@@ -20,16 +31,31 @@ import java.lang.ref.WeakReference;
 import java.util.concurrent.Callable;
 
 /**
- * The session's views in Relay (iOS RelayAgentSheetController + the bar): the permission card in a Telegram
- * {@link BottomSheet} (its own Dialog window, so it sits over a dialog-hosted browser too; shown with its own show(),
- * never BaseFragment.showDialog, §8.5), and the agent bar on the browser sheet's window view. The answer reaches the
- * session only once the sheet's window has gone, so a browser opened right after is not hosted in a dialog because a
- * sheet was still on top (§8.5).
+ * The session's views in Relay (iOS RelayAgentSheetController + the bar + the cover):
+ *
+ * <ul>
+ *   <li>the permission and code cards in a Telegram {@link BottomSheet} (its own Dialog window, so it sits over a
+ *       dialog-hosted browser too; shown with its own show(), never BaseFragment.showDialog, §8.5). The answer reaches
+ *       the session only once the sheet's window has gone, so a browser opened right after is not hosted in a dialog
+ *       because a sheet was still on top (§8.5);</li>
+ *   <li>the keyboard (§4.8, §8.5): a sheet puts it away when it appears (the composer keeps its draft: only the focus's
+ *       keyboard goes), and again if it comes back while the sheet is up (at most five times); the BottomSheet lays its
+ *       card out above the keyboard's height anyway;</li>
+ *   <li>the agent bar on the browser sheet's window view, above {@code max(navigation bar, ime)} so Done and Give back
+ *       stay reachable while the person types on the page;</li>
+ *   <li>the cover over the page's web content while a command acts, with the hint on the bar.</li>
+ * </ul>
  */
 final class RelayAgentUi implements AgentHost.Ui {
     private static WeakReference<AgentBar> currentBar = new WeakReference<AgentBar>(null);
     private AgentBar bar;
     private AgentHost.BarActions barActions;
+    private AgentCover cover;
+    private String coverBot = "";
+    private Sheet<?> sheet;
+    private int keyboardDismissals;
+    private ViewTreeObserver.OnPreDrawListener barPlacement;
+    private int barMargin = -1;
 
     static AgentBar currentBar() {
         AgentBar b = currentBar.get();
@@ -39,47 +65,60 @@ final class RelayAgentUi implements AgentHost.Ui {
     static SheetTheme theme() {
         return new SheetTheme(Theme.getColor(Theme.key_dialogBackground), Theme.getColor(Theme.key_divider),
                 Theme.getColor(Theme.key_featuredStickers_addButton), Theme.getColor(Theme.key_dialogTextBlack),
-                Theme.getColor(Theme.key_dialogTextGray2), Theme.getColor(Theme.key_text_RedBold), 0xF0202124, 0xFFFFFFFF);
+                Theme.getColor(Theme.key_dialogTextGray2), Theme.getColor(Theme.key_text_RedBold), 0xF0202124, 0xFFFFFFFF,
+                Theme.getColor(Theme.key_windowBackgroundGray), Theme.getColor(Theme.key_dialogTextBlack),
+                Theme.getColor(Theme.key_actionBarDefaultSubmenuBackground), Theme.getColor(Theme.key_actionBarDefaultSubmenuItem));
     }
 
-    // MARK: Consent
+    // MARK: Sheets (permission, code)
 
-    private final class Prompt implements AgentHost.ConsentPrompt {
-        final AgentHost.ConsentListener listener;
-        BottomSheet sheet;
-        ConsentCard card;
+    /** One card in a BottomSheet: answered once (a button, the debug remote, a cancel, the deadline, a dismiss). */
+    private abstract class Sheet<A> {
+        BottomSheet bottomSheet;
+        View card;
         boolean answered;
 
-        Prompt(AgentHost.ConsentListener listener) {
-            this.listener = listener;
-        }
+        abstract void report(A answer);
 
-        @Override
-        public void answer(final AgentHost.ConsentAnswer answer) {
+        abstract A dismissAnswer();
+
+        void answerWith(final A answer) {
             RelayMain.post(new Runnable() {
                 @Override
                 public void run() {
                     if (answered) return;
                     answered = true;
-                    final View decor = sheet != null && sheet.getWindow() != null ? sheet.getWindow().getDecorView() : null;
+                    if (sheet == Sheet.this) sheet = null;
+                    HoldMenu.dismissShown();
+                    final View decor = bottomSheet != null && bottomSheet.getWindow() != null ? bottomSheet.getWindow().getDecorView() : null;
                     try {
-                        if (sheet != null) sheet.dismiss();
+                        if (bottomSheet != null) bottomSheet.dismiss();
                     } catch (Throwable ignore) {
                     }
                     waitDetached(decor, 0, new Runnable() {
                         @Override
                         public void run() {
-                            listener.onAnswer(answer);
+                            report(answer);
                         }
                     });
                 }
             });
         }
 
-        @Override
-        public String debugText() {
-            ConsentCard c = card;
-            return c != null ? c.debugText() : "";
+        /** Main thread: shows {@code view} in a BottomSheet over everything, with the keyboard away. */
+        boolean show(Activity activity, View view) {
+            hideKeyboardEverywhere(activity);
+            keyboardDismissals = 0;
+            card = view;
+            BottomSheet b = new BottomSheet(activity, false);
+            b.setCustomView(view);
+            b.setCanDismissWithSwipe(false);
+            b.setOnDismissListener(d -> answerWith(dismissAnswer()));
+            bottomSheet = b;
+            sheet = this;
+            b.show();
+            watchKeyboard(this);
+            return true;
         }
     }
 
@@ -98,19 +137,101 @@ final class RelayAgentUi implements AgentHost.Ui {
         }, 30);
     }
 
+    private static Activity activity() {
+        Activity activity = LaunchActivity.instance;
+        if (activity == null || activity.isFinishing() || !AndroidUtilities.isSafeToShow(activity)) {
+            return null;
+        }
+        return activity;
+    }
+
+    /** The windows a keyboard may belong to: the activity's and a dialog-hosted browser's. */
+    private static android.view.Window[] keyboardWindows(Activity activity) {
+        java.util.ArrayList<android.view.Window> out = new java.util.ArrayList<android.view.Window>();
+        if (activity != null && activity.getWindow() != null) out.add(activity.getWindow());
+        for (ArticleViewer v : ArticleViewer.activeSheets) {
+            Dialog d = v.sheet != null ? v.sheet.dialog : null;
+            if (d != null && d.getWindow() != null && d.isShowing()) out.add(d.getWindow());
+        }
+        return out.toArray(new android.view.Window[0]);
+    }
+
+    /** Puts the keyboard away from every window it may be up for; the text fields keep what was typed. */
+    static void hideKeyboardEverywhere(Activity activity) {
+        for (android.view.Window window : keyboardWindows(activity)) {
+            View focus = window.getCurrentFocus();
+            if (focus != null) {
+                AndroidUtilities.hideKeyboard(focus);
+            }
+            try {
+                androidx.core.view.WindowCompat.getInsetsController(window, window.getDecorView()).hide(WindowInsetsCompat.Type.ime());
+            } catch (Throwable ignore) {
+            }
+        }
+    }
+
+    /** Whether a keyboard is up for one of the windows behind the sheets. */
+    static boolean keyboardShown(Activity activity) {
+        for (android.view.Window window : keyboardWindows(activity)) {
+            WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(window.getDecorView());
+            if (insets != null && insets.isVisible(WindowInsetsCompat.Type.ime())) return true;
+        }
+        return false;
+    }
+
+    /** While {@code s} is up: a keyboard that comes back is put away again, five times at most. */
+    private void watchKeyboard(final Sheet<?> s) {
+        RelayMain.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (s.answered || sheet != s) return;
+                Activity activity = LaunchActivity.instance;
+                if (keyboardDismissals < 5 && keyboardShown(activity)) {
+                    keyboardDismissals++;
+                    android.util.Log.i(RelayAgentCoordinator.TAG, "a keyboard came back under a sheet: put away again (" + keyboardDismissals + ")");
+                    hideKeyboardEverywhere(activity);
+                }
+                RelayMain.postDelayed(this, 250);
+            }
+        }, 250);
+    }
+
+    private final class ConsentSheet extends Sheet<AgentHost.ConsentAnswer> implements AgentHost.ConsentPrompt {
+        final AgentHost.ConsentListener listener;
+
+        ConsentSheet(AgentHost.ConsentListener listener) {
+            this.listener = listener;
+        }
+
+        @Override
+        void report(AgentHost.ConsentAnswer answer) {
+            listener.onAnswer(answer);
+        }
+
+        @Override
+        AgentHost.ConsentAnswer dismissAnswer() {
+            return AgentHost.ConsentAnswer.DENY;
+        }
+
+        @Override
+        public void answer(AgentHost.ConsentAnswer answer) {
+            answerWith(answer);
+        }
+
+        @Override
+        public String debugText() {
+            return card instanceof ConsentCard ? ((ConsentCard) card).debugText() : "";
+        }
+    }
+
     @Override
     public AgentHost.ConsentPrompt askConsent(final String botName, final String detail, AgentHost.ConsentListener listener) {
-        final Prompt prompt = new Prompt(listener);
+        final ConsentSheet prompt = new ConsentSheet(listener);
         Boolean shown = RelayMain.call(new Callable<Boolean>() {
             @Override
             public Boolean call() {
-                Activity activity = LaunchActivity.instance;
-                if (activity == null || activity.isFinishing() || !AndroidUtilities.isSafeToShow(activity)) {
-                    return false;
-                }
-                // The keyboard goes away first (§4.8): a sheet must never sit under it.
-                View focus = activity.getCurrentFocus();
-                if (focus != null) AndroidUtilities.hideKeyboard(focus);
+                Activity activity = activity();
+                if (activity == null) return false;
                 ConsentCard card = new ConsentCard(activity, theme(), botName, detail, new ConsentCard.Listener() {
                     @Override
                     public void onAnswer(int answer) {
@@ -118,14 +239,57 @@ final class RelayAgentUi implements AgentHost.Ui {
                                 : answer == ConsentCard.ALWAYS ? AgentHost.ConsentAnswer.ALWAYS : AgentHost.ConsentAnswer.DENY);
                     }
                 });
-                BottomSheet sheet = new BottomSheet(activity, false);
-                sheet.setCustomView(card);
-                sheet.setCanDismissWithSwipe(false);
-                sheet.setOnDismissListener(d -> prompt.answer(AgentHost.ConsentAnswer.DENY));
-                prompt.card = card;
-                prompt.sheet = sheet;
-                sheet.show();
-                return true;
+                return prompt.show(activity, card);
+            }
+        }, Boolean.FALSE);
+        return shown != null && shown ? prompt : null;
+    }
+
+    private final class EvalSheet extends Sheet<AgentHost.EvalAnswer> implements AgentHost.EvalPrompt {
+        final AgentHost.EvalListener listener;
+
+        EvalSheet(AgentHost.EvalListener listener) {
+            this.listener = listener;
+        }
+
+        @Override
+        void report(AgentHost.EvalAnswer answer) {
+            listener.onAnswer(answer);
+        }
+
+        @Override
+        AgentHost.EvalAnswer dismissAnswer() {
+            return AgentHost.EvalAnswer.DENY;
+        }
+
+        @Override
+        public void answer(AgentHost.EvalAnswer answer) {
+            answerWith(answer);
+        }
+
+        @Override
+        public String debugText() {
+            return card instanceof EvalCard ? ((EvalCard) card).debugText() : "";
+        }
+    }
+
+    @Override
+    public AgentHost.EvalPrompt askEval(final String botName, final String origin, final String purpose, final String code, final String world,
+                                        AgentHost.EvalListener listener) {
+        final EvalSheet prompt = new EvalSheet(listener);
+        Boolean shown = RelayMain.call(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                Activity activity = activity();
+                if (activity == null) return false;
+                EvalCard card = new EvalCard(activity, theme(), botName, origin, purpose, code, world, new EvalCard.Listener() {
+                    @Override
+                    public void onAnswer(int answer) {
+                        prompt.answer(answer == EvalCard.ONCE ? AgentHost.EvalAnswer.ONCE
+                                : answer == EvalCard.SITE ? AgentHost.EvalAnswer.SITE : AgentHost.EvalAnswer.DENY);
+                    }
+                });
+                return prompt.show(activity, card);
             }
         }, Boolean.FALSE);
         return shown != null && shown ? prompt : null;
@@ -148,28 +312,113 @@ final class RelayAgentUi implements AgentHost.Ui {
                         @Override
                         public void onDone() {
                             AgentHost.BarActions a = barActions;
-                            if (a != null) a.done();
+                            if (a != null) runOff(a, "done", false);
+                        }
+
+                        @Override
+                        public void onStop(boolean forget) {
+                            AgentHost.BarActions a = barActions;
+                            if (a != null) runOff(a, "stop", forget);
+                        }
+
+                        @Override
+                        public void onTakeOver() {
+                            AgentHost.BarActions a = barActions;
+                            if (a != null) runOff(a, "takeover", false);
+                        }
+
+                        @Override
+                        public void onGiveBack() {
+                            AgentHost.BarActions a = barActions;
+                            if (a != null) runOff(a, "giveback", false);
                         }
                     });
                 }
                 if (bar.getParent() != parent) {
-                    AndroidUtilities.removeFromParent(bar);
+                    detachBar();
                     FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
                     lp.leftMargin = AndroidUtilities.dp(12);
                     lp.rightMargin = AndroidUtilities.dp(12);
-                    // Over the browser's bottom edge, above the navigation bar (phase 2: above the IME, §4.8).
+                    barMargin = -1;
                     lp.bottomMargin = AndroidUtilities.dp(64) + AndroidUtilities.navigationBarHeight;
                     parent.addView(bar, lp);
+                    placeAboveKeyboard(parent);
                     currentBar = new WeakReference<AgentBar>(bar);
                 }
-                String line = state.text();
-                if ("hand_over".equals(state.mode) && line.endsWith(" · Done")) {
-                    line = line.substring(0, line.length() - " · Done".length());
-                }
-                bar.update(line, state.mode);
+                bar.update(state.title(), state.codeLine, state.detail(), state.mode, state.forgettable);
                 bar.bringToFront();
             }
         });
+    }
+
+    /** The session's bar actions block on its thread: never on the main thread. */
+    private static void runOff(final AgentHost.BarActions a, final String what, final boolean forget) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                switch (what) {
+                    case "done": a.done(); break;
+                    case "stop": a.stop(forget); break;
+                    case "takeover": a.takeOver(); break;
+                    default: a.giveBack(); break;
+                }
+            }
+        }, "agent-bar-" + what).start();
+    }
+
+    /**
+     * Keeps the bar over the browser's bottom edge (64 dp above the navigation bar) and above the keyboard while one
+     * is up (8 dp above its top, as iOS's keyboardLayoutGuide constraint), in either hosting: the activity (adjustResize may already have shrunk the window
+     * view) or a dialog window. Checked before every frame; the layout changes only when the place does.
+     */
+    private void placeAboveKeyboard(final ViewGroup parent) {
+        final AgentBar b = bar;
+        if (barPlacement != null) {
+            b.getViewTreeObserver().removeOnPreDrawListener(barPlacement);
+        }
+        barPlacement = new ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                if (b.getParent() != parent) return true;
+                WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(parent);
+                int ime = insets != null && insets.isVisible(WindowInsetsCompat.Type.ime()) ? insets.getInsets(WindowInsetsCompat.Type.ime()).bottom : 0;
+                int nav = insets != null ? insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom : AndroidUtilities.navigationBarHeight;
+                int resting = AndroidUtilities.dp(64) + nav;
+                int[] loc = new int[2];
+                parent.getLocationInWindow(loc);
+                int parentBottom = loc[1] + parent.getHeight();
+                int windowHeight = parent.getRootView().getHeight();
+                // iOS: the bar's bottom is min(the resting place, the keyboard's top - 8), the resting place measured
+                // from the window's bottom (the window view may have shrunk with the keyboard already: adjustResize).
+                int bottom = parentBottom - resting;
+                if (ime > 0) {
+                    bottom = Math.min(windowHeight - resting, windowHeight - ime - AndroidUtilities.dp(8));
+                }
+                int margin = Math.max(0, parentBottom - bottom);
+                if (margin != barMargin) {
+                    barMargin = margin;
+                    ViewGroup.LayoutParams lp = b.getLayoutParams();
+                    if (lp instanceof FrameLayout.LayoutParams) {
+                        ((FrameLayout.LayoutParams) lp).bottomMargin = margin;
+                        b.setLayoutParams(lp);
+                        return false;
+                    }
+                }
+                return true;
+            }
+        };
+        b.getViewTreeObserver().addOnPreDrawListener(barPlacement);
+    }
+
+    private void detachBar() {
+        if (bar == null) return;
+        if (barPlacement != null) {
+            bar.getViewTreeObserver().removeOnPreDrawListener(barPlacement);
+            barPlacement = null;
+        }
+        HoldMenu current = HoldMenu.current();
+        if (current != null && current.title().startsWith("Stop and Forget")) current.dismiss();
+        AndroidUtilities.removeFromParent(bar);
     }
 
     @Override
@@ -177,12 +426,44 @@ final class RelayAgentUi implements AgentHost.Ui {
         RelayMain.post(new Runnable() {
             @Override
             public void run() {
-                if (bar != null) {
-                    AndroidUtilities.removeFromParent(bar);
-                }
+                detachBar();
             }
         });
     }
+
+    // MARK: Cover
+
+    @Override
+    public void setCover(final AgentHost.BrowserPage page, final boolean up, final String botName) {
+        RelayMain.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!up) {
+                    if (cover != null) AndroidUtilities.removeFromParent(cover);
+                    cover = null;
+                    return;
+                }
+                if (!(page instanceof RelayBrowserHost.Page)) return;
+                ArticleViewer viewer = ((RelayBrowserHost.Page) page).viewer;
+                if (viewer.pages == null || viewer.pages[0] == null || !viewer.pages[0].isWeb()) return;
+                ViewGroup container = viewer.pages[0].webViewContainer;
+                if (cover != null && cover.getParent() == container) return;
+                if (cover != null) AndroidUtilities.removeFromParent(cover);
+                coverBot = botName;
+                cover = new AgentCover(container.getContext(), botName, new AgentCover.Listener() {
+                    @Override
+                    public void onTouched() {
+                        AgentBar b = currentBar();
+                        if (b != null) b.showHint(coverBot + " is working — tap Take over to help");
+                    }
+                });
+                container.addView(cover, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                cover.bringToFront();
+            }
+        });
+    }
+
+    // MARK: Debug
 
     /** The bar's text (debug state). */
     String barText() {
@@ -190,13 +471,106 @@ final class RelayAgentUi implements AgentHost.Ui {
         return b != null && b.getParent() != null ? b.debugText() : "";
     }
 
-    /** Every browser went with the activity: drop the view (§8.4). */
+    /** What is on screen now, with rects (px on the display) for real taps (debug state). Main thread. */
+    void debugViews(JsonObject out) {
+        AgentBar b = bar;
+        boolean barUp = b != null && b.getParent() != null;
+        out.addProperty("barView", barUp ? b.debugText() : "");
+        if (barUp) {
+            JsonObject rects = new JsonObject();
+            for (String name : new String[]{"take-over", "give-back", "done", "stop", "bar"}) {
+                Rect r = b.rectOf(name);
+                if (r != null) rects.add(name, rect(r));
+            }
+            out.add("barRects", rects);
+            if (b.getParent() instanceof ViewGroup) {
+                ViewGroup parent = (ViewGroup) b.getParent();
+                StringBuilder z = new StringBuilder();
+                for (int i = 0; i < parent.getChildCount(); i++) {
+                    View c = parent.getChildAt(i);
+                    z.append(c.getClass().getSimpleName()).append(':').append(c.getZ()).append(c.getVisibility() == View.VISIBLE ? "" : "(hidden)").append(' ');
+                }
+                out.addProperty("barSiblings", z.toString().trim());
+                out.addProperty("barAlpha", b.getAlpha() + "/" + parent.getAlpha());
+            }
+            out.addProperty("barWindow", b.getRootView() == (LaunchActivity.instance != null ? LaunchActivity.instance.getWindow().getDecorView() : null) ? "activity" : "dialog");
+        }
+        out.addProperty("coverUp", cover != null && cover.getParent() != null);
+        out.addProperty("coverTouches", cover != null ? cover.touches() : 0);
+        Sheet<?> s = sheet;
+        if (s != null && s.card != null) {
+            JsonObject rects = new JsonObject();
+            if (s.card instanceof ConsentCard) {
+                Rect allow = ((ConsentCard) s.card).allowRect();
+                Rect deny = ((ConsentCard) s.card).denyRect();
+                if (allow != null) rects.add("allow", rect(allow));
+                if (deny != null) rects.add("deny", rect(deny));
+            } else if (s.card instanceof EvalCard) {
+                for (String name : new String[]{"deny", "once", "site"}) {
+                    Rect r = ((EvalCard) s.card).buttonRect(name);
+                    if (r != null) rects.add(name, rect(r));
+                }
+                out.addProperty("evalCodeScrolls", ((EvalCard) s.card).codeScrolls());
+            }
+            out.add("sheetRects", rects);
+            Rect card = HoldMenu.screenRect(s.card);
+            if (card != null) out.add("sheetCard", rect(card));
+        }
+        HoldMenu menu = HoldMenu.current();
+        if (menu != null) {
+            JsonObject m = new JsonObject();
+            m.addProperty("title", menu.title());
+            Rect r = menu.itemRectOnScreen();
+            if (r != null) m.add("rect", rect(r));
+            out.add("holdMenu", m);
+        }
+        Activity activity = LaunchActivity.instance;
+        out.addProperty("keyboardShown", keyboardShown(activity));
+        out.addProperty("keyboardDismissals", keyboardDismissals);
+        if (activity != null) {
+            WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(activity.getWindow().getDecorView());
+            out.addProperty("imeHeight", insets != null ? insets.getInsets(WindowInsetsCompat.Type.ime()).bottom : 0);
+        }
+    }
+
+    static JsonObject rect(Rect r) {
+        JsonObject o = new JsonObject();
+        o.addProperty("x", r.left);
+        o.addProperty("y", r.top);
+        o.addProperty("w", r.width());
+        o.addProperty("h", r.height());
+        o.addProperty("cx", r.centerX());
+        o.addProperty("cy", r.centerY());
+        return o;
+    }
+
+    /** Opens a touch-and-hold menu as the person's gesture would (debug remote; real tests use a real long press). */
+    boolean openHoldMenu(final String which) {
+        if ("allow".equals(which)) {
+            Sheet<?> s = sheet;
+            if (s != null && s.card instanceof ConsentCard) {
+                ((ConsentCard) s.card).showAlwaysMenu();
+                return true;
+            }
+            return false;
+        }
+        AgentBar b = bar;
+        if (b != null && b.getParent() != null) {
+            b.showStopMenu();
+            return true;
+        }
+        return false;
+    }
+
+    /** Every browser went with the activity: drop the views (§8.4). */
     void forgetViews() {
         RelayMain.post(new Runnable() {
             @Override
             public void run() {
-                if (bar != null) AndroidUtilities.removeFromParent(bar);
+                detachBar();
                 bar = null;
+                if (cover != null) AndroidUtilities.removeFromParent(cover);
+                cover = null;
             }
         });
     }

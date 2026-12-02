@@ -50,6 +50,8 @@ public final class FakePlugin {
     final Map<String, Record> records = Collections.synchronizedMap(new HashMap<String, Record>());
     final List<PluginEvents.Listener> devices = new CopyOnWriteArrayList<PluginEvents.Listener>();
     public final List<String> log = Collections.synchronizedList(new ArrayList<String>());
+    /** The server's EvalAllowedSites (parsed). */
+    public volatile List<String> evalAllowedSites = new ArrayList<String>(java.util.Arrays.asList("shop.example"));
     public final Map<String, String> handoverEnds = Collections.synchronizedMap(new HashMap<String, String>());
 
     public void subscribe(PluginEvents.Listener device) {
@@ -83,6 +85,12 @@ public final class FakePlugin {
         data.addProperty("ack_by", r.ackBy);
         if (contractVersion >= 2) {
             data.addProperty("contract_version", contractVersion);
+        }
+        if (action.equals("eval")) {
+            // The server's EvalAllowedSites, sent with eval commands only.
+            com.google.gson.JsonArray sites = new com.google.gson.JsonArray();
+            for (String site : evalAllowedSites) sites.add(site);
+            data.add("eval_allowed_sites", sites);
         }
         publish(AgentCommand.COMMAND_EVENT, data);
         return r;

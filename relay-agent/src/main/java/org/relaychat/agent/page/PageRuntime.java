@@ -13,9 +13,20 @@ public interface PageRuntime {
     JsonElement call(String function, JsonElement... args) throws PageFrozenException;
 
     /**
-     * The body of an async function run in the page's world (await and return work), its JSON value; the value is
-     * collected by polling (no page-reachable native channel). {@code timeoutMs} bounds the code itself.
+     * The body of an async function run in the page's world (await and return work), in a closure that sees none of
+     * the agent's own names; its value is collected by polling (no page-reachable native channel on websites).
+     *
+     * <p>Answers {@code {"ok":true,"value":<JSON>}}, {@code {"ok":false,"error":"<the rejection>"}},
+     * {@code {"ok":false,"error":"syntax"}} when the source did not run at all, or {@code {"ok":false,"error":"timeout"}}
+     * when no value came within {@code timeoutMs} of foreground time while the page still answers. When the page does
+     * not answer at all by then (a trivial evaluation fails too: the renderer is stuck), the page is frozen and this
+     * throws. With {@code expectedOrigin}, the first statement of the evaluated source compares
+     * {@code location.origin} with it and, when they differ, answers {@code {"ok":true,"value":{"originChanged":
+     * <origin>}}} and stops the source there, before any of {@code functionBody} runs.
      */
+    JsonElement evalAsync(String functionBody, long timeoutMs, String expectedOrigin) throws PageFrozenException;
+
+    /** {@link #evalAsync(String, long, String)} without an origin guard. */
     JsonElement evalAsync(String functionBody, long timeoutMs) throws PageFrozenException;
 
     /** A call timed out: every later call fails at once until the page is closed. */

@@ -21,12 +21,13 @@ import java.util.concurrent.atomic.AtomicInteger;
  * {@code offline} (not set by the person: {@code manual} false) while the socket is connected, the client says it is
  * active over the socket ({@code user_update_active_status}, {@code manual: false}: the server's non-manual
  * {@code SetStatusOnline}, what Mattermost's own clients send). The checks after a connect run at
- * {@link #CHECKS_AFTER_CONNECT_MS}, so a queued offline that lands late is corrected too. A connect starts a new
+ * {@link #CHECKS_AFTER_CONNECT_MS}, so a queued offline that lands late is corrected too, and at once when the server's
+ * own {@code status_change} event says offline ({@link #onOwnStatus}). A connect starts a new
  * generation: checks of an earlier connection do nothing.
  */
 public final class PresenceKeeper {
     /** When the own status is checked after a connect (ms): the queued offline lands ~0.5 s after the online. */
-    public static final long[] CHECKS_AFTER_CONNECT_MS = {700, 1_500, 4_000, 10_000};
+    public static final long[] CHECKS_AFTER_CONNECT_MS = {300, 600, 1_000, 1_500, 4_000, 10_000};
 
     /** What the keeper needs; every method may block (it is called on the scheduler's thread). */
     public interface Server {
@@ -99,6 +100,38 @@ public final class PresenceKeeper {
                 @Override
                 public void run() {
                     check("tick");
+                }
+            });
+        } catch (RuntimeException ignore) {
+            // shut down
+        }
+    }
+
+    /**
+     * The server's {@code status_change} for the user (Mattermost sends it to the user's own connections): an
+     * {@code offline} while connected is checked (and corrected) at once, which closes the window between the queued
+     * offline landing and the next scheduled check.
+     */
+    public void onOwnStatus(String status) {
+        if (!"offline".equals(status)) {
+            return;
+        }
+        try {
+            scheduler.execute(new Runnable() {
+                @Override
+                public void run() {
+                    // No read first (the event is the server's word, and it holds only while we are connected): a
+                    // manual offline is safe, the server's non-manual SetStatusOnline leaves a manual status alone.
+                    if (!server.isConnected()) {
+                        return;
+                    }
+                    try {
+                        server.sayActive();
+                        int n = corrections.incrementAndGet();
+                        if (log != null) log.log("presence: the server set us offline while connected (status_change); said active (" + n + ")");
+                    } catch (Exception e) {
+                        check("status_change");
+                    }
                 }
             });
         } catch (RuntimeException ignore) {

@@ -70,9 +70,35 @@ final class Fakes {
             }
         }
 
+        /** What evalAsync answers next (the test plays the page); the sources it got. */
+        final java.util.concurrent.LinkedBlockingQueue<Object> evalAnswers = new java.util.concurrent.LinkedBlockingQueue<Object>();
+        final List<String> evalSources = Collections.synchronizedList(new ArrayList<String>());
+        final List<String> evalGuards = Collections.synchronizedList(new ArrayList<String>());
+        /** After the next eval, the page is at this address (it moved by itself). */
+        volatile String moveTo;
+
         @Override
-        public JsonElement evalAsync(String functionBody, long timeoutMs) {
-            return JsonNull.INSTANCE;
+        public JsonElement evalAsync(String functionBody, long timeoutMs, String expectedOrigin) throws PageFrozenException {
+            evalSources.add(functionBody);
+            evalGuards.add(expectedOrigin);
+            Object next = evalAnswers.poll();
+            if (moveTo != null) {
+                url = moveTo;
+                moveTo = null;
+            }
+            if (next instanceof PageFrozenException) {
+                frozen = true;
+                throw (PageFrozenException) next;
+            }
+            if (next instanceof String) {
+                return JsonParser.parseString((String) next);
+            }
+            return JsonParser.parseString("{\"ok\":true,\"value\":{\"ok\":true,\"type\":\"string\",\"json\":\"\\\"Shop\\\"\",\"stringified\":false,\"truncatedAt\":0,\"console\":[\"log: hi\"],\"dropped\":0,\"ms\":3}}");
+        }
+
+        @Override
+        public JsonElement evalAsync(String functionBody, long timeoutMs) throws PageFrozenException {
+            return evalAsync(functionBody, timeoutMs, null);
         }
 
         @Override public boolean isFrozen() { return frozen; }
@@ -96,6 +122,7 @@ final class Fakes {
     static final class Page implements AgentHost.BrowserPage {
         final Runtime runtime = new Runtime();
         volatile boolean alive = true;
+        volatile boolean minimized;
         volatile int closed;
 
         @Override public PageRuntime runtime() { return alive ? runtime : null; }
@@ -120,8 +147,10 @@ final class Fakes {
             return p;
         }
 
-        @Override public boolean isMinimized(AgentHost.BrowserPage page) { return false; }
-        @Override public void maximize(AgentHost.BrowserPage page) { }
+        final AtomicInteger maximized = new AtomicInteger();
+
+        @Override public boolean isMinimized(AgentHost.BrowserPage page) { return ((Page) page).minimized; }
+        @Override public void maximize(AgentHost.BrowserPage page) { ((Page) page).minimized = false; maximized.incrementAndGet(); }
         @Override public String pendingHttpAuth(AgentHost.BrowserPage page) { return null; }
         @Override public AgentResult pageText(AgentCommand command) { return null; }
         @Override public void driving(AgentHost.BrowserPage page, boolean driving) { }
@@ -165,8 +194,49 @@ final class Fakes {
             return prompt;
         }
 
-        @Override public void showBar(AgentHost.BrowserPage page, AgentHost.BarState state, AgentHost.BarActions actions) { lastBar = state.text(); }
+        /** The code sheet's answer (null: never answers). */
+        volatile AgentHost.EvalAnswer evalAnswer = AgentHost.EvalAnswer.ONCE;
+        final AtomicInteger evalAsked = new AtomicInteger();
+        volatile String lastEvalSheet = "";
+        volatile boolean cover;
+        final AtomicInteger coverChanges = new AtomicInteger();
+        volatile AgentHost.BarActions actions;
+
+        @Override
+        public AgentHost.EvalPrompt askEval(final String botName, final String origin, String purpose, String code, String world, final AgentHost.EvalListener listener) {
+            evalAsked.incrementAndGet();
+            lastEvalSheet = "Let " + botName + " run code on this page? | " + origin + " | The bot says: " + purpose;
+            final AgentHost.EvalPrompt prompt = new AgentHost.EvalPrompt() {
+                boolean done;
+
+                @Override
+                public synchronized void answer(AgentHost.EvalAnswer a) {
+                    if (!done) {
+                        done = true;
+                        listener.onAnswer(a);
+                    }
+                }
+
+                @Override
+                public String debugText() {
+                    return lastEvalSheet;
+                }
+            };
+            final AgentHost.EvalAnswer a = evalAnswer;
+            if (a != null) {
+                new Thread(new java.lang.Runnable() {
+                    @Override
+                    public void run() {
+                        prompt.answer(a);
+                    }
+                }).start();
+            }
+            return prompt;
+        }
+
+        @Override public void showBar(AgentHost.BrowserPage page, AgentHost.BarState state, AgentHost.BarActions actions) { lastBar = state.text(); this.actions = actions; }
         @Override public void removeBar() { lastBar = ""; }
+        @Override public void setCover(AgentHost.BrowserPage page, boolean up, String botName) { cover = up; coverChanges.incrementAndGet(); }
     }
 
     static final class App implements AgentHost.AppState {
@@ -236,6 +306,10 @@ final class Fakes {
         AgentSession session;
 
         Device(String name, FakePlugin plugin, KeyValueStore accountKv, KeyValueStore appKv) {
+            this(name, plugin, accountKv, appKv, fastTiming());
+        }
+
+        Device(String name, FakePlugin plugin, KeyValueStore accountKv, KeyValueStore appKv, AgentSession.Timing timing) {
             this.name = name;
             this.accountKv = accountKv;
             this.appKv = appKv;
@@ -246,7 +320,7 @@ final class Fakes {
                 public Response request(String method, String path, byte[] body, int timeoutMs) {
                     return holder[0].request(method, path, body, timeoutMs);
                 }
-            }, screens, ui, app, accountKv, appKv, Clock.SYSTEM, fastTiming(), null, name);
+            }, screens, ui, app, accountKv, appKv, Clock.SYSTEM, timing, null, name);
             final FakePlugin p = plugin;
             final AgentSession s = session;
             holder[0] = new FlakyOver(transport, p.transport(s.deviceId()));

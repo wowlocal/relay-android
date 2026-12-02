@@ -82,7 +82,29 @@ public final class AgentHost {
         String debugText();
     }
 
-    /** What the agent bar shows. */
+    /** The person's answer to the code sheet (eval). */
+    public enum EvalAnswer { DENY, ONCE, SITE }
+
+    public interface EvalListener {
+        /** Called once, on any thread. */
+        void onAnswer(EvalAnswer answer);
+    }
+
+    /** The code sheet on screen. */
+    public interface EvalPrompt {
+        /** Answers as the sheet's buttons do (the debug remote, a cancel, Stop, the deadline) and takes it away. */
+        void answer(EvalAnswer answer);
+
+        /** The sheet's text (debug state). */
+        String debugText();
+    }
+
+    /**
+     * What the agent bar shows (iOS {@code RelayAgentBrowserBar}): who drives and what it does with Take over and Stop;
+     * a hand-over's request and Done; "You have the page" and Give back while the person took it over. The code line
+     * says when the bot may run its own code here without asking; {@code forgettable}: touching and holding Stop offers
+     * Stop and Forget Permission (the bot is always allowed).
+     */
     public static final class BarState {
         public final String botName;
         /** driving, hand_over, person_has_page. */
@@ -90,28 +112,70 @@ public final class AgentHost {
         public final String activity;
         public final String reason;
         public final int refused;
+        /** "</> Always allowed to run code on <site>" / "</> Can run its own code on <site> without asking", or null. */
+        public final String codeLine;
+        public final boolean forgettable;
 
         public BarState(String botName, String mode, String activity, String reason, int refused) {
+            this(botName, mode, activity, reason, refused, null, false);
+        }
+
+        public BarState(String botName, String mode, String activity, String reason, int refused, String codeLine, boolean forgettable) {
             this.botName = botName;
             this.mode = mode;
             this.activity = activity != null ? activity : "";
             this.reason = reason;
             this.refused = refused;
+            this.codeLine = codeLine;
+            this.forgettable = forgettable;
         }
 
-        /** The bar's text as the person reads it. */
-        public String text() {
+        /** The bar's title line. */
+        public String title() {
+            if ("hand_over".equals(mode)) return botName + " handed you the page";
+            if ("person_has_page".equals(mode)) return "You have the page";
+            return botName + " is using this page";
+        }
+
+        /** The bar's second line (the activity, the request, or who waits), "" for none. */
+        public String detail() {
             if ("hand_over".equals(mode)) {
-                return botName + " handed you the page: " + (reason != null ? reason : "") + " · Done";
+                return (reason != null ? reason : "") + "\nTap Done when you're finished.";
             }
             if ("person_has_page".equals(mode)) {
-                return "You have the page" + (refused > 0 ? " · " + botName + " asked " + refused + " time" + (refused == 1 ? "" : "s") : "") + " · Give back";
+                String requests = refused == 0 ? "" : " · it asked " + refused + " time" + (refused == 1 ? "" : "s");
+                return botName + " waits until you give it back" + requests + ".";
             }
-            return botName + " is using the browser" + (activity.isEmpty() ? "" : " · " + activity);
+            return activity;
+        }
+
+        public boolean showsTakeOver() {
+            return "driving".equals(mode);
+        }
+
+        public boolean showsGiveBack() {
+            return "person_has_page".equals(mode);
+        }
+
+        public boolean showsDone() {
+            return "hand_over".equals(mode);
+        }
+
+        /** The bar as the person reads it, iOS's {@code debugText}: "title | code | detail | [buttons] | [Stop]". */
+        public String text() {
+            StringBuilder b = new StringBuilder(title());
+            if (codeLine != null && !codeLine.isEmpty()) b.append(" | ").append(codeLine);
+            String d = detail();
+            if (!d.isEmpty()) b.append(" | ").append(d);
+            if (showsTakeOver()) b.append(" | [Take over]");
+            if (showsGiveBack()) b.append(" | [Give back]");
+            if (showsDone()) b.append(" | [Done]");
+            b.append(forgettable ? " | [Stop (hold: Forget)]" : " | [Stop]");
+            return b.toString();
         }
     }
 
-    /** Listeners for the bar's buttons (Done in a hand-over; phase 2 adds Take over, Give back and Stop). */
+    /** Listeners for the bar's buttons. */
     public interface BarActions {
         void done();
 
@@ -122,15 +186,28 @@ public final class AgentHost {
         void giveBack();
     }
 
-    /** The session's views: the permission sheet and the agent bar (iOS {@code AgentSessionPresenting}). */
+    /** The session's views: the permission and code sheets, the agent bar and the cover (iOS {@code AgentSessionPresenting}). */
     public interface Ui {
         /** Shows the prompt ("Let <bot> use your browser?"); null when nothing can be presented now (counts as no). */
         ConsentPrompt askConsent(String botName, String detail, ConsentListener listener);
+
+        /**
+         * Shows the code sheet ("Let <bot> run code on this page?"): the site ({@code origin}), the bot's purpose, the
+         * code and what such code can do; {@code world} is where it will really run. Null when nothing can be
+         * presented now (counts as Don't Allow).
+         */
+        EvalPrompt askEval(String botName, String origin, String purpose, String code, String world, EvalListener listener);
 
         /** Shows (or moves) the bar onto {@code page}'s screen with this state. */
         void showBar(BrowserPage page, BarState state, BarActions actions);
 
         void removeBar();
+
+        /**
+         * The cover over {@code page}'s web content while a command acts ({@code up}), or none: it swallows the person's
+         * touches and shows "<bot> is working — tap Take over to help" above the bar for 2.5 s.
+         */
+        void setCover(BrowserPage page, boolean up, String botName);
     }
 
     /** The app's state, for what may be claimed now. */

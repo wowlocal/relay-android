@@ -16,7 +16,7 @@ Device screenshots, the agent's annotated image, smoke-log.json and index.json (
 --one <action> sends one command and prints its result as JSON (with --args, --id, --timeout).
 --v1 drives the plugin with contract v1 (one request held until the result).
 """
-import argparse, base64, json, os, subprocess, sys, threading, time, urllib.error, urllib.request, uuid
+import argparse, base64, importlib.util, json, os, subprocess, sys, threading, time, urllib.error, urllib.request, uuid
 
 PLUGIN = "/plugins/org.relaychat.browser"
 PACKAGE = "org.relaychat.android.debug"
@@ -125,6 +125,46 @@ class Device:
             f.write(png)
         print("  screenshot:", path)
 
+    def state(self):
+        return self.remote("state").get("extra") or {}
+
+    def ui(self):
+        return self.remote("ui").get("extra") or {}
+
+    def tap(self, x, y):
+        """A real finger (InputDispatcher), at display px."""
+        self.adb("shell", "input tap %d %d" % (x, y))
+
+    def long_press(self, x, y, ms=800):
+        """A real touch and hold: `input swipe x y x y ms`."""
+        self.adb("shell", "input swipe %d %d %d %d %d" % (x, y, x, y, ms))
+
+    def tap_rect(self, rect):
+        self.tap(rect["cx"], rect["cy"])
+
+    def launch(self):
+        self.adb("shell", "am start -W -n %s/org.telegram.messenger.DefaultIcon" % PACKAGE)
+
+    def force_stop(self):
+        self.adb("shell", "am force-stop " + PACKAGE)
+
+    def relaunch(self, settle=6.0):
+        self.force_stop()
+        time.sleep(1.0)
+        self.launch()
+        time.sleep(settle)
+
+    def pids(self):
+        """(the app's pid, its WebView renderer pids)."""
+        app = self.adb("shell", "pidof " + PACKAGE).strip()
+        rows = self.adb("shell", "ps -A -o PID,PPID,NAME").splitlines()
+        renderers = [r.split()[0] for r in rows if "sandboxed_process" in r or ":webview" in r.lower()]
+        return app, renderers
+
+    def su(self, cmd):
+        """A root shell command (google_apis image: `su 0`; no adbd restart, so the adb reverses stay)."""
+        return self.adb("shell", "su 0 " + cmd)
+
 
 class ConsentAnswerer:
     """Answers the permission prompt as the person would (debug remote `allow`), while a step runs."""
@@ -189,6 +229,18 @@ def main():
     ap.add_argument("--id", help="--one: the command id")
     ap.add_argument("--timeout", type=int, default=90, help="--one: the command's timeout in seconds")
     ap.add_argument("--save-image", help="--one: write image_base64 there")
+    # Phase 2 (person UX), Tools/relay_agent_modes.py.
+    ap.add_argument("--extras", action="store_true", help="editors, hover menu, carousel, the cover and its hint (real tap), Take over / Give back")
+    ap.add_argument("--permissions", action="store_true", help="Always Allow (real touch and hold), close, relaunch, trusted eval, Stop, Stop and Forget")
+    ap.add_argument("--eval", action="store_true", help="eval: the code sheet (real taps), site grants, timeout, throw, cut values, strict CSP, origin re-check, page_frozen")
+    ap.add_argument("--all-sites", action="store_true", help="--eval: the server's EvalAllowedSites is * (case 4 asks)")
+    ap.add_argument("--durability", action="store_true", help="consent after Stop, hand-over, reconnects, a killed bot, cancels, the watchdog (HOME, SIGSTOP), relaunches")
+    ap.add_argument("--http-auth", action="store_true", help="the HTTP sign-in dialog (Basic auth on the Android test server)")
+    ap.add_argument("--auth-port", type=int, default=8896, help="--http-auth: the port of Tools/relay-agent-testpage/serve.py (started if needed)")
+    ap.add_argument("--real-site", action="store_true", help="--http-auth: also the-internet.herokuapp.com/basic_auth")
+    ap.add_argument("--keyboard", action="store_true", help="sheets never under the keyboard, the draft kept, the bar above the keyboard")
+    ap.add_argument("--tablet", action="store_true", help="--keyboard: the display is at its own size (wm size reset): dialog hosting")
+    ap.add_argument("--minimized", action="store_true", help="the minimized-browser rules: kept minimized for the task, a DM to the bot, hand_over")
     a = ap.parse_args()
     global USE_V1
     USE_V1 = a.v1
@@ -203,6 +255,16 @@ def main():
         return
     os.makedirs(a.shots, exist_ok=True)
     device = Device(a.serial)
+    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized") if getattr(a, m)]
+    if modes:
+        spec = importlib.util.spec_from_file_location("relay_agent_modes", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_modes.py"))
+        mods = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mods)
+        failed = []
+        for m in modes:
+            run = mods.Run(a, sys.modules[__name__], device, base, token)
+            failed += (mods.eval_mode if m == "eval" else getattr(mods, m))(run)
+        sys.exit(1 if failed else 0)
     log, index, checks = [], [], []
 
     def check(label, ok, detail=""):
@@ -240,7 +302,7 @@ def main():
         json.dump(log, open(os.path.join(a.shots, "smoke-log.json"), "w"), indent=1, ensure_ascii=False)
         sys.exit(1)
     state = device.remote("state").get("extra") or {}
-    check("the bar shows who drives", "is using the browser" in (state.get("barView") or ""), state.get("barView"))
+    check("the bar shows who drives", "is using this page" in (state.get("barView") or ""), state.get("barView"))
     check("hosting reported", state.get("hosting") in ("activity", "dialog"), state.get("hosting"))
     shot("01-open-bar.png", "open: the test shop in Relay's in-app browser with the agent bar (" + str(state.get("hosting")) + " hosting)", "open")
     q = find(r.get("observation"), "search products") or find(r.get("observation"), "type=search")

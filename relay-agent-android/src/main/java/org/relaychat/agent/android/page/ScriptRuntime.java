@@ -242,6 +242,11 @@ public final class ScriptRuntime implements PageRuntime {
 
     /** evaluateJavascript's raw JSON answer; null when the page did not answer within {@code limitMs} of foreground time. */
     String evaluateRaw(final String script, long limitMs) throws InterruptedException {
+        return evaluateRaw(script, limitMs, null);
+    }
+
+    /** {@link #evaluateRaw(String, long)}, adding the foreground time it waited to {@code spent[0]}. */
+    String evaluateRaw(final String script, long limitMs, long[] spent) throws InterruptedException {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             throw new IllegalStateException("ScriptRuntime blocks: never call it on the main thread");
         }
@@ -267,7 +272,7 @@ public final class ScriptRuntime implements PageRuntime {
                 });
             }
         });
-        if (!ForegroundWatchdog.await(latch, limitMs, foreground)) {
+        if (!ForegroundWatchdog.await(latch, limitMs, foreground, spent)) {
             return null;
         }
         if (!posted[0] && out[0] == null) {
@@ -289,10 +294,7 @@ public final class ScriptRuntime implements PageRuntime {
                 // Second signal (§8.2): a trivial evaluation, or the renderer's own unresponsive report.
                 String probe = evaluateRaw("1", PROBE_TIMEOUT_MS);
                 if (probe == null || unresponsive) {
-                    frozen = true;
-                    frozenRenderer = renderProcess();
-                    lastFrozenReason = "no answer in " + ANSWER_TIMEOUT_MS + " ms of foreground time, then a trivial probe failed" + (unresponsive ? " (renderer unresponsive)" : "");
-                    Log.w(TAG, "page frozen (" + namespace + "): " + lastFrozenReason);
+                    markFrozen("no answer in " + ANSWER_TIMEOUT_MS + " ms of foreground time, then a trivial probe failed" + (unresponsive ? " (renderer unresponsive)" : ""));
                     throw new PageFrozenException(lastFrozenReason);
                 }
                 Log.w(TAG, "a call took over " + ANSWER_TIMEOUT_MS + " ms but the page answers: not frozen");
@@ -383,32 +385,102 @@ public final class ScriptRuntime implements PageRuntime {
 
     @Override
     public JsonElement evalAsync(String functionBody, long timeoutMs) throws PageFrozenException {
+        return evalAsync(functionBody, timeoutMs, null);
+    }
+
+    /** How long a page that ran out of its foreground budget gets to answer a trivial evaluation before it is frozen. */
+    static final long EVAL_PROBE_MS = 1_000;
+
+    @Override
+    public JsonElement evalAsync(String functionBody, long timeoutMs, String expectedOrigin) throws PageFrozenException {
+        if (isFrozen()) {
+            throw new PageFrozenException("frozen: " + lastFrozenReason);
+        }
         String id = "a" + asyncIds.incrementAndGet();
-        String start = "(function () {\n"
-                + "  var P = " + pref() + ";\n"
-                + "  if (!P) return false;\n"
-                + "  (async function () {\n" + functionBody + "\n  })().then(function (v) { P.put('" + id + "', '{\"ok\":true,\"value\":' + P.json(v) + '}'); },\n"
-                + "    function (e) { P.put('" + id + "', '{\"ok\":false,\"error\":' + P.json(String(e && e.stack || e)) + '}'); });\n"
-                + "  return true;\n"
-                + "})()";
-        if (!evaluate(start).isJsonPrimitive()) {
+        StringBuilder source = new StringBuilder();
+        if (expectedOrigin != null) {
+            // The first statement: the page must still be at the approved origin. On a mismatch the answer goes in the
+            // slot and the source stops here (a throw), before any of the function body can run, even code that closes
+            // the wrapper's braces.
+            source.append("(function () { var P = ").append(pref()).append(";\n")
+                    .append("  if (location.origin !== ").append(new com.google.gson.JsonPrimitive(expectedOrigin)).append(") {\n")
+                    .append("    if (P) P.put('").append(id).append("', '{\"ok\":true,\"value\":{\"originChanged\":' + P.json(String(location.origin)) + '}}');\n")
+                    .append("    throw new Error('relay: the page left the approved origin');\n")
+                    .append("  }\n")
+                    .append("})();\n");
+        }
+        // The body is an argument written in the script's top scope: its closure sees none of the agent's names; the
+        // slot is reached only from the callbacks.
+        source.append("(function (run) {\n")
+                .append("  var P = ").append(pref()).append(";\n")
+                .append("  if (!P) return false;\n")
+                .append("  run().then(function (v) { P.put('").append(id).append("', '{\"ok\":true,\"value\":' + P.json(v) + '}'); },\n")
+                .append("    function (e) { P.put('").append(id).append("', '{\"ok\":false,\"error\":' + P.json(String(e && e.stack || e)) + '}'); });\n")
+                .append("  return true;\n")
+                .append("})(async function () {\n").append(functionBody).append("\n});");
+        String take = "(function () { var P = " + pref() + "; return P ? P.take('" + id + "') : null; })()";
+        long[] spent = {0};
+        try {
+            String started = evaluateRaw(source.toString(), timeoutMs, spent);
+            if (started == null) {
+                return stuckOrTimedOut(timeoutMs);
+            }
+            if (!"true".equals(started)) {
+                // Nothing ran: the origin guard stopped it (its answer is in the slot), or the source did not parse.
+                String guard = evaluateRaw(take, PROBE_TIMEOUT_MS, null);
+                JsonElement g = parse(guard);
+                if (g.isJsonPrimitive()) {
+                    return parse(g.getAsString());
+                }
+                return parse("{\"ok\":false,\"error\":\"syntax\"}");
+            }
+            while (spent[0] < timeoutMs) {
+                String raw = evaluateRaw(take, timeoutMs - spent[0], spent);
+                if (raw == null) {
+                    return stuckOrTimedOut(timeoutMs);
+                }
+                JsonElement r = parse(raw);
+                if (r.isJsonPrimitive()) {
+                    return parse(r.getAsString());
+                }
+                sleepForeground(50, spent);
+            }
+            return stuckOrTimedOut(timeoutMs);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return parse("{\"ok\":false,\"error\":\"timeout\"}");
+        } catch (IllegalStateException e) {
             return JsonNull.INSTANCE;
         }
-        String take = "(function () { var P = " + pref() + "; return P ? P.take('" + id + "') : null; })()";
-        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
-        while (SystemClock.elapsedRealtime() < deadline) {
-            JsonElement r = evaluate(take);
-            if (r.isJsonPrimitive()) {
-                return parse(r.getAsString());
-            }
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
-            }
+    }
+
+    /**
+     * No value within the foreground budget: the second signal (§8.2) decides. A page that answers a trivial evaluation
+     * only took long ({@code timeout}); one that does not (or whose renderer reported itself unresponsive) is stuck.
+     */
+    private JsonElement stuckOrTimedOut(long timeoutMs) throws PageFrozenException, InterruptedException {
+        String probe = evaluateRaw("1", EVAL_PROBE_MS, null);
+        if (probe == null || unresponsive) {
+            markFrozen("no value in " + timeoutMs + " ms of foreground time, then a trivial probe failed" + (unresponsive ? " (renderer unresponsive)" : ""));
+            throw new PageFrozenException(lastFrozenReason);
         }
         return parse("{\"ok\":false,\"error\":\"timeout\"}");
+    }
+
+    private void markFrozen(String reason) {
+        frozen = true;
+        frozenRenderer = renderProcess();
+        lastFrozenReason = reason;
+        Log.w(TAG, "page frozen (" + namespace + "): " + reason);
+    }
+
+    /** Sleeps {@code ms} and counts it as foreground time only while the app is in front. */
+    private static void sleepForeground(long ms, long[] spent) throws InterruptedException {
+        long before = System.nanoTime();
+        Thread.sleep(ms);
+        if (foreground.isForeground()) {
+            spent[0] += Math.min((System.nanoTime() - before) / 1_000_000L, 2 * ms);
+        }
     }
 
     /** The prelude's own report: whether built-ins had to be restored, how many it captured (debug state). */

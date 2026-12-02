@@ -35,8 +35,10 @@ import java.util.concurrent.Callable;
  * {@code takeover}, {@code giveback}, {@code browse url=}, {@code minimize}, {@code maximize}, {@code close-browser},
  * {@code js code= which=top|minimized} (the body of an async function in the page's world), {@code ws-reconnect},
  * {@code input mode=auto|synthetic|native} (the tap strategy, for the pointer-probe table), {@code screen-rect} (the
- * top page's WebView on screen, for real taps), {@code renderer} (which
- * WebViews share a renderer), {@code trust} (the prelude's report on the top page). Each answer is
+ * top page's WebView on screen, for real taps), {@code renderer} (which WebViews share a renderer), {@code trust} (the
+ * prelude's report on the top page); phase 2: {@code ui} (bar, cover, sheets, menus, the sign-in dialog, with rects
+ * for real taps), {@code eval-once}, {@code eval-site}, {@code eval-deny}, {@code hold-menu which=allow|stop},
+ * {@code http-auth user= password= | cancel=1}, {@code person-request}, {@code ws-reconnect fresh=1}, {@code live}. Each answer is
  * {@code files/relay-agent-<rid>.json} ({@code {ok, op, error?, extra}}) and the logcat line
  * {@code DEBUG_AGENT <op> ok|failed rid=<rid>} (tag RelayDebug). Ops run off the main thread.
  */
@@ -99,8 +101,68 @@ public final class RelayAgentDebug {
                 extra.addProperty("topHosting", c.screens.hosting(top));
                 extra.addProperty("lastOpen", c.screens.lastOpenDiagnostics);
                 extra.addProperty("minimizedInHolder", c.screens.inHolder());
+                uiState(c, extra);
                 return true;
             }
+            case "ui":
+                uiState(c, extra);
+                return true;
+            case "eval-once":
+                return answerEval(c, AgentHost.EvalAnswer.ONCE, out);
+            case "eval-site":
+                return answerEval(c, AgentHost.EvalAnswer.SITE, out);
+            case "eval-deny":
+                return answerEval(c, AgentHost.EvalAnswer.DENY, out);
+            case "hold-menu": {
+                // Opens a touch-and-hold menu as the gesture would (which=allow|stop); the suites use a real long press.
+                final String which = intent.getStringExtra("which") != null ? intent.getStringExtra("which") : "allow";
+                Boolean opened = RelayMain.call(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        return c.ui.openHoldMenu(which);
+                    }
+                }, Boolean.FALSE);
+                return opened != null && opened;
+            }
+            case "http-auth": {
+                // Answers the HTTP sign-in dialog as its buttons do (user=, password=, or cancel=1).
+                final String user = intent.getStringExtra("user");
+                final String password = intent.getStringExtra("password");
+                final boolean cancel = "1".equals(intent.getStringExtra("cancel"));
+                Boolean answered = RelayMain.call(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        RelayHttpAuth.Prompt p = RelayHttpAuth.current();
+                        if (p == null) return false;
+                        if (cancel) p.cancel();
+                        else p.proceed(user != null ? user : p.user.getText().toString(), password != null ? password : p.password.getText().toString());
+                        return true;
+                    }
+                }, Boolean.FALSE);
+                if (answered == null || !answered) out.addProperty("error", "no sign-in dialog is up");
+                return answered != null && answered;
+            }
+            case "ime-show": {
+                // Brings the keyboard back for the activity's focused view (a composer that takes its focus back while
+                // a sheet is up): the sheet's watch must put it away again.
+                Boolean shown = RelayMain.call(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        android.app.Activity activity = LaunchActivity.instance;
+                        if (activity == null) return false;
+                        android.view.View focus = activity.getCurrentFocus();
+                        if (focus != null) org.telegram.messenger.AndroidUtilities.showKeyboard(focus);
+                        androidx.core.view.WindowCompat.getInsetsController(activity.getWindow(), activity.getWindow().getDecorView())
+                                .show(androidx.core.view.WindowInsetsCompat.Type.ime());
+                        return true;
+                    }
+                }, Boolean.FALSE);
+                return shown != null && shown;
+            }
+            case "person-request":
+                // As a message from the person to a bot in its DM (RelayWrite's hook).
+                c.session.personSentRequest();
+                return true;
             case "allow":
                 return answer(c, AgentHost.ConsentAnswer.ALLOW, out);
             case "allow-always":
@@ -273,6 +335,26 @@ public final class RelayAgentDebug {
                 out.addProperty("error", "unknown op " + op);
                 return false;
         }
+    }
+
+    private static boolean answerEval(RelayAgentCoordinator c, AgentHost.EvalAnswer a, JsonObject out) {
+        boolean ok = c.session.answerEval(a);
+        if (!ok) out.addProperty("error", "no code sheet is up");
+        return ok;
+    }
+
+    /** The views on screen (bar, cover, sheets, menus, the sign-in dialog) with rects for real taps. */
+    private static void uiState(final RelayAgentCoordinator c, final JsonObject extra) {
+        JsonObject views = RelayMain.call(new Callable<JsonObject>() {
+            @Override
+            public JsonObject call() {
+                JsonObject o = new JsonObject();
+                c.ui.debugViews(o);
+                RelayHttpAuth.debugState(o);
+                return o;
+            }
+        }, new JsonObject());
+        for (Map.Entry<String, JsonElement> e : views.entrySet()) extra.add(e.getKey(), e.getValue());
     }
 
     private static boolean answer(RelayAgentCoordinator c, AgentHost.ConsentAnswer a, JsonObject out) {
