@@ -1,0 +1,1413 @@
+package org.relaychat.agent.android.apps;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Shader;
+import android.graphics.Typeface;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.ValueCallback;
+import android.webkit.WebView;
+import android.widget.FrameLayout;
+
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+import androidx.webkit.WebViewRenderProcess;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+import org.relaychat.agent.apps.AppManifest;
+import org.relaychat.agent.apps.AppRouter;
+import org.relaychat.agent.apps.AppSummary;
+import org.relaychat.agent.apps.Util;
+import org.relaychat.agent.apps.WidgetKey;
+import org.relaychat.agent.apps.WidgetPool;
+import org.relaychat.agent.apps.WidgetReports;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * The Apps tab's widget pages (docs/relay/AGENT-BROWSER.md §5 B7; port of iOS {@code RelayWidgetHost}), one per
+ * account, keyed by (app, widget, size), pooled and windowed, with an on-disk snapshot of each for an instant first
+ * paint.
+ *
+ * <ul>
+ *   <li>Tiles never own web views: a tile <i>shows</i> an entry ({@link #display}) and the WebView moves between the
+ *       tile and a 1 px holder in the activity's content root without reloading.</li>
+ *   <li>The window ({@link #setWindow}): tiles within the viewport ±0.5 screen, nearest first; the first 8 get live
+ *       pages, a page that leaves the window is detached and kept in an LRU of 4, beyond that it is torn down and only
+ *       its snapshot stays ({@link WidgetPool#plan}). <b>No WebView is created or torn down while the grid scrolls</b>:
+ *       the window is applied when scrolling stops.</li>
+ *   <li>Snapshots ({@code draw()} into a bitmap, §4.11; {@code <dir>/<app>/widgets/<widget>-<size>-<light|dark>.png} +
+ *       {@code .json}: version, data etag, size, time) are taken of a page that is on screen in its tile and has
+ *       settled, after every ready and after data or refresh events; shown at once when the tab opens, offline, while a
+ *       page reloads and after its renderer died ({@code onRenderProcessGone}: the page recovers in a new WebView).</li>
+ *   <li>The policy: {@code live}, {@code snapshotWhileScrolling}, {@code snapshotOnly}; interactive widgets are live
+ *       under every policy.</li>
+ *   <li>The agent's reports ({@link #report}) and contact sheet ({@link #contactSheet}) block their caller (never the
+ *       main thread).</li>
+ * </ul>
+ *
+ * Main thread, except {@link #report} and {@link #contactSheet}.
+ */
+public final class WidgetHost {
+    private static final String TAG = "RelayWidgets";
+
+    /** What the host needs from Relay. */
+    public interface Environment {
+        Context context();
+
+        /** The activity's content root (the holder goes there), or null. */
+        ViewGroup hostView();
+
+        /** The account's profile tag (AppProfiles). */
+        String account();
+
+        /** Where an app's files come from (the account's apps; the benchmark's local app). */
+        AppRouter.Source source(String app);
+
+        /** {@code files/relay-apps/<user>/}: snapshots go under {@code <app>/widgets/}. */
+        File directory();
+
+        /** A widget asked to open its app at {@code path} (a tap outside an interactive widget's controls, a link). */
+        void openApp(WidgetKey key, String path);
+
+        /** The person used an interactive widget's control (counts as using the app). */
+        void used(String app);
+
+        /** relay.fetch / relay.browse / relay.agent for widget pages. */
+        AppWebPage.NativeHandler nativeHandler();
+
+        /** A widget's glass size (px) at {@code size} on this screen. */
+        int[] glassSize(AppManifest.Size size);
+    }
+
+    static final class Entry {
+        final WidgetKey key;
+        AppManifest.Widget spec;
+        int width, height;
+        AppWebPage page;
+        Bitmap snapshot;
+        WidgetReports.SnapshotMeta snapshotMeta;
+        String snapshotTheme;
+        WidgetReports.Ready ready;
+        String readyVersion;
+        long loadStarted;
+        long lastUsed = SystemClock.elapsedRealtime();
+        WidgetTileView tile;
+        Runnable reloadWork;
+        Runnable snapshotWork;
+        boolean landed;
+        boolean snapshotFresh;
+        boolean snapshotPending;
+        int snapshotRequest;
+        boolean parked;
+        int revealGeneration;
+        boolean refreshPending;
+        boolean stale;
+        /** The page's theme differs from the host's: made again behind its snapshot when the window is applied. */
+        boolean themeOld;
+
+        Entry(WidgetKey key, AppManifest.Widget spec, int width, int height) {
+            this.key = key;
+            this.spec = spec;
+            this.width = width;
+            this.height = height;
+        }
+    }
+
+    private final Environment env;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private static final ExecutorService DISK = Executors.newSingleThreadExecutor();
+    private final Map<WidgetKey, Entry> entries = new LinkedHashMap<WidgetKey, Entry>();
+    private List<WidgetKey> window = new ArrayList<WidgetKey>();
+    private WidgetPool.Policy policy = WidgetPool.Policy.LIVE;
+    private WidgetTheme theme = WidgetTheme.fallback(false);
+    private volatile boolean tabVisible;
+    private boolean pagesAway;
+    private boolean bringingBack;
+    private volatile boolean scrolling;
+    private boolean morphing;
+    private FrameLayout holder;
+    private final Map<String, Integer> stats = new TreeMap<String, Integer>();
+    private final List<String> log = new ArrayList<String>();
+    private long snapshotMsTotal;
+    private long snapshotMsMax;
+
+    public WidgetHost(Environment env) {
+        this.env = env;
+    }
+
+    // MARK: Small things
+
+    private void count(String key) {
+        Integer n = stats.get(key);
+        stats.put(key, n == null ? 1 : n + 1);
+    }
+
+    void note(String text) {
+        String stamp = new SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT).format(new Date());
+        synchronized (log) {
+            log.add(stamp + " " + text);
+            while (log.size() > 80) log.remove(0);
+        }
+    }
+
+    public WidgetPool.Policy policy() {
+        return policy;
+    }
+
+    public WidgetTheme theme() {
+        return theme;
+    }
+
+    public boolean isScrolling() {
+        return scrolling;
+    }
+
+    public boolean tabVisible() {
+        return tabVisible;
+    }
+
+    public void setTabVisible(boolean visible) {
+        tabVisible = visible;
+    }
+
+    public void setPolicy(WidgetPool.Policy p) {
+        if (p == null || p == policy) return;
+        policy = p;
+        note("policy " + p.wire);
+        if (p != WidgetPool.Policy.LIVE) {
+            for (Entry e : entries.values()) {
+                if (e.tile != null && e.page != null && !e.spec.interactive && e.snapshot != null && !showsLive(e)) {
+                    e.tile.showSnapshot(e.snapshot);
+                }
+            }
+        } else {
+            for (Entry e : entries.values()) {
+                if (e.tile != null && e.page != null && e.ready != null && !e.tile.liveShown()) revealWhenSettled(e, 2500);
+            }
+        }
+        applyWindow();
+    }
+
+    private FrameLayout holder() {
+        ViewGroup host = env.hostView();
+        if (host == null) return null;
+        if (holder == null || holder.getParent() != host) {
+            if (holder != null && holder.getParent() instanceof ViewGroup) ((ViewGroup) holder.getParent()).removeView(holder);
+            holder = new FrameLayout(host.getContext());
+            holder.setAlpha(0.01f);
+            holder.setClickable(false);
+            holder.setFocusable(false);
+            holder.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            host.addView(holder, 0, new FrameLayout.LayoutParams(1, 1));
+        }
+        return holder;
+    }
+
+    private void toHolder(Entry e) {
+        FrameLayout h = holder();
+        if (h == null || e.page == null) return;
+        WebView w = e.page.webView();
+        if (w.getParent() == h) return;
+        if (w.getParent() instanceof ViewGroup) ((ViewGroup) w.getParent()).removeView(w);
+        h.addView(w, new FrameLayout.LayoutParams(e.width, e.height));
+    }
+
+    private static void detach(WebView w) {
+        if (w != null && w.getParent() instanceof ViewGroup) ((ViewGroup) w.getParent()).removeView(w);
+    }
+
+    private boolean inTile(Entry e) {
+        return e.page != null && e.tile != null && e.page.webView().getParent() == e.tile.webContainer;
+    }
+
+    private boolean isOnScreen(Entry e) {
+        return inTile(e) && e.tile.isAttachedToWindow() && e.tile.isShown();
+    }
+
+    private String where(Entry e) {
+        if (e.page == null) return "";
+        Object p = e.page.webView().getParent();
+        if (p == null) return "nothing";
+        if (p == holder) return "holder";
+        return e.tile != null && p == e.tile.webContainer ? "tile" : "elsewhere";
+    }
+
+    // MARK: Entries and pages
+
+    private Entry entry(WidgetKey key, AppManifest.Widget spec, int width, int height) {
+        Entry e = entries.get(key);
+        if (e != null) {
+            if (!e.spec.equals(spec)) {
+                e.spec = spec;
+                e.stale = true;
+                teardown(e);
+            }
+            if (e.width != width || e.height != height) {
+                e.width = width;
+                e.height = height;
+                if (e.page != null) {
+                    ViewGroup.LayoutParams lp = e.page.webView().getLayoutParams();
+                    if (lp != null && e.page.webView().getParent() == holder) {
+                        lp.width = width;
+                        lp.height = height;
+                        e.page.webView().setLayoutParams(lp);
+                    }
+                }
+                if (e.snapshotMeta != null && e.snapshotMeta.sizeDiffers(width, height)) e.stale = true;
+            }
+            return e;
+        }
+        e = new Entry(key, spec, width, height);
+        loadSnapshot(e);
+        entries.put(key, e);
+        return e;
+    }
+
+    private AppWebPage ensurePage(final Entry e) {
+        if (e.page != null) return e.page;
+        AppRouter.Source source = env.source(e.key.app);
+        if (source == null || source.headSnapshot(e.key.app) == null) return null;
+        final WidgetKey key = e.key;
+        final AppWebPage[] made = new AppWebPage[1];
+        AppWebPage page = AppWebPage.createWidget(env.context(), key.app, env.account(), source, e.spec, key.size, theme, new AppWebPage.Host() {
+            @Override
+            public void openExternal(String url) {
+                // A widget's links to websites open the app instead (it decides what to show).
+                env.openApp(key, e.spec.open);
+            }
+
+            @Override
+            public void onLoad(AppWebPage.LoadReport report) {
+            }
+
+            @Override
+            public void onWebViewReplaced(WebView replacement) {
+                Entry now = entries.get(key);
+                if (now == null || now.page != made[0]) return;
+                count("rendererGone");
+                note(key + ": renderer gone; the snapshot shows until it is ready again");
+                now.ready = null;
+                now.loadStarted = SystemClock.elapsedRealtime();
+                now.snapshotFresh = false;
+                now.revealGeneration++;
+                if (now.tile != null) {
+                    now.tile.showSnapshot(now.snapshot);
+                    if (replacement.getParent() != now.tile.webContainer) now.tile.adopt(replacement);
+                }
+            }
+        }, new AppWebPage.WidgetListener() {
+            @Override
+            public void onReady(WidgetReports.Ready ready) {
+                pageReady(key, made[0], ready);
+            }
+
+            @Override
+            public void onOpen(String path) {
+                env.openApp(key, path);
+            }
+
+            @Override
+            public void onUsed() {
+                env.used(key.app);
+            }
+        });
+        made[0] = page;
+        page.setNativeHandler(env.nativeHandler());
+        e.page = page;
+        e.ready = null;
+        e.themeOld = false;
+        e.loadStarted = SystemClock.elapsedRealtime();
+        count("created");
+        if (e.tile != null && !e.parked) {
+            e.tile.adopt(page.webView());
+        } else {
+            toHolder(e);
+        }
+        page.load();
+        note(key + ": page created (" + liveCount() + " live)");
+        return page;
+    }
+
+    private int liveCount() {
+        int n = 0;
+        for (Entry e : entries.values()) if (e.page != null) n++;
+        return n;
+    }
+
+    private void teardown(Entry e) {
+        if (e.page == null) return;
+        if (e.reloadWork != null) main.removeCallbacks(e.reloadWork);
+        if (e.snapshotWork != null) main.removeCallbacks(e.snapshotWork);
+        e.reloadWork = null;
+        e.snapshotWork = null;
+        AppWebPage page = e.page;
+        page.setWidgetListener(null);
+        e.page = null;
+        e.ready = null;
+        e.parked = false;
+        e.refreshPending = false;
+        e.snapshotFresh = false;
+        e.snapshotPending = false;
+        e.revealGeneration++;
+        if (e.tile != null) e.tile.showSnapshot(e.snapshot);
+        page.destroy();
+        count("tornDown");
+    }
+
+    // MARK: Tiles
+
+    /** A tile shows the widget: its snapshot at once, the live page when it is ready. */
+    public void display(WidgetKey key, AppManifest.Widget spec, int width, int height, WidgetTileView tile) {
+        Entry e = entry(key, spec, width, height);
+        if (e.tile != null && e.tile != tile) e.tile.clear();
+        e.tile = tile;
+        tile.key = key;
+        e.lastUsed = SystemClock.elapsedRealtime();
+        tile.showSnapshot(e.snapshot);
+        if (e.page != null) {
+            if (pagesAway && e.ready != null && e.snapshotFresh && e.snapshot != null) {
+                // The tab is out of the window (or under a morph): the picture, and the page later (bringPagesBack).
+                if (e.page.webView().getParent() != null && e.page.webView().getParent() != holder) detach(e.page.webView());
+                e.parked = true;
+            } else {
+                e.parked = false;
+                tile.adopt(e.page.webView());
+                if (e.ready != null && showsLive(e) && !e.landed) tile.revealLive(false);
+                if (e.snapshotPending && e.ready != null) scheduleSnapshot(e, 300);
+            }
+        }
+        if (window.contains(key)) applyWindow();
+    }
+
+    /** The tile went away (the grid was rebuilt, the tile scrolled off): the page goes to the holder while in the window. */
+    public void undisplay(WidgetTileView tile) {
+        WidgetKey key = tile.key;
+        Entry e = key != null ? entries.get(key) : null;
+        if (e == null || e.tile != tile) {
+            tile.clear();
+            return;
+        }
+        e.tile = null;
+        e.parked = false;
+        e.landed = false;
+        e.revealGeneration++;
+        tile.clear();
+        if (e.page != null) {
+            if (window.contains(key)) {
+                toHolder(e);
+            } else {
+                detach(e.page.webView());
+            }
+        }
+    }
+
+    private boolean showsLive(Entry e) {
+        return WidgetPool.showsLive(policy, e.spec.interactive, scrolling, e.snapshot != null);
+    }
+
+    /** The widget tiles in the live window, nearest first (the tab computes it as it scrolls; only changes matter). */
+    public void setWindow(List<WidgetKey> keys) {
+        if (keys.equals(window)) return;
+        window = new ArrayList<WidgetKey>(keys);
+        applyWindow();
+    }
+
+    public List<WidgetKey> window() {
+        return new ArrayList<WidgetKey>(window);
+    }
+
+    private void applyWindow() {
+        // No WebView is made or torn down while the grid scrolls (creating one costs the main thread tens of ms).
+        if (scrolling) return;
+        Map<WidgetKey, WidgetPool.EntryState> states = new LinkedHashMap<WidgetKey, WidgetPool.EntryState>();
+        for (Entry e : entries.values()) {
+            if (e.themeOld && e.page != null && window.contains(e.key)) {
+                // prefers-color-scheme comes from the WebView's context: the page is made again in the new theme.
+                teardown(e);
+            }
+            boolean needsSnapshot = e.snapshot == null || e.stale || !theme.name().equals(e.snapshotTheme);
+            states.put(e.key, new WidgetPool.EntryState(e.page != null, e.spec.interactive, needsSnapshot, e.lastUsed));
+        }
+        WidgetPool.Plan plan = WidgetPool.plan(window, states, policy);
+        long now = SystemClock.elapsedRealtime();
+        for (WidgetKey key : plan.live) {
+            Entry e = entries.get(key);
+            e.lastUsed = now;
+            if (e.page != null) {
+                if (e.tile == null && e.page.webView().getParent() == null) toHolder(e);
+                if (e.stale && e.ready != null) {
+                    e.stale = false;
+                    scheduleReload(e);
+                }
+            } else {
+                e.stale = false;
+                ensurePage(e);
+            }
+        }
+        for (WidgetKey key : plan.detach) {
+            Entry e = entries.get(key);
+            if (e.tile == null && e.page != null) detach(e.page.webView());
+        }
+        for (WidgetKey key : plan.teardown) teardown(entries.get(key));
+    }
+
+    // MARK: Ready and snapshots
+
+    private void pageReady(WidgetKey key, AppWebPage page, WidgetReports.Ready ready) {
+        Entry e = entries.get(key);
+        if (e == null || e.page != page) return;
+        boolean first = e.ready == null;
+        e.ready = ready;
+        e.readyVersion = page.pinnedVersion();
+        count("ready." + ready.how);
+        note(key + ": ready (" + ready.how + ", " + ready.ms + " ms" + (ready.overflowY() ? ", overflows down" : "") + (ready.overflowX() ? ", overflows sideways" : "") + ")");
+        if (first && e.tile != null && showsLive(e) && inTile(e)) {
+            if (e.snapshot != null) {
+                revealWhenSettled(e, 2500);
+            } else {
+                e.landed = false;
+                e.tile.revealLive(false);
+            }
+        }
+        scheduleSnapshot(e, 50);
+    }
+
+    /** The tile shows its snapshot over a ready page: the page takes its place when it has settled (200 ms cross-fade). */
+    private void revealWhenSettled(final Entry e, long timeoutMs) {
+        if (e.page == null || e.ready == null) return;
+        final int generation = ++e.revealGeneration;
+        final AppWebPage page = e.page;
+        page.widgetSettled(timeoutMs, new ValueCallback<Boolean>() {
+            @Override
+            public void onReceiveValue(Boolean settled) {
+                if (e.page != page || e.revealGeneration != generation || e.ready == null || e.tile == null || !isOnScreen(e)) return;
+                e.landed = false;
+                if (showsLive(e) && !e.tile.liveShown()) e.tile.revealLive(true);
+                if (!e.snapshotFresh) scheduleSnapshot(e, 50);
+            }
+        });
+    }
+
+    /** Something may have changed what the page shows: its snapshot is taken again, and is not its picture until then. */
+    private void scheduleSnapshot(final Entry e, long delayMs) {
+        if (e.snapshotWork != null) main.removeCallbacks(e.snapshotWork);
+        e.snapshotFresh = false;
+        e.snapshotRequest++;
+        e.snapshotWork = new Runnable() {
+            @Override
+            public void run() {
+                e.snapshotWork = null;
+                if (entries.get(e.key) != e) return;
+                if (scrolling) {
+                    scheduleSnapshot(e, 500); // after the scroll: draw() and the PNG are not free
+                    return;
+                }
+                writeSnapshot(e, 2500, new Runnable() {
+                    @Override
+                    public void run() {
+                        if (policy == WidgetPool.Policy.SNAPSHOT_ONLY && !e.spec.interactive && e.snapshot != null && !window.isEmpty()) {
+                            teardown(e);
+                        }
+                    }
+                });
+            }
+        };
+        main.postDelayed(e.snapshotWork, delayMs);
+    }
+
+    /**
+     * Takes the page's snapshot when it is on screen in its tile and has settled (at most {@code settleMs}); else it
+     * stays due ({@code snapshotPending}) until the page is back in its tile.
+     */
+    private void writeSnapshot(final Entry e, long settleMs, final Runnable then) {
+        final AppWebPage page = e.page;
+        if (page == null || e.ready == null) {
+            if (then != null) then.run();
+            return;
+        }
+        if (!isOnScreen(e)) {
+            e.snapshotPending = true;
+            if (then != null) then.run();
+            return;
+        }
+        final int request = e.snapshotRequest;
+        page.widgetSettled(settleMs, new ValueCallback<Boolean>() {
+            @Override
+            public void onReceiveValue(Boolean settled) {
+                if (e.page != page || e.ready == null || !isOnScreen(e) || scrolling) {
+                    e.snapshotPending = true;
+                    if (then != null) then.run();
+                    return;
+                }
+                Bitmap image = draw(page.webView(), e.width, e.height);
+                if (image == null) {
+                    e.snapshotPending = true;
+                    if (then != null) then.run();
+                    return;
+                }
+                String themeName = theme.name();
+                e.snapshot = image;
+                e.snapshotTheme = themeName;
+                e.snapshotPending = false;
+                e.snapshotFresh = settled && request == e.snapshotRequest;
+                AppSummary app = summary(e.key.app);
+                e.snapshotMeta = new WidgetReports.SnapshotMeta(page.pinnedVersion(), app != null ? app.dataEtag : "", e.width, e.height,
+                        System.currentTimeMillis(), WidgetReports.SnapshotMeta.REVISION, settled);
+                e.stale = false;
+                if (e.tile != null) e.tile.updateSnapshot(image);
+                count("snapshots");
+                writeFiles(e.key, themeName, image, e.snapshotMeta);
+                if (then != null) then.run();
+            }
+        });
+    }
+
+    /** {@code draw()} of the WebView into an ARGB bitmap (§4.11 (b)): keeps the transparency. Main thread. */
+    private Bitmap draw(WebView w, int width, int height) {
+        if (width <= 0 || height <= 0 || w.getWidth() <= 0) return null;
+        long t0 = SystemClock.elapsedRealtime();
+        try {
+            Bitmap b = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(b);
+            c.translate(-w.getScrollX(), -w.getScrollY());
+            w.draw(c);
+            long ms = SystemClock.elapsedRealtime() - t0;
+            snapshotMsTotal += ms;
+            snapshotMsMax = Math.max(snapshotMsMax, ms);
+            return b;
+        } catch (RuntimeException ex) {
+            Log.w(TAG, "snapshot draw failed", ex);
+            return null;
+        }
+    }
+
+    private File snapshotBase(WidgetKey key, String themeName) {
+        return new File(new File(new File(env.directory(), key.app), "widgets"), key.widget + "-" + key.size.wire + "-" + themeName);
+    }
+
+    private void writeFiles(WidgetKey key, String themeName, final Bitmap image, final WidgetReports.SnapshotMeta meta) {
+        final File base = snapshotBase(key, themeName);
+        DISK.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    base.getParentFile().mkdirs();
+                    File png = new File(base.getPath() + ".png");
+                    File tmp = new File(base.getPath() + ".png.tmp");
+                    try (FileOutputStream out = new FileOutputStream(tmp)) {
+                        image.compress(Bitmap.CompressFormat.PNG, 100, out);
+                    }
+                    if (!tmp.renameTo(png)) Log.w(TAG, "rename failed: " + png);
+                    File json = new File(base.getPath() + ".json");
+                    try (FileOutputStream out = new FileOutputStream(json)) {
+                        out.write(Util.toBytes(meta.toJson()));
+                    }
+                } catch (Exception ex) {
+                    Log.w(TAG, "snapshot write failed: " + base, ex);
+                }
+            }
+        });
+    }
+
+    private void loadSnapshot(Entry e) {
+        File base = snapshotBase(e.key, theme.name());
+        e.snapshotFresh = false;
+        WidgetReports.SnapshotMeta meta = null;
+        Bitmap image = null;
+        try {
+            File json = new File(base.getPath() + ".json");
+            File png = new File(base.getPath() + ".png");
+            if (json.exists() && png.exists()) {
+                byte[] raw;
+                try (java.io.FileInputStream in = new java.io.FileInputStream(json)) {
+                    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                    byte[] chunk = new byte[4096];
+                    int n;
+                    while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+                    raw = buf.toByteArray();
+                }
+                meta = WidgetReports.SnapshotMeta.fromJson(Util.parseObject(raw));
+                if (meta != null) image = BitmapFactory.decodeFile(png.getPath());
+            }
+        } catch (Exception ex) {
+            meta = null;
+        }
+        if (meta == null || image == null) {
+            e.snapshot = null;
+            e.snapshotMeta = null;
+            e.snapshotTheme = null;
+            return;
+        }
+        e.snapshot = image;
+        e.snapshotTheme = theme.name();
+        e.snapshotMeta = meta;
+        AppSummary app = summary(e.key.app);
+        if (app != null && meta.staleFor(app.headVersion(), app.dataEtag != null ? app.dataEtag : "")) e.stale = true;
+        if (meta.sizeDiffers(e.width, e.height)) e.stale = true;
+    }
+
+    private AppSummary summary(String app) {
+        AppRouter.Source s = env.source(app);
+        return s != null ? s.app(app) : null;
+    }
+
+    // MARK: Scrolling
+
+    public void scrollingChanged(boolean now) {
+        if (now == scrolling) return;
+        scrolling = now;
+        if (policy == WidgetPool.Policy.SNAPSHOT_WHILE_SCROLLING) {
+            for (Entry e : entries.values()) {
+                if (e.tile == null || e.page == null || e.spec.interactive || e.snapshot == null) continue;
+                if (now) {
+                    e.tile.showSnapshot(e.snapshot);
+                    e.tile.setLiveHidden(true);
+                } else {
+                    e.tile.setLiveHidden(false);
+                    if (e.ready != null) e.tile.revealLive(true);
+                }
+            }
+        }
+        if (!now) {
+            for (Entry e : entries.values()) {
+                if (e.page != null && e.ready != null && e.tile != null && (e.snapshotPending || !e.snapshotFresh)) scheduleSnapshot(e, 300);
+            }
+            applyWindow();
+        }
+    }
+
+    // MARK: Changes
+
+    private void scheduleReload(final Entry e) {
+        if (e.reloadWork != null) main.removeCallbacks(e.reloadWork);
+        e.reloadWork = new Runnable() {
+            @Override
+            public void run() {
+                e.reloadWork = null;
+                if (entries.get(e.key) != e || e.page == null) return;
+                e.ready = null;
+                e.loadStarted = SystemClock.elapsedRealtime();
+                if (e.tile != null) e.tile.showSnapshot(e.snapshot);
+                count("reloads");
+                e.page.reloadToHead();
+            }
+        };
+        main.postDelayed(e.reloadWork, 120);
+    }
+
+    /** A new head of the app: its widgets reload behind their snapshots (120 ms debounce, as the app screen). */
+    public void headDidChange(String app) {
+        for (Entry e : entries.values()) {
+            if (!e.key.app.equals(app)) continue;
+            if (e.page != null) {
+                String head = e.page.headVersion();
+                if (head != null && !head.equals(e.page.pinnedVersion())) scheduleReload(e);
+            } else {
+                e.stale = true;
+            }
+        }
+        applyWindow();
+    }
+
+    /** New data: a page that listens gets {@code relay:data}, one that read it reloads, one that never did is left alone. */
+    public void dataDidChange(String app) {
+        for (final Entry e : entries.values()) {
+            if (!e.key.app.equals(app)) continue;
+            if (e.page != null && e.ready != null) {
+                final AppWebPage page = e.page;
+                page.deliverDataToWidget(new ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String outcome) {
+                        count("data." + outcome);
+                        note(e.key + ": data → " + outcome);
+                        if ("reload".equals(outcome) && e.page == page) {
+                            e.ready = null;
+                            e.loadStarted = SystemClock.elapsedRealtime();
+                            if (e.tile != null) e.tile.showSnapshot(e.snapshot);
+                            count("reloads");
+                        }
+                    }
+                });
+                scheduleSnapshot(e, 800);
+            } else {
+                e.stale = true;
+            }
+        }
+        applyWindow();
+    }
+
+    /**
+     * Refreshes a ready page ({@code relay.widget.onRefresh}, or a reload) behind its snapshot. A page out of the window
+     * refreshes when it is back in its tile.
+     */
+    private void refresh(final Entry e) {
+        final AppWebPage page = e.page;
+        if (page == null || e.ready == null) return;
+        if (!page.webView().isAttachedToWindow()) {
+            e.refreshPending = true;
+            return;
+        }
+        e.refreshPending = false;
+        if (e.tile != null && e.tile.liveShown() && e.snapshotFresh && e.snapshot != null) e.tile.showSnapshot(e.snapshot);
+        page.refreshWidget(new ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String outcome) {
+                if (e.page != page) return;
+                count("refresh." + outcome);
+                if ("reload".equals(outcome)) {
+                    e.landed = false;
+                    e.ready = null;
+                    e.loadStarted = SystemClock.elapsedRealtime();
+                    e.snapshotFresh = false;
+                    e.revealGeneration++;
+                    if (e.tile != null) e.tile.showSnapshot(e.snapshot);
+                    count("reloads");
+                } else {
+                    e.snapshotFresh = false;
+                    if (e.tile != null && !e.tile.liveShown()) {
+                        revealWhenSettled(e, 2500);
+                    } else {
+                        scheduleSnapshot(e, 300);
+                    }
+                }
+            }
+        });
+    }
+
+    /**
+     * The app's morph lands on this widget's tile: the picture that flies, and the tile shows the same one until the
+     * app's close has refreshed the widget (the hand-over changes no pixel). Null without a snapshot in this theme.
+     */
+    public Bitmap landingPicture(WidgetKey key) {
+        Entry e = entries.get(key);
+        if (e == null || e.snapshot == null || !theme.name().equals(e.snapshotTheme)) return null;
+        if (e.tile != null) {
+            e.revealGeneration++;
+            e.tile.showSnapshot(e.snapshot);
+            e.landed = true;
+        }
+        return e.snapshot;
+    }
+
+    /** The app was closed (it may have changed its storage): its widgets refresh. */
+    public void appClosed(String app) {
+        for (Entry e : entries.values()) {
+            if (!e.key.app.equals(app)) continue;
+            if (e.page != null && e.ready != null) {
+                refresh(e);
+            } else {
+                e.landed = false;
+                e.stale = true;
+            }
+        }
+        applyWindow();
+    }
+
+    /** A morph flies over the tab: pages do not come back into their tiles until it ends. */
+    public void setMorphing(boolean on) {
+        morphing = on;
+        if (!on) bringPagesBack();
+    }
+
+    /**
+     * The tab's view is leaving the window (a screen covers it, another tab shows, Relay goes to the background): the
+     * tiles whose snapshot is their page's picture show it and their pages leave the tiles; any other tile keeps its page.
+     */
+    public void tabWillLeaveWindow() {
+        pagesAway = true;
+        for (Entry e : entries.values()) {
+            if (e.tile == null || e.page == null || e.ready == null || !e.snapshotFresh || e.snapshot == null || !inTile(e)) continue;
+            e.revealGeneration++;
+            e.tile.showSnapshot(e.snapshot);
+            detach(e.page.webView());
+            e.parked = true;
+        }
+    }
+
+    /** The tab is the screen again: its pages come back, and widgets last ready over a minute ago refresh. */
+    public void tabAppeared() {
+        long now = System.currentTimeMillis();
+        for (Entry e : entries.values()) {
+            if (e.page != null && e.ready != null && now - e.ready.atMs > 60_000) refresh(e);
+        }
+        bringPagesBack();
+    }
+
+    /** The pages go back into their tiles, one a frame, and each shows when it has settled. */
+    public void bringPagesBack() {
+        if (!tabVisible || bringingBack || morphing) return;
+        bringingBack = true;
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                List<Entry> inWindow = new ArrayList<Entry>();
+                boolean anyTile = false;
+                for (Entry e : entries.values()) {
+                    if (e.tile != null) anyTile = true;
+                    if (e.tile != null && e.tile.isAttachedToWindow()) inWindow.add(e);
+                }
+                if (!tabVisible || morphing || (inWindow.isEmpty() && anyTile)) {
+                    bringingBack = false;
+                    return;
+                }
+                pagesAway = false;
+                for (Entry e : inWindow) {
+                    if (e.ready == null || !isOnScreen(e)) continue;
+                    if (e.refreshPending) {
+                        refresh(e);
+                    } else if (e.snapshotPending) {
+                        scheduleSnapshot(e, 300);
+                    }
+                }
+                List<Entry> keys = new ArrayList<Entry>();
+                for (Entry e : inWindow) {
+                    if (e.page != null && (e.parked || !e.tile.liveShown())) keys.add(e);
+                }
+                Collections.sort(keys, new Comparator<Entry>() {
+                    @Override
+                    public int compare(Entry a, Entry b) {
+                        int c = Boolean.compare(!a.landed, !b.landed);
+                        return c != 0 ? c : a.key.toString().compareTo(b.key.toString());
+                    }
+                });
+                bringBack(keys, 0);
+            }
+        });
+    }
+
+    private void bringBack(final List<Entry> keys, final int index) {
+        if (index >= keys.size() || !tabVisible || pagesAway || morphing) {
+            bringingBack = false;
+            return;
+        }
+        final Entry e = keys.get(index);
+        final long started = SystemClock.uptimeMillis();
+        if (e.tile != null && e.tile.isAttachedToWindow() && e.page != null) {
+            e.parked = false;
+            e.tile.adopt(e.page.webView());
+        }
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                long ms = SystemClock.uptimeMillis() - started;
+                if (ms > 50) {
+                    count("slowPageReturns");
+                    note(e.key + ": back in its tile, the turn took " + ms + " ms");
+                }
+                if (e.tile != null && e.page != null && inTile(e)) {
+                    if (e.refreshPending) {
+                        refresh(e);
+                    } else if (e.ready != null && !e.tile.liveShown() && showsLive(e)) {
+                        revealWhenSettled(e, 2500);
+                    }
+                    if (e.snapshotPending) scheduleSnapshot(e, 100);
+                }
+                bringBack(keys, index + 1);
+            }
+        });
+    }
+
+    /** Relay's theme changed: CSS variables at once, snapshots of the theme, pages made again for prefers-color-scheme. */
+    public void setTheme(WidgetTheme t) {
+        if (t.equals(theme)) return;
+        boolean darkChanged = t.dark != theme.dark;
+        theme = t;
+        for (Entry e : entries.values()) {
+            if (e.page != null) {
+                e.page.updateWidgetTheme(t);
+                if (darkChanged) e.themeOld = true;
+            }
+            loadSnapshot(e);
+            if (e.snapshot == null) e.stale = true;
+            if (e.tile != null && e.snapshot != null) e.tile.showSnapshot(e.snapshot);
+        }
+        applyWindow();
+    }
+
+    /** The app or a widget went away: pages, tiles and snapshots. */
+    public void forget(String app, String widget) {
+        for (java.util.Iterator<Map.Entry<WidgetKey, Entry>> it = entries.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<WidgetKey, Entry> me = it.next();
+            WidgetKey key = me.getKey();
+            if (!key.app.equals(app) || (widget != null && !key.widget.equals(widget))) continue;
+            teardown(me.getValue());
+            if (me.getValue().tile != null) me.getValue().tile.clear();
+            it.remove();
+        }
+        for (java.util.Iterator<WidgetKey> it = window.iterator(); it.hasNext(); ) {
+            WidgetKey k = it.next();
+            if (k.app.equals(app) && (widget == null || k.widget.equals(widget))) it.remove();
+        }
+        if (widget == null) {
+            final File folder = new File(new File(env.directory(), app), "widgets");
+            DISK.execute(new Runnable() {
+                @Override
+                public void run() {
+                    File[] files = folder.listFiles();
+                    if (files != null) for (File f : files) f.delete();
+                    folder.delete();
+                }
+            });
+        }
+    }
+
+    /** Everything off (the benchmark resets between runs). */
+    public void tearDownAll() {
+        for (Entry e : entries.values()) teardown(e);
+        window = new ArrayList<WidgetKey>();
+    }
+
+    /** The benchmark's local app: forget its entries (snapshots stay on disk for the next run). */
+    public void dropEntriesOf(String app) {
+        for (java.util.Iterator<Map.Entry<WidgetKey, Entry>> it = entries.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<WidgetKey, Entry> me = it.next();
+            if (!me.getKey().app.equals(app)) continue;
+            teardown(me.getValue());
+            it.remove();
+        }
+    }
+
+    /** {displayed, settled, live, pages}: the tiles on screen, how many show their widget, live pages in the window, all pages. */
+    public int[] displayedSettled() {
+        int displayed = 0, settled = 0, live = 0, pages = 0;
+        for (Entry e : entries.values()) {
+            if (e.tile != null) {
+                displayed++;
+                if (e.ready != null || (e.page == null && e.snapshot != null)) settled++;
+            }
+            if (e.page != null) {
+                pages++;
+                if (window.contains(e.key)) live++;
+            }
+        }
+        return new int[]{displayed, settled, live, pages};
+    }
+
+    public Bitmap snapshot(WidgetKey key) {
+        Entry e = entries.get(key);
+        return e != null ? e.snapshot : null;
+    }
+
+    /** The live page's WebView (ready or not), or null. */
+    public WebView webView(WidgetKey key) {
+        Entry e = entries.get(key);
+        return e != null && e.page != null ? e.page.webView() : null;
+    }
+
+    /** The entry of {@code app/widget} at {@code size}, or (size null) the one with a live page, else any. */
+    public WidgetKey find(String app, String widget, AppManifest.Size size) {
+        WidgetKey any = null;
+        for (Map.Entry<WidgetKey, Entry> me : entries.entrySet()) {
+            WidgetKey k = me.getKey();
+            if (!k.app.equals(app) || !k.widget.equals(widget)) continue;
+            if (size != null) {
+                if (k.size == size) return k;
+                continue;
+            }
+            if (me.getValue().page != null) return k;
+            if (any == null) any = k;
+        }
+        return any;
+    }
+
+    /** DEBUG: ends the apps profile's renderer under the widget's page (every app page and widget recovers). */
+    public boolean killRenderer(WidgetKey key) {
+        Entry e = entries.get(key);
+        if (e == null || e.page == null || android.os.Build.VERSION.SDK_INT < 29
+                || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_TERMINATE)) {
+            return false;
+        }
+        WebViewRenderProcess r = WebViewCompat.getWebViewRenderProcess(e.page.webView());
+        return r != null && r.terminate();
+    }
+
+    // MARK: The agent's reports (blocking, never on the main thread)
+
+    private <T> T onMain(final Callable<T> body, T fallback, long timeoutMs) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            try {
+                return body.call();
+            } catch (Exception ex) {
+                return fallback;
+            }
+        }
+        final Object[] out = {fallback};
+        final CountDownLatch latch = new CountDownLatch(1);
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    out[0] = body.call();
+                } catch (Exception ex) {
+                    Log.w(TAG, "main call", ex);
+                } finally {
+                    latch.countDown();
+                }
+            }
+        });
+        try {
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
+        @SuppressWarnings("unchecked") T t = (T) out[0];
+        return t;
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * The report of each widget {@code specs} declares, at its placed size (or its default): rendered by the tab's live
+     * tile when it is on screen (its snapshot is taken again then), else in a page in the holder (from which no snapshot
+     * is kept). All pages start at once, then the reports wait for them together, at most {@code timeoutMs}. Not on the
+     * main thread.
+     */
+    public JsonArray report(final String app, final String version, final Map<String, AppManifest.Size> placed, final List<AppManifest.Widget> specs, long timeoutMs) {
+        final long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        final long timeoutMsFinal = timeoutMs;
+        final List<Object[]> jobs = onMain(new Callable<List<Object[]>>() {
+            @Override
+            public List<Object[]> call() {
+                List<Object[]> out = new ArrayList<Object[]>();
+                for (AppManifest.Widget spec : specs) {
+                    AppManifest.Size size = placed.containsKey(spec.id) ? placed.get(spec.id) : spec.defaultSize;
+                    WidgetKey key = new WidgetKey(app, spec.id, size);
+                    int[] px = env.glassSize(size);
+                    Entry e = entry(key, spec, px[0], px[1]);
+                    if (e.page == null) {
+                        ensurePage(e);
+                    } else if (version != null && !version.equals(e.page.pinnedVersion())) {
+                        scheduleReload(e);
+                    }
+                    String renderedBy = "tile";
+                    if (!isOnScreen(e)) {
+                        renderedBy = "offscreen";
+                        // A page out of the window (a tab that is not on screen, a parked page) never gets ready there.
+                        if (e.page != null && !e.page.webView().isAttachedToWindow()) toHolder(e);
+                    }
+                    out.add(new Object[]{spec, size, key, e, renderedBy});
+                }
+                return out;
+            }
+        }, new ArrayList<Object[]>(), 5_000);
+        JsonArray out = new JsonArray();
+        for (final Object[] job : jobs) {
+            final Entry e = (Entry) job[3];
+            final AppManifest.Widget spec = (AppManifest.Widget) job[0];
+            final AppManifest.Size size = (AppManifest.Size) job[1];
+            final String renderedBy = (String) job[4];
+            while (SystemClock.elapsedRealtime() < deadline) {
+                Boolean done = onMain(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        return e.ready != null && e.reloadWork == null && e.page != null
+                                && (version == null || version.equals(e.page.pinnedVersion()));
+                    }
+                }, false, 2_000);
+                if (done != null && done) break;
+                sleep(40);
+            }
+            JsonObject item = onMain(new Callable<JsonObject>() {
+                @Override
+                public JsonObject call() {
+                    boolean shown = placed.containsKey(spec.id);
+                    if (e.page != null && e.ready != null) {
+                        return WidgetReports.rendered(spec, size, shown, renderedBy, e.page.pinnedVersion(), e.ready, Arrays.asList(e.page.consoleLines()));
+                    }
+                    String reason = e.page == null ? "the app's version is not on the device" : "not ready within " + timeoutMsFinal + " ms";
+                    return WidgetReports.notRendered(spec, size, shown, renderedBy, reason, e.page != null ? Arrays.asList(e.page.consoleLines()) : null);
+                }
+            }, new JsonObject(), 3_000);
+            out.add(item);
+            if ("tile".equals(renderedBy)) {
+                // Its tile's snapshot is taken again (the push may have changed it).
+                onMain(new Callable<Void>() {
+                    @Override
+                    public Void call() {
+                        if (e.page != null && e.ready != null) scheduleSnapshot(e, 50);
+                        return null;
+                    }
+                }, null, 2_000);
+            }
+        }
+        onMain(new Callable<Void>() {
+            @Override
+            public Void call() {
+                for (Object[] job : jobs) {
+                    if (!"offscreen".equals(job[4])) continue;
+                    Entry e = (Entry) job[3];
+                    if (e.tile != null && e.page != null) {
+                        if (pagesAway && e.snapshotFresh && e.snapshot != null) {
+                            e.tile.showSnapshot(e.snapshot);
+                            detach(e.page.webView());
+                            e.parked = true;
+                        } else {
+                            e.parked = false;
+                            e.tile.adopt(e.page.webView());
+                            if (e.ready != null && showsLive(e)) revealWhenSettled(e, 2500);
+                        }
+                    } else if (!window.contains(job[2])) {
+                        teardown(e);
+                    }
+                }
+                return null;
+            }
+        }, null, 3_000);
+        return out;
+    }
+
+    /**
+     * Renders the widgets in both themes at their sizes, each on a backdrop with a glass-like card and its label, into
+     * one JPEG (the {@code screenshot} of a push's report). Not on the main thread.
+     */
+    public byte[] contactSheet(final String app, final List<AppManifest.Widget> specs, final Map<String, AppManifest.Size> placed, final WidgetTheme[] themes) {
+        if (specs.isEmpty()) return null;
+        final AppRouter.Source source = env.source(app);
+        if (source == null || source.headSnapshot(app) == null) return null;
+        final float density = env.context().getResources().getDisplayMetrics().density;
+        final Map<String, Bitmap> shots = new HashMap<String, Bitmap>();
+        for (final AppManifest.Widget spec : specs) {
+            final AppManifest.Size size = placed.containsKey(spec.id) ? placed.get(spec.id) : spec.defaultSize;
+            final int[] px = env.glassSize(size);
+            for (final WidgetTheme t : themes) {
+                final boolean[] ready = {false};
+                final AppWebPage page = onMain(new Callable<AppWebPage>() {
+                    @Override
+                    public AppWebPage call() {
+                        FrameLayout h = holder();
+                        if (h == null) return null;
+                        AppWebPage p = AppWebPage.createWidget(env.context(), app, env.account(), source, spec, size, t, null, new AppWebPage.WidgetListener() {
+                            @Override
+                            public void onReady(WidgetReports.Ready r) {
+                                ready[0] = true;
+                            }
+
+                            @Override
+                            public void onOpen(String path) {
+                            }
+
+                            @Override
+                            public void onUsed() {
+                            }
+                        });
+                        p.setNativeHandler(env.nativeHandler());
+                        h.addView(p.webView(), new FrameLayout.LayoutParams(px[0], px[1]));
+                        p.load();
+                        return p;
+                    }
+                }, null, 5_000);
+                if (page == null) continue;
+                long end = SystemClock.elapsedRealtime() + 5_000;
+                while (SystemClock.elapsedRealtime() < end) {
+                    Boolean r = onMain(new Callable<Boolean>() {
+                        @Override
+                        public Boolean call() {
+                            return ready[0];
+                        }
+                    }, false, 1_000);
+                    if (r != null && r) break;
+                    sleep(50);
+                }
+                sleep(120);
+                Bitmap image = onMain(new Callable<Bitmap>() {
+                    @Override
+                    public Bitmap call() {
+                        Bitmap b = draw(page.webView(), px[0], px[1]);
+                        page.destroy();
+                        return b;
+                    }
+                }, null, 5_000);
+                if (image != null) shots.put(spec.id + "|" + t.dark, image);
+            }
+        }
+        // The sheet: one column per theme, one row per widget.
+        float pad = 16 * density;
+        int columnWidth = 0;
+        List<Integer> rowHeights = new ArrayList<Integer>();
+        for (AppManifest.Widget spec : specs) {
+            AppManifest.Size size = placed.containsKey(spec.id) ? placed.get(spec.id) : spec.defaultSize;
+            int[] px = env.glassSize(size);
+            columnWidth = Math.max(columnWidth, Math.round(px[0] + pad * 2));
+            rowHeights.add(Math.round(px[1] + 30 * density + pad));
+        }
+        int height = Math.round(pad + 24 * density);
+        for (int h : rowHeights) height += h;
+        Bitmap sheet = Bitmap.createBitmap(columnWidth * themes.length, height, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(sheet);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+        for (int col = 0; col < themes.length; col++) {
+            WidgetTheme t = themes[col];
+            float left = col * columnWidth;
+            int[] colors = t.dark ? new int[]{0xFF1A1F38, 0xFF33193D} : new int[]{0xFFDBEBFF, 0xFFFAE0ED};
+            p.setShader(new LinearGradient(left, 0, left + columnWidth, height, colors[0], colors[1], Shader.TileMode.CLAMP));
+            c.drawRect(left, 0, left + columnWidth, height, p);
+            p.setShader(null);
+            text.setTypeface(Typeface.DEFAULT_BOLD);
+            text.setTextSize(13 * density);
+            text.setColor(t.dark ? Color.WHITE : Color.BLACK);
+            c.drawText(t.dark ? "Dark" : "Light", left + pad, 6 * density + 13 * density, text);
+            float y = pad + 24 * density;
+            for (int i = 0; i < specs.size(); i++) {
+                AppManifest.Widget spec = specs.get(i);
+                AppManifest.Size size = placed.containsKey(spec.id) ? placed.get(spec.id) : spec.defaultSize;
+                int[] px = env.glassSize(size);
+                RectF glass = new RectF(left + pad, y, left + pad + px[0], y + px[1]);
+                float radius = org.relaychat.agent.apps.GridPacker.Metrics.cornerRadius(size) * density;
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(t.dark ? 0x1AFFFFFF : 0x8CFFFFFF);
+                c.drawRoundRect(glass, radius, radius, p);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(Math.max(1f, 0.5f * density));
+                p.setColor(t.dark ? 0x2EFFFFFF : 0x14000000);
+                c.drawRoundRect(glass, radius, radius, p);
+                p.setStyle(Paint.Style.FILL);
+                Bitmap shot = shots.get(spec.id + "|" + t.dark);
+                if (shot != null) {
+                    c.save();
+                    android.graphics.Path clip = new android.graphics.Path();
+                    clip.addRoundRect(glass, radius, radius, android.graphics.Path.Direction.CW);
+                    c.clipPath(clip);
+                    c.drawBitmap(shot, null, glass, null);
+                    c.restore();
+                }
+                text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                text.setTextSize(12 * density);
+                text.setColor(t.dark ? 0xFFD9D9D9 : 0xFF333333);
+                c.drawText(spec.name + " · " + size.wire.toUpperCase(Locale.ROOT) + (spec.interactive ? " · interactive" : ""), glass.left, glass.bottom + 18 * density, text);
+                y += rowHeights.get(i);
+            }
+        }
+        ByteArrayOutputStream jpeg = new ByteArrayOutputStream();
+        sheet.compress(Bitmap.CompressFormat.JPEG, 82, jpeg);
+        return jpeg.toByteArray();
+    }
+
+    // MARK: Debug
+
+    public JsonObject debugState() {
+        JsonObject o = new JsonObject();
+        o.addProperty("policy", policy.wire);
+        o.addProperty("theme", theme.name());
+        o.addProperty("tabVisible", tabVisible);
+        o.addProperty("pagesAway", pagesAway);
+        o.addProperty("scrolling", scrolling);
+        o.addProperty("morphing", morphing);
+        int inWindow = 0;
+        for (Entry e : entries.values()) if (e.tile != null && e.tile.isAttachedToWindow()) inWindow++;
+        o.addProperty("tilesInWindow", inWindow);
+        JsonArray w = new JsonArray();
+        for (WidgetKey k : window) w.add(k.toString());
+        o.add("window", w);
+        List<String> live = new ArrayList<String>(), lru = new ArrayList<String>();
+        for (Entry e : entries.values()) {
+            if (e.page == null) continue;
+            (window.contains(e.key) ? live : lru).add(e.key.toString());
+        }
+        Collections.sort(live);
+        Collections.sort(lru);
+        JsonArray l = new JsonArray();
+        for (String s : live) l.add(s);
+        o.add("live", l);
+        JsonArray r = new JsonArray();
+        for (String s : lru) r.add(s);
+        o.add("lru", r);
+        JsonArray list = new JsonArray();
+        List<Entry> sorted = new ArrayList<Entry>(entries.values());
+        Collections.sort(sorted, new Comparator<Entry>() {
+            @Override
+            public int compare(Entry a, Entry b) {
+                return a.key.toString().compareTo(b.key.toString());
+            }
+        });
+        for (Entry e : sorted) {
+            JsonObject item = new JsonObject();
+            item.addProperty("key", e.key.toString());
+            item.addProperty("live", e.page != null);
+            item.addProperty("ready", e.ready != null ? e.ready.how : "");
+            item.addProperty("readyMs", e.ready != null ? e.ready.ms : -1);
+            item.addProperty("version", e.page != null && e.page.pinnedVersion() != null ? e.page.pinnedVersion() : "");
+            item.addProperty("tile", e.tile != null);
+            item.addProperty("liveShown", e.tile != null && e.tile.liveShown());
+            item.addProperty("showing", e.tile != null ? e.tile.showing() : "");
+            item.addProperty("parked", e.parked);
+            item.addProperty("landed", e.landed);
+            item.addProperty("snapshotFresh", e.snapshotFresh);
+            item.addProperty("pageIn", where(e));
+            item.addProperty("pageInWindow", e.page != null && e.page.webView().isAttachedToWindow());
+            item.addProperty("snapshot", e.snapshot != null);
+            item.addProperty("snapshotOnDisk", new File(snapshotBase(e.key, theme.name()).getPath() + ".png").exists());
+            item.addProperty("snapshotVersion", e.snapshotMeta != null ? e.snapshotMeta.version : "");
+            item.addProperty("stale", e.stale);
+            JsonArray size = new JsonArray();
+            size.add(e.width);
+            size.add(e.height);
+            item.add("size", size);
+            item.addProperty("interactive", e.spec.interactive);
+            if (e.ready != null) {
+                item.add("overflow", e.ready.overflow());
+                item.addProperty("background", WidgetReports.background(e.ready.background, e.ready.htmlBackground));
+            }
+            if (e.page != null) {
+                JsonArray console = new JsonArray();
+                String[] lines = e.page.consoleLines();
+                for (int i = Math.max(0, lines.length - 8); i < lines.length; i++) console.add(lines[i]);
+                item.add("console", console);
+                item.addProperty("rendererRestarts", e.page.debugState().get("rendererRestarts").getAsInt());
+            }
+            list.add(item);
+        }
+        o.add("entries", list);
+        JsonObject s = new JsonObject();
+        for (Map.Entry<String, Integer> me : stats.entrySet()) s.addProperty(me.getKey(), me.getValue());
+        o.add("stats", s);
+        int snaps = stats.containsKey("snapshots") ? stats.get("snapshots") : 0;
+        o.addProperty("snapshotDrawMsAvg", snaps > 0 ? snapshotMsTotal / snaps : 0);
+        o.addProperty("snapshotDrawMsMax", snapshotMsMax);
+        JsonArray lg = new JsonArray();
+        synchronized (log) {
+            for (int i = Math.max(0, log.size() - 40); i < log.size(); i++) lg.add(log.get(i));
+        }
+        o.add("log", lg);
+        return o;
+    }
+}

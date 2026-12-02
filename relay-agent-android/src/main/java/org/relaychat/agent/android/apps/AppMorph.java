@@ -1,0 +1,661 @@
+package org.relaychat.agent.android.apps;
+
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Outline;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.os.SystemClock;
+import android.view.Choreographer;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
+import android.view.animation.PathInterpolator;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * The tile → app morph (docs/relay-agent-browser.md "The morph"; iOS {@code RelayAppMorph}, {@code RelayAppView}): a
+ * tap pushes the app screen without the stack's slide and morphs it out of the tile. The screen's root is a {@link Stage}
+ * (transparent, so the live tab shows under it while it morphs) holding a dim of the list colour and the app's
+ * {@link Stage#card}: laid out full size from the first frame, scaled to the tile's width and placed on it with a rounded
+ * clip, one animator (360 ms, {@code PathInterpolator(0.2, 0, 0, 1)}, the demo's) moving the scale, the place and the
+ * clip, the tile's picture cross-fading into the app over the first 35%. The ready gate: it starts when the app has
+ * loaded or after 120 ms; an app not loaded by then fades in when it is (the picture flies alone). The way back runs into
+ * the tile's <i>current</i> rect (or scales to 0.85 and fades when the tile is off screen); a left-edge pan scrubs it.
+ * Rects are in window coordinates, measured when used.
+ */
+public final class AppMorph {
+    public static final long DURATION_MS = 360;
+    public static final long READY_GATE_MS = 120;
+    /** DEBUG: slows the morph down (frame captures at ×10). */
+    public static volatile float slowFactor = 1f;
+    /** The last morph's marks and geometry (DEBUG state). */
+    public static volatile JsonObject lastMarks = new JsonObject();
+    public static final JsonObject lastGeometry = new JsonObject();
+    public static final JsonObject lastProbe = new JsonObject();
+
+    public static PathInterpolator curve() {
+        return new PathInterpolator(0.2f, 0f, 0f, 1f);
+    }
+
+    /** The tile: its rect in window px, its picture, its corner radius (px). */
+    public static final class Source {
+        public final RectF rect;
+        public final Bitmap picture;
+        public final float radius;
+
+        public Source(RectF rect, Bitmap picture, float radius) {
+            this.rect = rect;
+            this.picture = picture;
+            this.radius = radius;
+        }
+    }
+
+    /** What the morph asks of the tab. */
+    public interface Tile {
+        /** The tile now (for the way back): null when it is not on screen. {@code landing}: the picture the tile shows when the morph lands. */
+        Source current(boolean landing);
+
+        /** Hides the real tile's glass and widget (not its name) while its picture flies, and shows it again. */
+        void setHidden(boolean hidden);
+
+        /** DEBUG: the tile as the grid sees it ({@code inWindow}, {@code onScreen}, {@code hidden}, {@code rect}, {@code grid}). */
+        JsonObject debug();
+    }
+
+    private final Source source;
+    private final Tile tile;
+    private final long tappedAt = SystemClock.elapsedRealtime();
+    private final Map<String, Long> marks = new LinkedHashMap<String, Long>();
+
+    public AppMorph(Source source, Tile tile) {
+        this.source = source;
+        this.tile = tile;
+        lastGeometry.entrySet().clear();
+        lastProbe.entrySet().clear();
+    }
+
+    public Source source() {
+        return source;
+    }
+
+    public Tile tile() {
+        return tile;
+    }
+
+    /** {@code push}, {@code morph_start}, {@code first_load}, {@code open_done}, {@code close_start}, {@code close_done}: ms since the tap. */
+    public void mark(String name) {
+        if (marks.containsKey(name)) return;
+        marks.put(name, SystemClock.elapsedRealtime() - tappedAt);
+        JsonObject o = new JsonObject();
+        for (Map.Entry<String, Long> e : marks.entrySet()) o.addProperty(e.getKey(), e.getValue());
+        lastMarks = o;
+    }
+
+    static JsonArray list(RectF r) {
+        JsonArray a = new JsonArray();
+        a.add(Math.round(r.left * 100) / 100.0);
+        a.add(Math.round(r.top * 100) / 100.0);
+        a.add(Math.round(r.width() * 100) / 100.0);
+        a.add(Math.round(r.height() * 100) / 100.0);
+        return a;
+    }
+
+    static RectF windowRect(View v) {
+        int[] loc = new int[2];
+        v.getLocationInWindow(loc);
+        return new RectF(loc[0], loc[1], loc[0] + v.getWidth(), loc[1] + v.getHeight());
+    }
+
+    /** A picture that draws its bitmap stretched into a rect of the card (the visible part, at any clip). */
+    static final class Picture extends View {
+        Bitmap bitmap;
+        final RectF rect = new RectF();
+        final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+
+        Picture(Context c) {
+            super(c);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (bitmap != null && !bitmap.isRecycled()) canvas.drawBitmap(bitmap, null, rect, paint);
+        }
+    }
+
+    /**
+     * An app screen's root: the dim, the card (the app: its web view and capsule go into {@link #content}) and, for the
+     * pan, a picture of the tab under it. Transparent while it morphs.
+     */
+    public static final class Stage extends FrameLayout {
+        /** What the screen does for the stage. */
+        public interface Host {
+            /** A picture of what the app covers (the tab), for the pan; null when there is none. */
+            Bitmap underlay();
+
+            /** The pan went far enough: close the screen (its close morph continues from where the finger left it). */
+            void closeByPan();
+
+            /** The list colour (the dim). */
+            int dimColor();
+        }
+
+        public final FrameLayout card;
+        public final FrameLayout content;
+        private final View dim;
+        private final ImageView underlay;
+        private final Picture picture;
+        private Host host;
+        private AppMorph morph;
+        /** 0 = the tile, 1 = full screen. */
+        private float progress = 1f;
+        private float clipH;
+        private float radius;
+        private float endRadius;
+        private ValueAnimator animator;
+        private String state = "none";
+        private boolean appLoaded;
+        private boolean appFadedIn = true;
+        private RectF from;
+        private float fromRadius;
+        private boolean scalingAway;
+        private Runnable onClosed;
+        // The left-edge pan.
+        private final float edge;
+        private final int slop;
+        private float downX, downY;
+        private boolean edgeDown, panning;
+        private VelocityTracker velocity;
+        private Probe probe;
+
+        public Stage(Context context) {
+            super(context);
+            float d = context.getResources().getDisplayMetrics().density;
+            edge = 20 * d;
+            slop = ViewConfiguration.get(context).getScaledTouchSlop();
+            underlay = new ImageView(context);
+            underlay.setScaleType(ImageView.ScaleType.FIT_XY);
+            underlay.setVisibility(GONE);
+            addView(underlay, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            dim = new View(context);
+            dim.setAlpha(0f);
+            addView(dim, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            card = new FrameLayout(context);
+            card.setPivotX(0);
+            card.setPivotY(0);
+            card.setClipToOutline(false);
+            card.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), Math.round(clipH > 0 ? clipH : view.getHeight()), radius);
+                }
+            });
+            addView(card, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            content = new FrameLayout(context);
+            card.addView(content, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            picture = new Picture(context);
+            picture.setAlpha(0f);
+            card.addView(picture, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+
+        public void setHost(Host host) {
+            this.host = host;
+            dim.setBackgroundColor(host.dimColor());
+        }
+
+        public AppMorph morph() {
+            return morph;
+        }
+
+        public String state() {
+            return state;
+        }
+
+        public float progress() {
+            return progress;
+        }
+
+        /** The app's background while it is full screen (its own colour under the page). */
+        public void setCardBackground(int color) {
+            card.setBackgroundColor(color);
+        }
+
+        /** Prepares the open: the card on the tile, the picture over it (before the first frame). */
+        public void prepareOpen(AppMorph m) {
+            morph = m;
+            from = new RectF(m.source.rect);
+            fromRadius = m.source.radius;
+            picture.bitmap = m.source.picture;
+            state = "waiting";
+            m.tile.setHidden(true);
+            dim.setAlpha(0f);
+            apply(0f);
+        }
+
+        /** The app's page finished its first load (the gate opens; an app that missed it fades in). */
+        public void appLoaded() {
+            if (appLoaded) return;
+            appLoaded = true;
+            if (morph != null) morph.mark("first_load");
+            if (!appFadedIn) {
+                appFadedIn = true;
+                content.animate().alpha(1f).setDuration(200).start();
+                picture.animate().alpha(0f).setDuration(200).start();
+            }
+        }
+
+        public boolean isAppLoaded() {
+            return appLoaded;
+        }
+
+        /** Runs the open after the gate (first load or 120 ms); {@code done} when it has landed full screen. */
+        public void startOpen(final Runnable done) {
+            if (morph == null) {
+                done.run();
+                return;
+            }
+            final long gate = Math.round(READY_GATE_MS * slowFactor);
+            final long t0 = SystemClock.uptimeMillis();
+            Choreographer.getInstance().postFrameCallback(new Choreographer.FrameCallback() {
+                @Override
+                public void doFrame(long frameTimeNanos) {
+                    if (!appLoaded && SystemClock.uptimeMillis() - t0 < gate) {
+                        Choreographer.getInstance().postFrameCallback(this);
+                        return;
+                    }
+                    runOpen(done);
+                }
+            });
+        }
+
+        private void runOpen(final Runnable done) {
+            if (getWidth() == 0) {
+                post(new Runnable() {
+                    @Override
+                    public void run() {
+                        runOpen(done);
+                    }
+                });
+                return;
+            }
+            morph.mark("morph_start");
+            // Measured when used: the tile's rect now, in window coordinates (the stage converts it).
+            Source now = morph.tile.current(false);
+            if (now != null) from = new RectF(now.rect);
+            geometry("open", from);
+            appFadedIn = appLoaded;
+            content.setAlpha(appLoaded ? 1f : 0f);
+            state = "opening";
+            probe = Probe.start("open", this);
+            animate(progress, 1f, new Runnable() {
+                @Override
+                public void run() {
+                    state = "open";
+                    morph.mark("open_done");
+                    if (appLoaded) picture.setAlpha(0f);
+                    morph.tile.setHidden(false);
+                    card.setClipToOutline(false);
+                    probe.end(20);
+                    done.run();
+                }
+            });
+        }
+
+        /**
+         * The way back: into the tile's current rect (asked now, with the tab under the app again), or, when it is off
+         * screen, a scale to 0.85 and a fade. {@code done} in the frame the screen should go.
+         */
+        public void startClose(final Runnable done) {
+            if (morph == null) {
+                done.run();
+                return;
+            }
+            morph.mark("close_start");
+            state = "closing";
+            underlay.setVisibility(GONE);
+            Source target = morph.tile.current(true);
+            if (target != null) {
+                from = new RectF(target.rect);
+                fromRadius = target.radius;
+                if (target.picture != null) picture.bitmap = target.picture;
+                morph.tile.setHidden(true);
+                scalingAway = false;
+            } else {
+                scalingAway = true;
+            }
+            geometry("close", target != null ? target.rect : null);
+            probe = Probe.start("close", this);
+            animate(progress, 0f, new Runnable() {
+                @Override
+                public void run() {
+                    state = "gone";
+                    morph.mark("close_done");
+                    if (!scalingAway) {
+                        JsonObject landed = new JsonObject();
+                        landed.add("rect", list(currentRect()));
+                        synchronized (lastGeometry) {
+                            lastGeometry.add("landed", landed);
+                        }
+                    }
+                    // The real tile comes back in the frame the picture goes.
+                    morph.tile.setHidden(false);
+                    probe.end(30);
+                    done.run();
+                }
+            });
+        }
+
+        private void animate(final float a, final float b, final Runnable end) {
+            if (animator != null) animator.cancel();
+            float span = Math.abs(b - a);
+            animator = ValueAnimator.ofFloat(a, b);
+            animator.setDuration(Math.max(1, Math.round(DURATION_MS * slowFactor * Math.max(0.15f, span))));
+            animator.setInterpolator(span >= 0.99f ? curve() : new android.view.animation.DecelerateInterpolator());
+            animator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                @Override
+                public void onAnimationUpdate(ValueAnimator va) {
+                    apply((Float) va.getAnimatedValue());
+                }
+            });
+            animator.addListener(new AnimatorListenerAdapter() {
+                boolean ended;
+
+                @Override
+                public void onAnimationCancel(Animator animation) {
+                    // Cut short (the stack's 1.5 s safety, a new morph): land where it was going.
+                    if (ended) return;
+                    ended = true;
+                    apply(b);
+                    end.run();
+                }
+
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    if (ended) return;
+                    ended = true;
+                    animator = null;
+                    end.run();
+                }
+            });
+            animator.start();
+        }
+
+        /** The card at progress {@code p} (0 the tile, 1 full screen). */
+        void apply(float p) {
+            progress = p;
+            float w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0 || from == null) return;
+            int[] loc = new int[2];
+            getLocationInWindow(loc);
+            if (scalingAway && "closing".equals(state)) {
+                // Off screen: scale to 0.85 around the centre and fade.
+                float s = 0.85f + 0.15f * p;
+                card.setPivotX(w / 2f);
+                card.setPivotY(h / 2f);
+                card.setScaleX(s);
+                card.setScaleY(s);
+                card.setTranslationX(0);
+                card.setTranslationY(0);
+                card.setAlpha(p);
+                dim.setAlpha(p);
+                clipH = h;
+                radius = endRadius;
+                card.invalidateOutline();
+                return;
+            }
+            card.setPivotX(0);
+            card.setPivotY(0);
+            card.setAlpha(1f);
+            float tx = from.left - loc[0], ty = from.top - loc[1];
+            float s0 = from.width() / w;
+            float s = s0 + (1f - s0) * p;
+            card.setScaleX(s);
+            card.setScaleY(s);
+            card.setTranslationX(tx * (1f - p));
+            card.setTranslationY(ty * (1f - p));
+            float visibleH = from.height() + (h - from.height()) * p;
+            clipH = visibleH / s;
+            radius = (fromRadius + (endRadius - fromRadius) * p) / s;
+            card.setClipToOutline(p < 1f);
+            card.invalidateOutline();
+            picture.rect.set(0, 0, w, clipH);
+            if (appFadedIn || "closing".equals(state)) {
+                // The tile's picture cross-fades into the app over the first 35% (on the way back, the last 35%).
+                picture.setAlpha(Math.max(0f, 1f - p / 0.35f));
+            } else {
+                picture.setAlpha(1f);
+            }
+            picture.invalidate();
+            dim.setAlpha(Math.min(1f, p));
+        }
+
+        /** The card's visible rect in window coordinates. */
+        RectF currentRect() {
+            int[] loc = new int[2];
+            getLocationInWindow(loc);
+            float s = card.getScaleX();
+            float x = loc[0] + card.getTranslationX() + card.getPivotX() * (1 - s);
+            float y = loc[1] + card.getTranslationY() + card.getPivotY() * (1 - s);
+            return new RectF(x, y, x + card.getWidth() * s, y + clipH * s);
+        }
+
+        boolean flying() {
+            return ("opening".equals(state) || "closing".equals(state) || "waiting".equals(state)) && isAttachedToWindow();
+        }
+
+        private void geometry(String phase, RectF used) {
+            JsonObject g = new JsonObject();
+            if (used != null) g.add("rect", list(used));
+            JsonObject t = morph.tile.debug();
+            if (t.has("rect")) g.add("tile", t.get("rect"));
+            if (t.has("grid")) g.add("grid", t.get("grid"));
+            g.add("appView", list(windowRect(this)));
+            View root = getRootView();
+            g.add("window", list(new RectF(0, 0, root.getWidth(), root.getHeight())));
+            g.addProperty("tileHidden", t.has("hidden") && t.get("hidden").getAsBoolean());
+            g.addProperty("scaleAway", used == null);
+            synchronized (lastGeometry) {
+                lastGeometry.add(phase, g);
+            }
+        }
+
+        // MARK: The left-edge pan
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            if (morph == null || !"open".equals(state)) return super.onInterceptTouchEvent(ev);
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = ev.getX();
+                    downY = ev.getY();
+                    edgeDown = downX <= edge;
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (edgeDown && ev.getX() - downX > slop && Math.abs(ev.getX() - downX) > Math.abs(ev.getY() - downY)) {
+                        beginPan();
+                        return true;
+                    }
+                    break;
+                default:
+                    edgeDown = false;
+                    break;
+            }
+            return super.onInterceptTouchEvent(ev);
+        }
+
+        private void beginPan() {
+            panning = true;
+            velocity = VelocityTracker.obtain();
+            Bitmap under = host != null ? host.underlay() : null;
+            if (under != null) {
+                underlay.setImageBitmap(under);
+                underlay.setVisibility(VISIBLE);
+            }
+            Source target = morph.tile.current(true);
+            if (target != null) {
+                from = new RectF(target.rect);
+                fromRadius = target.radius;
+                if (target.picture != null) picture.bitmap = target.picture;
+                scalingAway = false;
+            }
+            state = "panning";
+            morph.tile.setHidden(target != null);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (!panning) return super.onTouchEvent(ev);
+            velocity.addMovement(ev);
+            float w = Math.max(1, getWidth());
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = Math.max(0, ev.getX() - downX);
+                    apply(1f - Math.min(1f, dx / w));
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    velocity.computeCurrentVelocity(1000);
+                    float vx = velocity.getXVelocity();
+                    velocity.recycle();
+                    velocity = null;
+                    panning = false;
+                    boolean finish = ev.getActionMasked() == MotionEvent.ACTION_UP && (1f - progress > 0.35f || vx > 1000 * getResources().getDisplayMetrics().density);
+                    if (finish && host != null) {
+                        state = "open";
+                        host.closeByPan();
+                    } else {
+                        state = "closing";
+                        animate(progress, 1f, new Runnable() {
+                            @Override
+                            public void run() {
+                                state = "open";
+                                underlay.setVisibility(GONE);
+                                underlay.setImageDrawable(null);
+                                morph.tile.setHidden(false);
+                                card.setClipToOutline(false);
+                            }
+                        });
+                    }
+                    return true;
+                }
+                default:
+                    return true;
+            }
+        }
+
+        /** No morph: the stage is just the screen (a host without a tile, or a screen opened another way). */
+        public void plain() {
+            morph = null;
+            state = "none";
+            dim.setAlpha(1f);
+            card.setScaleX(1);
+            card.setScaleY(1);
+            card.setTranslationX(0);
+            card.setTranslationY(0);
+            card.setClipToOutline(false);
+        }
+
+        public JsonObject debugState() {
+            JsonObject o = new JsonObject();
+            o.addProperty("state", state);
+            o.addProperty("hasMorph", morph != null);
+            o.addProperty("progress", Math.round(progress * 1000) / 1000.0);
+            o.addProperty("appLoaded", appLoaded);
+            if (morph != null) o.add("card", list(currentRect()));
+            return o;
+        }
+    }
+
+    /**
+     * DEBUG: checks the hand-over on every frame of a morph phase (iOS {@code RelayMorphProbe}): a frame is good when the
+     * tile has exactly one picture, the flying one or the real tile, never both and never neither. Keeps the longest
+     * frame (a stall of the main thread shows there).
+     */
+    static final class Probe implements Choreographer.FrameCallback {
+        private final String name;
+        private final Stage stage;
+        private long last = -1;
+        private int frames, violations, longFrames;
+        private double maxFrameMs;
+        private int remainingAfterEnd = -1;
+        private final JsonObject phases = new JsonObject();
+        private final JsonArray samples = new JsonArray();
+
+        private Probe(String name, Stage stage) {
+            this.name = name;
+            this.stage = stage;
+        }
+
+        static Probe start(String name, Stage stage) {
+            Probe p = new Probe(name, stage);
+            synchronized (lastProbe) {
+                lastProbe.remove(name);
+            }
+            Choreographer.getInstance().postFrameCallback(p);
+            return p;
+        }
+
+        void end(int moreFrames) {
+            if (remainingAfterEnd < 0) remainingAfterEnd = moreFrames;
+        }
+
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            if (last >= 0) {
+                double ms = (frameTimeNanos - last) / 1e6;
+                maxFrameMs = Math.max(maxFrameMs, ms);
+                if (ms > 34) longFrames++;
+            }
+            last = frameTimeNanos;
+            frames++;
+            String phase = stage.isAttachedToWindow() ? stage.state : "gone";
+            phases.addProperty(phase, (phases.has(phase) ? phases.get(phase).getAsInt() : 0) + 1);
+            boolean flying = stage.flying() && stage.morph != null && stage.progress < 1f;
+            JsonObject t = stage.morph != null ? stage.morph.tile.debug() : new JsonObject();
+            boolean onScreen = t.has("onScreen") && t.get("onScreen").getAsBoolean();
+            boolean real = t.has("inWindow") && t.get("inWindow").getAsBoolean() && onScreen && !(t.has("hidden") && t.get("hidden").getAsBoolean());
+            boolean good = "open".equals(phase) || flying != real || (!onScreen && !flying);
+            if (!good) {
+                violations++;
+                if (samples.size() < 12) {
+                    JsonObject v = new JsonObject();
+                    v.addProperty("frame", frames);
+                    v.addProperty("phase", phase);
+                    v.addProperty("flying", flying);
+                    v.addProperty("tile", real);
+                    samples.add(v);
+                }
+            }
+            if (remainingAfterEnd >= 0 && remainingAfterEnd-- == 0 || frames > 2000) {
+                JsonObject o = new JsonObject();
+                o.addProperty("frames", frames);
+                o.addProperty("violations", violations);
+                o.add("samples", samples);
+                o.addProperty("maxFrameMs", Math.round(maxFrameMs * 10) / 10.0);
+                o.addProperty("longFrames", longFrames);
+                o.add("phases", phases);
+                synchronized (lastProbe) {
+                    lastProbe.add(name, o);
+                }
+                return;
+            }
+            Choreographer.getInstance().postFrameCallback(this);
+        }
+    }
+}

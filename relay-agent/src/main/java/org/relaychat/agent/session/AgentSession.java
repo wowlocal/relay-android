@@ -352,7 +352,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
 
     /** Ack lane: claims the command, then queues it on the session thread. */
     private void claimAndQueue(final AgentCommand command) {
-        if (command.action.equals("app_report") && !showsApp(command.string("app"))) {
+        if (command.action.equals("app_report") && !showsApp(command.string("app")) && !showsWidgets(command.string("app"))) {
             // A device that shows the app claims its load report first; this one answers only if none does.
             sleep(timing.appReportDelayMs);
         }
@@ -378,6 +378,19 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 queueClaimed(command, cancelRequested[0]);
             }
         });
+    }
+
+    /** Whether this device shows the Apps tab with one of the app's widgets, for the app_report claim. Ack lane. */
+    private boolean showsWidgets(String appId) {
+        AgentHost.Apps a = apps;
+        if (a == null || appId == null || appId.isEmpty()) {
+            return false;
+        }
+        try {
+            return a.showsWidgetsOf(appId.toLowerCase(java.util.Locale.ROOT));
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** Whether this device shows the app now (its screen is open), for the app_report claim. Ack lane. */
@@ -826,7 +839,11 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         Integer waitArg = command.integer("wait_ms");
         long wait = Math.min(Math.max(waitArg != null ? waitArg : 3_000, 200), 15_000);
         boolean background = !app.isForeground();
-        com.google.gson.JsonArray widgets = a.widgetReports(appId, want, background);
+        // Widgets first: they render whether or not the app is open (docs/relay-agent-browser.md "Widgets").
+        com.google.gson.JsonArray widgets = a.widgetReports(appId, want, background, Math.max(wait, 4_000));
+        boolean wantsSheet = "widgets".equals(command.string("screenshot"));
+        Boolean shotArg = command.bool("screenshot");
+        boolean wantsShot = shotArg != null && shotArg;
         AgentHost.AppPage screen = a.openScreen(appId);
         if (screen == null) {
             AgentResult result = AgentResult.ok(name + " is not open on the person's phone; " + want
@@ -837,6 +854,9 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             if (widgets != null) {
                 result.extra.add("widgets", widgets);
                 result.outcome += "; " + describeWidgets(widgets);
+                if ((wantsShot || wantsSheet) && !background) {
+                    result.imageJpeg = a.widgetSheet(appId);
+                }
             }
             return result;
         }
@@ -854,27 +874,18 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         PageRuntime runtime = screen.runtime();
         if (runtime != null) {
             result.url = runtime.url();
-            Boolean shot = command.bool("screenshot");
-            if (shot != null && shot) {
-                result.imageJpeg = runtime.screenshotJpeg(900, 70);
-            }
+        }
+        if (wantsSheet && widgets != null && !background) {
+            result.imageJpeg = a.widgetSheet(appId);
+        } else if (wantsShot && runtime != null) {
+            result.imageJpeg = runtime.screenshotJpeg(900, 70);
         }
         return result;
     }
 
-    /** One line about the widgets of an app_report (iOS {@code describeWidgets}, shortened). */
+    /** The outcome's part about the widgets of an app_report (iOS {@code describeWidgets}). */
     static String describeWidgets(com.google.gson.JsonArray widgets) {
-        int rendered = 0;
-        String reason = null;
-        for (com.google.gson.JsonElement e : widgets) {
-            JsonObject w = e.getAsJsonObject();
-            if (w.has("rendered") && w.get("rendered").getAsBoolean()) {
-                rendered++;
-            } else if (reason == null && w.has("reason")) {
-                reason = w.get("reason").getAsString();
-            }
-        }
-        return widgets.size() + " widget" + (widgets.size() == 1 ? "" : "s") + ", " + rendered + " rendered" + (reason != null ? " (" + reason + ")" : "");
+        return org.relaychat.agent.apps.WidgetReports.describe(widgets);
     }
 
     /** Asks the person (blocking the runner) until they answer, the bot cancels, or the deadline. */

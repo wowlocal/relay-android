@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import org.junit.After;
 import org.junit.Test;
 import org.relaychat.agent.session.AgentHost;
+import org.relaychat.agent.session.AgentSession;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -116,8 +117,24 @@ public class AppVerbsTest {
         }
 
         @Override
-        public JsonArray widgetReports(String appId, String version, boolean background) {
-            if (!background) return null;
+        public byte[] widgetSheet(String appId) {
+            return sheet;
+        }
+
+        @Override
+        public boolean showsWidgetsOf(String appId) {
+            return showsWidgets;
+        }
+
+        volatile JsonArray frontWidgets;
+        volatile byte[] sheet;
+        volatile boolean showsWidgets;
+        volatile long lastTimeout;
+
+        @Override
+        public JsonArray widgetReports(String appId, String version, boolean background, long timeoutMs) {
+            lastTimeout = timeoutMs;
+            if (!background) return frontWidgets;
             JsonArray a = new JsonArray();
             JsonObject w = new JsonObject();
             w.addProperty("id", "today");
@@ -176,6 +193,47 @@ public class AppVerbsTest {
         JsonObject w = r.getAsJsonArray("widgets").get(0).getAsJsonObject();
         assertFalse(w.get("rendered").getAsBoolean());
         assertEquals("relay in background", str(w, "reason"));
+    }
+
+    @Test
+    public void appReportInFrontCarriesEveryWidgetsReportTheProblemsAndTheContactSheet() {
+        FakePlugin plugin = new FakePlugin();
+        Apps[] apps = new Apps[1];
+        device(plugin, apps);
+        JsonArray w = new JsonArray();
+        w.add(org.relaychat.agent.apps.WidgetReports.notRendered(new org.relaychat.agent.apps.AppManifest.Widget("today", "Today", "w.html",
+                java.util.Arrays.asList(org.relaychat.agent.apps.AppManifest.Size.S), org.relaychat.agent.apps.AppManifest.Size.S, "/", false),
+                org.relaychat.agent.apps.AppManifest.Size.S, true, "tile", "not ready within 4000 ms", null));
+        apps[0].frontWidgets = w;
+        apps[0].sheet = new byte[]{(byte) 0xFF, (byte) 0xD8, 1, 2};
+        JsonObject r = run(plugin, "app_report", "{\"app\":\"counter\",\"version\":\"v1\",\"screenshot\":\"widgets\",\"wait_ms\":1000}");
+        assertTrue(r.toString(), r.get("ok").getAsBoolean());
+        assertEquals(1, r.getAsJsonArray("widgets").size());
+        assertTrue(str(r, "outcome"), str(r, "outcome").contains("widgets: today@s not rendered (not ready within 4000 ms)"));
+        assertNotNull("screenshot widgets: the contact sheet", str(r, "image_base64"));
+        assertEquals("widgets get at least 4 s", 4_000, apps[0].lastTimeout);
+        // screenshot: true with the app closed is the contact sheet too.
+        JsonObject r2 = run(plugin, "app_report", "{\"app\":\"counter\",\"version\":\"v1\",\"screenshot\":true,\"wait_ms\":6000}");
+        assertNotNull(str(r2, "image_base64"));
+        assertEquals(6_000, apps[0].lastTimeout);
+    }
+
+    @Test
+    public void aDeviceShowingTheAppsWidgetsClaimsTheReportAtOnce() {
+        FakePlugin plugin = new FakePlugin();
+        AgentSession.Timing slow = Fakes.fastTiming();
+        slow.appReportDelayMs = 3_000;
+        slow.ackWindowMs = 8_000;
+        Fakes.Device d = new Fakes.Device("p7-claim", plugin, new org.relaychat.agent.store.KeyValueStore.Memory(), new org.relaychat.agent.store.KeyValueStore.Memory(), slow);
+        Apps a = new Apps(d.screens);
+        d.session.setApps(a);
+        devices.add(d);
+        a.showsWidgets = true;
+        long started = System.nanoTime();
+        JsonObject r = run(plugin, "app_report", "{\"app\":\"counter\",\"version\":\"v1\"}");
+        long ms = (System.nanoTime() - started) / 1_000_000;
+        assertTrue(r.toString(), r.get("ok").getAsBoolean());
+        assertTrue("claimed without the 3 s wait (" + ms + " ms)", ms < 2_500);
     }
 
     @Test

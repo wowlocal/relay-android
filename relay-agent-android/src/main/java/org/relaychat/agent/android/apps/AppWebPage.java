@@ -79,7 +79,22 @@ public final class AppWebPage {
     static final String NATIVE_OBJECT = "__relayNative";
     static final java.util.Set<String> APP_ORIGINS = Collections.singleton("https://*" + AppRouter.HOST_SUFFIX);
 
-    public enum Purpose { SHOW, RESET }
+    public enum Purpose { SHOW, RESET, WIDGET }
+
+    /**
+     * What a widget page tells its host (docs/relay-agent-browser.md "Widget pages"; iOS {@code RelayAppPage} purpose
+     * {@code .widget}). Main thread.
+     */
+    public interface WidgetListener {
+        /** The page became ready (again after a reload; a {@code signal} after an {@code auto} one too). */
+        void onReady(org.relaychat.agent.apps.WidgetReports.Ready ready);
+
+        /** Open the app at this path: a tap outside an interactive widget's controls, a link, {@code relay.widget.open}. */
+        void onOpen(String path);
+
+        /** The person used one of an interactive widget's controls. */
+        void onUsed();
+    }
 
     /** What the screen hosting the page does for it. */
     public interface Host {
@@ -177,6 +192,7 @@ public final class AppWebPage {
     }
 
     private static String bridgeSource;
+    private static String widgetSource;
 
     public final String appId;
     public final String account;
@@ -205,6 +221,15 @@ public final class AppWebPage {
     private CountDownLatch resetLatch;
     private int rendererRestarts;
     private String startPath = "/";
+    /** A widget page: its spec, size and theme (null otherwise). */
+    private final org.relaychat.agent.apps.AppManifest.Widget widgetSpec;
+    private final org.relaychat.agent.apps.AppManifest.Size widgetSize;
+    private WidgetTheme widgetTheme;
+    private volatile WidgetListener widgetListener;
+    private androidx.webkit.ScriptHandler widgetScript;
+    private volatile org.relaychat.agent.apps.WidgetReports.Ready widgetReady;
+    private int answerSeq;
+    private final Map<Integer, android.webkit.ValueCallback<String>> answers = new java.util.HashMap<Integer, android.webkit.ValueCallback<String>>();
     private volatile NativeHandler nativeHandler;
     /** The document's generation: a new main document cancels the calls of the one before. */
     private long generation;
@@ -214,6 +239,16 @@ public final class AppWebPage {
     private final Map<Integer, byte[]> bodies = new java.util.HashMap<Integer, byte[]>();
 
     private AppWebPage(Context context, String appId, String account, AppRouter.Source source, boolean dark, Purpose purpose, Host host) {
+        this(context, appId, account, source, dark, purpose, host, null, null, null, null);
+    }
+
+    private AppWebPage(Context context, String appId, String account, AppRouter.Source source, boolean dark, Purpose purpose, Host host,
+                       org.relaychat.agent.apps.AppManifest.Widget widget, org.relaychat.agent.apps.AppManifest.Size size, WidgetTheme theme,
+                       WidgetListener listener) {
+        this.widgetSpec = widget;
+        this.widgetSize = size;
+        this.widgetTheme = theme;
+        this.widgetListener = listener;
         this.baseContext = context;
         this.appId = appId.toLowerCase(java.util.Locale.ROOT);
         this.account = account;
@@ -260,6 +295,23 @@ public final class AppWebPage {
     }
 
     private boolean lastOnProfile;
+
+    /**
+     * A widget page (main thread): the app's {@code entry} loaded top level at its origin with {@code ?widget=<id>&size=
+     * <s>}, transparent, no scrolling, overscroll or selection, {@code prefers-color-scheme} from {@code theme}, the
+     * widget script at document start after the bridge. Nothing loads until {@link #load}.
+     */
+    public static AppWebPage createWidget(Context context, String appId, String account, AppRouter.Source source,
+                                          org.relaychat.agent.apps.AppManifest.Widget widget, org.relaychat.agent.apps.AppManifest.Size size,
+                                          WidgetTheme theme, Host host, WidgetListener listener) {
+        if (bridgeSource == null) {
+            bridgeSource = asset(context, "relay-agent/app-bridge.js");
+        }
+        if (widgetSource == null) {
+            widgetSource = asset(context, "relay-agent/widget.js");
+        }
+        return new AppWebPage(context, appId, account, source, theme.dark, Purpose.WIDGET, host, widget, size, theme, listener);
+    }
 
     /** A new page (main thread); nothing loads until {@link #load}. */
     public static AppWebPage create(Context context, String appId, String account, AppRouter.Source source, boolean dark, Purpose purpose, Host host) {
@@ -312,10 +364,36 @@ public final class AppWebPage {
             // The page's own dark styles (prefers-color-scheme), never Chrome's automatic darkening.
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, false);
         }
-        w.setBackgroundColor(dark ? 0xFF000000 : 0xFFFFFFFF);
-        w.setOverScrollMode(WebView.OVER_SCROLL_IF_CONTENT_SCROLLS);
-        // The agent's page runtime (its document-start prelude) and the app's console for its `console` verb.
-        ScriptRuntime.onBrowserWebView(w);
+        boolean widget = purpose == Purpose.WIDGET;
+        if (widget) {
+            // Over native glass: transparent, no scrolling or overscroll (the Apps tab scrolls), no selection or long
+            // press menu; laid out at its tile's size (no wide viewport). Touches: the tile decides (non-interactive
+            // widgets are tapped as a whole).
+            w.setBackgroundColor(0x00000000);
+            w.setVerticalScrollBarEnabled(false);
+            w.setHorizontalScrollBarEnabled(false);
+            w.setOverScrollMode(WebView.OVER_SCROLL_NEVER);
+            s.setUseWideViewPort(false);
+            s.setLoadWithOverviewMode(false);
+            s.setSupportZoom(false);
+            s.setBuiltInZoomControls(false);
+            w.setLongClickable(false);
+            w.setHapticFeedbackEnabled(false);
+            w.setOnLongClickListener(new android.view.View.OnLongClickListener() {
+                @Override
+                public boolean onLongClick(android.view.View v) {
+                    return true;
+                }
+            });
+            w.setImportantForAccessibility(widgetSpec.interactive ? android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                    : android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        } else {
+            w.setBackgroundColor(dark ? 0xFF000000 : 0xFFFFFFFF);
+            w.setOverScrollMode(WebView.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        }
+        // The agent's page runtime (its document-start prelude) and the app's console for its `console` verb. Widget
+        // pages get no prelude (the debug remote's widget-js injects it when used).
+        if (!widget) ScriptRuntime.onBrowserWebView(w);
         ScriptRuntime runtime = ScriptRuntime.of(w);
         if (runtime != null) {
             runtime.setConsoleSource(new ScriptRuntime.ConsoleSource() {
@@ -327,6 +405,10 @@ public final class AppWebPage {
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(w, bridgeSource, APP_ORIGINS);
+            if (widget) {
+                // After the bridge (scripts run in the order they were added).
+                widgetScript = WebViewCompat.addDocumentStartJavaScript(w, widgetScriptSource(), APP_ORIGINS);
+            }
         } else {
             Log.w(TAG, "no document-start scripts: the bridge is added at page start (console of the first scripts lost)");
         }
@@ -369,8 +451,23 @@ public final class AppWebPage {
         return app != null ? app.headVersion() : null;
     }
 
-    /** The root (or a route such as {@code /#today}) of the app. */
+    /** The widget script with this page's config and theme. */
+    private String widgetScriptSource() {
+        JsonObject config = new JsonObject();
+        config.addProperty("id", widgetSpec.id);
+        config.addProperty("size", widgetSize.wire);
+        config.addProperty("interactive", widgetSpec.interactive);
+        config.addProperty("open", widgetSpec.open);
+        return widgetSource.replace("__RELAY_WIDGET_CONFIG__", Util.toJson(config))
+                .replace("__RELAY_WIDGET_THEME__", widgetTheme.cssJson())
+                .replace("__RELAY_WIDGET_DARK__", String.valueOf(widgetTheme.dark));
+    }
+
+    /** The root (or a route such as {@code /#today}) of the app; a widget's entry with its id and size. */
     public String rootUrl() {
+        if (purpose == Purpose.WIDGET) {
+            return "https://" + host + "/" + Uri.encode(widgetSpec.entry, "/") + "?widget=" + widgetSpec.id + "&size=" + widgetSize.wire;
+        }
         return "https://" + host + (startPath != null && startPath.startsWith("/") ? startPath : "/");
     }
 
@@ -451,6 +548,152 @@ public final class AppWebPage {
         webView.evaluateJavascript(script, null);
     }
 
+    // MARK: Widgets
+
+    public org.relaychat.agent.apps.AppManifest.Widget widgetSpec() {
+        return widgetSpec;
+    }
+
+    public org.relaychat.agent.apps.AppManifest.Size widgetSize() {
+        return widgetSize;
+    }
+
+    public WidgetTheme widgetTheme() {
+        return widgetTheme;
+    }
+
+    /** What the page reported when it became ready (null while it loads). */
+    public org.relaychat.agent.apps.WidgetReports.Ready widgetReady() {
+        return widgetReady;
+    }
+
+    public void setWidgetListener(WidgetListener listener) {
+        widgetListener = listener;
+    }
+
+    /** Asks the widget script ({@code __relayWidgetAsk}); the answer (a JSON string's value, or null) on the main thread. */
+    private void askWidget(String what, int token, String arg, final android.webkit.ValueCallback<String> done) {
+        if (destroyed) {
+            if (done != null) done.onReceiveValue(null);
+            return;
+        }
+        webView.evaluateJavascript("(function () { try { return window.__relayWidgetAsk ? window.__relayWidgetAsk(" + Util.toJson(new JsonPrimitive(what))
+                + ", " + token + ", " + (arg != null ? arg : "null") + ") : 'missing'; } catch (e) { return 'error'; } })()", new android.webkit.ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String value) {
+                if (done == null) return;
+                String v = value != null && value.length() >= 2 && value.startsWith("\"") ? value.substring(1, value.length() - 1) : null;
+                done.onReceiveValue(v);
+            }
+        });
+    }
+
+    /**
+     * The bot's data changed (iOS {@code deliverDataToWidget}): a page that listens gets {@code relay:data}; one that read
+     * the data at load without listening is reloaded; one that never read it is left alone. {@code done}: event,
+     * reload or none (main thread).
+     */
+    public void deliverDataToWidget(final android.webkit.ValueCallback<String> done) {
+        AppData data = source.data(appId);
+        if (destroyed || loads() == 0 || data == null) {
+            reloadToHead();
+            if (done != null) done.onReceiveValue("reload");
+            return;
+        }
+        JsonObject detail = new JsonObject();
+        JsonArray keys = new JsonArray();
+        for (String k : data.keys()) keys.add(k);
+        detail.add("keys", keys);
+        detail.addProperty("updatedAt", data.updatedAt);
+        detail.addProperty("etag", data.etag);
+        askWidget("data", 0, Util.toJson(detail), new android.webkit.ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String outcome) {
+                if (!"event".equals(outcome) && !"none".equals(outcome)) {
+                    outcome = "reload";
+                    reloadToHead();
+                }
+                if (done != null) done.onReceiveValue(outcome);
+            }
+        });
+    }
+
+    /**
+     * The app was closed or the tab came back after a while (iOS {@code refreshWidget}): {@code relay.widget.onRefresh}
+     * runs, or the page reloads when it registered none. {@code done}: event, reload or loading (main thread).
+     */
+    public void refreshWidget(final android.webkit.ValueCallback<String> done) {
+        if (destroyed || loads() == 0) {
+            if (done != null) done.onReceiveValue("loading");
+            return;
+        }
+        askWidget("refresh", 0, null, new android.webkit.ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String outcome) {
+                if (!"event".equals(outcome)) {
+                    outcome = "reload";
+                    widgetReady = null;
+                    reloadToHead();
+                }
+                if (done != null) done.onReceiveValue(outcome);
+            }
+        });
+    }
+
+    /**
+     * Waits (main thread, callback) until the page has nothing more to draw for now: two frames with nothing in flight
+     * and no transition or finite animation running, at most {@code timeoutMs}. False when it did not settle in time
+     * or cannot say (not loaded, reloaded meanwhile, frames not running).
+     */
+    public void widgetSettled(long timeoutMs, final android.webkit.ValueCallback<Boolean> done) {
+        if (destroyed || loads() == 0 || widgetReady == null) {
+            done.onReceiveValue(false);
+            return;
+        }
+        final int token;
+        synchronized (lock) {
+            token = ++answerSeq;
+        }
+        final boolean[] finished = {false};
+        final Runnable timeout = new Runnable() {
+            @Override
+            public void run() {
+                synchronized (lock) {
+                    answers.remove(token);
+                }
+                if (!finished[0]) {
+                    finished[0] = true;
+                    done.onReceiveValue(false);
+                }
+            }
+        };
+        synchronized (lock) {
+            answers.put(token, new android.webkit.ValueCallback<String>() {
+                @Override
+                public void onReceiveValue(String value) {
+                    main.removeCallbacks(timeout);
+                    if (!finished[0]) {
+                        finished[0] = true;
+                        done.onReceiveValue("settled".equals(value));
+                    }
+                }
+            });
+        }
+        main.postDelayed(timeout, timeoutMs + 600);
+        askWidget("settled", token, String.valueOf(timeoutMs), null);
+    }
+
+    /** The theme changed: the CSS variables and {@code relay-dark} at once, and the document-start script for later loads. */
+    public void updateWidgetTheme(WidgetTheme theme) {
+        if (purpose != Purpose.WIDGET || theme.equals(widgetTheme) || destroyed) return;
+        widgetTheme = theme;
+        if (widgetScript != null) {
+            widgetScript.remove();
+            widgetScript = WebViewCompat.addDocumentStartJavaScript(webView, widgetScriptSource(), APP_ORIGINS);
+        }
+        webView.evaluateJavascript("window.__relayWidgetTheme && window.__relayWidgetTheme(" + theme.cssJson() + ", " + theme.dark + "); 0", null);
+    }
+
     // MARK: Loads
 
     public int loads() {
@@ -467,6 +710,7 @@ public final class AppWebPage {
 
     /** The main document's request (WebView's IO thread): a new load starts, with a fresh console. */
     private void loadStarted() {
+        widgetReady = null;
         synchronized (lock) {
             console.clear();
             current = new LoadReport(SystemClock.elapsedRealtime(), ++loadSeq);
@@ -705,11 +949,49 @@ public final class AppWebPage {
             String kind = Util.str(m, "kind");
             String text = orEmpty(Util.str(m, "text"));
             appendConsole("resource".equals(kind) ? "error: " + text : (kind != null ? kind : "error") + ": " + text);
+        } else if (type != null && type.startsWith("widget-") && purpose == Purpose.WIDGET) {
+            onWidgetMessage(type, m);
         } else if ("reset".equals(type)) {
             synchronized (lock) {
                 resetResult = m;
                 if (resetLatch != null) resetLatch.countDown();
             }
+        }
+    }
+
+    private void onWidgetMessage(String type, JsonObject m) {
+        WidgetListener l = widgetListener;
+        switch (type) {
+            case "widget-ready": {
+                org.relaychat.agent.apps.WidgetReports.Ready ready = org.relaychat.agent.apps.WidgetReports.Ready.fromMessage(m, System.currentTimeMillis());
+                if (ready == null) return;
+                widgetReady = ready;
+                if (l != null) l.onReady(ready);
+                break;
+            }
+            case "widget-tap":
+                if (l != null) l.onOpen(widgetSpec.open);
+                break;
+            case "widget-open": {
+                String path = Util.str(m, "path");
+                if (path == null || path.isEmpty()) path = widgetSpec.open;
+                if (!path.startsWith("/")) path = "/" + path;
+                if (l != null) l.onOpen(path);
+                break;
+            }
+            case "widget-used":
+                if (l != null) l.onUsed();
+                break;
+            case "widget-answer": {
+                android.webkit.ValueCallback<String> cb;
+                synchronized (lock) {
+                    cb = answers.remove((int) Util.num(m, "token", -1));
+                }
+                if (cb != null) cb.onReceiveValue(Util.str(m, "value"));
+                break;
+            }
+            default:
+                break;
         }
     }
 
@@ -844,6 +1126,16 @@ public final class AppWebPage {
             String scheme = u.getScheme() != null ? u.getScheme().toLowerCase(java.util.Locale.ROOT) : "";
             String h = u.getHost() != null ? u.getHost().toLowerCase(java.util.Locale.ROOT) : "";
             if (h.endsWith(AppRouter.HOST_SUFFIX)) {
+                if (h.equals(host) && purpose == Purpose.WIDGET) {
+                    // A widget only ever shows its entry: a link (or a form) to another page of the app opens the app there.
+                    String path = u.getPath() == null || u.getPath().isEmpty() ? "/" : u.getPath();
+                    if (path.equals("/" + widgetSpec.entry)) return false;
+                    if (u.getEncodedQuery() != null) path += "?" + u.getEncodedQuery();
+                    if (u.getEncodedFragment() != null) path += "#" + u.getEncodedFragment();
+                    WidgetListener l = widgetListener;
+                    if (l != null) l.onOpen(path);
+                    return true;
+                }
                 if (h.equals(host)) return false;
                 appendConsole("error: navigation to another app refused: " + u);
                 return true;
@@ -899,7 +1191,9 @@ public final class AppWebPage {
         synchronized (lock) {
             rendererRestarts++;
             current = null;
+            answers.clear();
         }
+        widgetReady = null;
         if (parent != null) parent.removeView(old);
         old.destroy();
         webView = makeWebView();
@@ -919,6 +1213,7 @@ public final class AppWebPage {
         synchronized (lock) {
             lock.notifyAll();
             if (resetLatch != null) resetLatch.countDown();
+            answers.clear();
         }
         if (webView.getParent() instanceof ViewGroup) {
             ((ViewGroup) webView.getParent()).removeView(webView);

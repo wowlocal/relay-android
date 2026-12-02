@@ -59,9 +59,17 @@
     }
   }
   const abortError = () => new DOMException('The operation was aborted.', 'AbortError');
+  // A widget page's ready gate counts relay.fetch / relay.browse calls in flight (never relay.agent): widget.js sets it.
+  let requestHook = null;
+  Object.defineProperty(window, '__relaySetRequestHook', {value: (fn) => { requestHook = typeof fn === 'function' ? fn : null; }});
+  const request = (op, payload, body, signal) => {
+    const p = requestNative(op, payload, body, signal);
+    if (requestHook && op !== 'agent') { try { requestHook(p); } catch (e) {} }
+    return p;
+  };
   // One request to native: resolves with the answer ({ok, ...}, `__bytes` for a body); an AbortSignal rejects at once
   // with an AbortError and tells native to stop.
-  const request = (op, payload, body, signal) => new Promise((resolve, reject) => {
+  const requestNative = (op, payload, body, signal) => new Promise((resolve, reject) => {
     const rid = nextId++;
     const c = native();
     if (!c) { resolve({ok: false, error: 'bridge', message: 'no native channel'}); return; }
