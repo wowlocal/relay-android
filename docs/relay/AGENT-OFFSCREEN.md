@@ -795,6 +795,9 @@ over the keyguard.
 ### Decisions after review
 
 D1, D3, D4, D6 (with B2), D7, D9, D10, D11 agreed. D5: after B5, native for plain elements only. D8: release at the
-switch. **D2 (owner decision, asked through the lead):** cap only the background holds (wake lock, `forceVisible`) and
-ask "Still working — Continue / Stop" in the notification at the cap; screen-on in front stays uncapped (the owner's
-override says the whole run until ~3 min without commands; iOS has no cap, but Android's hold runs with the screen off).
+switch. **D2 (decided by the lead within the owner's override, 2026-12-02): no time cap, as iOS.** The holds are bounded only by
+the ~3 min no-command idle timeout and by done, stop, error, hand-over and close; a run that keeps issuing commands keeps
+the phone working. The ongoing notification always shows "<bot> is browsing <host>" with a Stop action. No "Still
+working?" prompt (the owner does not want that friction). Hold durations are logged (debug state and logcat) so the
+decision can be revisited with data. The service's dead-man timer (Important 7) is tied to the idle timeout, not to a
+run length.
