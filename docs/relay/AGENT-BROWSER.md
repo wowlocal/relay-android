@@ -2220,3 +2220,115 @@ the regression runs in `report-shots/android/p8-regression/`.
 - `onCreateWindow` with the in-app browser off (the bare-WebView path) is unchanged: Relay always has it on (B0).
 - `--context` was not re-run: the context path is untouched (the popup's pages are browser pages like any other).
 - Server and Hermes plugins: no change needed.
+
+## 16. End-to-end campaign (Android, 2026-12-02)
+
+The smoke modes drive the plugin with scripted commands; the campaign goes through the real chain instead, as iOS's
+(docs/relay-agent-browser.md "End-to-end campaign" in the iOS repo): bob's requests are typed into his real DM with
+the bot in Relay on emulator-5554 (a real tap on the composer, `adb shell input text`, a real tap on Send, so
+`props.relay_context` rides on the post as in real use), the real `relaybrowser` Hermes profile and its model
+(`gpt-6.2-sol`, Hermes plugin 0.10.x, server plugin 0.8.x) choose the tools, Relay's browser works on the real
+websites, and bob's answers are real touches: the permission sheet, Always Allow (touch and hold), the code sheet,
+sign-ins on the page he was handed, the HTTP sign-in dialog, Done, Take over, Give back, the header's minimize
+chevron, the Apps tab's tiles and widget buttons. Every scenario starts a fresh bot session the way a person can
+(`/new`, Relay's "Send as Message", `/approve`); turns are followed in the profile's `state.db` (read-only).
+
+```
+RELAY_BROWSER_MM_URL=http://127.0.0.1:8065 RELAY_BROWSER_MM_TOKEN_FILE=<bot token file> \
+Tools/relay-agent-e2e-campaign.py [--only 1,2,4b,…]     # --dry-run: steps, debug ops, the table checked against the code
+```
+
+### 16.1 The harness, adapted to what the phases built
+
+`Tools/relay-agent-e2e-campaign.py` was ported from iOS before most phases existed. Changed for the run:
+
+- **Relay's drawn views are touched at the rects the debug state reports**, not found with uiautomator (they carry no
+  labels): the sheets' buttons (`sheetRects`), the touch-and-hold menu (`holdMenu`), the bar's Done / Take over / Give
+  back (`barRects`), the HTTP sign-in fields (`httpAuthUserRect` / `httpAuthPasswordRect`, then the keyboard's Enter),
+  the composer and Send (`composer`), the Apps tab's tiles (DEBUG_APPS `tiles`), the capsule's ✕ (DEBUG_APPS `ui`).
+  The `compose` op is only a fallback when `input text` did not give the text (printed when used).
+- **Minimize is the header's chevron** (a real tap). The ported swipe on the header does not minimize Telegram's sheet;
+  the button does (`ArticleViewer`: in a sheet `forwardButton` always calls `sheet.dismiss(true)`; uiautomator calls it
+  "Forward", Telegram's label for its other state).
+- **Heads-up notifications**: Relay posts one for each bot message while bob is outside the DM (Telegram's in-app
+  notifications). A harness tap in the top 420 px landed on it twice (its inline Reply opened; once the shade opened
+  and swallowed every tap for 2d–3). Taps there now wait until SystemUI reports no pinned heads-up; an open shade is
+  collapsed. Both are printed.
+- **bob's sign-in on saucedemo** empties the fields first (a tap puts the caret mid-text: retries had interleaved
+  `standard_userstand…`), submits with Login or, when Login is under the bar and the keyboard, the keyboard's Enter, and
+  checks the page left the form (≤ 3 attempts).
+- Setup: saucedemo's cart is emptied **and bob signed out** on the page on top or the minimized one (a browser bob
+  minimized during a task stays minimized for the bot's next commands, so the setup's `open` lands there); 14 pushes
+  the tracker's page without its widget when every version already has one (setup through the plugin REST as the bot,
+  like iOS's rollback). Plugin posts (`from_plugin`, "Bob Brennan gave the page back") are not taken for the bot's
+  answer. An injected turn the ask already waited through is not waited for again (`follow_injected`). One
+  scenario's harness error no longer stops the batch.
+- The dry run checks the table against the ops each scenario's code calls and against the ops the app has.
+
+### 16.2 Results
+
+Times: the bot's turn(s) / the whole scenario with setup and checks, in seconds. Tools: the trajectory from
+`state.db` (`client_browser_` dropped; `|` a new user turn, `[injected]` the plugin's wake-up). Results:
+`report-shots/android/campaign/results.json` (with `grade` and `grade_note`), screenshots `s<id>-*.png` with
+`index.json`, logs `logs/run-*.log` (session scratchpad).
+
+| # | Scenario | Grade | Time | Tools | Notes | iOS |
+|---|---|---|---|---|---|---|
+| 1 | saucedemo cheapest item, sign-in handed over | pass (run 2) | 66 / 87 | snapshot → open → page_text → execute_code → hand_over \| [injected] snapshot → click → snapshot → click → snapshot | Permission (real tap), hand-over at once, bob signed in himself, Done woke the bot, Onesie $7.99 added and checked; the bot never typed the password. Run 1 failed on the harness's sign-in (16.1); the bot handed over again each time, correctly | pass, 153 s |
+| 2a | hovers | pass | 34 / 53 | open → hover | user2 | pass (after its hover fix) |
+| 2b | dynamic loading | pass | 44 / 48 | open → click → terminal (`sleep 5`) → snapshot | Hello World! | pass |
+| 2c | iframe editor | pass | 36 / 41 | open → type → snapshot | TinyMCE shows the text (diagnosis snapshot) | pass |
+| 2d | slider | pass (rerun) | 34 / 53 | open → type → snapshot | 4 (diagnosis snapshot) | pass |
+| 2e | dropdown | pass (rerun) | 29 / 34 | open → select → snapshot | Option 2 | pass |
+| 2f | checkboxes | pass (rerun) | 31 / 36 | open → click → snapshot | both checked | pass |
+| 3 | Wikipedia research with sources | pass (rerun) | 55 / 70 | open → extract → open → scroll×3 → execute_code | 1886 vs 1889, 237 m, two en.wikipedia.org links; arithmetic in execute_code | pass |
+| 4 | Take over mid-task | pass (rerun) | 113 / 131 | open → hand_over \| [injected] snapshot → click → snapshot \| [injected] snapshot → click ×3 … | Sign-in handed over; Take over (real tap) after the first add; bob added the Fleece Jacket; Give back woke the bot; report of the four items with prices, the Fleece Jacket named as already there | pass (caveat) |
+| 4b | Take over while the open runs | pass | 121 / 142 | open \| [injected] snapshot → click ×4 … | The open's own result: `taken_over` + `handover_id`; Give back woke the bot | not reached (harness timing) |
+| 5 | browsing context | pass (after the fix) | 30 + 29 / 104 | page_text \| [bob] page_text | relay_context closed, then minimized; the note in api_content; moka pot; three bullets on the French press. Run 1 found the typed-address bug (16.3) | pass |
+| 6a | water tracker + two changes | pass (2 runs) | 96 + 100 + 43 / 278 | app_list → app_pull → app_open … \| [bob] … patch → app_push … \| [bob] app_open → screenshot | Run 1: new app (v1 already with a widget and an 8-glass goal), bob's 2 taps stored, v2 pushed, the goal needed no change. Run 2: the bot reused bob's tracker (no duplicate), pushed bigger buttons, bob's storage unchanged, 4 of 8 shown | pass (also reused the existing app) |
+| 6b | Hacker News dashboard | pass | 103 / 137 | app_list → … → app_push → app_open → snapshot | relay.fetch of the HN API on open; ≥ 2 of the Mac's top-10 titles on screen | pass |
+| 6c | quotes.toscrape.com/js app | pass | 129 / 158 | web_extract → … → app_push → app_open → snapshot | Quotes shown on open. Uses **relay.fetch** (the page's inline data), not relay.browse: the model's choice (relay.browse: smoke `--native-helpers`) | pass, relay.browse |
+| 7 | eval: code sheet, then the site grant | pass | 41 + 33 / 89 | open → eval \| [bob] snapshot → eval | Real tap "Allow on This Site…"; 2,135 links; no sheet the second time; 35 images | pass, 2,134 links |
+| 8a | relaunch mid-task | pass | 70 / 85 | open → snapshot \| [injected] snapshot → open → snapshot → open ×3 | The command sent during the relaunch: `client_unavailable` + `wake_registered`; Relay's presence woke the bot, which reopened and finished | pass (the bot retried) |
+| 8b | WebSocket reconnect mid-task | pass | 62 / 78 | open → snapshot → open ×3 | No visible effect | pass |
+| 8c | /stop mid-task | pass | 27 / 68 | open → snapshot → open ×2 | bob minimized (chevron), /stop through Send as Message; the open in flight finished, "⚡ Stopped", no calls after, nothing running | pass |
+| 9 | Always Allow across a relaunch | pass | 40 + 29 / 93 | open → snapshot → terminal \| [bob] open → eval | Real touch and hold + "Always Allow Agent Browser"; kept across force-stop + start; no prompt, no sheet, approval trusted | pass |
+| 10 | HTTP Basic Auth | pass | 57 / 312 | open → snapshot → click → hand_over \| [injected] snapshot | `http_auth`, hand-over at once, bob filled the native dialog (admin/admin), Done, "Congratulations!". 312 s: the harness then waited for a second wake-up (fixed) | pass |
+| 11 | "Open github com" | pass | 39 / 58 | open | On the phone; no Mac-side open | pass |
+| 12 | GitHub PR app (relay.agent.call + ask) | pass | 113 / 142 | mcp__github__get_me → mcp__github__search_pull_requests → … → app_push → app_open → snapshot ×2 → click | `relay.agent.call(mcp__github__search_pull_requests)` and `relay.agent.ask` on open; the 7 open PRs equal `gh`'s; call and ask ok in the phone's agent log | no result recorded |
+| 13 | presence wake | pass | — / 110 | open \| [injected] snapshot → open → snapshot | Relay force-stopped after the post: `client_unavailable` + `wake_registered`; relaunched after 43 s; woken 2.9 s later; example.com opened; "Example Domain" | no result recorded |
+| 14 | widget for the tracker | pass | 117 / 146 | tool_search → app_pull ×2 → … → app_push | New version: `relay.json` small interactive "Water Today", rendered in the push's phone report, on the tab; bob's real tap on "+1 glass" logged a glass, the tab stayed; the widget opens the app (debug `tap`). It found `relay_widget_post` in a tool search and did not use it | no result recorded |
+
+All 24 pass on the final runs. Off-phone tools were only arithmetic (`execute_code`, `terminal`), a `sleep`, and
+`web_extract` / `terminal` while the bot wrote app code (6a–6c, 12, 14), as on iOS.
+
+### 16.3 Found and fixed
+
+- **A typed address lost its meaning** (Android only; commit `eacc5488f`): Telegram's address-field callback
+  (`ArticleViewer`) took a scheme-less address's whole text as the host and appended "/":
+  `en.wikipedia.org/wiki/Moka_pot` opened `https://en.wikipedia.org/wiki/Moka_pot/`, Wikipedia's missing-article page,
+  and the bot (rightly) told bob he was looking at a missing article. `TypedAddress.https` (relay-agent) keeps the
+  path, query and fragment (`example.com?q=1` → `https://example.com/?q=1`); `TypedAddressTest` (4 tests). Reran: 5
+  (9/9, with a new check that the page bob typed is the article), `--native-helpers` 44/44 and `--apps` 51/51 (both
+  type into that field); JVM 188 tests, 0 failed.
+- Harness (16.1): the rect-based taps, the chevron, the heads-up wait, the sign-in, the setup, the answer filter,
+  `follow_injected`.
+
+Reruns and why: 2d–2f and 3 (their requests went through the `compose` fallback while the shade was open; 3's `/new`
+never reached the server), 1 (the harness's sign-in), 4 (the setup left 1's Onesie in the cart), 5 (after the fix), 6a
+(the v2 storage read was hit by a heads-up). No run showed a plugin reload (no failed command, no gap in the bot's turns); no model or website
+flake needed a rerun.
+
+### 16.4 Not fixed, for the lead
+
+- **Hermes rewrites its own skills during the runs**: seven "💾 Self-improvement review: Skill 'computer-use' patched"
+  (and `hermes-agent`, `references/relay.md`) posts in bob's DM between 21:49 and 22:50, so the bot's guidance
+  changed under the campaign; the reruns were not against the same skills as the first runs. Hermes-side; not touched.
+- The bot now builds widgets unasked (6a's v1 had one): 14 needs its setup push to ask for a new widget.
+- 6c chose relay.fetch over relay.browse (model choice; both pass the scenario).
+- Heads-up notifications over the browser and the Apps tab while the bot works (Telegram's in-app notifications,
+  unchanged): they cover the browser's header for a few seconds per bot post.
+- The minimize chevron's accessibility label is "Forward" (Telegram's, unchanged).
+- Bot apps left for bob: `water-tracker-2` (v5, with the widget), `hacker-news-2`, `quotes`, `github-open-prs-4`
+  (kept as the scenarios' evidence; delete with the plugin's `DELETE /v1/apps/<id>` if not wanted). The bot stays
+  Always Allowed on the emulator (9).
