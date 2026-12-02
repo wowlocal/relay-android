@@ -61,6 +61,11 @@ final class RelayAgentUi implements AgentHost.Ui {
     private WeakReference<android.webkit.WebView> insetWebView = new WeakReference<android.webkit.WebView>(null);
     private int webInset;
 
+    /** The browser the bar is on now (null when it is on none), for the debug state. Main thread. */
+    ArticleViewer barViewer() {
+        return currentBar() != null && bar != null && bar.getParent() != null ? barViewer.get() : null;
+    }
+
     static AgentBar currentBar() {
         AgentBar b = currentBar.get();
         return b != null && b.getParent() != null ? b : null;
@@ -548,6 +553,14 @@ final class RelayAgentUi implements AgentHost.Ui {
     }
 
     // MARK: Debug
+
+    /** Which browser the cover is over: none, top, opener or other (debug state, B8). Main thread. */
+    String coverOn(ArticleViewer top, ArticleViewer opener) {
+        if (cover == null || cover.getParent() == null) return "none";
+        if (top != null && top.pages != null && top.pages[0] != null && cover.getParent() == top.pages[0].webViewContainer) return "top";
+        if (opener != null && opener.pages != null && opener.pages[0] != null && cover.getParent() == opener.pages[0].webViewContainer) return "opener";
+        return "other";
+    }
 
     /** The bar's text (debug state). */
     String barText() {

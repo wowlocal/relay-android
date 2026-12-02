@@ -130,6 +130,22 @@ public final class RelayAgentHooks {
         RelayAgentCoordinator.browsersGone("the activity was destroyed");
     }
 
+    // MARK: Sign-in popups (docs/relay/AGENT-BROWSER.md §4.9, §15)
+
+    /**
+     * BWVC.onCreateWindow with the in-app browser on: {@code popup} is the second browser Telegram made over the page
+     * of {@code opener} (before its WebView exists: nothing may load into it before {@code setWebView}). Main thread.
+     */
+    public static void onPopupOpened(org.telegram.ui.ArticleViewer popup, WebView opener) {
+        try {
+            org.telegram.ui.ArticleViewer openerViewer = RelayBrowserHost.notePopup(popup, opener);
+            Log.i(TAG, "popup opened over " + (openerViewer != null ? "a browser" : "an unknown web view"));
+            if (openerViewer != null) RelayAgentCoordinator.popupOpened(popup, openerViewer);
+        } catch (Throwable t) {
+            Log.e(TAG, "popup opened", t);
+        }
+    }
+
     // MARK: Browsing context (docs/relay/AGENT-BROWSER.md §5 B3, §11)
 
     /** ArticleViewer.updateTitle: the browser's address or title may have changed (main thread). */
@@ -149,12 +165,37 @@ public final class RelayAgentHooks {
      */
     public static boolean beforeBrowserDestroy(org.telegram.ui.ArticleViewer viewer) {
         try {
+            // A popup closed (window.close(), the person, the bot): its opener is the session's page again (§4.9).
+            if (viewer != null && RelayBrowserHost.openerViewer(viewer) != null) RelayAgentCoordinator.popupClosed(viewer);
+        } catch (Throwable t) {
+            Log.e(TAG, "popup closed", t);
+        }
+        boolean waits = false;
+        try {
             if (viewer == null || viewer.sheet == null) return false;
             RelayAgentCoordinator c = RelayAgentCoordinator.forViewer(viewer);
-            return c != null && c.browsing.beforeDestroy(viewer);
+            waits = c != null && c.browsing.beforeDestroy(viewer);
+            return waits;
         } catch (Throwable t) {
             Log.e(TAG, "browser destroy", t);
             return false;
+        } finally {
+            if (!waits) markPagesGone(viewer);
+        }
+    }
+
+    /**
+     * The browser's WebViews are destroyed now: a destroyed WebView never answers, so the agent's calls into them end
+     * at once (the page is gone, not frozen: a popup that closed itself after an agent's click, B8).
+     */
+    private static void markPagesGone(org.telegram.ui.ArticleViewer viewer) {
+        try {
+            if (viewer == null || viewer.pages == null) return;
+            for (org.telegram.ui.ArticleViewer.PageLayout page : viewer.pages) {
+                if (page != null && page.isWeb()) ScriptRuntime.markGone(page.getWebView());
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "pages gone", t);
         }
     }
 

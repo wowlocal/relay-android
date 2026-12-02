@@ -102,6 +102,10 @@ public final class AgentPage {
         long start = clock.elapsedMs();
         sleep(80);
         while (clock.elapsedMs() - start < timeoutMs && !isFrozen()) {
+            if (runtime.isGone()) {
+                // The window closed itself (a sign-in popup after Continue): nothing more will settle here.
+                return false;
+            }
             if (!runtime.isLoading() && isTrue(call("isSettled", quietMs))) {
                 return true;
             }

@@ -33,7 +33,8 @@ import java.util.concurrent.Callable;
  *
  * Ops: {@code state}, {@code allow}, {@code allow-always}, {@code deny}, {@code done}, {@code stop}, {@code forget},
  * {@code takeover}, {@code giveback}, {@code browse url=}, {@code minimize}, {@code maximize}, {@code close-browser},
- * {@code js code= which=top|minimized} (the body of an async function in the page's world), {@code ws-reconnect},
+ * {@code js code= which=top|minimized|popup|opener} (the body of an async function in the page's world; popup/opener:
+ * the top browser when it is a sign-in popup, and the browser under it that opened it, B8), {@code ws-reconnect},
  * {@code input mode=auto|synthetic|native} (the tap strategy, for the pointer-probe table), {@code screen-rect} (the
  * top page's WebView on screen, for real taps), {@code renderer} (which WebViews share a renderer), {@code trust} (the
  * prelude's report on the top page); phase 2: {@code ui} (bar, cover, sheets, menus, the sign-in dialog, with rects
@@ -116,6 +117,7 @@ public final class RelayAgentDebug {
                 extra.addProperty("topHosting", c.screens.hosting(top));
                 extra.addProperty("lastOpen", c.screens.lastOpenDiagnostics);
                 extra.addProperty("minimizedInHolder", c.screens.inHolder());
+                popupState(c, extra);
                 uiState(c, extra);
                 return true;
             }
@@ -321,8 +323,7 @@ public final class RelayAgentDebug {
                 WebView w = RelayMain.call(new Callable<WebView>() {
                     @Override
                     public WebView call() {
-                        ArticleViewer v = which.equals("minimized") ? c.screens.minimizedViewer() : c.screens.shownViewer();
-                        return RelayBrowserHost.webView(v);
+                                return RelayBrowserHost.webView(viewer(c, which));
                     }
                 }, null);
                 if (w == null || code == null) {
@@ -337,7 +338,7 @@ public final class RelayAgentDebug {
                     page = RelayMain.call(new Callable<AgentHost.BrowserPage>() {
                         @Override
                         public AgentHost.BrowserPage call() {
-                            ArticleViewer v = which.equals("minimized") ? c.screens.minimizedViewer() : c.screens.shownViewer();
+                            ArticleViewer v = viewer(c, which);
                             return v != null ? c.screens.new Page(v) : null;
                         }
                     }, null);
@@ -433,6 +434,56 @@ public final class RelayAgentDebug {
                 out.addProperty("error", "unknown op " + op);
                 return false;
         }
+    }
+
+    /**
+     * The browser a page op means: {@code top} (shown on top), {@code minimized} (the last one minimized),
+     * {@code popup} (the top one when it is a popup), {@code opener} (the browser under the top popup that opened it).
+     * Main thread.
+     */
+    static ArticleViewer viewer(RelayAgentCoordinator c, String which) {
+        ArticleViewer top = c.screens.shownViewer();
+        switch (which) {
+            case "minimized":
+                return c.screens.minimizedViewer();
+            case "popup":
+                return RelayBrowserHost.openerViewer(top) != null ? top : null;
+            case "opener":
+                return RelayBrowserHost.openerViewer(top);
+            default:
+                return top;
+        }
+    }
+
+    /** Sign-in popups (B8): whether the top browser is a popup, its opener, the browsers that may open windows now. */
+    private static void popupState(final RelayAgentCoordinator c, final JsonObject extra) {
+        JsonObject o = RelayMain.call(new Callable<JsonObject>() {
+            @Override
+            public JsonObject call() {
+                JsonObject p = new JsonObject();
+                ArticleViewer top = c.screens.shownViewer();
+                ArticleViewer opener = RelayBrowserHost.openerViewer(top);
+                p.addProperty("topIsPopup", opener != null);
+                p.addProperty("openerAttached", opener != null && opener.sheet != null && opener.sheet.windowView.isAttachedToWindow());
+                p.addProperty("openerShown", opener != null && RelayBrowserHost.shown(opener));
+                WebView ow = RelayBrowserHost.webView(opener);
+                p.addProperty("openerWebViewShown", ow != null && ow.isShown());
+                // Script may open windows without a gesture (true only while a command acts, D2).
+                JsonArray windows = new JsonArray();
+                for (ArticleViewer v : ArticleViewer.activeSheets) {
+                    WebView w = RelayBrowserHost.webView(v);
+                    if (w != null && w.getSettings().getJavaScriptCanOpenWindowsAutomatically()) {
+                        windows.add(v == top ? "top" : v == opener ? "opener" : "other");
+                    }
+                }
+                p.add("opensWindowsAutomatically", windows);
+                ArticleViewer bar = c.ui.barViewer();
+                p.addProperty("barOn", bar == null ? "none" : bar == top ? "top" : bar == opener ? "opener" : "other");
+                p.addProperty("coverOn", c.ui.coverOn(top, opener));
+                return p;
+            }
+        }, new JsonObject());
+        for (Map.Entry<String, JsonElement> e : o.entrySet()) extra.add(e.getKey(), e.getValue());
     }
 
     private static boolean answerEval(RelayAgentCoordinator c, AgentHost.EvalAnswer a, JsonObject out) {

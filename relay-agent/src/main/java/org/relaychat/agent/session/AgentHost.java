@@ -63,6 +63,13 @@ public final class AgentHost {
 
         /** How the browser is hosted now (activity, dialog, minimized, none), for the debug state. */
         String hosting(BrowserPage page);
+
+        /**
+         * The browser that opened {@code page} with {@code window.open} or a {@code target=_blank} form (a sign-in
+         * popup), or that browser's own opener when it is gone too: the nearest one still alive; null when
+         * {@code page} is not a popup or no opener lives (docs/relay/AGENT-BROWSER.md §4.9).
+         */
+        BrowserPage openerOf(BrowserPage page);
     }
 
     /** The person's answer to the permission prompt. */

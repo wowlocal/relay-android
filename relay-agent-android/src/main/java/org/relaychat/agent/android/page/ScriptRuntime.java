@@ -250,8 +250,12 @@ public final class ScriptRuntime implements PageRuntime {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             throw new IllegalStateException("ScriptRuntime blocks: never call it on the main thread");
         }
+        if (gone) {
+            throw new IllegalStateException("the web view is gone");
+        }
         final String[] out = new String[1];
         final CountDownLatch latch = new CountDownLatch(1);
+        pending.add(latch);
         final boolean[] posted = {false};
         main.post(new Runnable() {
             @Override
@@ -272,13 +276,49 @@ public final class ScriptRuntime implements PageRuntime {
                 });
             }
         });
-        if (!ForegroundWatchdog.await(latch, limitMs, foreground, spent)) {
+        boolean answered;
+        try {
+            answered = ForegroundWatchdog.await(latch, limitMs, foreground, spent);
+        } finally {
+            pending.remove(latch);
+        }
+        if (gone && out[0] == null) {
+            // Destroyed while the call waited (a popup that closed itself): no answer will come; not frozen.
+            throw new IllegalStateException("the web view is gone");
+        }
+        if (!answered) {
             return null;
         }
         if (!posted[0] && out[0] == null) {
             throw new IllegalStateException("the web view is gone");
         }
         return out[0];
+    }
+
+    /** Calls waiting for an answer (released when the web view goes). */
+    private final java.util.Set<CountDownLatch> pending =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<CountDownLatch, Boolean>());
+    private volatile boolean gone;
+
+    /**
+     * The web view is being destroyed (its browser closed: a popup's window.close(), the person, the bot). A destroyed
+     * WebView never answers evaluateJavascript, so waiting calls end now and later ones at once, and the page is gone,
+     * not frozen (B8: an agent's click on "Continue" in a sign-in popup that closes itself). Any thread.
+     */
+    public void markGone() {
+        gone = true;
+        for (CountDownLatch l : pending.toArray(new CountDownLatch[0])) l.countDown();
+    }
+
+    /** Marks the runtime of {@code webView} gone, if it has one. */
+    public static void markGone(WebView webView) {
+        ScriptRuntime r = webView != null ? RUNTIMES.get(webView) : null;
+        if (r != null) r.markGone();
+    }
+
+    @Override
+    public boolean isGone() {
+        return gone;
     }
 
     /** One evaluation with the watchdog; a timeout is checked with a trivial probe before the page counts as frozen. */
@@ -345,6 +385,9 @@ public final class ScriptRuntime implements PageRuntime {
     private String evaluateRawWall(final String script, long limitMs) throws InterruptedException {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             throw new IllegalStateException("ScriptRuntime blocks: never call it on the main thread");
+        }
+        if (gone) {
+            throw new IllegalStateException("the web view is gone");
         }
         final String[] out = new String[1];
         final CountDownLatch latch = new CountDownLatch(1);
@@ -484,6 +527,11 @@ public final class ScriptRuntime implements PageRuntime {
             public boolean isOnScreen() {
                 return self.isOnScreen();
             }
+
+            @Override
+            public boolean isGone() {
+                return self.isGone();
+            }
         };
     }
 
@@ -578,6 +626,9 @@ public final class ScriptRuntime implements PageRuntime {
         return evalAsync(functionBody, timeoutMs, null);
     }
 
+    /** evalAsync's answer when the document has no prelude (it is installed, and the source runs again). */
+    private static final String NO_PRELUDE = "__relay_no_prelude__";
+
     /** How long a page that ran out of its foreground budget gets to answer a trivial evaluation before it is frozen. */
     static final long EVAL_PROBE_MS = 1_000;
 
@@ -603,7 +654,7 @@ public final class ScriptRuntime implements PageRuntime {
         // slot is reached only from the callbacks.
         source.append("(function (run) {\n")
                 .append("  var P = ").append(pref()).append(";\n")
-                .append("  if (!P) return false;\n")
+                .append("  if (!P) return '" + NO_PRELUDE + "';\n")
                 .append("  run().then(function (v) { P.put('").append(id).append("', '{\"ok\":true,\"value\":' + P.json(v) + '}'); },\n")
                 .append("    function (e) { P.put('").append(id).append("', '{\"ok\":false,\"error\":' + P.json(String(e && e.stack || e)) + '}'); });\n")
                 .append("  return true;\n")
@@ -614,6 +665,15 @@ public final class ScriptRuntime implements PageRuntime {
             String started = evaluateRaw(source.toString(), timeoutMs, spent);
             if (started == null) {
                 return stuckOrTimedOut(timeoutMs);
+            }
+            if (("\"" + NO_PRELUDE + "\"").equals(started)) {
+                // A document the document-start prelude missed (a window its opener wrote with document.write, B8):
+                // the prelude and Gepetto go in now, as for call(), then the source runs once more. Nothing ran yet.
+                install();
+                started = evaluateRaw(source.toString(), timeoutMs, spent);
+                if (started == null) {
+                    return stuckOrTimedOut(timeoutMs);
+                }
             }
             if (!"true".equals(started)) {
                 // Nothing ran: the origin guard stopped it (its answer is in the slot), or the source did not parse.
@@ -797,12 +857,26 @@ public final class ScriptRuntime implements PageRuntime {
         }, 2_000);
     }
 
+    /** The page's own setting while a command acts (restored after); null while none acts. Main thread. */
+    private Boolean windowsBefore;
+
+    /**
+     * D2 (§8): while a command acts, script may open windows without a gesture, so a synthetic click on "Continue with
+     * Google" opens its popup; the setting the page had comes back after (Telegram's browser leaves it false).
+     */
     @Override
     public void setActing(final boolean acting) {
         onMain(new OnMain<Void>() {
             @Override
             public Void run(WebView w) {
-                w.getSettings().setJavaScriptCanOpenWindowsAutomatically(acting);
+                android.webkit.WebSettings settings = w.getSettings();
+                if (acting) {
+                    if (windowsBefore == null) windowsBefore = settings.getJavaScriptCanOpenWindowsAutomatically();
+                    settings.setJavaScriptCanOpenWindowsAutomatically(true);
+                } else if (windowsBefore != null) {
+                    settings.setJavaScriptCanOpenWindowsAutomatically(windowsBefore);
+                    windowsBefore = null;
+                }
                 return null;
             }
         }, 2_000);

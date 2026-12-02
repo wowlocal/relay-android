@@ -1,6 +1,6 @@
 # Relay for Android — Agent Browser (design)
 
-Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Phase 1 (B0, B1) is built on `relay-ab-p1`: §9. Phase 2 (B2, person UX) is built on `relay-ab-p2`: §10. Phase 3 (B3, browsing context) is built on `relay-ab-p3`: §11. Phase 4 (B4, bot apps and the Apps tab) is built on `relay-ab-p4`: §12. Phases 5 and 6 (B5 native helpers, B6 relay.agent) are built on `relay-ab-p5`: §13. Phase 7 (B7, widgets) is built on `relay-ab-p7`: §14.
+Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Phase 1 (B0, B1) is built on `relay-ab-p1`: §9. Phase 2 (B2, person UX) is built on `relay-ab-p2`: §10. Phase 3 (B3, browsing context) is built on `relay-ab-p3`: §11. Phase 4 (B4, bot apps and the Apps tab) is built on `relay-ab-p4`: §12. Phases 5 and 6 (B5 native helpers, B6 relay.agent) are built on `relay-ab-p5`: §13. Phase 7 (B7, widgets) is built on `relay-ab-p7`: §14. Phase 8 (B8, sign-in popups) is built on `relay-ab-p8`: §15.
 This is the build spec for the port of iOS's Relay Agent Browser. The iOS reference is
 `~/Developer/relay-calls-integration/ios-device` on branch `relay/agent-browser` at `d19e9cfb58`, which is read-only from
 here. Its complete design, wire contract and test record is `docs/relay-agent-browser.md` there (cited below as
@@ -2116,4 +2116,107 @@ Screenshots (`index.json`: `[{file, caption, step}]`), consoles and the benchmar
   recover (iOS kills one web content process).
 - The interactive widget's long press shows the menu after the platform's long-press timeout (500 ms on this image);
   the title's touch and hold is 0.8 s as iOS.
+- Server and Hermes plugins: no change needed.
+
+## 15. Phase 8 as built: B8 sign-in popups (2026-12-02)
+
+Branch `relay-ab-p8` (from `relay-agent-browser` at `1b3cd62a5`). Measured on emulator-5554 (API 35, WebView 124,
+`wm size 750x1536`), mmdev, plugin 0.8.x, bob. The owner's offscreen direction (`AGENT-OFFSCREEN.md`) is not built
+here: popups are full-screen browsers as Telegram makes them; nothing was invested in their presentation.
+
+### 15.1 What is where
+
+| Piece | Files |
+|---|---|
+| Telegram patches (`// Relay`, one line each) | BWVC `shouldInterceptRequest`: the first-request re-fetch is skipped when `RelayConfig.ENABLED`; BWVC `onCreateWindow` (in-app path): `RelayAgentHooks.onPopupOpened(popup, opener)` after `open(null)`, before the popup's WebView exists |
+| Relay adapters | `RelayBrowserHost`: the popup → opener map (weak), `openerOf` (the nearest live opener), `viewerOf(WebView)`; `RelayAgentHooks.onPopupOpened`; `beforeBrowserDestroy` tells the session a popup is closing and marks the browser's runtimes gone when the WebViews are destroyed; `RelayAgentCoordinator.popupOpened/popupClosed`; `RelayAgentUi.barViewer`, `coverOn` (debug) |
+| Core | `AgentHost.Screens.openerOf`; `AgentSession.popupOpened/popupClosed`, `liveBrowser()` (a closed popup hands the session's browser back to its opener, with the bar), `browserIsPopup` in `state`; `PageRuntime.isGone()`, `Executor.closedItself` (a click whose window closed itself), `AgentPage.waitForSettle` stops on a gone page |
+| Android library | `ScriptRuntime.setActing` keeps the page's own `JavaScriptCanOpenWindowsAutomatically` and restores it (was: set to false); `markGone` (a destroyed WebView: waiting calls end, later ones answer at once); `evalAsync` installs the prelude lazily where the document-start copy did not run (as `call` did) |
+| Debug remote | `js which=popup|opener` (the top browser when it is a popup; the browser under it that opened it); `state` gains `topIsPopup`, `openerAttached`, `openerShown`, `openerWebViewShown`, `opensWindowsAutomatically` (which browsers may open windows now), `barOn`, `coverOn` (`top`, `opener`, `other`, `none`) |
+| Tests | JVM `PopupTest` (5); smoke `--popups` (`Tools/relay_agent_popups.py`, `--popup-cases` to pick); `Tools/relay-agent-testpage/popup-cookies.html` (served on localhost:8897 by `serve.py`, started by the mode) |
+
+### 15.2 Decisions, as built
+
+- **The first-request replay is skipped in Relay** (`RelayConfig.ENABLED`, a compile-time constant), so Telegram's
+  replay code is dead in Relay builds. Measured both ways on the device (`--popup-cases post,cookies,popup`, the replay
+  put back for one local build that was never committed, `report-shots/android/p8-popups-replay-baseline/`):
+
+  | | replay on (Telegram) | replay off (Relay) |
+  |---|---|---|
+  | form POST `target=_blank`, cross-site (127.0.0.1 → localhost:8894) | method POST, **body empty** | body `relay_post_field=kept-in-popup` |
+  | `window.open` GET with a cookie on the target site (`hop1=1`) | **no cookies** | `hop1=1` |
+  | same-site POST popup with that cookie | **no cookies, empty body** | cookie and body |
+  | `window.opener`, postMessage back, `popup.closed` | kept (14/14) | kept (14/14) |
+
+  So the replay was not what kept the opener (WebViewTransport does that, as the §4.0 probe said); it only lost what
+  `WebResourceRequest` does not carry.
+- **The COOP/COEP check is dropped with it.** It never blocked a load: when the popup's first response had a
+  `Cross-Origin-Embedder-Policy` / `Cross-Origin-Resource-Policy` other than `unsafe-none` / `same-site`, Telegram set
+  `dangerousUrl` and showed the **opener's address** (`urlFallback`) in the popup's bar and `getUrl()` instead of the
+  real one. It can only be computed by the replay (WebView gives no response headers to the client), and showing an
+  accounts.google.com page under x.com's address misleads the person and the agent (whose `url` reads `getUrl()`). The
+  popup shows its real address, as iOS does.
+- **The popup is a second browser over the opener, not a minimize** (unlike iOS). The opener stays attached and shown
+  underneath (`openerAttached`, `openerShown`, `openerWebViewShown` all true) and runs at full rate: measured in the
+  `popup` case, 10 ms timers 200 / 2 s and rAF 120 / 2 s on top, **200 and 120 under the popup**, visibility `visible`
+  (`popups-opener-rates.json`). Its `popup.closed` poll (300 ms) runs and fires only after the close. Nothing is
+  recorded as the person minimizing (`personMinimized` false, no "minimized" event): B8's "the popup minimize recorded
+  as the person's" is iOS behaviour that has no counterpart here.
+- **The session follows the popup.** When the browser it drives opens a window (the bot's click, or the person's), the
+  popup becomes the session's page at once: the bar (and a cover that is up) move to it; the next command's `topPage`
+  is the popup. When the popup closes, the session's page goes back to the nearest live opener, with the bar, **with
+  the same permission** (the person allowed that browser; the popup is part of it: asked once in `agent`). A
+  hand-over on the popup goes on over the opener after the popup closes (the provider closing itself after the
+  person's sign-in is the normal end, not `browser_closed`); the person's Done ends it `done`.
+- **A click whose window closes itself is not a frozen page.** The provider posts to its opener and calls
+  `window.close()` 150 ms after Continue; the popup's WebView is destroyed while the executor waits for the page to
+  settle, and a destroyed WebView never answers `evaluateJavascript`. Before the fix that was a `page_frozen` after
+  21 s **and the bot's browser (the opener) was closed** (run 2 of `--popups`). Now the browser's runtimes are marked
+  gone when Telegram destroys its WebViews (`beforeBrowserDestroy`, after any kept-text read), waiting calls end, and
+  the click answers ok in 0.4 s with "The window closed itself (a popup that finished); the page that opened it is on
+  top now.", `window_closed: true` and the opener's observation.
+- **D2:** `setJavaScriptCanOpenWindowsAutomatically(true)` only while a command acts, restored to the page's own value
+  after (`opensWindowsAutomatically` is `[]` before and after every agent command in the run). The agent's synthetic
+  click on "Sign in with Provider (popup)" opened the popup with it; no native tap was needed.
+- **A written window** (`window.open('')` + `document.write`) gets no document-start prelude (Chromium does not run
+  document-start scripts in it: `trust` answered `null`). `call` already installed the prelude lazily; `evalAsync`
+  (the debug `js` op and the bot's `eval`) answered `syntax` there and now installs it the same way.
+
+### 15.3 Tests and results
+
+Common: `RELAY_BROWSER_MM_TOKEN_FILE=<bot token file> Tools/relay-agent-browser-smoke.py --user
+b4e4o4h1obfwtkep68bfxehb5w --channel gncnx4cobbfhzmfxaz9qbj46da --shots <dir>`, emulator-5554, the final APK of
+`relay-ab-p8` (`Tools/relay-build.sh -s emulator-5554 -l`), `adb reverse` 8893, 8894, 8897 (the mode sets them).
+
+| Test | Command (plus the common arguments) | Result |
+|---|---|---|
+| Check script | `Tools/relay-agent-check.sh` | no Telegram references; JVM **184 tests, 0 failed** (`PopupTest` 6 new); library assembles; lint (NewApi fatal) clean |
+| `--popups` | `… --popups` (`--popup-cases a,b` for some) | **76/76** (final APK). Run 2 was 69/76: the written window's `js` (`syntax`, no prelude) and the agent's Continue (`page_frozen`, the opener closed): both fixed above |
+| Replay baseline | the same with Telegram's replay put back (one local build, not committed) `--popup-cases post,cookies,popup` | 23/26: the three body/cookie checks fail (§15.2 table) |
+| Smoke default | `…` | 13/13 |
+| `--extras` | `… --extras` | 33/33 |
+| `--permissions` | `… --permissions` | 19/19 |
+
+`--popups` cases (iOS's popups check plus Android's): `popup` (with the opener's rates), `blank-first`, `written` (the
+written page's `#fff8e0` read from a raw `screencap` at the WebView's middle: (255, 248, 224)), `post`, `cookies`,
+`closed` (the person's Back key), `redirect`, `agent` (open → click opens the popup → snapshot of the popup with the bar
+on it → click Continue → snapshot of the opener "Signed in (popup)", one permission, no minimize), `agent-handover`
+(hand_over on the popup → the person's real tap on Continue → the hand-over still `active` on the plugin over the opener
+→ a real tap on Done → `done`). The person's clicks are real taps at the element's place; the person's close is the
+Back key; page state is read with the `js` op. Screenshots and logs: session scratchpad
+`report-shots/android/p8-popups/` (`index.json`), the baseline in `report-shots/android/p8-popups-replay-baseline/`,
+the regression runs in `report-shots/android/p8-regression/`.
+
+### 15.4 Deviations and known gaps
+
+- **Not run:** a real Google or Apple sign-in (needs the owner's account; Google may refuse embedded WebViews after the
+  e-mail step anyway); dialog hosting (tablet) with a popup; a popup opened from a minimized browser the bot drives
+  (Telegram makes the popup a visible sheet over the chat; nothing special is done); a popup of a popup (the opener
+  chain is walked, JVM only through `openerOf`).
+- **The bot's `close` on a popup closes the popup only**, and, as any `close`, ends the bot's permission: its next
+  command asks again (on the opener). Not compared with iOS.
+- **A popup navigating to an internal (t.me-style) link** still runs Telegram's `onCloseToTabs` on the opener, which
+  minimizes it and would be recorded as the person's; unchanged, not reachable from a Relay sign-in.
+- `onCreateWindow` with the in-app browser off (the bare-WebView path) is unchanged: Relay always has it on (B0).
+- `--context` was not re-run: the context path is untouched (the popup's pages are browser pages like any other).
 - Server and Hermes plugins: no change needed.

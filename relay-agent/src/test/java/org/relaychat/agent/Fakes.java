@@ -34,10 +34,13 @@ final class Fakes {
         volatile boolean frozen;
         final List<String> calls = Collections.synchronizedList(new ArrayList<String>());
         final AtomicInteger changes = new AtomicInteger();
+        /** Runs when the page is clicked (a popup's Continue that closes its window). */
+        volatile java.lang.Runnable onClick;
 
         @Override
         public JsonElement call(String function, JsonElement... args) throws PageFrozenException {
             calls.add(function);
+            if (gone && !function.equals("click")) return com.google.gson.JsonNull.INSTANCE;
             if (frozen) throw new PageFrozenException("frozen");
             if (freezeNext) {
                 frozen = true;
@@ -64,6 +67,7 @@ final class Fakes {
                     return JsonParser.parseString("{\"ok\":true,\"x\":10,\"y\":10,\"onScreen\":false}");
                 case "click":
                     changes.incrementAndGet();
+                    if (onClick != null) onClick.run();
                     return JsonParser.parseString("{\"ok\":true,\"text\":\"Buy\",\"handled\":\"click\"}");
                 default:
                     return JsonParser.parseString("{\"ok\":true}");
@@ -118,8 +122,15 @@ final class Fakes {
         volatile String[] consoleLines;
 
         @Override public String[] console() { return consoleLines; }
-        @Override public void setActing(boolean acting) { }
+        /** setActing calls in order (true while a command acts, false after). */
+        final List<Boolean> acting = Collections.synchronizedList(new ArrayList<Boolean>());
+
+        @Override public void setActing(boolean acting) { this.acting.add(acting); }
         @Override public boolean isOnScreen() { return false; }
+        /** The page closed itself (a popup's window.close()). */
+        volatile boolean gone;
+
+        @Override public boolean isGone() { return gone; }
     }
 
     static class Page implements AgentHost.BrowserPage {
@@ -169,6 +180,16 @@ final class Fakes {
         }
         @Override public void driving(AgentHost.BrowserPage page, boolean driving) { }
         @Override public String hosting(AgentHost.BrowserPage page) { return page == null ? "none" : "activity"; }
+
+        /** popup → the page that opened it (a sign-in popup). */
+        final java.util.Map<Page, Page> openers = new java.util.concurrent.ConcurrentHashMap<Page, Page>();
+
+        @Override
+        public AgentHost.BrowserPage openerOf(AgentHost.BrowserPage page) {
+            Page p = openers.get(page);
+            while (p != null && !p.alive) p = openers.get(p);
+            return p;
+        }
     }
 
     /** answer: what the person taps (null: never answers). */
@@ -248,9 +269,13 @@ final class Fakes {
             return prompt;
         }
 
-        @Override public void showBar(AgentHost.BrowserPage page, AgentHost.BarState state, AgentHost.BarActions actions) { lastBar = state.text(); this.actions = actions; }
-        @Override public void removeBar() { lastBar = ""; }
-        @Override public void setCover(AgentHost.BrowserPage page, boolean up, String botName) { cover = up; coverChanges.incrementAndGet(); }
+        /** The page the bar was put on last (null after removeBar); the page of the last cover change. */
+        volatile AgentHost.BrowserPage barPage;
+        volatile AgentHost.BrowserPage coverPage;
+
+        @Override public void showBar(AgentHost.BrowserPage page, AgentHost.BarState state, AgentHost.BarActions actions) { lastBar = state.text(); barPage = page; this.actions = actions; }
+        @Override public void removeBar() { lastBar = ""; barPage = null; }
+        @Override public void setCover(AgentHost.BrowserPage page, boolean up, String botName) { cover = up; coverPage = page; coverChanges.incrementAndGet(); }
     }
 
     static final class App implements AgentHost.AppState {
@@ -350,6 +375,24 @@ final class Fakes {
             Page p = new Page();
             screens.page = p;
             return p;
+        }
+
+        /** The page on top opens a window: a second browser over it, which is the top page now (BWVC.onCreateWindow). */
+        Page openPopup() {
+            Page opener = screens.page;
+            Page popup = new Page();
+            popup.runtime.url = "https://accounts.example/signin";
+            screens.openers.put(popup, opener);
+            screens.page = popup;
+            session.popupOpened(popup, opener);
+            return popup;
+        }
+
+        /** The popup closes (window.close(), the person): its opener is on top again. */
+        void closePopup(Page popup) {
+            popup.alive = false;
+            screens.page = screens.openers.get(popup);
+            session.popupClosed(popup);
         }
     }
 

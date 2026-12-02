@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Popup Cookies</title>
+<style>body{font:16px system-ui,sans-serif;margin:20px;max-width:520px}button{font:inherit;padding:12px;margin:6px 0;width:100%;box-sizing:border-box}</style></head>
+<body>
+<!--
+  Phase 8 (docs/relay/AGENT-BROWSER.md §15): a popup's first request must carry the browser's cookies and a POST body.
+  Serve on localhost:<port> (Tools/relay-agent-testpage/serve.py, behind adb reverse); the echo is session-server.py on
+  localhost:8894, the same site (ports do not count), so Lax cookies go with a POST too. Set a cookie there first
+  (http://localhost:8894/redirect?n=1 sets hop1=1). Telegram's re-fetch of a popup's first request (HttpURLConnection)
+  had neither.
+-->
+<h1>Popup Cookies</h1>
+<button id="get">Echo in a new window (GET)</button>
+<form id="post" method="POST" action="http://localhost:8894/echo?via=form" target="_blank">
+<input type="hidden" name="relay_cookie_post" value="same-site-body">
+<button type="submit" id="post-button">Echo a POST in a new window</button>
+</form>
+<script>
+document.getElementById('get').onclick = () => { window.open('http://localhost:8894/echo?via=window-open', 'echo_get'); };
+</script>
+</body></html>

@@ -16,6 +16,8 @@ Device screenshots, the agent's annotated image, smoke-log.json and index.json (
 --one <action> sends one command and prints its result as JSON (with --args, --id, --timeout).
 --v1 drives the plugin with contract v1 (one request held until the result).
 
+--popups (phase 8): sign-in popups with real taps and the agent's click into a popup (Tools/relay_agent_popups.py).
+
 --context (phase 3) needs the real model: the relaybrowser Hermes profile answers the person in the bot's DM. It sends
 real DM posts from Relay's composer (real taps, `adb shell input text`), reads the posts back with REST (the person's
 own token for the shared channel and the DM with a person: --person-token-file) and the turns' api_content from the
@@ -260,6 +262,9 @@ def main():
     # Phase 7 (widgets, the scroll benchmark), Tools/relay_agent_widgets.py.
     ap.add_argument("--widgets", action="store_true", help="widgets: relay.json, the tab, app_report widgets + contact sheet, data, interactive (real taps), the morph, Size/Remove/Show, snapshots, renderer kill, policies, versions")
     ap.add_argument("--scrollbench", choices=["quick", "full", "smoke"], help="the DEBUG scroll benchmark on the device (apps do=scrollbench), its results and the posted report")
+    # Phase 8 (sign-in popups), Tools/relay_agent_popups.py.
+    ap.add_argument("--popups", action="store_true", help="sign-in popups: popup, blank-first, written, post, cookies, closed (Back), redirect (real taps), the agent's click into a popup and back, a hand-over on a popup")
+    ap.add_argument("--popup-cases", help="--popups: only these cases (comma list)")
     a = ap.parse_args()
     global USE_V1
     USE_V1 = a.v1
@@ -274,7 +279,7 @@ def main():
         return
     os.makedirs(a.shots, exist_ok=True)
     device = Device(a.serial)
-    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "context", "apps", "native_helpers", "agent", "widgets", "scrollbench") if getattr(a, m)]
+    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "context", "apps", "native_helpers", "agent", "widgets", "scrollbench", "popups") if getattr(a, m)]
     if modes:
         spec = importlib.util.spec_from_file_location("relay_agent_modes", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_modes.py"))
         mods = importlib.util.module_from_spec(spec)
@@ -296,6 +301,12 @@ def main():
                 continue
             if m == "scrollbench":
                 failed += widgets_mod.scrollbench(run, a.scrollbench)
+                continue
+            if m == "popups":
+                popups_spec = importlib.util.spec_from_file_location("relay_agent_popups", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_popups.py"))
+                popups_mod = importlib.util.module_from_spec(popups_spec)
+                popups_spec.loader.exec_module(popups_mod)
+                failed += popups_mod.popups(run, a.popup_cases)
                 continue
             fn = (mods.eval_mode if m == "eval" else apps_mod.apps if m == "apps" else native_mod.native_helpers if m == "native_helpers"
                   else native_mod.agent if m == "agent" else getattr(mods, m))

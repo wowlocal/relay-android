@@ -4138,7 +4138,9 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                         firstRequest = false;
                         return proxyTON(request);
                     }
-                    if (!bot && opener != null && firstRequest) {
+                    // Relay: no re-fetch of a popup's first request: HttpURLConnection has no WebView cookies and no
+                    // POST body (docs/relay/AGENT-BROWSER.md §4.9, §15); its COOP/COEP address check goes with it.
+                    if (!bot && opener != null && firstRequest && !org.telegram.relay.RelayConfig.ENABLED) {
                         HttpURLConnection connection = null;
                         try {
                             URL connectionUrl = new URL(request.getUrl().toString());
@@ -4699,6 +4701,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                         ArticleViewer articleViewer = lastFragment.createArticleViewer(true);
                         articleViewer.setOpener(MyWebView.this);
                         articleViewer.open((String) null);
+                        org.telegram.relay.agent.RelayAgentHooks.onPopupOpened(articleViewer, MyWebView.this); // Relay
 
                         MyWebView newWebView = articleViewer.getLastWebView();
                         if (!TextUtils.isEmpty(fromUrl)) {
