@@ -2615,3 +2615,169 @@ Known gaps:
 - `--keyboard --tablet` with offscreen on checks the cards and the code sheet in the tablet layout (the chat in the
   right pane); the dialog-hosted watched page was measured in O2–O3 (watch, ⌄, the dialog's Back, Done on the card).
 - Plugin and Hermes: nothing needed from Android. mmdev runs plugin 0.8.3; I can't ends `declined` end to end.
+
+## 19. End-to-end campaign on the offscreen build (Android, 2026-12-03)
+
+§16's campaign again, on the O4 build with offscreen on (the default): the same prompts, the same real chain (bob
+types into his DM with the bot on emulator-5554, the real `relaybrowser` Hermes profile and model, Relay works on the
+real sites, bob answers with real touches), plus one scenario of offscreen's own (16). Branch `relay-ab-camp2` (from
+`relay-ab-o4` at `5425b60e7`), build root `/Volumes/X5/relay-android/build-ab-off`, emulator-5554 (API 35, WebView 124,
+750x1536, bob). mmdev with server plugin 0.8.3 (`declined`, `features`); Hermes as it was (it changed during the run:
+19.4).
+
+```
+RELAY_BROWSER_MM_URL=http://127.0.0.1:8065 RELAY_BROWSER_MM_TOKEN_FILE=<bot token file> \
+Tools/relay-agent-e2e-campaign.py [--only 1,2,4b,16,…]   # --dry-run: steps, debug ops, the table checked against the code
+```
+
+### 19.1 The harness on offscreen
+
+What the person sees and does changed, so the answers did (`Tools/relay-agent-e2e-campaign.py`, docstring):
+
+- **Cards, not sheets.** The permission card: Allow / Don't Allow by real taps at the rects of `presenceViews.card`
+  (after the 0.7 s arming); Always Allow = touch and hold Allow (`input swipe x y x y 900`) and a tap on the menu's
+  "Always Allow <bot>" (`presenceViews.menu`). The code card: Review… → the code sheet (`sheetRects`), or Don't Allow.
+- **The pill.** A real tap on `pillRect` watches the live page; the bar's ⌄ (`barRects.hide`, else Back) puts it back.
+  Take over (4, 4b) is the pill's touch-and-hold menu → "Take over" (it watches first); Give back stays on the bar.
+- **Hand-overs** (1, 4, 10): the pill pulses; bob taps it, the screenshot shows the bot's request card with its
+  message, bob does the work on the watched page (saucedemo's sign-in; the HTTP sign-in dialog, which waits while the
+  page is staged and shows when it is watched), taps **Done on the request card**, and ⌄. Saucedemo's Login is tapped
+  only above the request card docked at the bottom (else the keyboard's Enter).
+- **Screenshots of the bot's page** are taken while bob watches it (pill tap, shot, ⌄): bob never sees it otherwise.
+- **Per tick, what bob's screen did**: the page's placement, the pill and its state; each scenario checks "the bot's
+  page never came in front of bob without his tap" and "the pill showed while the page was staged", and
+  `results.json` gets an `offscreen` block (pill states, cards seen, hand-overs with `handOverMessage` and the request
+  card's text).
+- 5: bob browses in **his own** browser (the Apps tab's Browser tile, a typed address); the bot has no page of its own
+  and reads his with `page_text`; a new check: his minimized page is untouched (still minimized, same article).
+- Setup closes the stage too (`stage-close`); saucedemo's cart is emptied on the staged page (`js which=agent`).
+- 8c: bob is in the chat anyway (no browser over him); the check for "nothing running" waits up to 15 s for the
+  command in flight (the plugin cancels it, the phone stops it at its next chance) and records how long.
+- **16 (new): bob keeps using Relay while the bot works.** Ask: five space telescopes on Wikipedia, one page after
+  another. Once the bot's first open came back, bob goes Back to the chat list, taps Search Chats, types "Sandbox" and
+  taps the result (real taps; the chat list's rows carry no labels, the search result does; the chat's dialog id is
+  learnt in setup), scrolls the chat (two swipes, the screen changes), taps the composer and types a draft he never
+  sends. For ~8 s (≥ 3 samples) the composer is read (the draft, the dialog, focus) and the keyboard; then bob taps the
+  pill and watches until the bot's turn ends. Checks: each use took effect (with its time), the draft and the keyboard
+  stayed every sample, the page never came up unasked, the pill showed, browser results arrived after he started
+  watching, the answer (launch years 1990, 2021, 2003, 2009, 1999; mirrors 2.4 and 6.5 m), and back in Sandbox the
+  draft is still there (then cleared, and the search closed).
+- With offscreen off (the debug switch) the sheets and the bar are answered as before (§16.1).
+
+### 19.2 Results
+
+Grade from the evidence of the last run (`results.json` has `grade`, `grade_note`, `build`, the earlier run's grade
+when there was one). Builds: **A** `5425b60e7` (as handed over), **B** `13b2e5f1f`'s code (the bot-banner switch, 19.3;
+the APK lacked only a debug string), **C** `13b2e5f1f`, **D** `c3eb92f06` (the title fix, 19.3). Scenarios 1–5 and 4b
+ran on A and again on C, 3, 7, 11 and 16 again on D; the others on B (C and D differ from B only by the debug string
+and the fix of 19.3, which removes a title cache read on bot pages; the scenarios rerun on D and the smoke modes cover
+it). Times: the bot's turn(s) / the whole scenario, in seconds. Tools: the trajectory (`client_browser_` dropped; `|`
+a new user turn, `[injected]` the plugin's wake-up). The full-screen column is §16.2 (Android, offscreen did not
+exist); iOS is iOS's full-screen campaign (`report-shots/e2e/results.json`): iOS's offscreen campaign scenarios (its 16
+and 17, `ios-offscreen` docs) have no recorded results.
+
+| # | Scenario | Grade | Build | Time | Tools | What bob saw and did (offscreen) | Full-screen (§16) | iOS |
+|---|---|---|---|---|---|---|---|---|
+| 1 | saucedemo cheapest item, sign-in handed over | pass | C (A: pass) | 89 / 111 | snapshot → open → hand_over \| [injected] snapshot → execute_code → click → snapshot → click → snapshot | Permission card over the DM (Allow, real tap); the pill pulsed (attention) while bob stayed in the chat; pill tap → the watched page with the request card ("Please sign in to Swag Labs using the demo credentials…"); bob signed in, Done on the card, ⌄; the bot added the Onesie $7.99 on its staged page and checked; never typed the password | pass (run 2), 66 / 87 | pass, 153 s |
+| 2a | hovers | pass | C (A: pass) | 34 / 49 | open → hover | nothing in front of bob; user2 | pass | pass |
+| 2b | dynamic loading | pass | C (A: pass) | 43 / 47 | open → click → terminal (`sleep`) → snapshot | Hello World! | pass | pass |
+| 2c | iframe editor | pass | C (A: pass) | 33 / 38 | open → type → snapshot | TinyMCE shows the text (diagnosis snapshot) | pass | pass |
+| 2d | slider | pass | C (A: pass) | 32 / 36 | open → type → snapshot | 4 | pass (rerun) | pass |
+| 2e | dropdown | pass | C (A: pass) | 32 / 36 | open → select → snapshot | Option 2 | pass (rerun) | pass |
+| 2f | checkboxes | pass | C (A: pass) | 31 / 36 | open → click → snapshot | both checked | pass (rerun) | pass |
+| 3 | Wikipedia research with sources | pass | D (A, C: pass) | 59 / 74 | open → extract → open → scroll → extract → execute_code | 1886 vs 1889, 237 m, two en.wikipedia.org links; bob watched only for the shot | pass (rerun) | pass |
+| 4 | Take over mid-task | pass | C (A: pass) | 127 / 144 | snapshot → open → hand_over \| [injected] snapshot → click → snapshot → click \| [injected] snapshot → click ×3 … | Sign-in answered on the request card; after the first add bob touched and held the pill → Take over (watched, "You have the page"), added the Fleece Jacket himself, Give back on the bar, ⌄; the bot's next command answered `person_in_control`; the report lists the four items, the Fleece Jacket as already there | pass (rerun) | pass (caveat) |
+| 4b | Take over while the open runs | **partial** (not reached) | C (A: the same) | 123 / 140 | snapshot → open → snapshot \| [injected] snapshot → click ×4 … | Offscreen the staged open answers about half a second after Allow (no sheet animation; state.db and the harness's events), so bob's take-over (pill menu, ~4 s later) landed on the bot's next command: `person_in_control` with `handover_id`, Give back woke the bot, Fleece noticed. The open's own `taken_over` was not exercised | pass | not reached (harness timing) |
+| 5 | browsing context | pass | C (A: pass) | 32 + 29 / 104 | page_text \| [bob] page_text | bob's own browser (Browser tile, typed address); 5a closed, 5b minimized; `relay_context` both times; the bot read bob's page with page_text (no page of its own); bob's minimized French press page untouched | pass (after the fix) | pass |
+| 6a | water tracker + two changes | pass | B | 56 + 102 + 43 / 242 | app_list → app_open → snapshot \| [bob] … patch → app_push … \| [bob] app_open → eval | The bot pointed at bob's existing tracker on ask 1 (the harness's "pushed" check fails by design; §16 run 2 the same), opened it (`app_open` is visible on purpose, AGENT-OFFSCREEN §3.8); bob's 2 taps stored; v2 bigger buttons, storage kept; the 8-glass goal already there (2 of 8) | pass (2 runs) | pass |
+| 6b | Hacker News dashboard | pass | B | 77 / 112 | app_list → app_open → … → app_pull → eval → app_open → eval | Existing hacker-news-2 checked and kept; ≥ 2 of the Mac's top-10 titles on screen | pass | pass |
+| 6c | quotes.toscrape.com/js app | pass | B | 56 / 86 | app_list → … → app_open → snapshot | Existing quotes app (relay.fetch, model's choice) | pass, relay.fetch | pass, relay.browse |
+| 7 | eval: code card, then the site grant | pass | D (B: pass) | 41 + 31 / 87 | open → eval \| [bob] snapshot → eval | Permission card; code card over the DM ("The bot says: …", the first lines) → Review… → "Allow on This Site…"; 2,135 links; the second eval needed no card; 34 images | pass | pass, 2,134 links |
+| 8a | relaunch mid-task | pass | B | 73 / 84 | open → snapshot \| [injected] snapshot → open → snapshot → click → open ×2 | Relaunch after the first open; presence woke the bot, which reopened and finished | pass | pass |
+| 8b | WebSocket reconnect | pass | B | 73 / 86 | open → snapshot → click → open ×2 | No visible effect | pass | pass |
+| 8c | /stop mid-task | pass (run 2) | B | 24 / 66 | open → snapshot → click | /stop from the chat (nothing over bob); the click in flight was cancelled (`cancel_requested_running`), nothing running, no calls after; 30 s later the pill not "working". Run 1: the click was still ending when the harness looked (the check now waits ≤ 15 s; run 2: ended at once) | pass | pass |
+| 9 | Always Allow across a relaunch | pass | B | 40 + 35 / 96 | open → snapshot → execute_code \| [bob] open → eval | Touch and hold Allow on the card → "Always Allow Agent Browser"; kept across force-stop + start; no card, eval trusted | pass | pass |
+| 10 | HTTP Basic Auth | pass | B | 60 / 72 | open → snapshot → click → hand_over \| [injected] snapshot | `http_auth` while staged (no dialog over bob); pill tap → the dialog showed on the watched page, bob typed admin/admin, Done on the request card; Congratulations | pass | pass |
+| 11 | "Open github com" | pass | D (B: pass) | 36 / 51 | open | On the phone (staged), no Mac-side open | pass | pass |
+| 12 | GitHub PR app (relay.agent.call + ask) | pass | B | 140 / 170 | mcp__github__get_me → search_pull_requests → … → app_push → app_open → snapshot ×2 → click → skill_manage → snapshot | `relay.agent.call(mcp__github__search_pull_requests)` + ask on open; 7 open PRs = `gh`; call and ask ok in the phone's agent log | pass | no result recorded |
+| 13 | presence wake | pass | B | — / 117 | open \| [injected] snapshot → open → snapshot → extract | Force-stopped after the post: `client_unavailable` + `wake_registered`; relaunch after 44 s; woken 3.0 s later; Example Domain on the bot's staged page | pass | no result recorded |
+| 14 | widget for the tracker | pass | B | 99 / 126 | app_list → app_pull ×2 → … → app_push → app_list | Setup rolled back to v4; the bot restored its earlier "Water Today" (s, interactive), rendered in the push's phone report, on the tab; bob's real tap logged a glass; the widget opened the app | pass | no result recorded |
+| 16 | **offscreen: bob keeps using Relay, then watches** | pass (runs 3, 4) | D (B: pass) | 83 / 115 | open → extract ×5 (one open per telescope) → close | While the bot worked: Sandbox reached by Search Chats in 15.5 s (with the Backs and the search), scroll 2.9 s, draft typed 2.4 s; draft, dialog, focus and keyboard kept in every sample; the page never came up; the pill "working"; pill tap → the live page (Chandra loading), the bot went on and finished while he watched; draft still there after | — (new) | iOS 16 designed, no result recorded |
+
+All 25 graded: 24 pass, 4b partial (not reached as specified, as on iOS). In every scenario the bot's page never came
+in front of bob without his tap (0 unasked samples), and the pill showed whenever the page was staged. Off-phone tools
+were only arithmetic and sleeps (`execute_code`, `terminal`) and `terminal` / `read_file` / `write_file` /
+`search_files` while the bot wrote app code (6a–6c, 12, 14), as in §16.
+
+Compared with the full-screen run (§16): the same outcomes, with the person's side now cards, the pill and the
+request card, and bob's chat untouched while the bot works. Times are similar or shorter (2a 34 s vs 34 s, 4 127 s vs
+113 s with the sign-in through the request card, 8c 24 s vs 27 s); the staged open is faster than the presented one
+(no sheet animation), which is what moved 4b's take-over off the open.
+
+### 19.3 Found and fixed
+
+- **A bot's page showed the person's cached title of the same site** (found by 16's screenshot: while the bot's page
+  loaded the next Wikipedia article, its header read "French press - Wikipedia", the title of bob's own page from 5;
+  commit `c3eb92f06`). Root cause: `MyWebView.loadUrl` → `checkCachedMetaProperties` applies Telegram's per-site
+  `WebMetadataCache` (title, site name, colours, icon saved from the person's visits) to any page, so the agent page
+  took the person's last title on that host until its own title arrived (≈ 0.2–2 s; reproduced three times by watching
+  during a load). Bot pages never write that cache (review B1); now they do not read it either (`RelayAgentWebView`
+  skips the step). Test: the debug op `meta-probe url=` runs the step on the agent page and reports the title before
+  and after; `Tools/relay-agent-offscreen.py person-meta` (bob's French press page minimized, the bot on Kepler, the
+  probe for Spitzer, then bob watches the bot's next load): **5/6 without the fix** (after = "French press - Wikipedia"),
+  **6/6 with it** (screenshots `person-meta-nofix/`, `person-meta/`). Reran: 16, 3, 7, 11 (all pass on D), smoke
+  default 14/14, `--offscreen --o2` 27/27 + person's page untouched, `--popups` 72/72; `Tools/relay-agent-check.sh`:
+  JVM 232/0, lint clean.
+- **Bot-message banners while browsing: an owner's switch** (the lead's request; commit `13b2e5f1f`). Settings →
+  Notifications → In-app notifications → **Bot banners while browsing** (on by default = before), or `op=bot-banners
+  on=0|1`. Off: a bot's message while a browser is in front of the person in Relay (their own page, or a bot page they
+  watch) goes to the silent channel (no heads-up, sound or vibration; still in the shade); people's messages and bot
+  messages elsewhere are unchanged; with the switch on nothing is looked up. `BotBanners` + `BotBannersTest` (4 tests,
+  both states); `Tools/relay-agent-offscreen.py bot-banners`: on = banner, off = quiet, off with no browser = banner
+  (7/7 on B and C, screenshots `bot-banners/`); the Settings row turned off and on by real taps (`sbb-settings-row*`).
+  AGENT-OFFSCREEN.md's real-phone checklist step 14 asks the owner whether the banners help or annoy. Reran after it:
+  `--offscreen --o2` 27/27, `--background` 9/9 (both + person's page untouched).
+- Harness (19.1), commit `dadf498f6`.
+
+Reruns and why: 16 (run 1: the bot finished before the harness watched, the task was then made longer and the watch
+earlier; run 2: the harness's Back from the DM landed in the chat its setup had left under it, so it fell back to
+DEBUG_OPEN_CHAT; run 3: real search path; run 4: after the fix), 8c (run 1: timing of the cancelled command, above),
+4b (on A, B and C: the same timing), 1–5 again on C, 3/7/11/16 again on D. No model or website flake needed a rerun; no
+failure came from the bot's app-call worker being offline (the app scenarios ran after the iOS window).
+
+Incident (no change made): a probe for the Settings row pressed Back once too often, left Relay, and its tap on a
+"Settings" label hit the launcher's Android Settings icon, which resumed on Developer options. Only vertical swipes
+followed (no toggle tapped); `adb_enabled=1`, `development_settings_enabled=1`, `always_finish_activities=0`
+afterwards; Settings force-stopped, Relay relaunched. The probe that found the row then checked Relay was in front
+before each tap (`bot-banners/incident-…png`).
+
+### 19.4 Hermes and plugin observations (not touched)
+
+- **A `relay` skill appeared mid-run** (the lead's other workstream): scenarios 1 and 2a read only `computer-use`;
+  from 3 on (09:03) the bot read `relay` (and its `references/apps.md`, `hermes-agent/references/relay.md` for apps).
+  No scenario's outcome changed with it; tool choices stayed the same (e.g. 3 used extract instead of §16's scroll×3).
+- **Hermes patched its skills during the campaign**: "💾 Self-improvement review: Skill 'computer-use' patched"
+  (09:01), "Skill 'relay' patched" (09:08, 09:17), "Skill 'relay' patched · (references/apps.md)" (09:36), and in 12
+  the bot itself called `skill_manage` (patch of `relay/references/apps.md`). The guidance changed under the runs.
+- 12's answer ended with Hermes's "⚠️ File-mutation verifier: 1 file edit(s) FAILED this turn" although the app was
+  pushed and worked.
+- The bot did not reach for the extra widget tools (no `relay_widget_*` / chat-widget call); in 14 it restored its
+  earlier widget files from its own scratch copy. It still reuses bob's existing apps (6a–6c) instead of building new
+  ones.
+- Hermes asked once for a local command (14, "script execution via heredoc"); bob answered `/approve session`.
+- Plugin 0.8.3: the hand-overs carried `features` (`handOverDeclinable` true, I can't on the request card); no
+  plugin error, no gap in the bot's turns.
+
+### 19.5 Not fixed, for the lead
+
+- **4b is not reachable** on offscreen with a real model and saucedemo: the staged open answers ~0.4 s after Allow.
+  The mechanism it targets (a take-over during a running command) is covered by the smoke modes (`--extras`,
+  `--durability`) and, here, by the next command's `person_in_control`.
+- **After /stop the keep-awake stays WORKING until its 180 s gap** (8c: `keepAwake.state` WORKING, ⚡ on the pill right
+  after "Stopped."): the plugin cancels the running command (`cancel_requested_running`), but the phone cannot tell a
+  /stop from a bot that goes on, so the screen stays on for up to 3 minutes. By design today (AGENT-OFFSCREEN.md §6);
+  ending the run on a cancel of the running command would be a policy change.
+- Telegram's in-app heads-ups still cover the top of the screen while bob watches (now switchable, 19.3).
+- Bot apps left for bob: `github-pr-brief-2` (12's; its setup deleted §16's `github-open-prs-4`), `water-tracker-2` (v8
+  with the widget), `hacker-news-2`, `quotes`. The bot is not Always Allowed at the end (7's setup forgot it after 9);
+  its page is staged (it closes itself after 5 idle minutes); the banner switch is on (default).

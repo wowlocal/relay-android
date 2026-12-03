@@ -1257,7 +1257,7 @@ keyboard → 7.
     (Telegram's in-app notifications, unchanged). In the emulator campaign they covered the browser's header for a few
     seconds per post. Send a long task, open a page of your own (or watch the bot's page through the pill) and stay
     there a minute. **Do the bot-message banners help (you see the bot's progress) or annoy (they cover the page)?**
-    To compare, flip the switch: Settings → Notifications and Sounds → In-app notifications → **Bot banners while
+    To compare, flip the switch: Settings → Notifications → In-app notifications → **Bot banners while
     browsing** (on by default = today's behaviour), or `adb shell am broadcast -a org.relaychat.DEBUG_AGENT -p
     org.relaychat.android.debug --es op bot-banners --es on 0` (`--es on 1` puts it back; without `on` it reports the
     state). Off: a bot's message arrives quietly (in the shade, no banner, no sound) only while a browser is in front of
