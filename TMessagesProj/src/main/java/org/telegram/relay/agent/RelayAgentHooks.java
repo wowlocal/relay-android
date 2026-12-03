@@ -258,7 +258,25 @@ public final class RelayAgentHooks {
             Log.e(TAG, "browser destroy", t);
             return false;
         } finally {
-            if (!waits) markPagesGone(viewer);
+            if (!waits) {
+                markPagesGone(viewer);
+                stoppedViewsGone(viewer);
+            }
+        }
+    }
+
+    /**
+     * The browser is destroyed (its WebViews go through CachedWeb.destroy, not the container's destroyWebView): its
+     * "This page stopped" views and their registry entries go now (independent review, Important 4).
+     */
+    private static void stoppedViewsGone(org.telegram.ui.ArticleViewer viewer) {
+        try {
+            if (viewer == null || viewer.pages == null) return;
+            for (org.telegram.ui.ArticleViewer.PageLayout page : viewer.pages) {
+                if (page != null && page.webViewContainer != null) RelayPageStopped.dismiss(page.webViewContainer);
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "stopped views gone", t);
         }
     }
 
