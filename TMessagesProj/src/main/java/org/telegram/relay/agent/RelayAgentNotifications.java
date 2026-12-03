@@ -32,6 +32,7 @@ final class RelayAgentNotifications {
     static final int ID_STOPPED = 0x52414734;
     static final int ID_EVAL = 0x52414735;
     static final int ID_HEADS_UP = 0x52414736;
+    static final int ID_CONSENT = 0x52414737;
     static final String ACTION_WATCH = "org.relaychat.AGENT_WATCH";
     static final String EXTRA_ACCOUNT = "relay_agent_account";
     static final String EXTRA_WHAT = "relay_agent_what";
@@ -175,6 +176,18 @@ final class RelayAgentNotifications {
 
     static void cancelEvalWaiting() {
         cancel(ID_EVAL);
+    }
+
+    /** iOS review #6: the permission card waits while Relay is in the background; the tap opens Relay with it. */
+    static void consentWaiting(int account, String bot, String host) {
+        Context c = context();
+        post(ID_CONSENT, plain(c, CH_NEEDS_YOU, bot + " wants to use your browser", (host == null || host.isEmpty() ? "" : "It wants to open " + host + ". ")
+                + "Open Relay to allow or not.")
+                .setContentIntent(watchIntent(c, account, "card")).setPriority(NotificationCompat.PRIORITY_HIGH).build());
+    }
+
+    static void cancelConsentWaiting() {
+        cancel(ID_CONSENT);
     }
 
     /** §5.1 / D6: attention started while a dialog window is on top (the pill and glow are not over it). */

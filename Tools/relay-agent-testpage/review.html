@@ -1,0 +1,118 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review probes</title>
+<style>
+  body { font: 16px/1.4 system-ui, sans-serif; margin: 0; padding: 12px; }
+  button, input, textarea { display: block; font-size: 17px; margin: 6px 0; padding: 8px; width: 92%; }
+  #log { white-space: pre-wrap; font: 12px monospace; background: #f4f4f4; padding: 6px; }
+</style>
+</head>
+<body>
+<h1 id="title">Review probes</h1>
+<p>Tools/relay-agent-review-probes.py (the iOS review's eight bug classes on Android's offscreen build): a ping to this
+  server every 500 ms (a page that keeps running shows in /pings), the file chooser from a script, Web Audio, media,
+  vibration, fullscreen, notifications, two text fields.</p>
+<button id="pickjs" onclick="pickjs()">Choose a file for me</button>
+<label for="file">A file</label><input id="file" type="file">
+<button id="popup" onclick="openPopup()">Open a window</button>
+<button id="tone" onclick="tone()">Play a tone</button>
+<button id="media" onclick="media()">Play a sound</button>
+<button id="vibrate" onclick="rec('vibrate', navigator.vibrate ? navigator.vibrate([400, 100, 400]) : 'unsupported')">Vibrate</button>
+<button id="fullscreen" onclick="fullscreen()">Fullscreen</button>
+<button id="notify" onclick="notify()">Notify me</button>
+<input id="field" placeholder="Bot field" autocomplete="off">
+<textarea id="area" placeholder="Other field" rows="2" autocomplete="off"></textarea>
+<div id="log"></div>
+<script>
+(function () {
+  var q = {};
+  location.search.replace(/^\?/, '').split('&').forEach(function (kv) { if (kv) { var p = kv.split('='); q[p[0]] = decodeURIComponent(p[1] || ''); } });
+  var id = q.id || 'review';
+  window.__loadId = Math.random().toString(36).slice(2, 10);
+  window.__results = {loadId: window.__loadId, id: id};
+  window.__keys = [];
+  var n = 0;
+  function ping() {
+    fetch('/ping?id=' + encodeURIComponent(id) + '&n=' + (++n) + '&ticks=0&v=' + document.visibilityState + '-' + window.__loadId, {cache: 'no-store'}).catch(function () {});
+  }
+  ping();
+  setInterval(ping, 500);
+  window.rec = function (k, v) {
+    window.__results[k] = v === undefined ? 'returned' : v;
+    document.getElementById('log').textContent = JSON.stringify(window.__results, null, 1);
+  };
+  window.pickjs = function () {
+    rec('pickjsActive', navigator.userActivation ? navigator.userActivation.isActive : 'n/a');
+    document.getElementById('file').click();
+    rec('pickjs', 'clicked');
+  };
+  document.getElementById('file').addEventListener('change', function () { rec('file', this.files.length); });
+  document.getElementById('file').addEventListener('cancel', function () { rec('fileCancel', true); });
+  window.openPopup = function () {
+    window.__popup = window.open('/review.html?id=' + encodeURIComponent(id) + '-popup', 'reviewpopup');
+    rec('popup', !!window.__popup);
+  };
+  // Web Audio: one context made at load (no gesture), one on the button.
+  try {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    window.__ac0 = new AC();
+    var o0 = window.__ac0.createOscillator(), g0 = window.__ac0.createGain();
+    g0.gain.value = 0.15; o0.frequency.value = 330; o0.connect(g0); g0.connect(window.__ac0.destination); o0.start();
+    rec('ac0AtLoad', window.__ac0.state);
+    window.__ac0.onstatechange = function () { rec('ac0', window.__ac0.state); };
+  } catch (e) { rec('ac0AtLoad', 'error:' + e.name); }
+  window.tone = function () {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    var ac = window.__ac1 = window.__ac1 || new AC();
+    var o = ac.createOscillator(), g = ac.createGain();
+    g.gain.value = 0.2; o.frequency.value = 440; o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + 6);
+    ac.resume().then(function () { rec('tone', ac.state); }, function (e) { rec('tone', 'error:' + e.name); });
+    if (window.__ac0) window.__ac0.resume().then(function () { rec('ac0', window.__ac0.state); });
+    rec('toneActive', navigator.userActivation ? navigator.userActivation.isActive : 'n/a');
+  };
+  // A one-second 440 Hz WAV made here (no file needed).
+  function wav() {
+    var rate = 8000, len = rate * 4, buf = new ArrayBuffer(44 + len * 2), v = new DataView(buf);
+    function s(o, t) { for (var i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); }
+    s(0, 'RIFF'); v.setUint32(4, 36 + len * 2, true); s(8, 'WAVE'); s(12, 'fmt '); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+    v.setUint16(32, 2, true); v.setUint16(34, 16, true); s(36, 'data'); v.setUint32(40, len * 2, true);
+    for (var i = 0; i < len; i++) v.setInt16(44 + i * 2, Math.sin(2 * Math.PI * 440 * i / rate) * 8000, true);
+    return URL.createObjectURL(new Blob([buf], {type: 'audio/wav'}));
+  }
+  var auto = document.createElement('audio');
+  auto.src = wav(); auto.autoplay = true; auto.loop = true; document.body.appendChild(auto);
+  setTimeout(function () { rec('autoplayPaused', auto.paused); }, 1500);
+  window.media = function () {
+    var a = window.__a1 = window.__a1 || new Audio(wav());
+    a.loop = true;
+    a.play().then(function () { rec('media', 'playing'); }, function (e) { rec('media', 'error:' + e.name); });
+  };
+  window.fullscreen = function () {
+    var el = document.documentElement;
+    if (!el.requestFullscreen) return rec('fullscreen', 'unsupported');
+    el.requestFullscreen().then(function () { rec('fullscreen', 'entered:' + !!document.fullscreenElement); },
+      function (e) { rec('fullscreen', 'error:' + e.name); });
+  };
+  window.notify = function () {
+    if (typeof Notification === 'undefined') return rec('notify', 'unsupported');
+    Notification.requestPermission().then(function (p) { rec('notify', p); }, function (e) { rec('notify', 'error:' + e.name); });
+  };
+  ['field', 'area'].forEach(function (fid) {
+    var el = document.getElementById(fid);
+    el.addEventListener('keydown', function (e) { window.__keys.push(fid + ':' + e.key + (e.isTrusted ? '' : '(synthetic)')); });
+    el.addEventListener('focus', function () { rec(fid + 'Focus', (window.__results[fid + 'Focus'] || 0) + 1); });
+  });
+  window.probeReview = function () {
+    return {loadId: window.__loadId, id: id, field: document.getElementById('field').value, area: document.getElementById('area').value,
+      results: window.__results, keys: window.__keys.slice(-80), active: document.activeElement && document.activeElement.id,
+      ac0: window.__ac0 && window.__ac0.state, ac1: window.__ac1 && window.__ac1.state, autoplayPaused: auto.paused,
+      mediaPaused: window.__a1 ? window.__a1.paused : null, fullscreenElement: !!document.fullscreenElement, visibility: document.visibilityState};
+  };
+})();
+</script>
+</body>
+</html>

@@ -78,6 +78,8 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         public long openWaitMs = 3_000;
         /** Offscreen: a staged agent page with no command for this long closes (AGENT-OFFSCREEN §3.5, iOS 5 min). */
         public long agentIdleCloseMs = 300_000;
+        /** A command waits at most this long for the agent's page to settle between watched and staged (iOS review #3). */
+        public long transitWaitMs = 3_000;
     }
 
     /** Commands that only read the page: a minimized browser stays minimized for them. */
@@ -1414,6 +1416,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
      * The person's own browsers (shown or minimized) are never a target.
      */
     private AgentHost.BrowserPage offscreenTarget() {
+        settle();
         AgentHost.BrowserPage last = onSession(new Callable<AgentHost.BrowserPage>() {
             @Override
             public AgentHost.BrowserPage call() {
@@ -1429,6 +1432,29 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         }
         AgentHost.BrowserPage mine = screens.agentPage();
         return mine != null && mine.isAlive() ? mine : null;
+    }
+
+    /**
+     * Runner thread: while the agent's page is in transit between watched and staged (the person's ⌄, swipe down or
+     * Back; an animation of ~250 ms), wait for it to settle, at most {@link Timing#transitWaitMs}: a command that came
+     * meanwhile runs on the same page once it is placed, never on a page being moved and never no_browser (iOS
+     * review #3).
+     */
+    private void settle() {
+        AgentHost.BrowserPage p = onSession(new Callable<AgentHost.BrowserPage>() {
+            @Override
+            public AgentHost.BrowserPage call() {
+                return browser;
+            }
+        });
+        if (p == null) p = screens.agentPage();
+        if (p == null || !screens.inTransit(p)) return;
+        long started = clock.elapsedMs();
+        while (screens.inTransit(p) && clock.elapsedMs() - started < timing.transitWaitMs) {
+            sleep(50);
+        }
+        final long waited = clock.elapsedMs() - started;
+        noteOnSession("offscreen: waited " + waited + " ms for the page to settle (watched → staged)");
     }
 
     /**
@@ -2449,6 +2475,17 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 }
                 refreshDriving();
                 updatePresence();
+            }
+        });
+    }
+
+    /** The debug remote: a shorter idle close of a staged agent page (tests; §3.5's 300 s by default). Any thread. */
+    public void debugIdleCloseMs(final long ms) {
+        post(new Runnable() {
+            @Override
+            public void run() {
+                timing.agentIdleCloseMs = ms;
+                note("debug: idle close after " + ms + " ms");
             }
         });
     }

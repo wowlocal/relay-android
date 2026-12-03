@@ -418,11 +418,12 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
     private void closeNow(ArticleViewer v, boolean frozen) {
         RelayAgentStage.Entry agent = RelayAgentStage.entryOf(v);
         if (agent != null) {
-            // An agent's page: the bot's close while the person watches leaves it to them (iOS review #8).
-            if (!frozen && agent.placement == RelayAgentStage.Placement.WATCHED) {
+            // An agent's page: the bot's close while the person watches leaves it to them (iOS review #8). Either way
+            // the whole stack goes (a popup's opener too, iOS review #2): nothing staged is left running.
+            if (!frozen && agent.placement == RelayAgentStage.Placement.WATCHED && !agent.unwatching) {
                 RelayAgentStage.release(agent);
             } else {
-                RelayAgentStage.close(agent);
+                RelayAgentStage.closeStack(agent);
             }
         } else if (shown(v)) {
             v.sheet.dismiss(false);
@@ -686,6 +687,19 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
                 return ((Page) page).viewer.relayAgent >= 0 ? "closed" : null;
             }
         }, null);
+    }
+
+    @Override
+    public boolean inTransit(final AgentHost.BrowserPage page) {
+        if (!(page instanceof Page)) return false;
+        Boolean b = RelayMain.call(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                RelayAgentStage.Entry e = RelayAgentStage.entryOf(((Page) page).viewer);
+                return e != null && RelayAgentStage.inTransit(e.account);
+            }
+        }, Boolean.FALSE);
+        return b != null && b;
     }
 
     @Override

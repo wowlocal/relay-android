@@ -88,6 +88,14 @@ public final class AgentHost {
             return null;
         }
 
+        /**
+         * The agent page is between watched and staged now (an unwatch animation runs; iOS review #3): a command waits
+         * for it to settle instead of acting on a page that is being moved.
+         */
+        default boolean inTransit(BrowserPage page) {
+            return false;
+        }
+
         /** Shows the agent page to the person (the same view, no reload). */
         default void watch(BrowserPage page) {
         }

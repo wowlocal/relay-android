@@ -159,6 +159,7 @@ final class RelayAgentStage {
         viewer.sheet.animateOpen(true, false, null);
         e.placement = Placement.STAGED;
         markAgentRuntime(viewer);
+        audible(viewer, false);
         // A page made while its account works (a staged popup) runs at full rate in the background at once (§6.1).
         if (RelayAgentAwake.forceVisibleFor(e.account)) forceVisible(e.account, true);
         RelayAgentPresence.refresh();
@@ -233,6 +234,8 @@ final class RelayAgentStage {
         sheet.animateOpen(true, true, null);
         e.placement = Placement.WATCHED;
         e.unwatching = false;
+        // The person hears the page they watch (iOS review #8: never while it is staged).
+        audible(viewer, true);
         watchCount++;
         lastWatch = "watch " + (android.os.SystemClock.elapsedRealtime() - started) + " ms, " + (sheet.dialog != null ? "dialog" : "activity");
         RelayHttpAuth.showDeferred(RelayBrowserHost.webView(viewer));
@@ -256,6 +259,17 @@ final class RelayAgentStage {
         sheet.animateDismiss(true, true, new Runnable() {
             @Override
             public void run() {
+                if (debugUnwatchHoldMs > 0) {
+                    // The debug remote holds the page in transit (iOS review probe #3).
+                    AndroidUtilities.runOnUIThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            stageAgain(e);
+                            lastWatch = "unwatch " + (android.os.SystemClock.elapsedRealtime() - started) + " ms (held)";
+                        }
+                    }, debugUnwatchHoldMs);
+                    return;
+                }
                 stageAgain(e);
                 lastWatch = "unwatch " + (android.os.SystemClock.elapsedRealtime() - started) + " ms";
             }
@@ -263,10 +277,20 @@ final class RelayAgentStage {
         return true;
     }
 
+    /** The debug remote: how long an unwatch stays in transit after its animation (0 = as built). */
+    static volatile long debugUnwatchHoldMs;
+
     /** The end of unwatch: out of the fragment and its dialog (review B2), onto the stage, resumed (no release()). */
     private static void stageAgain(Entry e) {
         ArticleViewer viewer = e.viewer;
         ArticleViewer.Sheet sheet = viewer.sheet;
+        if (!ENTRIES.contains(e) || e.placement == Placement.CLOSED) {
+            // Closed or released while in transit (Stop, the bot's close, the page's own end; iOS review #2/#3): never
+            // back onto the stage, where nothing owns it and it would keep running.
+            Log.i(TAG, "[" + e.account + "] an unwatch ended after the page left the stage: not staged again");
+            e.unwatching = false;
+            return;
+        }
         if (sheet.dialog != null) sheet.dialog.detach();
         if (sheet.fragment != null) sheet.fragment.removeSheet(sheet);
         ArticleViewer.activeSheets.remove(viewer);
@@ -282,6 +306,7 @@ final class RelayAgentStage {
         if (viewer.pages[0] != null) viewer.pages[0].resume();
         if (viewer.pages[1] != null) viewer.pages[1].resume();
         e.placement = Placement.STAGED;
+        audible(viewer, false);
         unwatchCount++;
         // The person's focus on the page ends unless they still have it (§8 rule 4).
         RelayAgentCoordinator c = RelayAgentCoordinator.of(e.account);
@@ -308,22 +333,61 @@ final class RelayAgentStage {
         RelayAgentPresence.refresh();
     }
 
+    /** The root of {@code e}'s stack (the page that opened the first popup), {@code e} itself for a root. */
+    static Entry rootOf(Entry e) {
+        Entry r = e;
+        while (r != null && r.opener != null) r = r.opener;
+        return r;
+    }
+
+    /** {@code root} and every popup above it (any depth), root first. */
+    static ArrayList<Entry> stackOf(Entry root) {
+        ArrayList<Entry> out = new ArrayList<Entry>();
+        for (Entry e : ENTRIES) if (rootOf(e) == root) out.add(e);
+        return out;
+    }
+
     /**
-     * The session no longer holds the page (the person's Stop, offscreen turned off): staged, it closes; watched, it
-     * stays as the person's ordinary browser (§3.8), which later minimizes into the tab strip as any browser.
+     * The session's page ends (the bot's close, a frozen page, the idle close): its whole stack closes, the opener under
+     * a popup included (iOS review #2: closing only the session's page, a popup, left its opener staged and running,
+     * and the next command took it up again as the agent's page).
+     */
+    static void closeStack(Entry e) {
+        close(rootOf(e));
+    }
+
+    /**
+     * The session no longer holds the page (the person's Stop, Stop and Forget, offscreen turned off, the session's
+     * end): its whole stack goes. A staged page closes; a watched one stays as the person's ordinary browser (§3.8),
+     * which later minimizes into the tab strip as any browser; a page in transit (an unwatch animation) closes, as
+     * the person had put it away (iOS review #2/#3).
      */
     static void release(Entry e) {
         if (e == null) return;
-        if (e.placement != Placement.WATCHED) {
-            close(e);
-            return;
+        ArrayList<Entry> stack = stackOf(rootOf(e));
+        if (!stack.contains(e)) stack.add(e);
+        // Popups first (the newest on top), then their openers.
+        for (int i = stack.size() - 1; i >= 0; i--) {
+            Entry x = stack.get(i);
+            if (x.placement == Placement.CLOSED || !ENTRIES.contains(x)) continue;
+            if (x.placement == Placement.WATCHED && !x.unwatching) {
+                releaseOne(x);
+            } else {
+                close(x);
+            }
         }
-        for (Entry other : entries()) if (other.opener == e && other.placement != Placement.WATCHED) close(other);
+    }
+
+    /** One watched page becomes the person's browser. */
+    private static void releaseOne(Entry e) {
         ENTRIES.remove(e);
         e.viewer.setRelayAgent(-1);
         personFocus(e.viewer, true);
+        forceVisibleOf(e.viewer, false);
+        audible(e.viewer, true);
         WebView w = RelayBrowserHost.webView(e.viewer);
         if (w != null) ScriptRuntime.of(w).setAgentPage(false);
+        RelayAgentHooks.personPage(w);
         Log.i(TAG, "[" + e.account + "] agent page released: the person's browser now");
     }
 
@@ -335,6 +399,13 @@ final class RelayAgentStage {
         ENTRIES.remove(e);
         StageHolder holder = holder();
         if (holder != null && viewer.sheet != null) holder.remove(viewer.sheet.windowView);
+        // A page that opened popups went by itself (a crash, ✕): its popups have no opener left; staged ones close,
+        // watched ones are the person's now (iOS review #2: nothing of the stack keeps running unowned).
+        for (Entry other : entries()) {
+            if (other.opener != e) continue;
+            if (other.placement == Placement.WATCHED && !other.unwatching) releaseOne(other);
+            else close(other);
+        }
     }
 
     /**
@@ -375,6 +446,36 @@ final class RelayAgentStage {
         }
     }
 
+    private static void forceVisibleOf(ArticleViewer viewer, boolean on) {
+        if (viewer.pages == null) return;
+        for (ArticleViewer.PageLayout p : viewer.pages) {
+            if (p != null && p.isWeb() && p.getWebView() instanceof RelayAgentWebView) ((RelayAgentWebView) p.getWebView()).setForceVisible(on);
+        }
+    }
+
+    /**
+     * Sound of an agent's page (iOS review #8): muted while staged (WebView starts a page's AudioContext without a
+     * gesture, and a bot's native tap is a gesture for media), audible while the person watches it or once it is theirs.
+     */
+    static void audible(ArticleViewer viewer, boolean on) {
+        if (viewer == null || viewer.pages == null || !muteSupported()) return;
+        for (ArticleViewer.PageLayout p : viewer.pages) {
+            if (p != null && p.isWeb() && p.getWebView() != null) {
+                try {
+                    androidx.webkit.WebViewCompat.setAudioMuted(p.getWebView(), !on);
+                } catch (Throwable t) {
+                    Log.w(TAG, "audio mute", t);
+                }
+            }
+        }
+    }
+
+    /** Whether an agent page of the account is between watched and staged now (an unwatch animation runs). */
+    static boolean inTransit(int account) {
+        for (Entry e : ENTRIES) if (e.account == account && e.unwatching) return true;
+        return false;
+    }
+
     static void forceVisible(int account, boolean on) {
         for (Entry e : ENTRIES) {
             if (e.account != account || e.viewer.pages == null) continue;
@@ -383,6 +484,26 @@ final class RelayAgentStage {
                     ((RelayAgentWebView) p.getWebView()).setForceVisible(on);
                 }
             }
+        }
+    }
+
+    // MARK: Audio (iOS review #8: nothing of a staged page is heard)
+
+    static boolean muteSupported() {
+        try {
+            return androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MUTE_AUDIO);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** "muted", "audible" or "unsupported" (debug state). */
+    static String audioMuted(WebView w) {
+        if (!muteSupported()) return "unsupported";
+        try {
+            return androidx.webkit.WebViewCompat.isAudioMuted(w) ? "muted" : "audible";
+        } catch (Throwable t) {
+            return "error";
         }
     }
 
@@ -414,6 +535,8 @@ final class RelayAgentStage {
                     j.addProperty("personFocus", ((RelayAgentWebView) w).hasPersonFocus());
                     j.addProperty("agentWebView", true);
                 }
+                j.addProperty("audioMuted", audioMuted(w));
+                j.addProperty("unwatching", e.unwatching);
                 View root = w.getRootView();
                 j.addProperty("inActivityWindow", LaunchActivity.instance != null && root == LaunchActivity.instance.getWindow().getDecorView());
             }
@@ -422,6 +545,18 @@ final class RelayAgentStage {
         o.add("entries", list);
         StageHolder holder = holder();
         o.addProperty("holderChildren", holder != null ? holder.getChildCount() : -1);
+        if (holder != null) {
+            // Views on the stage that no entry owns: a leaked page (iOS review #2).
+            int orphans = 0;
+            for (int i = 0; i < holder.getChildCount(); i++) {
+                View child = holder.getChildAt(i);
+                boolean owned = false;
+                for (Entry e : ENTRIES) if (e.viewer.sheet != null && e.viewer.sheet.windowView == child) owned = true;
+                if (!owned) orphans++;
+            }
+            o.addProperty("holderOrphans", orphans);
+        }
+        o.addProperty("muteAudioSupported", muteSupported());
         if (holder != null && holder.getParent() instanceof android.view.ViewGroup) {
             o.addProperty("holderIndex", ((android.view.ViewGroup) holder.getParent()).indexOfChild(holder));
         }

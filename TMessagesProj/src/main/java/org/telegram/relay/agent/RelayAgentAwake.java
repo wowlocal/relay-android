@@ -324,6 +324,13 @@ final class RelayAgentAwake implements KeepAwake.Effector {
             }
         }
         o.add("forceVisiblePages", fv);
+        // Every live agent WebView, staged or not (a page that left the stage must not stay forced visible).
+        int forced = 0;
+        for (java.util.Map.Entry<android.webkit.WebView, org.relaychat.agent.android.page.ScriptRuntime> en : org.relaychat.agent.android.page.ScriptRuntime.all().entrySet()) {
+            android.webkit.WebView w = en.getKey();
+            if (w instanceof RelayAgentWebView && ((RelayAgentWebView) w).isForceVisible() && !en.getValue().isGone()) forced++;
+        }
+        o.addProperty("agentWebViewsForced", forced);
         boolean idle = machine().holds().nothing();
         boolean held = viewFlag || (wakeLock != null && wakeLock.isHeld()) || fv.size() > 0;
         o.addProperty("effectiveInvariant", !idle || !held ? "ok" : "VIOLATION");

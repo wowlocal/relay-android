@@ -33,9 +33,49 @@ public final class RelayAgentHooks {
                 // An agent's offscreen page: native input on the stage, never requestFocus; no autoplay while staged.
                 ScriptRuntime.of(webView).setAgentPage(true);
                 webView.getSettings().setMediaPlaybackRequiresUserGesture(true);
+                agentPageDenials(webView);
             }
         } catch (Throwable t) {
             Log.e(TAG, "prelude", t);
+        }
+    }
+
+    /** Document-start script of an agent's page: no vibration (WebView has no switch for it; iOS review #8). */
+    private static final String NO_VIBRATE = "(function(){try{var f=function(){return false;};"
+            + "Object.defineProperty(Navigator.prototype,'vibrate',{value:f,writable:false,configurable:false});}catch(e){}})();";
+    private static final java.util.Map<WebView, androidx.webkit.ScriptHandler> VIBRATE_DENIALS =
+            new java.util.WeakHashMap<WebView, androidx.webkit.ScriptHandler>();
+
+    /**
+     * iOS review #8, deny by default: an agent's page starts muted (it is created to be staged; watching unmutes it)
+     * and never vibrates the phone (navigator.vibrate is a no-op in every frame; a bot's native tap is a user gesture,
+     * which is all Chromium asks for). Released to the person, the vibration comes back ({@link #personPage}).
+     */
+    private static void agentPageDenials(WebView webView) {
+        try {
+            if (RelayAgentStage.muteSupported()) androidx.webkit.WebViewCompat.setAudioMuted(webView, true);
+        } catch (Throwable t) {
+            Log.w(TAG, "mute", t);
+        }
+        try {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                java.util.Set<String> all = new java.util.HashSet<String>();
+                all.add("*");
+                VIBRATE_DENIALS.put(webView, androidx.webkit.WebViewCompat.addDocumentStartJavaScript(webView, NO_VIBRATE, all));
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "no vibrate", t);
+        }
+    }
+
+    /** An agent's page became the person's browser (Stop while watched): vibration as on any page again. */
+    static void personPage(WebView webView) {
+        androidx.webkit.ScriptHandler h = webView != null ? VIBRATE_DENIALS.remove(webView) : null;
+        if (h != null) {
+            try {
+                h.remove();
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -515,11 +555,23 @@ public final class RelayAgentHooks {
         return true;
     }
 
-    /** onRenderProcessGone of a staged page: no alert over the person's screen; the page closes. */
+    /**
+     * onRenderProcessGone of an agent's page, staged or watched: no alert (Telegram's "Aw, Snap! … consider updating
+     * Android WebView" came up over a watched agent page, iOS review #5); the page closes and the bot is told once. A
+     * page is never reloaded after a crash, so a page that crashes its renderer cannot loop: the bot's next open is the
+     * only new load.
+     */
     public static boolean headlessRenderGone(WebView webView) {
-        if (!headless(webView)) return false;
-        noteDialog(webView, "the page crashed (its renderer is gone) and closed");
+        if (!(webView instanceof RelayAgentWebView) || RelayAgentStage.entryOf(webView) == null) return false;
+        agentCrashes++;
+        noteDialog(webView, "the page crashed (its renderer is gone) and closed; it is not reloaded: open it again if you need it");
         return true;
+    }
+
+    private static volatile int agentCrashes;
+
+    static int agentCrashes() {
+        return agentCrashes;
     }
 
     /** BWVC.onCreateWindow of an agent's page: the popup is staged over it (§3.7). */

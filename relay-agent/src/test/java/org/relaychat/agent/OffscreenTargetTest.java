@@ -213,4 +213,30 @@ public class OffscreenTargetTest {
         assertTrue(person.runtime.calls.contains("click"));
         assertEquals(0, a.screens.agentOpened.get());
     }
+
+    /**
+     * iOS review #3: a command that comes while the agent's page is in transit between watched and staged (the unwatch
+     * animation) waits for it to settle, then runs on the same page: never no_browser, never a second page.
+     */
+    @Test
+    public void aCommandDuringTheUnwatchWaitsForThePageToSettle() {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device a = device(plugin);
+        JsonObject r = run(plugin, "open", "{\"url\":\"https://shop.example/item\"}");
+        assertTrue(r.toString(), r.get("ok").getAsBoolean());
+        Fakes.Page page = a.screens.agent;
+        a.screens.transitUntil = System.currentTimeMillis() + 600;
+        long t0 = System.currentTimeMillis();
+        JsonObject c = run(plugin, "click", "{\"index\":0}");
+        long took = System.currentTimeMillis() - t0;
+        assertTrue(c.toString(), c.get("ok").getAsBoolean());
+        assertTrue("waited for the transit (" + took + " ms)", took >= 500);
+        assertEquals("the same page, no second one", 1, a.screens.agentOpened.get());
+        assertTrue("acted on the page that was in transit", page.runtime.calls.contains("click"));
+        // Not in transit: no wait.
+        t0 = System.currentTimeMillis();
+        JsonObject s2 = run(plugin, "click", "{\"index\":0}");
+        assertTrue(s2.toString(), s2.get("ok").getAsBoolean());
+        assertTrue("no wait when settled (" + (System.currentTimeMillis() - t0) + " ms)", System.currentTimeMillis() - t0 < 500);
+    }
 }

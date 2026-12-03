@@ -223,6 +223,15 @@ final class Fakes {
         }
 
         @Override public void releaseAgentPage(AgentHost.BrowserPage page) { released.add((Page) page); ((Page) page).alive = false; }
+        /** The agent page is in transit (an unwatch animation) until this time (System.currentTimeMillis). */
+        volatile long transitUntil;
+        final AtomicInteger transitAsked = new AtomicInteger();
+
+        @Override
+        public boolean inTransit(AgentHost.BrowserPage page) {
+            transitAsked.incrementAndGet();
+            return agentPages.contains(page) && System.currentTimeMillis() < transitUntil;
+        }
         @Override public void personFocus(AgentHost.BrowserPage page, boolean on) { focus.add(on ? "on" : "off"); }
         @Override public String personLiveUrl() { return personLive; }
     }

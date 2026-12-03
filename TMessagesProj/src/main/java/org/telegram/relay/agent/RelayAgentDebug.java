@@ -119,6 +119,7 @@ public final class RelayAgentDebug {
                 extra.addProperty("browsersMinimized", c.screens.minimizedCount());
                 extra.addProperty("browsersShown", c.screens.shownCount());
                 extra.addProperty("renderGone", RelayAgentHooks.renderGoneCount());
+                extra.addProperty("agentCrashes", RelayAgentHooks.agentCrashes());
                 extra.addProperty("lastRenderGone", RelayAgentHooks.lastRenderGone());
                 // O4: the recovery ladder's last run and the person's pages that show "This page stopped".
                 org.relaychat.agent.android.page.RendererRecovery.Report rr = org.relaychat.agent.android.page.RendererRecovery.last();
@@ -345,6 +346,41 @@ public final class RelayAgentDebug {
                 }, Boolean.FALSE);
                 if (done == null || !done) out.addProperty("error", "no agent page to " + op);
                 return done != null && done;
+            }
+            case "unwatch-hold": {
+                // iOS review probe #3: the unwatch's end (back on the stage) waits this long after its animation, so a
+                // command can be sent while the page is in transit; ms=0 (default) is the real behaviour.
+                String ms = intent.getStringExtra("ms");
+                RelayAgentStage.debugUnwatchHoldMs = ms == null || ms.equals("default") ? 0 : Long.parseLong(ms);
+                extra.addProperty("unwatchHoldMs", RelayAgentStage.debugUnwatchHoldMs);
+                return true;
+            }
+            case "idle-close": {
+                // iOS review probe #2: a shorter idle close (s=default: 300 s).
+                String s = intent.getStringExtra("s");
+                long ms = s == null || s.equals("default") ? 300_000 : Math.round(Double.parseDouble(s) * 1000);
+                c.session.debugIdleCloseMs(ms);
+                extra.addProperty("agentIdleCloseMs", ms);
+                return true;
+            }
+            case "renderer-kill": {
+                // iOS review probe #5: the renderer of a page dies as in a crash (WebViewRenderProcess.terminate, not
+                // the agent's ladder, so nothing marks it as the agent's own terminate). which=agent|top|minimized.
+                final String which = intent.getStringExtra("which") != null ? intent.getStringExtra("which") : "agent";
+                Boolean killed = RelayMain.call(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        WebView w = RelayBrowserHost.webView(viewer(c, which));
+                        if (w == null || android.os.Build.VERSION.SDK_INT < 29
+                                || !androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.GET_WEB_VIEW_RENDERER)) {
+                            return false;
+                        }
+                        androidx.webkit.WebViewRenderProcess p = androidx.webkit.WebViewCompat.getWebViewRenderProcess(w);
+                        return p != null && p.terminate();
+                    }
+                }, Boolean.FALSE);
+                if (killed == null || !killed) out.addProperty("error", "no " + which + " page with a renderer to end");
+                return killed != null && killed;
             }
             case "force-visible":
             case "person-focus": {

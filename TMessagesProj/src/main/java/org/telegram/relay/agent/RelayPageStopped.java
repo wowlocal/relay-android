@@ -50,6 +50,13 @@ final class RelayPageStopped {
         } catch (Throwable ignored) {
         }
         if (url == null || url.startsWith("data:")) url = "";
+        PageStoppedView already = SHOWN.get(container);
+        if (url.isEmpty() && already != null) {
+            // The blank WebView put in a stopped page's place died too (the shared renderer ended again before the
+            // person tapped Reload): Reload keeps the page's own address (iOS review #5: measured, a second crash left
+            // "This page stopped" with no address, and Reload did nothing).
+            url = already.url();
+        }
         if (dead.getParent() instanceof ViewGroup) ((ViewGroup) dead.getParent()).removeView(dead);
         destroyQuietly(dead);
         container.resetWebView();
