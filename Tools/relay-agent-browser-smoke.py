@@ -304,10 +304,10 @@ def main():
     # kept there (--context's Clear Browsing History and closes would fail "untouched" by construction).
     person = None
     if a.offscreen:
-        # No kept page of the person's where the mode relaunches the app (a minimized tab does not survive the
+        # No kept page of the person's where the mode relaunches the app (--permissions, --durability, --widgets, --agent: a minimized tab does not survive the
         # process: "untouched" would fail by construction) or opens and minimizes the person's own browsers itself
         # (--apps, --native-helpers: the Browser tile; the end check reads the last minimized browser).
-        person = offscreen_begin(device, a, keep_person_page=not (a.popups or a.context or a.renderer or a.permissions or a.durability or a.card_placement or a.apps or a.native_helpers or a.no_person_page))
+        person = offscreen_begin(device, a, keep_person_page=not (a.popups or a.context or a.renderer or a.permissions or a.durability or a.widgets or a.agent or a.card_placement or a.apps or a.native_helpers or a.no_person_page))
     else:
         print("offscreen (comparison run):", device.remote("offscreen", on="0").get("extra"))
     failed_count_end = 0

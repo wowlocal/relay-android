@@ -1,6 +1,6 @@
 # Relay for Android — Agent Browser (design)
 
-Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Phase 1 (B0, B1) is built on `relay-ab-p1`: §9. Phase 2 (B2, person UX) is built on `relay-ab-p2`: §10. Phase 3 (B3, browsing context) is built on `relay-ab-p3`: §11. Phase 4 (B4, bot apps and the Apps tab) is built on `relay-ab-p4`: §12. Phases 5 and 6 (B5 native helpers, B6 relay.agent) are built on `relay-ab-p5`: §13. Phase 7 (B7, widgets) is built on `relay-ab-p7`: §14. Phase 8 (B8, sign-in popups) is built on `relay-ab-p8`: §15.
+Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Phase 1 (B0, B1) is built on `relay-ab-p1`: §9. Phase 2 (B2, person UX) is built on `relay-ab-p2`: §10. Phase 3 (B3, browsing context) is built on `relay-ab-p3`: §11. Phase 4 (B4, bot apps and the Apps tab) is built on `relay-ab-p4`: §12. Phases 5 and 6 (B5 native helpers, B6 relay.agent) are built on `relay-ab-p5`: §13. Phase 7 (B7, widgets) is built on `relay-ab-p7`: §14. Phase 8 (B8, sign-in popups) is built on `relay-ab-p8`: §15. The end-to-end campaign is §16, the checkpoint regression §17. **Offscreen** (the bot's pages never shown over the person's screens; `AGENT-OFFSCREEN.md`) is built and **on by default** since O4 on `relay-ab-o4`: §18.
 This is the build spec for the port of iOS's Relay Agent Browser. The iOS reference is
 `~/Developer/relay-calls-integration/ios-device` on branch `relay/agent-browser` at `d19e9cfb58`, which is read-only from
 here. Its complete design, wire contract and test record is `docs/relay-agent-browser.md` there (cited below as
@@ -2430,3 +2430,74 @@ Consoles (`<suite>/run*.txt`, with the command, exit code and duration), checks,
 own `index.json`, the base suites' screens (copied from `docs/relay/screens`, which were restored in the tree) and an
 `index.json` per suite (`[{file, caption, step}]`): session scratchpad `report-shots/android/regression/`; `runs.tsv`
 lists every run with its exit code and duration.
+
+## 18. Offscreen as built (O4, offscreen on by default, 2026-12-03)
+
+The bot's browser commands no longer open or drive a browser the person sees. Designed and built in
+`AGENT-OFFSCREEN.md` (port of iOS `docs/relay-agent-offscreen.md`; phases O0–O3 there, O4 here): branch `relay-ab-o4`
+(on `relay-ab-o23`, with §17's checkpoint regression merged). Offscreen is **on by default**; the debug switch
+(`adb shell am broadcast -a org.relaychat.DEBUG_AGENT -p org.relaychat.android.debug --es op offscreen --es on 0`)
+brings back §9–§15 for comparison, and `on 1` (or a fresh install) puts it back. Server plugin on mmdev: **0.8.3**
+(`declined`, `features: ["handover_declined"]`); Hermes plugin and profile unchanged.
+
+### 18.1 What changed
+
+**For the person.**
+
+- The bot's pages live on an invisible stage behind Relay's screens (a staged `ArticleViewer`, window-sized, in a 1 px
+  holder at alpha 0.01: full-rate timers and frames, AGENT-OFFSCREEN.md "Measured"). The person keeps chatting, typing
+  and switching tabs; nothing opens over them, the keyboard and the composer's focus stay theirs.
+- A **pill** floats at the screen's edge while a bot has a page: thumbnail, "<bot> · <host>", what it is doing, a dot
+  (blue working, grey idle), ⚡ while the phone is kept awake. Tap = **watch** the same live page in Relay's browser
+  (no reload); ⌄, swipe down or Back puts it back and the bot goes on; ✕ closes it. Touch and hold: Watch, Take over,
+  Stop, Stop and Forget.
+- **Cards instead of sheets**: the permission card ("<bot> wants to use your browser", Allow / Don't Allow, touch and
+  hold Allow for Always Allow, the old text behind More) and the code card (Review… opens the code sheet, the only
+  thing that still takes the keyboard). They never take focus; unanswered = Don't Allow at the deadline.
+- **Hand-over**: the pill pulses (ring, edge glow, one haptic); in the background the ongoing notification turns into
+  "<bot> needs you" with the bot's message, I can't (with the plugin's feature) and Stop. Watching shows the bot's
+  **request card** with Done, I can't, Stop; Done lives only there. **Placement (O4):** docked at the bottom of the
+  page above the bar, keyboard and navigation bar (the page ends above it, so it covers nothing), or at the top when
+  the bot rings an element in the bottom half; the chevron folds it.
+- **Keep-awake**: while a bot works the screen stays on (Relay in front), and a `specialUse` foreground service
+  ("<bot> is browsing <host>", Stop) plus a partial wake lock keep the task running through a screen lock or an app
+  switch; everything is released on done, Stop, error, close, a hand-over (only the service stays), or 3 minutes
+  without a command.
+- **The person's own browsing is untouched**: their shown and minimized browsers are never the bot's (no maximize, no
+  "kept minimized" rule, no hand-over pulling a page up), their history and Recently Visited get no bot visits.
+- **If a bot's page freezes the shared web process** (O4): Relay recovers without killing it when it can; when it
+  cannot, the person's pages that died with it stay where they were and show "This page stopped" with Reload
+  (AGENT-OFFSCREEN.md "The shared renderer: the ladder").
+
+**For the bot** (the contract is unchanged; only results' wording and targets changed):
+
+- `open`/`navigate` with an address stage the bot's own page (one per account; a second bot takes it over); any other
+  command acts on the last target (its page, its popup, or the app `app_open` showed), else its app on top, else its
+  page. With nothing of its own: `no_browser`, naming the person's live address ("…the person's own browser shows
+  <url> (it is theirs, not yours): open that address in your own page, or read it with page_text").
+- `hand_over {reason, message?, index?}`: the message goes on the card and the notification, the index is ringed; the
+  outcome says "a card over the page with Done [and I can't]". I can't ends the hand-over `declined` (0.8.3).
+- Results may carry a one-shot `dialogs` array (what a staged page tried to show: alerts, confirms, a file picker,
+  another app's link, a download…), answered headlessly.
+- Commands are claimed in the background while its run holds the service (§7 of AGENT-OFFSCREEN.md), else
+  `client_unavailable` (one Hermes wake), as before.
+- A frozen page: `page_frozen` after the ladder (≤ 4.5 s more than before: stop, close, settle 1 s, probe ≤ 3 s).
+
+**`--minimized` now.** The minimized-browser rules (§11.8: a browser the person minimized during a task stays
+minimized for its commands until the person writes to the bot; a hand-over brings it back) exist only with offscreen
+off. With it on the mode checks their replacement: a swipe down on the watched bot page puts it back on the stage, not
+into the tab strip; the task's next commands run staged; the person's new request changes nothing; a hand-over leaves
+the page staged and asks through the pill; the person watches (a real pill tap) and taps Done on the request card; the
+person's own minimized browser stays untouched.
+
+### 18.2 Every suite with offscreen on (emulator-5554)
+
+RESULTS_TABLE
+
+### 18.3 One Relay run on API 36
+
+API36_TABLE
+
+### 18.4 Known gaps and findings
+
+GAPS

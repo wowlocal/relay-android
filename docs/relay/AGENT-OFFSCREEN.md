@@ -1,8 +1,9 @@
 # Relay for Android — Agent Browser offscreen (port plan)
 
-Status: requirements, measurements (pass 1, pass 2) and the Android design for review (2026-12-02; last section). The design follows the iOS doc `docs/relay-agent-offscreen.md`
-(iOS repo, being written and reviewed); this file collects what the owner asked for Android and what is measured
-already, so the port can start as soon as that design lands. `AGENT-BROWSER.md` is the spec of what is built.
+Status: **built, offscreen on by default since O4** (2026-12-03, branch `relay-ab-o4`): requirements, measurements
+(pass 1, pass 2), the Android design and its binding review, then O0–O1, O2–O3 and O4 "as built" (the last sections),
+and the **real-phone checklist** for the owner (the very last section). The design follows the iOS doc
+`docs/relay-agent-offscreen.md` (iOS repo). `AGENT-BROWSER.md` §18 is the as-built summary with every suite's result.
 
 ## Owner requirements
 
@@ -1110,3 +1111,142 @@ when nothing is ringed is open.
 | D3 | done: 10 min → plain "needs you" (measured with 8 s) |
 | D6 | heads-up when attention starts under a dialog: built, not measured |
 | Minor: "<bot> stopped" after a gap in the background | built (JVM), not measured on the device |
+
+## Offscreen O4 as built (2026-12-03, branch `relay-ab-o4`)
+
+Built on `relay-ab-o23` at `137c319b0`, with `relay-agent-browser`'s checkpoint regression (§17 of AGENT-BROWSER.md,
+`3289e4dd2`) merged in. **Offscreen is on by default.** mmdev runs server plugin **0.8.3** (`declined`,
+`features: ["handover_declined"]`): every I can't below is the plugin's own feature, not the DEBUG override. The full
+results table, what changed for the person and the bot, and the known gaps are AGENT-BROWSER.md §18.
+
+### What changed in O4
+
+| Piece | Where | Notes |
+|---|---|---|
+| Default on | core `AgentSession` | `agent_offscreen` absent = on; the debug switch (`op=offscreen on=0`) stores `"0"` and brings back phases 1–8 for comparison. JVM: `OffscreenTargetTest.offscreenIsOnByDefaultAndTheSwitchTurnsItOff`; the phases 1–8 tests set the switch off explicitly (`Fakes.Device`), the offscreen tests on |
+| Request card placement (lead's decision) | tg `RelayAgentPresence.refreshRequest`/`dockAtBottom`, `RelayAgentUi` bar placement, lib `RequestCard` | no `index` (or an index not in the observation): **docked at the bottom** of the watched page, 8 dp above the agent bar (the bar follows the keyboard and the navigation bar, so the card does too); with an `index`: on the side away from the ring (ring in the top half → bottom, bottom half or revealed from out of view → top). While docked at the bottom the page's WebView ends 8 dp above the card (a bottom margin, the mechanism the bar already used for the keyboard), so the card covers none of the page and a focused field scrolls into view above it. The chevron folds it to one line (pointing down to fold at the bottom); debug `requestCard.docked`, `collapsed` |
+| Renderer recovery ladder (lead's addition) | lib `page/RendererRecovery`, tg `RelayBrowserHost.closePage`, `RelayAppScreen` | below |
+| The person's stopped pages | lib `ui/PageStoppedView`, tg `RelayPageStopped`, one `// Relay` line in BWVC `onRenderProcessGone` | below |
+| `no_browser` names the person's page | core `AgentSession.noBrowserDetail` (§4.1 rule 5, not built in O1) | "no page of yours is open; the person's own browser shows <url> (it is theirs, not yours): open that address in your own page, or read it with page_text" |
+| Permission card | tg `RelayAgentUi.askConsentCard` | its More has the sheet's touch-and-hold hint again ("Touch and hold Allow to always allow this bot."): the card had dropped it |
+| Debug | `RelayAgentDebug`, `RelayAgentUi`, `RelayAgentPresence` | no `barRects` while the bar's page is staged (they were in the 1 px holder: a "real tap" there landed on the chat); `trust` reads the staged page; `composer` finds the tablet's right-pane chat; card `more`; `rendererRecovery`, `pageStopped`, `op=recovery grace= terminate=` (experiments), `op=page-stopped-reload-all` (cleanup) |
+
+### The shared renderer: the ladder
+
+Every WebView of one profile shares one renderer process (§9.5): the agent's page that spins in a loop stalls the
+person's pages and the other agent pages, and terminating that renderer kills them all. Bot apps and widgets live in
+the apps' profile (MULTI_PROFILE), with their own renderer. When a page fails the watchdog (no answer within its
+foreground budget) **and** a trivial evaluation within 1 s (the second signal, §8.2), `page_frozen` runs this ladder
+(`RendererRecovery.recover`, off the main thread, ≤ ~4.5 s):
+
+1. **stop**: `stopLoading()` on the frozen page;
+2. **close**: the frozen page closes and its WebView is destroyed (an agent page: its stage entry; offscreen off: the
+   browser it drove);
+3. **settle** 1 s: when the frozen page was the renderer's only page the system ends the renderer by itself
+   (measured: ActivityManager "Killing … sandboxed_process0 … isolated not needed" as soon as no WebView holds it);
+4. **probe**: a fresh blank WebView of the same profile, attached on the stage (a WebView never attached starts no
+   renderer: measured), must answer `1+1` within 3 s. An answer means the renderer serves pages again: stop here, no
+   terminate. (A probe that dies under it is made again, up to 4 times.)
+5. **terminate**, the last rung: only when the probe got no answer, and only with Relay in front (review Important 5:
+   in the background nothing is terminated; the page is closed and the holds go). Terminated through the probe's own
+   `WebViewRenderProcess` (the stuck one).
+
+After a terminate: every person's browser page that shared it (shown, or minimized in the tab strip, which is not told
+while detached: swept 0.5 s later) keeps its place and shows **"This page stopped"** with the reason ("Relay ended its
+web process to recover from an agent's page that stopped responding."), its address and **Reload**; the dead WebView is
+destroyed and a blank live one takes its place (so Telegram's browser code keeps a view), Reload loads the address in
+it. The same view replaces Telegram's "Chrome crashed" alert for any renderer death of a person's page. Agent pages are
+closed by the session (`page_frozen`). Apps and widgets reload themselves in a new WebView (`AppWebPage.replaceWebView`,
+phase 4/7), and an app page that freezes gets the same ladder in its own profile.
+
+Measured on emulator-5554 (WebView 124), `--renderer`: **A** (the bot's page alone): `page_frozen`, the ladder
+"stop → close → settle → probe answered in ~290 ms", **no terminate**, the next `open` works. **B** (the person has a
+browser shown and one minimized): probe without an answer for 3 s → terminate; the shown page shows "This page
+stopped" at once, the minimized one when opened from the tab strip; a real tap on Reload loads each again (a new load,
+the same address). `--eval`'s stuck page with the person's minimized page kept: the same as B, then Reload.
+
+**Trade-off (why not a separate profile for the agent).** Putting the agent's pages in their own WebView profile
+(as bot apps are) would give them their own renderer: a stuck agent page could be terminated without touching the
+person's pages. But a profile has its own cookies, storage and HTTP auth: the agent would no longer see the person's
+sign-ins (the owner wants the agent to work on the sites the person is signed in to; iOS shares one website data
+store for the same reason), and a hand-over sign-in would land in the agent's profile only. So the agent shares the
+person's profile and renderer, and terminate is a last resort that leaves the person's pages one tap from coming back.
+Revisit only if WebView gains a per-page renderer within one profile (Chromium's site isolation is off in WebView on
+these devices).
+
+### Results
+
+See AGENT-BROWSER.md §18.2 (one APK, every suite, durations, commands) and §18.3 (API 36).
+
+### Known gaps after O4
+
+- The emulator's keyboard is Gboard's floating toolbar (a hardware keyboard is attached): the IME insets are small, so
+  "card and bar above the keyboard" was measured with that toolbar only; the full on-screen keyboard is step 7 of the
+  real-phone checklist.
+- The ladder's terminate still ends the person's pages (they come back by Reload, their back history is gone).
+- Telegram's in-app heads-up for a bot post covers the top of the screen for a few seconds, also over a top-docked card
+  (harness waits it out before screenshots).
+
+## Real-phone checklist (O4, for the owner)
+
+What the emulator cannot tell (§10.5 and the review's "real phone only"), as steps of a few minutes each on your phone
+with the O4 build. Setup once: the debug build installed and signed in; notifications allowed for Relay; in Relay's DM
+with the browser bot. **A long task** below means sending the bot: *"Open en.wikipedia.org/wiki/Special:Random, then
+open 15 more random articles one after another and tell me each title at the end."* (it keeps issuing commands for
+3–6 minutes; any task that keeps the bot busy works). If something looks wrong, a screenshot plus the time is enough;
+the debug state (`adb shell am broadcast -a org.relaychat.DEBUG_AGENT -p org.relaychat.android.debug --es op state`)
+has the rest.
+
+Where §10.5 and the review's real-phone items are: OEM battery managers → 5; real Doze timing and CPU suspend over a
+long run → 2, 3, 5; a secure keyguard with the screen off (renderer, `FLAG_KEEP_SCREEN_ON`) → 3; heads-up and
+lock-screen "needs you", heads-up over the keyguard → 6; the haptic → 6; thermal and battery cost → 9; GPU and memory of
+a window-sized hidden WebView with apps and `relay.browse` pages → 10; `forceVisible` and the 60 s hidden grace on the
+phone's WebView → 2, 4, 11; API 36 FGS start rules → 12; autofill and touch sounds → 8; O4's request card on a real
+keyboard → 7.
+
+1. **The pill and the cards (2 min).** Send a long task. Look for: the permission card appears under the status bar
+   (not a sheet), your keyboard stays up if you were typing; Allow by a tap (touch and hold Allow offers Always Allow).
+   Then the pill floats on the right edge with a thumbnail, "<bot> · <host>" and a blue dot; you can keep chatting,
+   switch tabs, scroll the chat list; nothing of the web page shows unless you tap the pill. Tap it: the page opens
+   live with the bar; ⌄ or a swipe down puts it away again and the bot goes on.
+2. **Screen lock, no PIN (3 min).** Send a long task, then press the power button. Wait 2 minutes, unlock. Look for:
+   the task kept going while locked (the bot's answer arrives or the pill shows later pages); the ongoing notification
+   "<bot> is browsing <host>" with Stop was there in the shade.
+3. **Screen lock with your PIN / fingerprint (secure keyguard) (3 min).** Same as 2 with your usual lock, screen off
+   for 2 minutes. Look for: the same as 2 (the hidden page keeps running behind a secure keyguard). While the task
+   runs with Relay in front and the screen on, the screen must not dim or turn off by itself (keep-awake); after the
+   task ends it times out as usual.
+4. **App switch (3 min).** Send a long task, then go to another app (a browser, a game) for 2 minutes. Look for: the
+   task finishes in the background; the notification is there; coming back the pill shows "✓ <bot> finished" briefly.
+5. **Your OEM's battery manager (5 min, once).** If your phone has one (Samsung "sleeping apps", Xiaomi autostart,
+   Pixel adaptive battery): leave Relay at its default battery setting, send a long task, lock the phone, leave it on
+   the table for 5 minutes. Look for: the task still finished, the notification did not vanish early. If it was
+   killed: note the phone model and Android version.
+6. **"Needs you" on the lock screen and as a heads-up (2 min).** Send: *"Open github.com/login and hand it over to me
+   to sign in."* Lock the phone before the hand-over arrives. Look for: a "<bot> needs you" notification on the lock
+   screen (content hidden as "An agent needs you" if your lock screen hides sensitive content); one haptic buzz when
+   it starts while Relay is in front (the pill's ring pulses, a thin glow around the screen edges); with Relay in the
+   background a heads-up banner. Tap it: after unlocking, the page opens with the bot's request card.
+7. **The request card (2 min).** On the page from 6 (or any hand-over): the card sits at the bottom of the page above
+   the bar, not over the top of the page; the page ends above the card (scroll to the bottom: the last line is not
+   under the card). Tap a field: the keyboard comes up and the field stays visible above the card. The chevron folds
+   the card to one line. Done ends the hand-over; I can't appears when the plugin sends it (0.8.3 does).
+8. **Autofill and touch sounds (2 min).** With your password manager / Google autofill on and touch sounds on: send
+   *"Open github.com/login and click the username field."* Look for: no autofill dropdown, "Save password?" or key
+   click from the hidden page while you stay in the chat; when you take over and type yourself, autofill works as
+   usual.
+9. **Battery and heat (10 min, passive).** Send a long task twice in a row with the screen off. Look for: Settings →
+   Battery shows Relay's use for those minutes (note the %); the phone is not noticeably warm. Note the drop.
+10. **Memory and the shared renderer (3 min).** Open a long article in Relay's browser yourself and minimize it (the
+    tab strip), open a bot app or two in the Apps tab, then send a long task. Look for: your minimized page and the
+    apps still work after the task (no reload, no blank page). If one shows "This page stopped" with Reload: the
+    agent's page got stuck and Relay ended the shared web process (last resort); Reload must bring the page back.
+11. **WebView version (30 s).** Settings → Apps → Android System WebView → version (or `adb shell dumpsys package
+    com.google.android.webview | grep versionName`). The hidden page's full speed was checked on WebView 124 and 133;
+    another major version is worth one run of step 2.
+12. **Android 16 (if your phone runs it) (2 min).** Send a long task, switch to another app right after you tap
+    Allow, wait 1 minute. Look for: the task goes on (the service started while Relay was in front). If instead a
+    notification says "<bot> paused: Relay is in the background…", note it: the start rules differ on your phone.
+13. **The off switch, for comparison (1 min).** `adb shell am broadcast -a org.relaychat.DEBUG_AGENT -p
+    org.relaychat.android.debug --es op offscreen --es on 0` brings back the old full-height browser for the bot;
+    `--es on 1` (the default) puts offscreen back.
