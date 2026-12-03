@@ -8,6 +8,7 @@ and its model choose the tools, and Relay's WebView browser works on real public
     Tools/relay-agent-e2e-campaign.py [--serial emulator-5554] [--user <person id>] [--channel <DM id>] \\
         [--state-db <profile>/state.db] [--shots <dir>] [--only 1,2a,3]
     Tools/relay-agent-e2e-campaign.py --dry-run [--only …]     # steps and debug ops per scenario; touches nothing
+    Tools/relay-agent-e2e-campaign.py --reanalyze <results.json>  # scenario 18's analysis on a saved run
     Tools/relay-agent-e2e-campaign.py --db-sessions 3           # the state.db reader on the last sessions (read-only)
     Tools/relay-agent-e2e-campaign.py --rest-check              # a harmless REST read as the bot (the DM's posts)
 
@@ -2414,24 +2415,50 @@ def person_http(method, path, body=None, timeout=30):
         return 0, {"error": str(e)[:200]}
 
 
-def task_analysis(entries, port_a, port_b):
-    """From the device's command log: each task's time span and the sites its results were on; which task is A's and
-    B's; whether the two overlapped; errors that must not happen."""
-    by_task = {}
+def analyze_s18(entries, since, port_a, port_b):
+    """Scenario 18's verdict from the device's command log (as iOS ebc6a73d3d): only entries at or after `since` (ms,
+    just before bob's replies) count, and the two tasks are the task keys whose commands began after the replies
+    (exactly two, or the analysis fails and names them). Returns the two task keys (by site), their spans, each task's
+    sites, whether they overlap, cross-talk, the errors that must not happen, and `problems`."""
+    entries = sorted((e for e in entries if e.get("t", 0) >= since), key=lambda e: e.get("t", 0))
+    started = []
     for e in entries:
-        by_task.setdefault(e.get("task"), []).append(e)
-    spans = {k: (min(e["t"] for e in v), max(e["t"] for e in v)) for k, v in by_task.items() if k and not k.endswith("/")}
-    site_of = {}
-    for k, v in by_task.items():
-        site_of[k] = {(e.get("url") or "").split("/")[2] for e in v if e.get("phase") == "end" and (e.get("url") or "").startswith("http")}
+        k = e.get("task") or ""
+        if e.get("phase") == "start" and k and not k.endswith("/") and k != "/*" and k not in started:
+            started.append(k)
+    by_task = {k: [e for e in entries if e.get("task") == k] for k in started}
+    spans = {k: (min(e["t"] for e in v), max(e["t"] for e in v)) for k, v in by_task.items() if v}
+    site_of = {k: sorted({(e.get("url") or "").split("/")[2] for e in v if e.get("phase") == "end" and (e.get("url") or "").startswith("http")})
+               for k, v in by_task.items()}
     a_host, b_host = f"127.0.0.1:{port_a}", f"127.0.0.1:{port_b}"
-    task_a = next((k for k, h in site_of.items() if a_host in h), None)
-    task_b = next((k for k, h in site_of.items() if b_host in h), None)
-    overlap = bool(task_a and task_b and task_a != task_b and spans.get(task_a) and spans.get(task_b)
-                   and spans[task_a][0] < spans[task_b][1] and spans[task_b][0] < spans[task_a][1])
-    errors = [e for e in entries if e.get("phase") == "end" and e.get("error") in ("person_in_control", "stopped", "busy")]
-    return {"spans": spans, "site_of": site_of, "task_a": task_a, "task_b": task_b, "overlap": overlap, "errors": errors,
-            "a_host": a_host, "b_host": b_host}
+    problems = []
+    if len(started) != 2:
+        problems.append(f"{len(started)} tasks began after the replies (expected 2): {started}")
+    task_a = next((k for k in started if a_host in site_of.get(k, [])), None)
+    task_b = next((k for k in started if b_host in site_of.get(k, []) and k != task_a), None)
+    if not (task_a and task_b):
+        problems.append(f"no task per site: {site_of}")
+    overlap = bool(not problems and spans[task_a][0] < spans[task_b][1] and spans[task_b][0] < spans[task_a][1])
+    cross_talk = bool(not problems and (set(site_of[task_a]) - {a_host} or set(site_of[task_b]) - {b_host}))
+    errors = [e for e in entries if e.get("phase") == "end" and e.get("task") in started
+              and e.get("error") in ("person_in_control", "stopped", "busy")]
+    return {"task_a": task_a, "task_b": task_b, "tasks": started, "spans": spans, "sites_by_task": site_of,
+            "overlap": overlap, "cross_talk": cross_talk, "errors": errors, "problems": problems, "entries": entries}
+
+
+def reanalyze_s18(path):
+    """`--reanalyze <results.json>`: scenario 18's analysis again on a saved run (no device, no bot)."""
+    run = json.load(open(path)).get("18") or {}
+    sent = run.get("sent") or {}
+    since = run.get("since") or (min(v.get("at", 0) for v in sent.values()) - 2000 if sent else 0)
+    nonces = run.get("nonces") or {}
+    r = analyze_s18(run.get("command_log") or [], since, nonces["site_a"]["port"], nonces["site_b"]["port"])
+    verdict = {"since": since, "tasks": r["tasks"], "task_a": r["task_a"], "task_b": r["task_b"], "spans": r["spans"],
+               "sites_by_task": r["sites_by_task"], "overlap": r["overlap"], "cross_talk": r["cross_talk"],
+               "errors": r["errors"], "problems": r["problems"],
+               "pass": not r["problems"] and r["overlap"] and not r["cross_talk"] and not r["errors"]}
+    print(json.dumps(verdict, indent=1))
+    return verdict
 
 
 def s18(scn="18"):
@@ -2461,6 +2488,7 @@ def s18(scn="18"):
             "B": f"Open {sites.url_b} in my browser and tell me the number in the table (the row Number)."}
     go_to_dm()
     device = Person(scn, consent="allow")
+    # The moment just before the replies: the command log's older entries (earlier runs, a smoke's tasks) do not count.
     since = int(time.time() * 1000) - 500
     sent = {}
 
@@ -2480,7 +2508,10 @@ def s18(scn="18"):
         st = device.tick() or {}
         for entry in st.get("commandLog") or []:
             log[(entry.get("id"), entry.get("phase"))] = entry
-        live = [t for t in st.get("tasks") or [] if t.get("live")]
+        # This run's tasks only: those whose commands began after the replies (older tasks may still be listed).
+        ours = {e.get("task") for e in log.values() if e.get("phase") == "start" and e.get("t", 0) >= since
+                and not (e.get("task") or "").endswith("/")}
+        live = [t for t in st.get("tasks") or [] if t.get("live") and t.get("key") in ours]
         if len(live) >= 2 and "stack" not in shots_taken and (pv(st).get("pillVisible") or pv(st).get("more")):
             shots_taken.add("stack")
             shot(scn, "stack", "both tasks live: the pill as a stack with the count")
@@ -2502,23 +2533,21 @@ def s18(scn="18"):
         log[(entry.get("id"), entry.get("phase"))] = entry
     sites.stop()
     unreverse(sites)
-    entries = sorted(log.values(), key=lambda e: e.get("t", 0))
-    x = task_analysis(entries, sites.port_a, sites.port_b)
-    task_a, task_b, site_of = x["task_a"], x["task_b"], x["site_of"]
+    r = analyze_s18(list(log.values()), since, sites.port_a, sites.port_b)
+    entries, site_of = r["entries"], r["sites_by_task"]
     s.check(f"{PERSON}'s two replies went out at the same moment", all(v["status"] == 201 for v in sent.values())
             and abs(sent.get("A", {}).get("at", 0) - sent.get("B", {}).get("at", 9e12)) < 3000, sent)
     s.check(f"the answer in thread A carries the code word ({sites.word})", bool(found["A"]), found["A"])
     s.check(f"the answer in thread B carries the number ({sites.number})", bool(found["B"]), found["B"])
-    s.check("two tasks, one per site", bool(task_a and task_b and task_a != task_b), {k: sorted(v) for k, v in site_of.items()})
-    s.check("their commands overlapped in time (the device's command log)", x["overlap"], x["spans"])
-    s.check("no cross-talk: every result of a task is on its own site", bool(task_a and task_b and site_of[task_a] <= {x["a_host"]}
-            and site_of[task_b] <= {x["b_host"]}), {k: sorted(v) for k, v in site_of.items()})
-    s.check("no person_in_control, stopped or busy", not x["errors"], x["errors"][:3])
+    s.check(f"two tasks began after {PERSON}'s replies, one per site", not r["problems"], r["problems"] or site_of)
+    s.check("their commands overlapped in time (the device's command log)", r["overlap"], r["spans"])
+    s.check("no cross-talk: every result of a task is on its own site", not r["problems"] and not r["cross_talk"], site_of)
+    s.check("no person_in_control, stopped or busy", not r["errors"], r["errors"][:3])
     s.check("the stack and the list were shot while both ran", "stack" in shots_taken, sorted(shots_taken))
     go_to_dm()
     shot(scn, "chat", "The DM: the two answers")
-    return s.done({"nonces": info, "sent": sent, "spans": x["spans"], "sites_by_task": {k: sorted(v) for k, v in site_of.items()},
-                   "command_log": entries[-120:], "answers": found})
+    return s.done({"nonces": info, "sent": sent, "since": since, "tasks": r["tasks"], "task_a": r["task_a"], "task_b": r["task_b"],
+                   "spans": r["spans"], "sites_by_task": site_of, "command_log": entries[-120:], "answers": found})
 
 
 def s18_selfcheck():
@@ -2530,6 +2559,7 @@ def s18_selfcheck():
     sites = task_sites()
     print(f"  sites: A {sites.url_a}  B {sites.url_b}")
     results = {}
+    since = int(time.time() * 1000) - 500
 
     def run(which, url, needle):
         task = "selfcheck-" + which + "-" + str(int(time.time()))
@@ -2554,10 +2584,11 @@ def s18_selfcheck():
     entries = sorted((state().get("commandLog") or []), key=lambda e: e.get("t", 0))
     sites.stop()
     unreverse(sites)
-    x = task_analysis(entries, sites.port_a, sites.port_b)
-    ok = all(v["open"] and v["found"] and not v["errors"] for v in results.values()) and x["overlap"] and not x["errors"]
-    print(json.dumps({"results": results, "overlap": x["overlap"], "spans": x["spans"], "sites": {k: sorted(v) for k, v in x["site_of"].items()},
-                      "errors": x["errors"]}, indent=1))
+    x = analyze_s18(entries, since, sites.port_a, sites.port_b)
+    ok = all(v["open"] and v["found"] and not v["errors"] for v in results.values()) and not x["problems"] and x["overlap"] \
+        and not x["cross_talk"] and not x["errors"]
+    print(json.dumps({"results": results, "since": since, "tasks": x["tasks"], "overlap": x["overlap"], "spans": x["spans"],
+                      "sites": x["sites_by_task"], "errors": x["errors"], "problems": x["problems"]}, indent=1))
     print("s18 self-check: " + ("PASS" if ok else "FAIL"))
     agent("stop-all")
     return 0 if ok else 1
@@ -2661,6 +2692,9 @@ def all_ids():
 
 def main():
     global A, REST, DB, PHONE, BOT_ID, BOT_NAME, BOT_NAMES
+    if len(sys.argv) == 3 and sys.argv[1] == "--reanalyze":
+        # Scenario 18's analysis on a saved results.json (no device, no bot): exit 0 when it passes.
+        sys.exit(0 if reanalyze_s18(sys.argv[2])["pass"] else 1)
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog="Scenarios: " + ", ".join(all_ids() + ["4b (only with --only)"]))
     ap.add_argument("--serial", default=os.environ.get("RELAY_SERIAL", "emulator-5554"))
