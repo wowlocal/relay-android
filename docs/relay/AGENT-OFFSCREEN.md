@@ -1188,6 +1188,82 @@ See AGENT-BROWSER.md §18.2 (one APK, every suite, durations, commands) and §18
 - Telegram's in-app heads-up for a bot post covers the top of the screen for a few seconds, also over a top-docked card
   (harness waits it out before screenshots).
 
+## iOS review probes (2026-12-03, branch `relay-ab-probe`)
+
+An independent review of the **iOS** offscreen mode found eight bug classes. Each was probed here on emulator-5554
+(API 35, WebView 124, 750x1536, bob, mmdev plugin 0.8.3, offscreen on) with a scripted bot and the person's real taps,
+swipes and keys: `Tools/relay-agent-review-probes.py` (new; page `Tools/relay-agent-testpage/review.html`, which pings
+its server every 500 ms, so a page that keeps running is seen from the host even when nothing can ask it). "Before" is
+`relay-ab-camp2` at `3ac820efc` plus debug ops only; "after" is `b040e0351`. Screenshots and per-item checks:
+session scratchpad `report-shots/android/offscreen-probes/` (`before/` holds the first run, `index.json` the captions).
+
+| # | Probe | Before | Fix (commit `b040e0351`) or why none is needed | After |
+|---|---|---|---|---|
+| 1 File chooser | the bot's synthetic click on a button whose handler calls `f.click()`; the same with a native tap (user activation); the bot's click on the `<input type=file>` itself; the person's real tap on the watched page and on their own browser | 6/6: synthetic: no activation, no chooser; native: `onShowFileChooser` refused (`filePathCallback.onReceiveValue(null)`), `dialogs: ["file picker cancelled …"]`, nothing over the chat; the input itself: never a native tap on a staged picker (`lastInput` synthetic); watched and the person's own browser: Android's picker opens (Back returned to Relay) | none needed (§3.6 row, O1's `tapInfo.picker`) | 6/6 (before 6/6) |
+| 2 Leaked pages | a staged stack (page + popup, both pinging), then each end: the bot's `close`, Stop from the pill's menu, Stop in the notification (real taps), Stop and Forget, the idle close (`op=idle-close s=12`), offscreen off, a renderer crash, Stop on the bar of the watched popup | **bug**: every end closed only the session's page (the popup); its opener stayed on the stage pinging (8 / 4 s) and the bot's next `snapshot` ran on it (the "closed" page came back as the agent page). Stop on a watched stack left the opener as a ghost agent entry that the next command took up. Only the crash case was clean | `RelayAgentStage.closeStack` (the bot's close, a frozen page, the idle close) and `release` (Stop, Forget, offscreen off, the session's end) end the **whole stack**, popups first; a watched page goes to the person, a staged one closes; a destroyed opener takes its popups along; `stageAgain` never re-stages a page closed or released in transit | 37/37 (before 18/37): no pings after any end, the holder empty (no orphan view), the next command `no_browser` |
+| 3 Command mid-unwatch | `op=unwatch-hold ms=2500` keeps the page in transit; `snapshot`, `type`, `screenshot`, `click` sent during it; then Stop during a transit | commands ran at once on the page being moved (no `no_browser`, same page, the screenshot drew the page); **bug**: Stop during the transit left the page's view in the holder with no entry, still pinging (6 / 3 s) | `AgentHost.Screens.inTransit` + `AgentSession.settle()`: a command waits for the placement (≤ `Timing.transitWaitMs` 3 s) and runs on the same page; JVM `OffscreenTargetTest.aCommandDuringTheUnwatchWaitsForThePageToSettle` (fails without it); Stop or close in transit closes the page (#2's guard) | 9/9 (before 6/9): the first command answered after the transit (3.3 s), same load, staged at the end; Stop in transit: nothing left |
+| 4 Keep-awake after Stop | a `wait 20 s` command running, then Stop from the pill, the notification, the bar (watched) and the debug remote; the app's effective holds polled every 0.3 s and Android's own (`dumpsys power` "Wake Locks", `dumpsys activity services`); then a recoverable error and a crash | released at once in every case (0.06–0.10 s after the tap: screen flag, wake lock, service, forceVisible), Android agrees, the running `wait` ended early ("the person stopped you"), nothing re-acquired at its result; a crash releases too (the first run's four "Android agrees" FAILs were the probe reading the dump's ACQ/REL history, fixed in the probe). **Bug on the side**: the stopped `wait` answered "The window closed itself (a popup that finished); the page that opened it is on top now." | holds: none needed: `stopAgent` ends the run before anything else (`awake.end(…, "stop")`); `finish` releases on `page_frozen`, `page_crashed`, `no_browser` with no page and `denied`. A recoverable error (`index` not in view) keeps the run: the bot carries on, and the 180 s gap ends it otherwise. A chat `/stop` that only cancels the bot's command looks to the device like the bot thinking: the gap (180 s) applies there, by design. The outcome text: `Executor.closedItself` asks `interruption()` first ("… The page is closed now (the person stopped you).", `page_closed`), commit `630088239`, JVM `OffscreenTargetTest.stopDuringACommandIsNotAPopupClosingItself` (fails without it) | 26/26 |
+| 5 Crashes | the person has a page shown and one minimized; the staged page's renderer is ended three times (`op=renderer-kill`, a crash, not the ladder), each after a new `open`; loads counted on the server for 20 s; Reload by real taps; a watched agent page's renderer ended | staged pages: closed, `dialogs: "the page crashed …"`, **no reload** (3 opens = 3 loads, none after); **bugs**: (a) after the second crash the person's "This page stopped" had no address (the blank WebView put in its place died too and overwrote it), so Reload did nothing; (b) a watched agent page got Telegram's "Aw, Snap! … consider updating Android WebView" alert, which stayed and later blocked a card's Allow | (a) `RelayPageStopped.onRenderGone` keeps the shown view's address; (b) `headlessRenderGone` covers every agent page (staged or watched): closed quietly, the bot told, `agentCrashes` counted. Agent pages are never reloaded after a crash, so there is no loop to cap (the bot's next `open` is the only new load). The ladder (`--renderer`) re-run below | 11/11 (before 7/11) |
+| 6 Card before any page | `open` with no page and the bot not always allowed: a real swipe up on the permission card; Home; the shade; back to Relay; Allow by a real tap | the swipe keeps the card (there is no pill to put it behind: `putAway` needs the pill), back in Relay the card is there; **bug**: in the background nothing told the person (no service and no pill exist before the first page), so the command ran into its deadline unseen unless they came back by themselves | a permission card waiting while Relay pauses (or queued while paused) posts "<bot> wants to use your browser — It wants to open <host>. Open Relay to allow or not." (high channel, opens Relay with the card), cancelled when answered or back in front | 7/7: the notification shows (screenshot `p6-02-shade.png`); back in Relay, Allow by a real tap ran the command; the notification went. The tap on the notification itself was not automated (uiautomator dumps no shade text over the launcher on this image); Relay came back with `am start`, the same activity the notification's intent opens. Before: 5/7 |
+| 7 Typing collisions | A: the page watched while the bot types 36 characters, the person taps the other field and sends keys (`adb shell input text`) four times meanwhile; B: Take over, the person types, the bot's `type`; C: staged, the person types in the DM's composer while the bot types into the page | A: the bot's field holds exactly its text, the person's keys reach no field (the agent's WebView is not focusable while a bot drives: Android gives it no keys); B: the person's text in their field, the bot's `type` answers `person_in_control`; C: page and composer each hold only their own text | none needed (§8 rules 1-3). C failed in the first run only because #5's leftover alert covered the chat | 4/4 (before 3/4, see C) |
+| 8 Deny by default | review.html staged: at load (no gesture) an AudioContext tone and an `<audio autoplay>`; the bot's native clicks (user activation) on a tone, a sound, Vibrate, Fullscreen, Notify; location and camera on headless.html; watched, then unwatched | **bugs**: WebView starts a staged page's AudioContext without a gesture (`running`, an `AudioMix` wake lock with Relay's uid in `dumpsys power`), after a native tap media plays, nothing muted; `navigator.vibrate([400,100,400])` vibrated the phone (`dumpsys vibrator_manager`: two 400 ms steps from Relay). Fine: autoplay media paused, fullscreen rejected (no custom view), Notification unsupported in WebView, location and camera denied and told | agent pages are muted from creation and while staged (`WebViewCompat.setAudioMuted`, WebView 124 supports `MUTE_AUDIO`), audible while watched or once released to the person; `navigator.vibrate` is a no-op in every frame of an agent page (a document-start script; removed when the page becomes the person's) | 11/11: `audioMuted: muted` staged, `audible` watched, `muted` again after unwatch; no vibration recorded (before 6/10) |
+
+New debug ops (probes only): `unwatch-hold ms=`, `idle-close s=`, `renderer-kill which=agent|top|minimized`; `stage`
+reports `audioMuted`, `unwatching`, `holderOrphans`, `muteAudioSupported`; `state` `agentCrashes`; `keep-awake`
+`agentWebViewsForced` (every live agent WebView still forced visible, staged or not).
+
+### Re-runs (emulator-5554, the `b040e0351` APK unless noted)
+
+`SMOKE` = `RELAY_BROWSER_MM_TOKEN_FILE=<bot token file> Tools/relay-agent-browser-smoke.py --user
+b4e4o4h1obfwtkep68bfxehb5w --channel gncnx4cobbfhzmfxaz9qbj46da --shots <dir>`. Logs, exit codes and durations:
+`report-shots/android/offscreen-probes/suites/` (`runs.tsv`, `logs/`).
+
+| Suite | Command | Result | s |
+|---|---|---|---|
+| Offscreen **off**: smoke default | `SMOKE --offscreen-off` (the switch off for the run, back on after) | **13/13** | 10 |
+| Offscreen off: `--extras` | `SMOKE --offscreen-off --extras` | **33/33** | 20 |
+| Offscreen off: `--popups` | `SMOKE --offscreen-off --popups` | **76/76** | 80 |
+| Offscreen off: `--eval --all-sites` | `SMOKE --offscreen-off --eval --all-sites` (the bot not always allowed at the start: checked) | **22/22** | 39 |
+| Smoke default | `SMOKE` | **14/14** + the person's page untouched | 26 |
+| `--offscreen --o2` | `SMOKE --offscreen --o2` | **27/27** + untouched | 63 |
+| `--renderer` | `SMOKE --renderer` | **17/17** (A: no terminate; B: terminate, both of the person's pages "This page stopped", Reload by real taps) | 63 |
+| `--background` | `SMOKE --background` | **9/9** + untouched | 66 |
+| `--popups` (the stacks this branch changed) | `SMOKE --popups` | **72/72** | 82 |
+| `--permissions` (Stop, Stop and Forget by real taps) | `SMOKE --permissions` | **20/20** | 69 |
+| Headless page | `Tools/relay-agent-offscreen.py headless --user … --channel … --dm gncnx4cobbfhzmfxaz9qbj46da --page http://127.0.0.1:8899/offscreen.html --shots <dir>` | **47/47** | 55 |
+| `--keep-awake`, the ends part | `Tools/relay-agent-presence.py keep-awake --serial emulator-5554 --dm … --parts ends --shots <dir>` | **32/34**: the same two "Don't keep activities" checks as in §18.2 (written with `settings put` alone it does not reach the activity manager; the suite wrote `always_finish_activities` and put it back to 0); Stop, close, gap, deadline, process kill, task removed all release | 217 |
+| JVM + library gate | `Tools/relay-agent-check.sh` (final code) | pass: no Telegram references, **234 tests, 0 failed** (2 new), library assembles, lint (NewApi fatal) clean | 81 |
+| **Final APK** (`630088239`): the eight probes | `RELAY_BROWSER_MM_TOKEN_FILE=… Tools/relay-agent-review-probes.py --user … --channel … --shots <dir>` | **111/111** (1: 6, 2: 37, 3: 9, 4: 26, 5: 11, 6: 7, 7: 4, 8: 11); the stopped `wait` now reads "… then the person stopped you The page is closed now (the person stopped you)." | ~1500 |
+| Final APK: smoke default | `SMOKE` | **14/14** + untouched | 25 |
+| Final APK: `--popups` | `SMOKE --popups` | **72/72** | 84 |
+
+Known after the probes: the notification's own tap (#6) was not automated on this image; a page can still find a
+pristine `vibrate` in an `about:blank` iframe it writes itself if WebView does not run document-start scripts there
+(not measured); vibration is denied on a watched agent page too (the bot's page never vibrates, even watched).
+
+
+## Single-page assumptions (for parallel tasks)
+
+Where the build assumes one agent page, one queue, one hold or one card per account (line numbers at `630088239`), and
+what keying it per `task` would take. Nothing here is refactored yet.
+
+| Place | Assumption | Per task |
+|---|---|---|
+| `AgentSession.java:159` `browser`, `:158` `activeBot`, `:177` `agentHost`, `:193` `barShown`, `:156` `codeLine` | the session acts on one page for one bot | a `Task {page, bot, host, bar}` map keyed by `task`; the executor gets the task's page |
+| `AgentSession.java:140` `queue`, `:141` `running`, `:142` `executing` | one FIFO and one running command per account (`runNext`) | a queue and a runner per task, a cap of 3-4 live tasks; `idleCheck`/`awakeTick` "busy" become per task |
+| `AgentSession.java:166` `handOverId`, `:183` `takenOverSince`, `:178` `requestCard` | one hand-over / take-over per account; `personHasPage()` blocks every command | per task: only the handed-over task answers `person_in_control` |
+| `AgentSession.java:165` `consentPrompt`, `:152` `evalPrompt`, `:148` `allowedBots` | one card of each kind waiting; permission per bot, not per task | prompts keyed by task (the card names the task's host); permission can stay per bot |
+| `AgentSession.java:132` `pageDialogs`, `:128` `ownedPage`, `:112` `drivingPage` | the `dialogs` one-shot list and ownership are the account's | key by the page that produced them (`noteDialog` already knows its entry) |
+| `AgentSession.java:271` `idleCheck`, `:1418` `offscreenTarget`, `:1443` `settle` | idle close, target and transit wait look at the one `browser` | loop over the tasks' pages; `settle` already takes a page |
+| `KeepAwake.java:145` `runs` (one `Run` per account), `:446` `computeHolds` (one notification's bot/host) | one run per account; the service notification names one bot and host | `Run` per task, holds = any task WORKING; the notification lists the tasks ("2 tasks browsing") |
+| `RelayAgentStage.java:135` `root(account)`, `:117` `open` (reuses the account's root), `:83` `top(account)`, `:474` `inTransit(account)`, `:479` `forceVisible(account, …)` | one root page (and its popup stack) per account | an `Entry.task` field; `root/top/open` by task; stacks are already handled as units (`rootOf`/`stackOf`, this branch) |
+| `RelayBrowserHost.java:657` `agentPage()` / `AgentHost.java:77` | "the account's agent page" | `agentPage(task)` |
+| `RelayAgentPresence.java:53` `AccountState` (one presence per account), `:82` `shownCard`, `:80` `QUEUE`, `:81` `PUT_AWAY`, `:83` `requestView` | one pill, one shown card (queue is global), one request card | a pill per task (or one pill with a count and a list), cards tagged by task (the queue already serializes them) |
+| `RelayAgentNotifications.java:29` `ID_SERVICE`, `:33` `ID_EVAL`, `:35` `ID_CONSENT` | fixed ids: one notification of each kind | ids derived from the task (the service notification stays one, summarizing) |
+| `RelayAgentWatch.java:21` `pendingAccount` | one pending notification-tap watch | carry the task in the intent extra |
+| `RelayAgentUi.java:50` `currentBar` | one bar (on the watched page) | fine while only one page can be watched at a time |
+| `RelayAgentAwake.java:45` `wakeLock`, `RelayAgentService.java:145` `feed` | one wake lock and one service for the process | fine (process-wide), fed with the union of the tasks' holds |
+
 ## Real-phone checklist (O4, for the owner)
 
 What the emulator cannot tell (§10.5 and the review's "real phone only"), as steps of a few minutes each on your phone
