@@ -1729,7 +1729,7 @@ public final class AgentSession implements PluginEvents.Listener {
         return array(debugFeaturesCopy());
     }
     /** The debug remote's simulated run is a task of its own (a bot that does not exist: nothing is posted). */
-    static final String SIM_KEY = "sim-bot/";
+    public static final String SIM_KEY = "sim-bot/";
     private AgentHost.ConsentPrompt simConsent;
     private AgentHost.EvalPrompt simEval;
 

@@ -324,7 +324,9 @@ public final class RelayAgentDebug {
                 Boolean done = RelayMain.call(new Callable<Boolean>() {
                     @Override
                     public Boolean call() {
-                        return RelayAgentStage.open(account, url) != null;
+                        // Parallel tasks: the debug remote's page without a bot is the simulated run's task, so `sim what=run`
+                        // takes this page (and keep-awake forces exactly it visible).
+                        return RelayAgentStage.open(account, org.relaychat.agent.session.AgentSession.SIM_KEY, url) != null;
                     }
                 }, Boolean.FALSE);
                 return done != null && done;

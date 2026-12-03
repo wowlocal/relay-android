@@ -636,9 +636,12 @@ def case20(t):
     time.sleep(4.0)
     ctx = (t.d.remote("context").get("extra") or {}).get("browsing") or {}
     visits = ctx.get("visits") or []
-    va = next((v for v in visits if "8893" in (v.get("url") or "")), {})
-    vb = next((v for v in visits if "offscreen.html" in (v.get("url") or "")), {})
-    vp = next((v for v in visits if "keepawake.html" in (v.get("url") or "")), {})
+    # The newest visit of each page (earlier cases' visits of the same sites stay in the context: case 19 drove the shop
+    # in the person's own browser with offscreen off, a bot visit without a task).
+    newest = list(reversed(visits))
+    va = next((v for v in newest if "8893" in (v.get("url") or "")), {})
+    vb = next((v for v in newest if "offscreen.html?task=b" in (v.get("url") or "")), {})
+    vp = next((v for v in newest if "keepawake.html" in (v.get("url") or "")), {})
     r.check("(20) A's visit: driver bot, task shop", va.get("driver") == "bot" and va.get("task") == "shop", {k: va.get(k) for k in ("driver", "bot", "task")})
     r.check("(20) B's visit: driver bot, task probe", vb.get("driver") == "bot" and vb.get("task") == "probe", {k: vb.get(k) for k in ("driver", "bot", "task")})
     r.check("(20) the person's page: driver person", vp.get("driver") == "person", {k: vp.get(k) for k in ("driver",)})
