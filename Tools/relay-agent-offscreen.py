@@ -357,6 +357,20 @@ def headless(a):
     row("camera", "Camera", "camera or microphone request denied", None, "camera")
     r.check("camera: the page got NotAllowedError", str(results().get("camera", "")).startswith("denied:"), results().get("camera"))
     row("download", "Download a file", "download not started: headless-download.bin")
+    # Independent review (blocking 1): Telegram's page bridge (TelegramWebviewProxy) on a staged page. The agent's own
+    # native tap (typing into a field) stamped Telegram's 10 s "recent touch" window, and a click on Share (or the page
+    # by itself) then put Android's share sheet over the person's chat.
+    cmd("type", {"index": idx("User name"), "text": "x"})
+    row("share right after the agent's native tap on a field", "Share this page", "share sheet refused", "security", "share")
+    row("oauth_request (Telegram's sign-in sheet)", "Sign in with Telegram", "page bridge event refused: oauth_request", "posted", "oauth")
+    cmd("navigate", {"url": page + "?share-after-type=1"})
+    cmd("type", {"index": idx("User name"), "text": "y"})
+    time.sleep(2.5)
+    dl = cmd("status").get("dialogs") or []
+    r.check("the page shares by itself 1.5 s after the agent's typing: refused (security), the bot told",
+            results().get("shareAfterType") == "security" and any("share sheet refused" in x for x in dl), {"result": results().get("shareAfterType"), "dialogs": dl})
+    unchanged("share after typing")
+    cmd("navigate", {"url": page})
     obs = cmd("snapshot", {"full": True}).get("observation") or ""
     # Pickers: the agent's click never taps them natively (B5); the select verb works.
     for label, needle in (("select", "Apple|Banana"), ("date input", "type=date"), ("time input", "type=time"), ("color input", "type=color"), ("file input", "type=file")):
@@ -439,10 +453,14 @@ def ime_handover(a):
     res = cmd("hand_over", {"reason": "Please type something on the page, then tap Done."})
     st = d.state()
     entry = (st.get("stage") or {}).get("entries", [{}])[0]
-    r.check("hand_over: the session gave the person focus (staged: still blocked by the holder)", st.get("handedOver") and entry.get("personFocus") is True and not entry.get("hasFocus"),
-            {k: entry.get(k) for k in ("personFocus", "focusable", "hasFocus")})
+    r.check("hand_over while staged: never focusable there (§8 rule 1), the focus waits for the watch", st.get("handedOver") and entry.get("personFocus") is False
+            and entry.get("focusable") is False and entry.get("personWants") is True and not entry.get("hasFocus"),
+            {k: entry.get(k) for k in ("personFocus", "personWants", "focusable", "hasFocus")})
     r.check("watch the handed-over page", r.remote("watch").get("ok"))
     time.sleep(1.5)
+    entry = (r.stage().get("entries") or [{}])[0]
+    r.check("watched: the person's focus now (focusable)", entry.get("personFocus") is True and entry.get("focusable") is True,
+            {k: entry.get(k) for k in ("personFocus", "personWants", "focusable", "hasFocus", "placement")})
     rect = r.remote("screen-rect").get("extra") or {}
     pos = r.field_center()
     vw = r.js("return innerWidth")

@@ -1,0 +1,12 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Late dialogs probe</title></head>
+<body><h1>Late dialogs (independent review, probe C)</h1><p id="n">0</p>
+<script>
+// A page that keeps presenting: an alert every 150 ms (mode=alert) or a link to another app (mode=tel).
+var n = 0, mode = (/mode=(\w+)/.exec(location.search) || [])[1] || 'alert';
+setInterval(function () {
+  n++; document.getElementById('n').textContent = n;
+  if (mode === 'alert') alert('late alert ' + n + ' from a page the person cannot see');
+  else if (mode === 'tel') location.href = 'tel:+15550100';
+}, 150);
+</script></body></html>

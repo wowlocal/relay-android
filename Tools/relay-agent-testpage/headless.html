@@ -29,6 +29,10 @@
 <button id="camera" onclick="camera()">Camera</button>
 <a id="download" href="/headless-download.bin">Download a file</a>
 <button id="popup" onclick="rec('popup', !!(window.__popup = window.open('/offscreen.html?popup=1', 'agentpopup')))">Open a window</button>
+<!-- Independent review (blocking 1): Telegram's page bridge. Refused on a page the person does not have ("security"),
+     also right after the agent's own native tap (which stamped Telegram's 10 s gesture window before the fix). -->
+<button id="share" onclick="share('share')">Share this page</button>
+<button id="oauth" onclick="oauth()">Sign in with Telegram</button>
 <label for="file">A file</label><input id="file" type="file">
 <select id="choice"><option value="a">Apple</option><option value="b">Banana</option><option value="c">Cherry</option></select>
 <input id="date" type="date">
@@ -59,6 +63,24 @@
     navigator.mediaDevices.getUserMedia({ video: true }).then(function (s) { rec('camera', 'granted'); s.getTracks().forEach(function (t) { t.stop(); }); },
       function (e) { rec('camera', 'denied:' + e.name); });
   }
+  function share(k) {
+    if (!window.TelegramWebviewProxy || !window.TelegramWebviewProxy.resolveShare) return rec(k, 'no bridge');
+    navigator.__share__receive = function (reason) { rec(k, reason === undefined ? 'shared' : String(reason)); };
+    window.TelegramWebviewProxy.resolveShare(JSON.stringify({title: 'Headless gates', text: 'from a staged page', url: location.href}), null, null, null);
+    rec(k, 'called');
+  }
+  function oauth() {
+    if (!window.TelegramWebviewProxy || !window.TelegramWebviewProxy.postEvent) return rec('oauth', 'no bridge');
+    window.TelegramWebviewProxy.postEvent('oauth_request', JSON.stringify({url: 'https://oauth.telegram.org/auth?bot_id=1&origin=' + encodeURIComponent(location.origin)}));
+    rec('oauth', 'posted');
+  }
+  // Shares by itself 1.5 s after the bot types into the user name field (the reviewer's probe B case 3).
+  var shareArmed = false;
+  document.getElementById('user').addEventListener('input', function () {
+    if (shareArmed || !/share-after-type/.test(location.search)) return;
+    shareArmed = true;
+    setTimeout(function () { share('shareAfterType'); }, 1500);
+  });
   ['change', 'input'].forEach(function (t) {
     ['file', 'choice', 'date', 'time', 'color'].forEach(function (id) {
       document.getElementById(id).addEventListener(t, function () { rec(id, document.getElementById(id).value); });

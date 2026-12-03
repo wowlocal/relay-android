@@ -1,0 +1,17 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Opener probe</title>
+<style>button{display:block;font-size:17px;margin:8px 0;padding:10px;width:92%}</style></head>
+<body><h1 id="h">Opener (independent review, probe D)</h1>
+<button id="signin">Sign in with popup</button><pre id="log"></pre>
+<script>
+if (/callback=1/.test(location.search)) { document.title = 'Callback landed'; document.getElementById('h').textContent = 'Callback landed'; }
+var hold = (/hold=(\d+)/.exec(location.search) || [])[1] || '1500';
+document.getElementById('signin').onclick = function () {
+  window.__p = window.open('review-popup.html?hold=' + hold + '&t=' + Date.now(), 'oauth');
+  document.getElementById('log').textContent = 'popup: ' + !!window.__p;
+};
+// As an OAuth opener does: on the popup's result it goes to its callback address at once.
+window.addEventListener('message', function (e) {
+  if (e.data === 'done') location.href = 'review-opener.html?callback=1&code=SECRETCODE&t=' + Date.now();
+});
+</script></body></html>

@@ -1,0 +1,32 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Share probe</title>
+<style>body{font:16px system-ui;padding:12px} input,button,a{display:block;font-size:17px;margin:8px 0;padding:8px;width:92%}</style></head>
+<body>
+<h1>Share probe (independent review, probe B; Tools/relay-agent-review-fixes.py)</h1>
+<input id="q" placeholder="Search products" autocomplete="off">
+<button id="share">Share this page</button>
+<pre id="log"></pre>
+<script>
+window.__r = {bridge: typeof window.TelegramWebviewProxy, bridgeShare: typeof (window.TelegramWebviewProxy || {}).resolveShare,
+  navShare: typeof navigator.share, tgWebview: typeof window.TelegramWebview, visibility: document.visibilityState};
+function rec(k, v) { window.__r[k] = v; document.getElementById('log').textContent = JSON.stringify(window.__r, null, 1); }
+rec('loaded', true);
+function share(tag) {
+  try {
+    window.TelegramWebviewProxy.resolveShare(JSON.stringify({title: 'Reviewer probe B', text: 'opened by a page the person cannot see', url: location.href}), null, null, null);
+    rec(tag, 'called');
+  } catch (e) { rec(tag, 'threw: ' + e); }
+}
+// Telegram's native side answers through this: "security" = refused; no argument = shared; 'abort' = the chooser was dismissed.
+function arm() { navigator.__share__receive = function (reason) { rec('receive', reason === undefined ? 'shared' : String(reason)); arm(); }; }
+arm();
+document.getElementById('share').addEventListener('click', function (e) { rec('clickTrusted', e.isTrusted); share('shareOnClick'); });
+var armed = false;
+document.getElementById('q').addEventListener('input', function () {
+  if (armed || !/mode=after-type/.test(location.search)) return;
+  armed = true;
+  setTimeout(function () { share('shareAfterType'); }, 1500);
+});
+</script>
+</body></html>
