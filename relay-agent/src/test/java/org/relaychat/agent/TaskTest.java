@@ -17,6 +17,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -413,5 +414,15 @@ public class TaskTest {
         assertEquals(40, org.relaychat.agent.wire.AgentCommand.cleanTitle("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").length());
         assertEquals("", org.relaychat.agent.wire.AgentCommand.validTask("bad task"));
         assertEquals("s.0123:ab_c-d", org.relaychat.agent.wire.AgentCommand.validTask("s.0123:ab_c-d"));
+    }
+
+    @Test
+    public void aSiteShowsItsPortWhenNotTheDefault() {
+        assertEquals("127.0.0.1:8931", org.relaychat.agent.session.Executor.siteLabel("http://127.0.0.1:8931/nonce-a.html"));
+        assertEquals("example.com", org.relaychat.agent.session.Executor.siteLabel("https://example.com/a"));
+        assertEquals("example.com", org.relaychat.agent.session.Executor.siteLabel("https://example.com:443/a"));
+        assertEquals("example.com:8443", org.relaychat.agent.session.Executor.siteLabel("https://example.com:8443/"));
+        assertEquals("example.com", org.relaychat.agent.session.Executor.siteLabel("http://example.com:80/"));
+        assertNull(org.relaychat.agent.session.Executor.siteLabel("about:blank"));
     }
 }

@@ -896,6 +896,24 @@ public final class Executor {
         }
     }
 
+    /**
+     * The site as the person reads it (pill, task rows, bar, notifications): the host, with its port when the port is not
+     * the scheme's default (iOS 85a79aa27a), so pages of one host on two ports are told apart. Null when none.
+     */
+    public static String siteLabel(String url) {
+        try {
+            URI u = new URI(url.trim());
+            String h = u.getHost();
+            if (h == null || h.isEmpty()) return null;
+            int port = u.getPort();
+            String scheme = u.getScheme() != null ? u.getScheme().toLowerCase(java.util.Locale.ROOT) : "";
+            boolean standard = port < 0 || ("http".equals(scheme) && port == 80) || ("https".equals(scheme) && port == 443);
+            return standard ? h : h + ":" + port;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     static String hostOf(String url) {
         try {
             String h = new URI(url).getHost();

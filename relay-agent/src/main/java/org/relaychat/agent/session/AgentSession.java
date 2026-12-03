@@ -1783,7 +1783,7 @@ public final class AgentSession implements PluginEvents.Listener {
             if (page == null) page = screens.openAgentPage(SIM_KEY, url != null ? url : "https://duckduckgo.com/");
             if (page == null) return "no agent page";
             final AgentHost.BrowserPage p = page;
-            final String h = url != null ? Executor.uriHost(url) : null;
+            final String h = url != null ? Executor.siteLabel(url) : null;
             return onSession(new Callable<String>() {
                 @Override
                 public String call() {
@@ -2793,7 +2793,7 @@ public final class AgentSession implements PluginEvents.Listener {
             // Keep-awake (§6.1): a run starts with the first command executed on the agent's page after consent. The host
             // for the notification: the address the command opens, else the page's (read here, off the session thread).
             String opens = command.string("url");
-            String wantedHost = opens != null ? Executor.uriHost(opens.contains("://") ? opens : "https://" + opens) : null;
+            String wantedHost = opens != null ? Executor.siteLabel(opens.contains("://") ? opens : "https://" + opens) : null;
             final String startHost = wantedHost != null ? wantedHost : agentHostNow();
             onSessionRun(new Runnable() {
                 @Override
@@ -2916,7 +2916,7 @@ public final class AgentSession implements PluginEvents.Listener {
                     codeLine = activeBot != null && url != null
                             ? evalGrants.barLine(activeBot.botUserId, url, allowedBots, effectivePermissions()) : null;
                     updateBar();
-                    String h = url != null ? Executor.uriHost(url) : null;
+                    String h = url != null ? Executor.siteLabel(url) : null;
                     if (h != null && page != null && page.appId() == null) {
                         agentHost = h;
                         awake.hostChanged(awakeAccount, key, h);
@@ -2935,7 +2935,7 @@ public final class AgentSession implements PluginEvents.Listener {
             });
             PageRuntime runtime = page != null && page.appId() == null && page.isAlive() ? page.runtime() : null;
             String url = runtime != null && !runtime.isFrozen() ? runtime.url() : null;
-            return url != null ? Executor.uriHost(url) : null;
+            return url != null ? Executor.siteLabel(url) : null;
         }
 
         @Override

@@ -98,4 +98,72 @@ N pages forced visible with the screen off.
 
 ## Tests
 
-See "Results" below (filled in by the runs).
+### Commands
+
+`SMOKE` = `RELAY_BROWSER_MM_TOKEN_FILE=<scratchpad>/mmdev-agent-browser-android.token Tools/relay-agent-browser-smoke.py
+--user b4e4o4h1obfwtkep68bfxehb5w --channel gncnx4cobbfhzmfxaz9qbj46da --shots <dir>` (bob on emulator-5554, plugin
+0.9.0 on mmdev). The batch that ran every suite in one pass is `<scratchpad>/tasks-final/run-suites.sh` (each suite's
+exact command is the first line of its log).
+
+- JVM: `Tools/relay-agent-check.sh` (relay-agent's tests incl. `TaskTest`, the library's assemble + NewApi lint);
+  `cd relay-mattermost && RELAY_BUILD_ROOT=… ./gradlew --rerun-tasks test`; `Tools/relay-agent-goldens.py`.
+- Parallel tasks: `SMOKE --tasks` (cases 1–21 of design §"Smoke --tasks"; `RELAY_TASKS_CASES=1,2` runs some).
+- The real-model scenario: `Tools/relay-agent-e2e-campaign.py --only 18` (see "The real-model scenario" below);
+  `--s18-selfcheck` runs its device side with the bot token instead of the model.
+- Compatibility: the old APK against plugin 0.9.0: `SMOKE` and `SMOKE --one status --task compat-1` (→ `task_ignored`).
+- Everything else: every smoke mode, the device contract, page checks, headless, IME hand-over, presence, keep-awake,
+  and the base e2e suites A2–Tab bar (AGENT-BROWSER.md §17–§18 for the commands).
+
+### The real-model scenario (design §"The real-model scenario"; iOS `relay-e2e-campaign.py` s18)
+
+`s18` in `Tools/relay-agent-e2e-campaign.py`: the nonce sites (`Tools/relay-agent-tasks-sites.py`, copied from iOS)
+on 8931 / 8932 (`CAMPAIGN_SITE_A_PORT` / `_B_PORT`) behind `adb reverse`; bob replies in two threads of his DM with
+the relaybrowser bot (`gncnx4cobbfhzmfxaz9qbj46da`, bob ⇄ agent-browser) at the same moment (REST with his own token:
+`RELAY_PERSON_MM_TOKEN_FILE`), under the two newest root posts older than a minute; the Person helper answers the
+permission card by a real tap; the stack and the list are shot while both tasks are live. Checks: both nonces in the
+bot's answers, two tasks (one per site), their commands overlapping in `state.commandLog`, no cross-talk, no
+`person_in_control` / `stopped` / `busy`. It needs Hermes `relay_browser` 0.12.0 (sending `task`). The analysis
+(`analyze_s18`, as iOS ebc6a73d3d) counts only command-log entries from just before bob's replies (`since`, saved in
+results.json with the task keys) and exactly the two tasks that began after them; `--reanalyze <results.json>` runs it
+again on a saved run. Its device side was first checked with `--s18-selfcheck` (the bot token drives two tasks on the
+nonce pages at once). Live run (the lead, 2026-12-03 17:42, Hermes relay_browser 0.12.0 switched on for it): **8/8**
+in 20 s; answers "The code word is obsidian-fjord-99." and "The Number row shows 961968."; two tasks
+(`…/s.ef05972709a94e068175` on :8931, `…/s.76207a4c9f21d25393ad` on :8932) overlapping in the command log, no
+cross-talk, no errors; `--reanalyze` on the saved results passes.
+
+Command (one line):
+
+```
+cd ~/Developer/relay-android-wt/tasks && RELAY_SCRATCH=<scratchpad> RELAY_BROWSER_MM_TOKEN_FILE=<scratchpad>/mmdev-agent-browser-android.token RELAY_PERSON_MM_TOKEN_FILE=<scratchpad>/mmdev-android-bob.token Tools/relay-agent-e2e-campaign.py --only 18 --shots <scratchpad>/report-shots/tasks/android/campaign-s18
+```
+
+### Results
+
+RESULTS_TABLE
+
+### Deviations from the design and decisions (Android)
+
+- **Stop without `task=`** (the debug remote): Stop all, as before (with one task it is that task's Stop); the design
+  says "the only task, or the front one". Kept because every existing suite uses `op=stop` to end everything.
+- **Per-bot cap with N = 3:** one bot can hold at most 2 live pages; a bot's third task evicts its own oldest evictable
+  page or answers `busy`. The smoke's 3-task interleave raises the cap to 4 for that case.
+- **Memory warning levels:** `UI_HIDDEN` (20) and `BACKGROUND` (40) are not warnings (every trip to the background sends
+  `UI_HIDDEN`); `RUNNING_LOW`, `RUNNING_CRITICAL`, `MODERATE`, `COMPLETE` are.
+- **Media hold** is a document-start script (Android has no `setAllMediaPlaybackSuspended`): it pauses media that starts
+  without a user gesture, in every frame, staged or watched (a watched page's video plays after the person's tap).
+- **The throttle** is lifted by the next command or a watch; a page watched and put back is not throttled again until
+  its next command and 90 s more.
+- **`keepAwake.holds`** stays Android's hold log (an array, read by the keep-awake suite); the count of holding tasks
+  is `keepAwake.holdCount`.
+- **The default debug page** (`stage-open`, no bot) belongs to the simulated run's task (`sim-bot/`), so `sim what=run`
+  drives it.
+- **`page_text`** while another bot's task page is watched reads the person's minimized browser (or the kept copy),
+  never the watched page.
+
+### Known gaps
+
+- TalkBack: rows carry spoken labels and the list is modal for accessibility (other children hidden), but row custom
+  actions are the touch-and-hold menu, not accessibility actions; not tested with TalkBack.
+- Thumbnails of the list's rows are drawn when the list opens, not refreshed while it is open.
+- Unverified until a phone run (design §"Unverified until a phone run"): memory and energy of N pages on a phone,
+  renderer LMK with N pages, N pages forced visible with the screen off.
