@@ -71,6 +71,41 @@ def consent_by_card(r, url, how="allow", shot=None):
     return card, pending.join(120)
 
 
+def _nodes(d):
+    xml = d.adb("shell", "uiautomator dump /sdcard/relay-ui.xml >/dev/null && cat /sdcard/relay-ui.xml")
+    out = []
+    for m in re.finditer(r"<node [^>]*>", xml):
+        n = m.group(0)
+        t = (re.search(r'text="([^"]*)"', n) or [None, ""])[1]
+        b = re.findall(r"\d+", (re.search(r'bounds="([^"]*)"', n) or [None, ""])[1])
+        if t and len(b) == 4:
+            out.append((t, tuple(map(int, b))))
+    return out
+
+
+def shade_tap_action(d, title_part, action):
+    """Opens the shade, scrolls to and expands the notification whose title contains `title_part`, taps `action`."""
+    d.adb("shell", "cmd statusbar expand-notifications")
+    time.sleep(1.5)
+    for _ in range(4):
+        nodes = _nodes(d)
+        title = next((b for t, b in nodes if title_part in t), None)
+        if title and title[3] < 1400:
+            if not any(t.lower() == action.lower() for t, _ in nodes):
+                x = (title[0] + title[2]) // 2
+                d.adb("shell", "input swipe %d %d %d %d 300" % (x, title[1], x, title[1] + 400))
+                time.sleep(1.0)
+                nodes = _nodes(d)
+            act = next((b for t, b in nodes if t.lower() == action.lower()), None)
+            if act:
+                d.tap((act[0] + act[2]) // 2, (act[1] + act[3]) // 2)
+                return True
+            return False
+        d.adb("shell", "input swipe 375 1300 375 500 300")
+        time.sleep(0.8)
+    return False
+
+
 def offscreen_o2(r):
     """--offscreen 1, 3, 4, 5, 5b with a real bot."""
     a, d = r.a, r.d
@@ -252,14 +287,8 @@ def background_mode(r):
     posts = [l for l in log.splitlines() if "presence" in l.lower() and ("post" in l.lower() or "sent" in l.lower())]
     r.check("no presence POST from the background", not posts, posts[:3])
     # Stop from the notification: later commands are not claimed (client_unavailable -> one wake on the bot's side).
-    d.adb("shell", "cmd statusbar expand-notifications")
-    time.sleep(1.5)
-    xml = d.adb("shell", "uiautomator dump /sdcard/relay-ui.xml >/dev/null && cat /sdcard/relay-ui.xml")
-    mm = re.search(r'text="Stop"[^>]*package="com.android.systemui"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml) or \
-        re.search(r'text="Stop"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
-    if mm:
-        x1, y1, x2, y2 = map(int, mm.groups())
-        d.tap((x1 + x2) // 2, (y1 + y2) // 2)
+    tapped = shade_tap_action(d, " is browsing ", "Stop")
+    r.check("the notification's Stop was tapped (real tap in the shade)", tapped)
     time.sleep(2)
     d.adb("shell", "cmd statusbar collapse")
     res = r.step("snapshot", timeout=30)
