@@ -48,6 +48,12 @@ import java.util.concurrent.Callable;
  */
 final class RelayAgentUi implements AgentHost.Ui {
     private static WeakReference<AgentBar> currentBar = new WeakReference<AgentBar>(null);
+    /** The account whose session this is (presence and cards are per account; only the selected one shows). */
+    final int account;
+
+    RelayAgentUi(int account) {
+        this.account = account;
+    }
     private AgentBar bar;
     private AgentHost.BarActions barActions;
     private AgentCover cover;
@@ -304,6 +310,214 @@ final class RelayAgentUi implements AgentHost.Ui {
         return shown != null && shown ? prompt : null;
     }
 
+    // MARK: Offscreen presence and cards (docs/relay/AGENT-OFFSCREEN.md §5)
+
+    @Override
+    public void presence(final AgentHost.Presence presence, final AgentHost.PresenceActions actions) {
+        RelayMain.post(new Runnable() {
+            @Override
+            public void run() {
+                RelayAgentPresence.setPresence(account, presence, actions);
+            }
+        });
+    }
+
+    @Override
+    public void requestCard(final AgentHost.BrowserPage page, final AgentHost.RequestCard card, final AgentHost.RequestActions actions) {
+        RelayMain.post(new Runnable() {
+            @Override
+            public void run() {
+                RelayAgentPresence.setRequest(account, page, card, actions);
+            }
+        });
+    }
+
+    /** A card's answer: reported once, the card goes (a button, the debug remote, the deadline, a cancel). */
+    private abstract class CardPrompt<A> {
+        RelayAgentPresence.Card card;
+        boolean answered;
+
+        abstract void report(A answer);
+
+        void answerWith(final A answer) {
+            RelayMain.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (answered) return;
+                    answered = true;
+                    if (card != null) RelayAgentPresence.finish(card);
+                    report(answer);
+                }
+            });
+        }
+    }
+
+    private final class ConsentCardPrompt extends CardPrompt<AgentHost.ConsentAnswer> implements AgentHost.ConsentPrompt {
+        final AgentHost.ConsentListener listener;
+
+        ConsentCardPrompt(AgentHost.ConsentListener listener) {
+            this.listener = listener;
+        }
+
+        @Override
+        void report(AgentHost.ConsentAnswer answer) {
+            listener.onAnswer(answer);
+        }
+
+        @Override
+        public void answer(AgentHost.ConsentAnswer answer) {
+            answerWith(answer);
+        }
+
+        @Override
+        public String debugText() {
+            return card != null ? card.view.debugText() : "";
+        }
+    }
+
+    @Override
+    public AgentHost.ConsentPrompt askConsentCard(final String botName, final String host, final String detail, AgentHost.ConsentListener listener) {
+        final ConsentCardPrompt prompt = new ConsentCardPrompt(listener);
+        Boolean shown = RelayMain.call(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                Activity activity = activity();
+                if (activity == null) return false;
+                // Never over the person's screen as a sheet, never taking the keyboard (§5.5).
+                org.relaychat.agent.android.ui.PromptCard view = new org.relaychat.agent.android.ui.PromptCard(activity, theme(), "permission",
+                        botName + " wants to use your browser", host != null && !host.isEmpty() ? "It wants to open " + host : "It wants to open pages for you",
+                        detail, null, new String[]{"deny", "allow"}, new String[]{"Don't Allow", "Allow"});
+                final RelayAgentPresence.Card card = new RelayAgentPresence.Card(account, view, "permission", botName, host);
+                prompt.card = card;
+                view.setListener(new org.relaychat.agent.android.ui.PromptCard.Listener() {
+                    @Override
+                    public void onButton(String id) {
+                        prompt.answer("allow".equals(id) ? AgentHost.ConsentAnswer.ALLOW : AgentHost.ConsentAnswer.DENY);
+                    }
+
+                    @Override
+                    public void onHold(String id, View anchor) {
+                        HoldMenu.show(anchor, theme(), "Always Allow " + botName, false, new Runnable() {
+                            @Override
+                            public void run() {
+                                prompt.answer(AgentHost.ConsentAnswer.ALWAYS);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onPutAway() {
+                        RelayAgentPresence.putAway(card);
+                    }
+                });
+                RelayAgentPresence.enqueue(card);
+                return true;
+            }
+        }, Boolean.FALSE);
+        return shown != null && shown ? prompt : null;
+    }
+
+    private final class EvalCardPrompt extends CardPrompt<AgentHost.EvalAnswer> implements AgentHost.EvalPrompt {
+        final AgentHost.EvalListener listener;
+        /** The code sheet the person opened with Review… (answers this same prompt). */
+        EvalSheet sheet;
+
+        EvalCardPrompt(AgentHost.EvalListener listener) {
+            this.listener = listener;
+        }
+
+        @Override
+        void report(AgentHost.EvalAnswer answer) {
+            listener.onAnswer(answer);
+        }
+
+        @Override
+        public void answer(AgentHost.EvalAnswer answer) {
+            EvalSheet s = sheet;
+            if (s != null) {
+                s.answer(answer);
+            } else {
+                answerWith(answer);
+            }
+        }
+
+        @Override
+        public String debugText() {
+            EvalSheet s = sheet;
+            if (s != null) return s.debugText();
+            return card != null ? card.view.debugText() : "";
+        }
+    }
+
+    @Override
+    public AgentHost.EvalPrompt askEvalCard(final String botName, final String origin, final String purpose, final String code, final String world,
+                                            AgentHost.EvalListener listener) {
+        final EvalCardPrompt prompt = new EvalCardPrompt(listener);
+        Boolean shown = RelayMain.call(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                final Activity activity = activity();
+                if (activity == null) return false;
+                int scheme = origin.indexOf("://");
+                final String host = scheme >= 0 ? origin.substring(scheme + 3) : origin;
+                String[] lines = code != null ? code.split("\n", -1) : new String[0];
+                StringBuilder first = new StringBuilder();
+                for (int i = 0; i < Math.min(3, lines.length); i++) {
+                    if (i > 0) first.append('\n');
+                    first.append(lines[i]);
+                }
+                if (lines.length > 3) first.append(" …");
+                String says = purpose != null && !purpose.isEmpty() ? "The bot says: " + org.relaychat.agent.policy.AgentText.clean(purpose) : "";
+                org.relaychat.agent.android.ui.PromptCard view = new org.relaychat.agent.android.ui.PromptCard(activity, theme(), "code",
+                        botName + " wants to run code on " + host, says, null, first.toString(),
+                        new String[]{"deny", "review"}, new String[]{"Don't Allow", "Review…"});
+                final RelayAgentPresence.Card card = new RelayAgentPresence.Card(account, view, "code", botName, host);
+                prompt.card = card;
+                view.setListener(new org.relaychat.agent.android.ui.PromptCard.Listener() {
+                    @Override
+                    public void onButton(String id) {
+                        if (!"review".equals(id)) {
+                            prompt.answer(AgentHost.EvalAnswer.DENY);
+                            return;
+                        }
+                        // Review…: the code sheet (it keeps §4.8's keyboard rule: the person asked for it).
+                        Activity a = activity();
+                        if (a == null) return;
+                        RelayAgentPresence.hide(card);
+                        final EvalSheet sheetPrompt = new EvalSheet(new AgentHost.EvalListener() {
+                            @Override
+                            public void onAnswer(AgentHost.EvalAnswer answer) {
+                                prompt.sheet = null;
+                                prompt.answerWith(answer);
+                            }
+                        });
+                        EvalCard evalCard = new EvalCard(a, theme(), botName, origin, purpose, code, world, new EvalCard.Listener() {
+                            @Override
+                            public void onAnswer(int answer) {
+                                sheetPrompt.answer(answer == EvalCard.ONCE ? AgentHost.EvalAnswer.ONCE
+                                        : answer == EvalCard.SITE ? AgentHost.EvalAnswer.SITE : AgentHost.EvalAnswer.DENY);
+                            }
+                        });
+                        prompt.sheet = sheetPrompt;
+                        sheetPrompt.show(a, evalCard);
+                    }
+
+                    @Override
+                    public void onHold(String id, View anchor) {
+                    }
+
+                    @Override
+                    public void onPutAway() {
+                        RelayAgentPresence.putAway(card);
+                    }
+                });
+                RelayAgentPresence.enqueue(card);
+                return true;
+            }
+        }, Boolean.FALSE);
+        return shown != null && shown ? prompt : null;
+    }
+
     // MARK: Bar
 
     @Override
@@ -341,6 +555,17 @@ final class RelayAgentUi implements AgentHost.Ui {
                             AgentHost.BarActions a = barActions;
                             if (a != null) runOff(a, "giveback", false);
                         }
+
+                        @Override
+                        public void onHide() {
+                            // ⌄: the watched agent page goes back offscreen; the agent goes on (§5.4).
+                            ArticleViewer v = barViewer.get();
+                            RelayAgentStage.Entry e = RelayAgentStage.entryOf(v);
+                            if (e != null) {
+                                while (e.opener != null && e.opener.placement == RelayAgentStage.Placement.WATCHED) e = e.opener;
+                                RelayAgentStage.unwatch(e);
+                            }
+                        }
                     });
                 }
                 if (bar.getParent() != parent) {
@@ -355,7 +580,8 @@ final class RelayAgentUi implements AgentHost.Ui {
                     placeAboveKeyboard(parent);
                     currentBar = new WeakReference<AgentBar>(bar);
                 }
-                bar.update(state.title(), state.codeLine, state.detail(), state.mode, state.forgettable);
+                bar.update(state.title(), state.codeLine, state.detail(), state.mode, state.forgettable,
+                        RelayAgentStage.entryOf(viewer) != null, state.cardCarriesDone);
                 bar.bringToFront();
             }
         });
@@ -576,7 +802,7 @@ final class RelayAgentUi implements AgentHost.Ui {
         out.addProperty("barView", barUp ? b.debugText() : "");
         if (barUp) {
             JsonObject rects = new JsonObject();
-            for (String name : new String[]{"take-over", "give-back", "done", "stop", "bar"}) {
+            for (String name : new String[]{"take-over", "give-back", "done", "stop", "hide", "bar"}) {
                 Rect r = b.rectOf(name);
                 if (r != null) rects.add(name, rect(r));
             }

@@ -159,6 +159,9 @@ final class RelayAgentStage {
         viewer.sheet.animateOpen(true, false, null);
         e.placement = Placement.STAGED;
         markAgentRuntime(viewer);
+        // A page made while its account works (a staged popup) runs at full rate in the background at once (§6.1).
+        if (RelayAgentAwake.forceVisibleFor(e.account)) forceVisible(e.account, true);
+        RelayAgentPresence.refresh();
     }
 
     /** The WebView's runtime knows it is an agent's page (native input on the stage, no requestFocus). */
@@ -234,6 +237,8 @@ final class RelayAgentStage {
         lastWatch = "watch " + (android.os.SystemClock.elapsedRealtime() - started) + " ms, " + (sheet.dialog != null ? "dialog" : "activity");
         RelayHttpAuth.showDeferred(RelayBrowserHost.webView(viewer));
         Log.i(TAG, "[" + e.account + "] agent page watched: " + lastWatch);
+        // The pill hides (the bar is on the page), the request card goes on the page.
+        RelayAgentPresence.refresh();
         return true;
     }
 
@@ -282,6 +287,7 @@ final class RelayAgentStage {
         RelayAgentCoordinator c = RelayAgentCoordinator.of(e.account);
         if (c == null || !c.session.personHasPageNow()) personFocus(viewer, false);
         Log.i(TAG, "[" + e.account + "] agent page back on the stage");
+        RelayAgentPresence.refresh();
     }
 
     // MARK: Closing
@@ -299,6 +305,7 @@ final class RelayAgentStage {
         if (holder != null) holder.remove(sheet.windowView);
         sheet.reset();
         sheet.dismissInstant();
+        RelayAgentPresence.refresh();
     }
 
     /**

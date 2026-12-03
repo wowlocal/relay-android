@@ -1573,6 +1573,13 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             }
             return false;
         }
+        if (org.telegram.relay.RelayConfig.ENABLED && org.telegram.relay.agent.RelayAgentHooks.onAgentIntent(intent)) {
+            // Relay: the agent's notification tap watches its page after the passcode, no dialog on top (B2).
+            if (progress != null) {
+                progress.end();
+            }
+            return false;
+        }
         if (GiftInfoBottomSheet.handleIntent(intent, progress)) {
             return true;
         }

@@ -24,6 +24,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Relay Agent Browser offscreen (docs/relay/AGENT-OFFSCREEN.md §6.3): the agent's keep-awake service -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- Relay A7c: "Keep connected in background" (org.telegram.relay.bridge.RelayKeepAlive) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
@@ -418,6 +420,17 @@
             android:process=":widgets"
             android:isolatedProcess="true"
             android:exported="false" />
+
+        <!-- Relay Agent Browser offscreen (docs/relay/AGENT-OFFSCREEN.md §6): runs only while an agent works on a page
+             the person allowed; its ongoing notification shows it and stops it. -->
+        <service
+            android:name="org.telegram.relay.agent.RelayAgentService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="An assistant the user allowed is operating a web page in the app on the user's behalf while the user does something else; an ongoing notification shows it and stops it." />
+        </service>
 
         <!-- Relay A7c: keeps the Mattermost WebSocket alive in the background (Settings > Notifications). -->
         <service

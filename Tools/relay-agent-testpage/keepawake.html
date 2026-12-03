@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keep-awake probe</title>
+<style>body { font: 16px/1.4 system-ui, sans-serif; margin: 0; padding: 16px; } #out { font: 14px monospace; }</style>
+</head>
+<body>
+<h1>Keep-awake probe</h1>
+<p>docs/relay/AGENT-OFFSCREEN.md O3: a 100 ms timer and a fetch every second to this server's /ping (which keeps the
+  times), so a run's progress with the screen locked or another app in front is measured from the host, even when the
+  page cannot be asked.</p>
+<div id="out">-</div>
+<script>
+(function () {
+  var id = (location.search.match(/id=([\w-]+)/) || [])[1] || 'probe';
+  window.__loadId = window.__loadId || Math.random().toString(36).slice(2, 10);
+  var ticks = 0, fetches = 0, fails = 0, perSec = {};
+  setInterval(function () {
+    ticks++;
+    var s = Math.floor(Date.now() / 1000);
+    perSec[s] = (perSec[s] || 0) + 1;
+  }, 100);
+  setInterval(function () {
+    fetch('/ping?id=' + id + '&n=' + (++fetches) + '&ticks=' + ticks + '&v=' + document.visibilityState, {cache: 'no-store'})
+      .catch(function () { fails++; });
+    document.getElementById('out').textContent = 'ticks ' + ticks + ' fetches ' + fetches + ' fails ' + fails + ' ' + document.visibilityState;
+  }, 1000);
+  window.probeKeepAwake = function () {
+    return {ticks: ticks, fetches: fetches, fails: fails, loadId: window.__loadId, visibility: document.visibilityState, perSec: perSec};
+  };
+})();
+</script>
+</body>
+</html>

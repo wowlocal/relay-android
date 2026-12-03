@@ -24,9 +24,15 @@ public final class HoldMenu {
     private final PopupWindow window;
     private final TextView item;
     private final String title;
+    private final java.util.List<TextView> items = new java.util.ArrayList<TextView>();
 
     private HoldMenu(Context context, SheetTheme theme, String title, boolean destructive, final Runnable onPick) {
-        this.title = title;
+        this(context, theme, new String[]{title}, new boolean[]{destructive}, new Runnable[]{onPick});
+    }
+
+    /** A menu of several items (the pill's Watch, Take over, Stop, Stop and Forget Permission). */
+    private HoldMenu(Context context, SheetTheme theme, String[] titles, boolean[] destructive, final Runnable[] picks) {
+        this.title = titles[0];
         LinearLayout box = new LinearLayout(context);
         box.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
@@ -34,26 +40,32 @@ public final class HoldMenu {
         bg.setColor(theme.menuBackground);
         box.setBackground(bg);
         box.setElevation(SheetTheme.dp(context, 12));
-        item = new TextView(context);
-        item.setText(title);
-        item.setTextColor(destructive ? theme.destructive : theme.menuText);
-        item.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        item.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
-        item.setGravity(Gravity.CENTER_VERTICAL);
-        int h = SheetTheme.dp(context, 18);
-        item.setPadding(h, 0, h, 0);
-        item.setMinHeight(SheetTheme.dp(context, 50));
-        item.setMinWidth(SheetTheme.dp(context, 220));
-        item.setContentDescription(title);
-        item.setClickable(true);
-        item.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                dismiss();
-                onPick.run();
-            }
-        });
-        box.addView(item, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        for (int i = 0; i < titles.length; i++) {
+            final Runnable onPick = picks[i];
+            TextView it = new TextView(context);
+            it.setText(titles[i]);
+            it.setTextColor(destructive[i] ? theme.destructive : theme.menuText);
+            it.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            it.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
+            it.setGravity(Gravity.CENTER_VERTICAL);
+            int h = SheetTheme.dp(context, 18);
+            it.setPadding(h, 0, h, 0);
+            it.setMinHeight(SheetTheme.dp(context, 50));
+            it.setMinWidth(SheetTheme.dp(context, 220));
+            it.setContentDescription(titles[i]);
+            it.setClickable(true);
+            it.setFocusable(false);
+            it.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dismiss();
+                    onPick.run();
+                }
+            });
+            box.addView(it, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            items.add(it);
+        }
+        item = items.get(0);
         window = new PopupWindow(box, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
         window.setBackgroundDrawable(new ColorDrawable(0));
         window.setOutsideTouchable(true);
@@ -84,6 +96,41 @@ public final class HoldMenu {
         menu.window.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y);
         shown = menu;
         return menu;
+    }
+
+    /** Opens a menu of several items just above {@code anchor} (below it when there is no room). */
+    public static HoldMenu showMenu(View anchor, SheetTheme theme, String[] titles, boolean[] destructive, Runnable[] picks) {
+        dismissShown();
+        HoldMenu menu = new HoldMenu(anchor.getContext(), theme, titles, destructive, picks);
+        View content = menu.window.getContentView();
+        content.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int w = content.getMeasuredWidth(), h = content.getMeasuredHeight();
+        int[] loc = new int[2];
+        anchor.getLocationInWindow(loc);
+        int gap = SheetTheme.dp(anchor.getContext(), 8);
+        View root = anchor.getRootView();
+        int x = Math.max(gap, loc[0] + anchor.getWidth() / 2 - w / 2);
+        if (root != null && x + w > root.getWidth() - gap) x = Math.max(gap, root.getWidth() - gap - w);
+        int y = loc[1] - h - gap;
+        if (y < gap) y = loc[1] + anchor.getHeight() + gap;
+        menu.window.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y);
+        shown = menu;
+        return menu;
+    }
+
+    /** The titles of the menu's items. */
+    public String[] titles() {
+        String[] out = new String[items.size()];
+        for (int i = 0; i < items.size(); i++) out[i] = String.valueOf(items.get(i).getText());
+        return out;
+    }
+
+    /** An item on screen (px) by its title, for a real tap in tests; null when not there. */
+    public Rect itemRectOnScreen(String title) {
+        for (TextView it : items) {
+            if (title.contentEquals(it.getText())) return screenRect(it);
+        }
+        return null;
     }
 
     public static HoldMenu current() {

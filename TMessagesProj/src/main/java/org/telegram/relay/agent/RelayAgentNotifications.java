@@ -1,0 +1,187 @@
+package org.telegram.relay.agent;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
+
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
+
+import org.relaychat.agent.session.KeepAwake;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.R;
+import org.telegram.ui.LaunchActivity;
+
+/**
+ * The agent's notifications (docs/relay/AGENT-OFFSCREEN.md §5.6, §6.2; D2, D3): the foreground service's
+ * "&lt;bot&gt; is browsing &lt;host&gt;" (low channel, Stop, tap = watch) and "&lt;bot&gt; needs you" during a hand-over
+ * (high channel, the bot's cleaned message, I can't only with {@code handover_declined}, Stop; a public version on the
+ * lock screen), and the plain ones: needs you after the service's cap, the paused fallback, a run stopped by the gap
+ * in the background, a code card waiting, and the heads-up when attention starts under a dialog.
+ */
+final class RelayAgentNotifications {
+    static final String CH_BROWSING = "relay_agent_browsing";
+    static final String CH_NEEDS_YOU = "relay_agent_needs_you";
+    static final int ID_SERVICE = 0x52414731;
+    static final int ID_NEEDS_YOU_PLAIN = 0x52414732;
+    static final int ID_PAUSED = 0x52414733;
+    static final int ID_STOPPED = 0x52414734;
+    static final int ID_EVAL = 0x52414735;
+    static final int ID_HEADS_UP = 0x52414736;
+    static final String ACTION_WATCH = "org.relaychat.AGENT_WATCH";
+    static final String EXTRA_ACCOUNT = "relay_agent_account";
+    static final String EXTRA_WHAT = "relay_agent_what";
+
+    private RelayAgentNotifications() {
+    }
+
+    static Context context() {
+        return ApplicationLoader.applicationContext;
+    }
+
+    static void channels(Context c) {
+        if (Build.VERSION.SDK_INT < 26) return;
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm.getNotificationChannel(CH_BROWSING) == null) {
+            NotificationChannel ch = new NotificationChannel(CH_BROWSING, "Agent browsing", NotificationManager.IMPORTANCE_LOW);
+            ch.setShowBadge(false);
+            nm.createNotificationChannel(ch);
+        }
+        if (nm.getNotificationChannel(CH_NEEDS_YOU) == null) {
+            NotificationChannel ch = new NotificationChannel(CH_NEEDS_YOU, "Agent needs you", NotificationManager.IMPORTANCE_HIGH);
+            nm.createNotificationChannel(ch);
+        }
+    }
+
+    static boolean allowed() {
+        try {
+            return NotificationManagerCompat.from(context()).areNotificationsEnabled();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Opens Relay and watches the agent's page (after a passcode, with no dialog on top, review B2). */
+    static PendingIntent watchIntent(Context c, int account, String what) {
+        Intent i = new Intent(c, LaunchActivity.class);
+        i.setAction(ACTION_WATCH);
+        i.putExtra(EXTRA_ACCOUNT, account);
+        i.putExtra(EXTRA_WHAT, what);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return PendingIntent.getActivity(c, 0x5241 + account * 8 + what.hashCode() % 7, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    /** An action handled by the service (an explicit intent: an FGS start exemption, review Important 7). */
+    static PendingIntent serviceIntent(Context c, String action, int request) {
+        Intent i = new Intent(c, RelayAgentService.class).setAction(action);
+        int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
+        return Build.VERSION.SDK_INT >= 26 ? PendingIntent.getForegroundService(c, request, i, flags) : PendingIntent.getService(c, request, i, flags);
+    }
+
+    /** The service's notification for {@code h}: browsing or needs you. */
+    static Notification service(Context c, KeepAwake.Holds h) {
+        channels(c);
+        boolean needs = "needs_you".equals(h.notification);
+        String bot = h.bot != null && !h.bot.isEmpty() ? h.bot : "Agent";
+        String host = h.host != null && !h.host.isEmpty() ? h.host : "a page";
+        NotificationCompat.Builder b = new NotificationCompat.Builder(c, needs ? CH_NEEDS_YOU : CH_BROWSING)
+                .setSmallIcon(R.drawable.notification)
+                .setOngoing(true)
+                .setShowWhen(false)
+                .setContentIntent(watchIntent(c, Math.max(0, h.account), needs ? "request" : "watch"))
+                .setDeleteIntent(serviceIntent(c, RelayAgentService.ACTION_DISMISSED, 3))
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE);
+        if (needs) {
+            String message = h.message != null && !h.message.isEmpty() ? h.message : bot + " needs you on " + host;
+            b.setContentTitle(bot + " needs you")
+                    .setContentText(message)
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(message))
+                    .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                    .setPublicVersion(new NotificationCompat.Builder(c, CH_NEEDS_YOU).setSmallIcon(R.drawable.notification)
+                            .setContentTitle("An agent needs you").build());
+            if (h.declinable) b.addAction(0, "I can't", serviceIntent(c, RelayAgentService.ACTION_CANT, 2));
+            b.addAction(0, "Stop", serviceIntent(c, RelayAgentService.ACTION_STOP, 1));
+        } else {
+            // D2: always "<bot> is browsing <host>" with Stop.
+            b.setContentTitle(bot + " is browsing " + host)
+                    .setContentText("Tap to watch")
+                    .setOnlyAlertOnce(true)
+                    .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+                    .setPriority(NotificationCompat.PRIORITY_LOW)
+                    .addAction(0, "Stop", serviceIntent(c, RelayAgentService.ACTION_STOP, 1));
+        }
+        return b.build();
+    }
+
+    private static void post(int id, Notification n) {
+        try {
+            NotificationManagerCompat.from(context()).notify(id, n);
+        } catch (SecurityException e) {
+            android.util.Log.w("RelayAgent", "notification not allowed: " + e.getMessage());
+        }
+    }
+
+    static void cancel(int id) {
+        NotificationManagerCompat.from(context()).cancel(id);
+    }
+
+    private static NotificationCompat.Builder plain(Context c, String channel, String title, String text) {
+        channels(c);
+        return new NotificationCompat.Builder(c, channel)
+                .setSmallIcon(R.drawable.notification)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
+                .setAutoCancel(true);
+    }
+
+    /** D3: the hand-over outlived the service's cap; the hand-over stays open and this stays. */
+    static void needsYouPlain(int account, String bot, String message) {
+        Context c = context();
+        post(ID_NEEDS_YOU_PLAIN, plain(c, CH_NEEDS_YOU, bot + " needs you", message != null && !message.isEmpty() ? message : "Open Relay to finish on the page.")
+                .setContentIntent(watchIntent(c, account, "request")).setCategory(NotificationCompat.CATEGORY_REMINDER).build());
+    }
+
+    /** §6.2: the fallback (no service) while Relay is in the background. */
+    static void paused(int account, String bot, String host) {
+        Context c = context();
+        post(ID_PAUSED, plain(c, CH_BROWSING, bot + " paused", "Relay is in the background, so the task on " + (host.isEmpty() ? "the page" : host)
+                + " is paused. Open Relay to let it continue.").setContentIntent(watchIntent(c, account, "open")).build());
+    }
+
+    /** Review minor: a run ended by the gap while Relay is in the background. */
+    static void stopped(int account, String bot, String host) {
+        Context c = context();
+        post(ID_STOPPED, plain(c, CH_BROWSING, bot + " stopped browsing", "Nothing happened on " + (host.isEmpty() ? "the page" : host)
+                + " for 3 minutes, so the phone may sleep again.").setContentIntent(watchIntent(c, account, "open")).setTimeoutAfter(30 * 60_000L).build());
+    }
+
+    /** §5.6: a code card waits while Relay is in the background. */
+    static void evalWaiting(int account, String bot, String host) {
+        Context c = context();
+        post(ID_EVAL, plain(c, CH_NEEDS_YOU, bot + " wants to run code on " + (host == null || host.isEmpty() ? "a page" : host), "Open Relay to review it.")
+                .setContentIntent(watchIntent(c, account, "card")).setPriority(NotificationCompat.PRIORITY_HIGH).build());
+    }
+
+    static void cancelEvalWaiting() {
+        cancel(ID_EVAL);
+    }
+
+    /** §5.1 / D6: attention started while a dialog window is on top (the pill and glow are not over it). */
+    static void headsUpNeedsYou(int account, String bot, String message) {
+        Context c = context();
+        post(ID_HEADS_UP, plain(c, CH_NEEDS_YOU, bot + " needs you", message != null ? message : "")
+                .setContentIntent(watchIntent(c, account, "request")).setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER).build());
+    }
+
+    static void cancelHeadsUp() {
+        cancel(ID_HEADS_UP);
+    }
+}

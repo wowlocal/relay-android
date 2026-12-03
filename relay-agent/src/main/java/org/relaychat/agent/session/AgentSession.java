@@ -297,6 +297,20 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
      * background claims, so a claim and the gap never race (review Important 5).
      */
     private void awakeTick() {
+        if (offscreen && browser != null && browser.appId() == null && running == null && !browser.isAlive()) {
+            // The agent's page closed by itself (✕, the activity's rebuild, a crash) between commands: the run ends
+            // now, not at the gap (§6.1 "the page closing"); a popup's opener takes over as before.
+            if (liveBrowser() == null) {
+                awake.end(awakeAccount, "page_closed");
+                removeBar();
+                removeCover();
+                allowedBots.clear();
+                evalGrants.clearAll();
+                if (handOverId != null || takenOverSince >= 0) endPersonControl("browser_closed");
+                refreshDriving();
+                note("offscreen: the agent page closed");
+            }
+        }
         boolean busy = running != null || executing || !queue.isEmpty() || claimsInFlight > 0;
         String ended = awake.tick(awakeAccount, busy);
         if (ended != null) {
@@ -2306,7 +2320,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 }
             });
         }
-        return onSession(new Callable<String>() {
+        String r = onSession(new Callable<String>() {
             @Override
             public String call() {
                 if (activeBot == null || browser == null) return "no run (sim run first)";
@@ -2323,6 +2337,15 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                         lastCommandEndAt = clock.elapsedMs();
                         awake.commandEnded(awakeAccount, agentHost);
                         break;
+                    case "close":
+                        // As the bot's close.
+                        executing = false;
+                        break;
+                    case "error":
+                        // As a run ending on an error (page_crashed): released, the page closes without a terminate.
+                        executing = false;
+                        awake.end(awakeAccount, "error");
+                        break;
                     case "hand-over":
                         executing = false;
                         awake.commandEnded(awakeAccount, agentHost);
@@ -2338,6 +2361,11 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 return awake.state(awakeAccount).name();
             }
         });
+        if ("close".equals(what) || "error".equals(what)) {
+            closeBrowser(false);
+            return awake.state(awakeAccount).name();
+        }
+        return r;
     }
 
     private void consentPromptSim(final AgentHost.ConsentPrompt p, CountDownLatch latch) {

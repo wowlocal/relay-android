@@ -129,6 +129,11 @@ public final class RelayAgentHooks {
      */
     public static void onActivityDestroyed() {
         try {
+            RelayAgentPresence.activityDestroyed();
+        } catch (Throwable t) {
+            Log.e(TAG, "presence on destroy", t);
+        }
+        try {
             // Every staged and watched agent page closes with the activity (AGENT-OFFSCREEN §3.5).
             RelayAgentStage.activityDestroyed();
         } catch (Throwable t) {
@@ -220,6 +225,11 @@ public final class RelayAgentHooks {
     /** LaunchActivity.onPause: the person leaves Relay; the live browser's text is kept. */
     public static void onAppPaused() {
         try {
+            RelayAgentPresence.onPause();
+        } catch (Throwable t) {
+            Log.e(TAG, "presence on pause", t);
+        }
+        try {
             RelayAgentCoordinator c = RelayAgentCoordinator.of(org.telegram.messenger.UserConfig.selectedAccount);
             if (c != null) c.browsing.appPaused();
         } catch (Throwable t) {
@@ -257,6 +267,26 @@ public final class RelayAgentHooks {
             RelayAgentCoordinator.onForeground();
         } catch (Throwable t) {
             Log.e(TAG, "apps on resume", t);
+        }
+        try {
+            // The presence layer is installed and last (over every fragment), the pill as the session says.
+            RelayAgentPresence.onResume();
+        } catch (Throwable t) {
+            Log.e(TAG, "presence on resume", t);
+        }
+        RelayAgentWatch.resumed();
+    }
+
+    /**
+     * LaunchActivity.handleIntent, first: the agent's notification tap ({@code org.relaychat.AGENT_WATCH}) watches the
+     * agent's page once the passcode is entered and no dialog is on top (review B2). True = handled.
+     */
+    public static boolean onAgentIntent(android.content.Intent intent) {
+        try {
+            return RelayAgentWatch.onIntent(intent);
+        } catch (Throwable t) {
+            Log.e(TAG, "agent intent", t);
+            return false;
         }
     }
 

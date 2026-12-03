@@ -10,12 +10,16 @@
   /frames.html  a same-origin iframe with a button (does the document-start prelude reach iframes?)
   /popup-cookies.html  a window.open GET and a target=_blank POST to session-server.py's /echo on localhost:8894 (phase 8:
                 the popup's first request keeps cookies and the body; serve this on localhost:<port>)
+  /keepawake.html  O3's keep-awake probe: a 100 ms timer and a fetch of /ping every second
+  /ping?id=&n=&ticks=&v=   records the time (in memory); /pings?id= answers them as JSON (measured from the host)
   /basic-auth   HTTP Basic authentication (user admin, password admin), like the-internet's /basic_auth: 401 with
                 WWW-Authenticate until the browser sends the right credentials (the HTTP sign-in dialog, phase 2)
 """
-import argparse, base64, http.server, os
+import argparse, base64, http.server, json, os, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+PINGS = {}
+PINGS_LOCK = threading.Lock()
 CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'"
 
 
@@ -23,8 +27,29 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=HERE, **kwargs)
 
+    def _json(self, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
-        if self.path.split("?")[0] == "/basic-auth":
+        route = self.path.split("?")[0]
+        if route in ("/ping", "/pings"):
+            from urllib.parse import parse_qs, urlparse
+            q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+            pid = q.get("id", "probe")
+            if route == "/ping":
+                with PINGS_LOCK:
+                    PINGS.setdefault(pid, []).append({"t": time.time(), "n": int(q.get("n", 0)), "ticks": int(q.get("ticks", 0)), "v": q.get("v", "")})
+                self._json({"ok": True})
+            else:
+                with PINGS_LOCK:
+                    self._json(PINGS.get(pid, []))
+            return
+        if route == "/basic-auth":
             expected = "Basic " + base64.b64encode(b"admin:admin").decode()
             if self.headers.get("Authorization") != expected:
                 body = b"<!doctype html><title>401</title><p>Not authorized</p>"

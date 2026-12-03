@@ -30,6 +30,10 @@ public final class AgentBar extends LinearLayout {
         void onTakeOver();
 
         void onGiveBack();
+
+        /** The bar's ⌄ on a watched agent page: back offscreen, the agent goes on (docs/relay/AGENT-OFFSCREEN.md §5.4). */
+        default void onHide() {
+        }
     }
 
     public static final long HINT_MS = 2_500;
@@ -45,6 +49,7 @@ public final class AgentBar extends LinearLayout {
     private final TextView giveBack;
     private final TextView done;
     private final TextView stop;
+    private final TextView hide;
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean forgettable;
     private int hintGeneration;
@@ -91,6 +96,17 @@ public final class AgentBar extends LinearLayout {
         row.setElevation(SheetTheme.dp(context, 6));
         row.setClickable(true);
         row.setContentDescription("relay-agent-browser-bar");
+
+        hide = button(context, "⌄", theme.barText, new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                listener.onHide();
+            }
+        });
+        hide.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        hide.setContentDescription("relay-agent-browser-minimize");
+        hide.setVisibility(GONE);
+        row.addView(hide, new LayoutParams(SheetTheme.dp(context, 36), SheetTheme.dp(context, 40)));
 
         View dot = new View(context);
         GradientDrawable dotBg = new GradientDrawable();
@@ -187,6 +203,15 @@ public final class AgentBar extends LinearLayout {
      * and Forget Permission.
      */
     public void update(String titleText, String code, String detailText, String mode, boolean canForget) {
+        update(titleText, code, detailText, mode, canForget, false, false);
+    }
+
+    /**
+     * {@code hideable}: the page is an agent's offscreen page being watched, so ⌄ puts it back offscreen;
+     * {@code cardCarriesDone}: a hand-over's Done is on the request card, not here.
+     */
+    public void update(String titleText, String code, String detailText, String mode, boolean canForget, boolean hideable, boolean cardCarriesDone) {
+        hide.setVisibility(hideable ? VISIBLE : GONE);
         title.setText(titleText);
         boolean hasCode = code != null && !code.isEmpty();
         codeLine.setText(hasCode ? code : "");
@@ -195,7 +220,7 @@ public final class AgentBar extends LinearLayout {
         detail.setVisibility(detailText == null || detailText.isEmpty() ? GONE : VISIBLE);
         takeOver.setVisibility("driving".equals(mode) ? VISIBLE : GONE);
         giveBack.setVisibility("person_has_page".equals(mode) ? VISIBLE : GONE);
-        done.setVisibility("hand_over".equals(mode) ? VISIBLE : GONE);
+        done.setVisibility("hand_over".equals(mode) && !cardCarriesDone ? VISIBLE : GONE);
         forgettable = canForget;
         stop.setContentDescription(canForget ? "Stop (touch and hold: Stop and Forget Permission)" : "Stop");
         if (!"driving".equals(mode)) {
@@ -205,7 +230,7 @@ public final class AgentBar extends LinearLayout {
             HoldMenu current = HoldMenu.current();
             if (current != null && current.title().startsWith("Stop and Forget")) current.dismiss();
         }
-        StringBuilder b = new StringBuilder(titleText);
+        StringBuilder b = new StringBuilder(hideable ? "[⌄] " + titleText : titleText);
         if (hasCode) b.append(" | ").append(code);
         if (detailText != null && !detailText.isEmpty()) b.append(" | ").append(detailText);
         if (takeOver.getVisibility() == VISIBLE) b.append(" | [Take over]");
@@ -263,6 +288,7 @@ public final class AgentBar extends LinearLayout {
             case "give-back": return HoldMenu.screenRect(giveBack);
             case "done": return HoldMenu.screenRect(done);
             case "stop": return HoldMenu.screenRect(stop);
+            case "hide": return HoldMenu.screenRect(hide);
             default: return HoldMenu.screenRect(row);
         }
     }

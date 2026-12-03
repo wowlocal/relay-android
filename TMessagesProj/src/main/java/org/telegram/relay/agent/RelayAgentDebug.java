@@ -42,7 +42,13 @@ import java.util.concurrent.Callable;
  * {@code http-auth user= password= | cancel=1}, {@code person-request}, {@code ws-reconnect fresh=1}, {@code live};
  * phase 3: {@code context} (the browsing context: visits, kept pages, app, what each DM was told, the next descriptor),
  * {@code clear-history}, {@code select text=}, {@code app-used id= name= bot= open=}, {@code composer} (the open chat's
- * field and Send with rects, for real typing), {@code compose text= send=1}. Each answer is
+ * field and Send with rects, for real typing), {@code compose text= send=1}; offscreen O2/O3
+ * (docs/relay/AGENT-OFFSCREEN.md): {@code presence} (the pill, glow, cards, request card, menus with rects),
+ * {@code keep-awake} (the machine with Android's effective holds), {@code keep-awake-gap s=} / {@code keep-awake-cap s=}
+ * (shorter thresholds for tests; {@code s=default} restores), {@code keep-awake-end reason=}, {@code sim what=run|command|
+ * result|hand-over|consent-card|eval-card bot= url= message= declinable=1 ring=top|bottom} (a session without a bot:
+ * nothing is posted to the plugin), {@code features add= remove=}, {@code card-put-away}, {@code request-done|cant|stop},
+ * {@code notifications} (Relay's active notifications). Each answer is
  * {@code files/relay-agent-<rid>.json} ({@code {ok, op, error?, extra}}) and the logcat line
  * {@code DEBUG_AGENT <op> ok|failed rid=<rid>} (tag RelayDebug). Ops run off the main thread.
  */
@@ -119,12 +125,118 @@ public final class RelayAgentDebug {
                 extra.addProperty("minimizedInHolder", c.screens.inHolder());
                 popupState(c, extra);
                 uiState(c, extra);
+                // Offscreen O2/O3: the machine's state with what Android holds now, the presence's views.
+                extra.add("keepAwake", RelayMain.call(new Callable<JsonObject>() {
+                    @Override
+                    public JsonObject call() {
+                        return RelayAgentAwake.debugState(account);
+                    }
+                }, new JsonObject()));
+                extra.add("presenceViews", RelayMain.call(new Callable<JsonObject>() {
+                    @Override
+                    public JsonObject call() {
+                        return RelayAgentPresence.debugState();
+                    }
+                }, new JsonObject()));
+                extra.addProperty("agentWatch", RelayAgentWatch.debugState());
                 extra.add("stage", RelayMain.call(new Callable<JsonObject>() {
                     @Override
                     public JsonObject call() {
                         return RelayAgentStage.debugState();
                     }
                 }, new JsonObject()));
+                return true;
+            }
+            // Offscreen O2/O3 (docs/relay/AGENT-OFFSCREEN.md §5, §6).
+            case "presence":
+                extra.add("presenceViews", RelayMain.call(new Callable<JsonObject>() {
+                    @Override
+                    public JsonObject call() {
+                        return RelayAgentPresence.debugState();
+                    }
+                }, new JsonObject()));
+                extra.addProperty("presence", c.session.presenceNow() != null ? c.session.presenceNow().text() : "");
+                return true;
+            case "keep-awake":
+                extra.add("keepAwake", RelayMain.call(new Callable<JsonObject>() {
+                    @Override
+                    public JsonObject call() {
+                        return RelayAgentAwake.debugState(account);
+                    }
+                }, new JsonObject()));
+                return true;
+            case "keep-awake-gap":
+            case "keep-awake-cap": {
+                String v = intent.getStringExtra("s");
+                org.relaychat.agent.session.KeepAwake.Timing t = RelayAgentAwake.machine().timing;
+                boolean gap = op.equals("keep-awake-gap");
+                long ms = v == null || v.equals("default") ? (gap ? 180_000 : 600_000) : Math.round(Double.parseDouble(v) * 1000);
+                if (gap) t.gapMs = ms;
+                else t.handOverFgsCapMs = ms;
+                extra.addProperty("gapMs", t.gapMs);
+                extra.addProperty("handOverFgsCapMs", t.handOverFgsCapMs);
+                return true;
+            }
+            case "keep-awake-end": {
+                String reason = intent.getStringExtra("reason") != null ? intent.getStringExtra("reason") : "debug";
+                RelayAgentAwake.machine().endAll(reason);
+                return true;
+            }
+            case "sim": {
+                String what = intent.getStringExtra("what") != null ? intent.getStringExtra("what") : "run";
+                String ring = intent.getStringExtra("ring");
+                String result = c.session.debugSimulate(what, intent.getStringExtra("bot"), intent.getStringExtra("url"), intent.getStringExtra("message"),
+                        "1".equals(intent.getStringExtra("declinable")), ring == null ? null : "top".equals(ring));
+                extra.addProperty("result", result);
+                return !result.startsWith("no ") && !result.startsWith("unknown");
+            }
+            case "account-switched": {
+                // As LaunchActivity.switchToAccount's hook (one account on the test emulator): the others' holds go.
+                int to = Integer.parseInt(intent.getStringExtra("to"));
+                RelayAgentHooks.onAccountSelected(to);
+                extra.addProperty("state", RelayAgentAwake.machine().state(account).name());
+                return true;
+            }
+            case "features":
+                extra.add("features", c.session.debugFeatures(intent.getStringExtra("add"), intent.getStringExtra("remove")));
+                return true;
+            case "card-put-away": {
+                Boolean done = RelayMain.call(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        return RelayAgentPresence.debugPutAway();
+                    }
+                }, Boolean.FALSE);
+                return done != null && done;
+            }
+            case "request-done":
+                return c.session.finishHandOver();
+            case "request-cant":
+                return c.session.declineHandOver();
+            case "request-stop":
+                c.session.stopAgent(false);
+                return true;
+            case "notifications": {
+                JsonArray list = new JsonArray();
+                android.app.NotificationManager nm = (android.app.NotificationManager) ApplicationLoader.applicationContext.getSystemService(android.content.Context.NOTIFICATION_SERVICE);
+                for (android.service.notification.StatusBarNotification n : nm.getActiveNotifications()) {
+                    JsonObject o = new JsonObject();
+                    o.addProperty("id", n.getId());
+                    android.app.Notification no = n.getNotification();
+                    if (android.os.Build.VERSION.SDK_INT >= 26) o.addProperty("channel", no.getChannelId());
+                    o.addProperty("title", String.valueOf(no.extras.getCharSequence(android.app.Notification.EXTRA_TITLE)));
+                    o.addProperty("text", String.valueOf(no.extras.getCharSequence(android.app.Notification.EXTRA_TEXT)));
+                    o.addProperty("ongoing", n.isOngoing());
+                    o.addProperty("foregroundService", (no.flags & android.app.Notification.FLAG_FOREGROUND_SERVICE) != 0);
+                    JsonArray actions = new JsonArray();
+                    if (no.actions != null) for (android.app.Notification.Action a : no.actions) actions.add(String.valueOf(a.title));
+                    o.add("actions", actions);
+                    o.addProperty("category", no.category);
+                    o.addProperty("visibility", no.visibility);
+                    list.add(o);
+                }
+                extra.add("notifications", list);
+                extra.addProperty("allowed", RelayAgentNotifications.allowed());
                 return true;
             }
             // Offscreen O0/O1 (docs/relay/AGENT-OFFSCREEN.md §10.3).

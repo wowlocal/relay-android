@@ -53,7 +53,7 @@ public final class RelayAgentCoordinator {
         this.account = relayAccount.account;
         this.relayAccount = relayAccount;
         this.screens = new RelayBrowserHost(account);
-        this.ui = new RelayAgentUi();
+        this.ui = new RelayAgentUi(account);
         configureRuntime();
         final MattermostClient client = relayAccount.client;
         PluginTransport transport = new PluginTransport() {
@@ -135,6 +135,8 @@ public final class RelayAgentCoordinator {
                 Log.i(TAG, "[" + account + "] " + message);
             }
         }, String.valueOf(account));
+        // Offscreen O3: the process's keep-awake (docs/relay/AGENT-OFFSCREEN.md §6), before the session starts.
+        this.session.setKeepAwake(RelayAgentAwake.machine(), account);
         this.browsing = new RelayBrowsing(this, relayAccount.session.userId, session.deviceId(), clock);
         this.screens.browsing = browsing;
         this.agent = new RelayAppAgent(account, RelayApps.safe(relayAccount.session.userId), transport, clock, app, session.deviceId());
@@ -151,7 +153,9 @@ public final class RelayAgentCoordinator {
         ScriptRuntime.configure(ApplicationLoader.applicationContext, new Foreground() {
             @Override
             public boolean isForeground() {
-                return !ApplicationLoader.mainInterfacePaused;
+                // §7: with a run working under its service (forceVisible), the page runs at full rate in the
+                // background, so background time counts too; otherwise a frozen background page never times out.
+                return !ApplicationLoader.mainInterfacePaused || RelayAgentAwake.machine().workingWithService();
             }
         }, new RelayBrowserHost(UserConfig.selectedAccount));
     }
@@ -239,6 +243,7 @@ public final class RelayAgentCoordinator {
 
     /** Relay came to the front (LaunchActivity.onResume): the selected account's apps are pulled. */
     static void onForeground() {
+        RelayAgentAwake.foreground(true);
         final RelayAgentCoordinator c = of(UserConfig.selectedAccount);
         if (c != null) {
             c.apps.pullSoon("foreground");
@@ -261,10 +266,19 @@ public final class RelayAgentCoordinator {
         for (RelayAgentCoordinator c : all) {
             if (c != null) c.agent.presence.onBackground();
         }
+        RelayAgentAwake.foreground(false);
     }
 
     /** The person switched to {@code account} (LaunchActivity.switchToAccount): presence for it (§8.1). */
     static void onAccountSelected(int account) {
+        // Review Important 6: a switched-away account cannot claim, so its keep-awake holds go at the switch.
+        RelayAgentAwake.accountSelected(account);
+        RelayMain.post(new Runnable() {
+            @Override
+            public void run() {
+                RelayAgentPresence.refresh();
+            }
+        });
         RelayAgentCoordinator c = of(account);
         if (c != null) c.agent.presence.onAccountSelected();
     }
