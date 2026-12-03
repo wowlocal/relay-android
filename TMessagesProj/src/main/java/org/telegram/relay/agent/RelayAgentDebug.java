@@ -119,6 +119,15 @@ public final class RelayAgentDebug {
                 extra.addProperty("browsersShown", c.screens.shownCount());
                 extra.addProperty("renderGone", RelayAgentHooks.renderGoneCount());
                 extra.addProperty("lastRenderGone", RelayAgentHooks.lastRenderGone());
+                // O4: the recovery ladder's last run and the person's pages that show "This page stopped".
+                org.relaychat.agent.android.page.RendererRecovery.Report rr = org.relaychat.agent.android.page.RendererRecovery.last();
+                if (rr != null) extra.add("rendererRecovery", rr.toJson());
+                extra.add("pageStopped", RelayMain.call(new Callable<JsonObject>() {
+                    @Override
+                    public JsonObject call() {
+                        return RelayPageStopped.debugState();
+                    }
+                }, new JsonObject()));
                 AgentHost.BrowserPage top = c.screens.topPage();
                 extra.addProperty("topHosting", c.screens.hosting(top));
                 extra.addProperty("lastOpen", c.screens.lastOpenDiagnostics);
@@ -639,6 +648,27 @@ public final class RelayAgentDebug {
                 extra.addProperty("mode", mode);
                 return true;
             }
+            case "recovery": {
+                // Experiments only: grace=<ms> (default 3000), terminate=0|1 (default 1).
+                String g = intent.getStringExtra("grace");
+                String t = intent.getStringExtra("terminate");
+                if (g != null) org.relaychat.agent.android.page.RendererRecovery.debugGraceMs = "default".equals(g) ? org.relaychat.agent.android.page.RendererRecovery.GRACE_MS : Long.parseLong(g);
+                if (t != null) org.relaychat.agent.android.page.RendererRecovery.debugNoTerminate = "0".equals(t);
+                extra.addProperty("graceMs", org.relaychat.agent.android.page.RendererRecovery.debugGraceMs);
+                extra.addProperty("terminate", !org.relaychat.agent.android.page.RendererRecovery.debugNoTerminate);
+                return true;
+            }
+            case "page-stopped-reload-all": {
+                // Cleanup only: the tests tap Reload on the page (pageStopped.pages[].reloadRect).
+                Integer n = RelayMain.call(new Callable<Integer>() {
+                    @Override
+                    public Integer call() {
+                        return RelayPageStopped.reloadAll();
+                    }
+                }, 0);
+                extra.addProperty("reloaded", n);
+                return true;
+            }
             case "renderer": {
                 JsonArray list = new JsonArray();
                 for (Map.Entry<WebView, ScriptRuntime> e : ScriptRuntime.all().entrySet()) {
@@ -685,10 +715,11 @@ public final class RelayAgentDebug {
                 return true;
             }
             case "trust": {
+                // The page on top (offscreen: the staged agent page when nothing is shown, as js which=top).
                 WebView w = RelayMain.call(new Callable<WebView>() {
                     @Override
                     public WebView call() {
-                        return RelayBrowserHost.webView(c.screens.shownViewer());
+                        return RelayBrowserHost.webView(viewer(c, "top"));
                     }
                 }, null);
                 if (w == null) return false;

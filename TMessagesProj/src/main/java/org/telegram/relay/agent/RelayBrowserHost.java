@@ -4,11 +4,13 @@ import android.view.View;
 import android.view.Window;
 import android.webkit.WebView;
 
+import org.relaychat.agent.android.page.RendererRecovery;
 import org.relaychat.agent.android.page.ScriptRuntime;
 import org.relaychat.agent.page.PageRuntime;
 import org.relaychat.agent.session.AgentHost;
 import org.relaychat.agent.wire.AgentCommand;
 import org.relaychat.agent.wire.AgentResult;
+import org.telegram.messenger.ApplicationLoader;
 import org.telegram.ui.ActionBar.ActionBarLayout;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.BottomSheetTabs;
@@ -372,68 +374,125 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
         return b != null && b;
     }
 
-    /** Closes a browser: shown (dismiss), or minimized (its tab goes). {@code frozen}: its renderer is killed first. */
+    /**
+     * Closes a browser: shown (dismiss), or minimized (its tab goes). {@code frozen} (a stuck page, Relay in front):
+     * the recovery ladder of {@link RendererRecovery} runs, and the shared renderer is terminated only as its last rung.
+     */
     void closePage(final Page page, final boolean frozen) {
+        if (frozen) {
+            final WebView[] frozenView = new WebView[1];
+            Boolean stuck = RelayMain.call(new Callable<Boolean>() {
+                @Override
+                public Boolean call() {
+                    WebView w = webView(page.viewer);
+                    ScriptRuntime r = w != null ? ScriptRuntime.of(w) : null;
+                    frozenView[0] = w;
+                    return r != null && r.isFrozen();
+                }
+            }, Boolean.FALSE);
+            if (stuck != null && stuck) {
+                if (RelayMain.isMain()) {
+                    // The ladder waits for the probe: never on the main thread.
+                    new Thread(new Runnable() {
+                        @Override
+                        public void run() {
+                            recoverFrozen(page, frozenView[0]);
+                        }
+                    }, "relay-renderer-recovery").start();
+                } else {
+                    recoverFrozen(page, frozenView[0]);
+                }
+                return;
+            }
+        }
         RelayMain.call(new Callable<Void>() {
             @Override
             public Void call() {
-                ArticleViewer v = page.viewer;
-                if (frozen) {
-                    WebView w = webView(v);
-                    ScriptRuntime r = w != null ? ScriptRuntime.of(w) : null;
-                    if (r != null && r.isFrozen()) {
-                        RelayAgentHooks.agentTerminating();
-                        boolean killed = r.terminateRenderer();
-                        android.util.Log.w("RelayAgent", "frozen page: renderer terminate " + (killed ? "done" : "not available"));
-                        if (killed) {
-                            // All browsers share the renderer (measured, §4.10): a minimized one died with it but is not
-                            // told while detached. Its tab would restore a dead page: it goes too.
-                            RelayMain.postDelayed(new Runnable() {
-                                @Override
-                                public void run() {
-                                    closeDeadMinimized();
-                                }
-                            }, 500);
-                        }
-                    }
-                }
-                RelayAgentStage.Entry agent = RelayAgentStage.entryOf(v);
-                if (agent != null) {
-                    // An agent's page: the bot's close while the person watches leaves it to them (iOS review #8).
-                    if (!frozen && agent.placement == RelayAgentStage.Placement.WATCHED) {
-                        RelayAgentStage.release(agent);
-                    } else {
-                        RelayAgentStage.close(agent);
-                    }
-                } else if (shown(v)) {
-                    v.sheet.dismiss(false);
-                } else {
-                    BottomSheetTabs tabs = tabs();
-                    if (tabs == null || !tabs.tryRemoveTabWith(v)) {
-                        if (v.sheet != null) v.sheet.dismissInstant();
-                    }
-                }
+                closeNow(page.viewer, false);
                 return null;
             }
         }, null);
     }
 
-    /** Main thread: removes minimized browsers whose WebView has no renderer any more (API 29+). */
-    void closeDeadMinimized() {
+    /** Main thread: the plain close (no renderer work). */
+    private void closeNow(ArticleViewer v, boolean frozen) {
+        RelayAgentStage.Entry agent = RelayAgentStage.entryOf(v);
+        if (agent != null) {
+            // An agent's page: the bot's close while the person watches leaves it to them (iOS review #8).
+            if (!frozen && agent.placement == RelayAgentStage.Placement.WATCHED) {
+                RelayAgentStage.release(agent);
+            } else {
+                RelayAgentStage.close(agent);
+            }
+        } else if (shown(v)) {
+            v.sheet.dismiss(false);
+        } else {
+            BottomSheetTabs tabs = tabs();
+            if (tabs == null || !tabs.tryRemoveTabWith(v)) {
+                if (v.sheet != null) v.sheet.dismissInstant();
+            }
+        }
+    }
+
+    /** The ladder for a frozen browser page (off the main thread). */
+    private void recoverFrozen(final Page page, final WebView frozen) {
+        final android.content.Context context = frozen != null ? frozen.getContext() : ApplicationLoader.applicationContext;
+        RendererRecovery.Report report = RendererRecovery.recover(new RendererRecovery.Main() {
+            @Override
+            public void run(final Runnable r) {
+                RelayMain.call(new Callable<Void>() {
+                    @Override
+                    public Void call() {
+                        r.run();
+                        return null;
+                    }
+                }, null, 5_000);
+            }
+        }, frozen, new Runnable() {
+            @Override
+            public void run() {
+                closeNow(page.viewer, true);
+            }
+        }, new RendererRecovery.ProbeFactory() {
+            @Override
+            public WebView create() {
+                // The browsers' profile: the default one (BWVC's pages use the default CookieManager). On the stage
+                // (attached, unseen): a WebView never attached starts no renderer.
+                android.app.Activity activity = LaunchActivity.instance;
+                WebView w = new WebView(activity != null ? activity : context);
+                org.relaychat.agent.android.stage.StageHolder holder = RelayAgentStage.holder();
+                if (holder != null) holder.add(w);
+                return w;
+            }
+        }, true, new Runnable() {
+            @Override
+            public void run() {
+                RelayAgentHooks.agentTerminating();
+            }
+        });
+        if (report.terminated) {
+            // Every browser shared the renderer (§4.10): a minimized one is not told while detached. Its page shows
+            // "This page stopped — Reload" when the person opens it again, as a shown one does at once.
+            RelayMain.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    markDeadPagesStopped();
+                }
+            }, 500);
+        }
+    }
+
+    /** Main thread: the person's browsers (shown and minimized) whose WebView lost its renderer get the stopped view. */
+    void markDeadPagesStopped() {
+        ArrayList<ArticleViewer> viewers = new ArrayList<ArticleViewer>(ArticleViewer.activeSheets);
         BottomSheetTabs tabs = tabs();
-        if (tabs == null || android.os.Build.VERSION.SDK_INT < 29
-                || !androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.GET_WEB_VIEW_RENDERER)) {
-            return;
+        if (tabs != null) {
+            for (BottomSheetTabs.WebTabData t : tabs.getTabs(account)) {
+                if (t.articleViewer != null && !viewers.contains(t.articleViewer)) viewers.add(t.articleViewer);
+            }
         }
-        ArrayList<BottomSheetTabs.WebTabData> dead = new ArrayList<BottomSheetTabs.WebTabData>();
-        for (BottomSheetTabs.WebTabData t : tabs.getTabs(account)) {
-            WebView w = t.articleViewer != null ? webView(t.articleViewer) : null;
-            if (w != null && androidx.webkit.WebViewCompat.getWebViewRenderProcess(w) == null) dead.add(t);
-        }
-        for (BottomSheetTabs.WebTabData t : dead) {
-            tabs.removeTab(account, t, true);
-            android.util.Log.w("RelayAgent", "closed a minimized browser that died with the terminated renderer");
-        }
+        int n = RelayPageStopped.sweep(viewers, "Relay ended its web process to recover from an agent's page that stopped responding.");
+        if (n > 0) android.util.Log.w("RelayAgent", n + " of the person's pages show \"This page stopped\" after the terminate");
     }
 
     @Override

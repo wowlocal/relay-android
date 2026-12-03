@@ -497,20 +497,70 @@ public final class RelayAppScreen extends BaseFragment {
 
         @Override
         public void close(final boolean frozen) {
+            final android.webkit.WebView[] stuck = new android.webkit.WebView[1];
+            final String[] profile = new String[1];
             RelayMain.call(new Callable<Void>() {
                 @Override
                 public Void call() {
                     if (frozen && page != null && !page.isDestroyed()) {
                         ScriptRuntime r = ScriptRuntime.of(page.webView());
                         if (r != null && r.isFrozen()) {
-                            RelayAgentHooks.agentTerminating();
-                            r.terminateRenderer();
+                            stuck[0] = page.webView();
+                            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
+                                profile[0] = androidx.webkit.WebViewCompat.getProfile(stuck[0]).getName();
+                            }
                         }
                     }
-                    closeScreen();
+                    if (stuck[0] == null) closeScreen();
                     return null;
                 }
             }, null);
+            if (stuck[0] == null) return;
+            // O4: the app's renderer (its profile's, shared with the account's other apps and widgets) is terminated
+            // only as the ladder's last rung; apps and widgets that die with it reload themselves in a new WebView.
+            Runnable ladder = new Runnable() {
+                @Override
+                public void run() {
+                    org.relaychat.agent.android.page.RendererRecovery.recover(new org.relaychat.agent.android.page.RendererRecovery.Main() {
+                        @Override
+                        public void run(final Runnable r) {
+                            RelayMain.call(new Callable<Void>() {
+                                @Override
+                                public Void call() {
+                                    r.run();
+                                    return null;
+                                }
+                            }, null, 5_000);
+                        }
+                    }, stuck[0], new Runnable() {
+                        @Override
+                        public void run() {
+                            closeScreen();
+                        }
+                    }, new org.relaychat.agent.android.page.RendererRecovery.ProbeFactory() {
+                        @Override
+                        public android.webkit.WebView create() {
+                            android.app.Activity activity = org.telegram.ui.LaunchActivity.instance;
+                            android.webkit.WebView w = new android.webkit.WebView(activity != null ? activity : stuck[0].getContext());
+                            if (profile[0] != null) androidx.webkit.WebViewCompat.setProfile(w, profile[0]);
+                            // Attached (a WebView never attached starts no renderer), unseen on the stage.
+                            org.relaychat.agent.android.stage.StageHolder holder = RelayAgentStage.holder();
+                            if (holder != null) holder.add(w);
+                            return w;
+                        }
+                    }, true, new Runnable() {
+                        @Override
+                        public void run() {
+                            RelayAgentHooks.agentTerminating();
+                        }
+                    });
+                }
+            };
+            if (RelayMain.isMain()) {
+                new Thread(ladder, "relay-renderer-recovery").start();
+            } else {
+                ladder.run();
+            }
         }
 
         @Override

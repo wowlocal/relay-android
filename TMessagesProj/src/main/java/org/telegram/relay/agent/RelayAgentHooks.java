@@ -77,6 +77,21 @@ public final class RelayAgentHooks {
         Log.w(TAG, "renderer gone in " + lastRenderGone);
     }
 
+    /**
+     * BWVC's onRenderProcessGone of a browser page that is not an agent's: the person's page stays where it is with
+     * "This page stopped — Reload" instead of closing or Telegram's alert (O4, the shared renderer). True = handled.
+     */
+    public static boolean personPageStopped(BotWebViewContainer container, WebView dead) {
+        try {
+            return RelayPageStopped.onRenderGone(container, dead, isAgentTerminate()
+                    ? "Relay ended its web process to recover from an agent's page that stopped responding."
+                    : "The page's web process ended.");
+        } catch (Throwable t) {
+            Log.e(TAG, "page stopped", t);
+            return false;
+        }
+    }
+
     static int renderGoneCount() {
         return renderGoneCount;
     }

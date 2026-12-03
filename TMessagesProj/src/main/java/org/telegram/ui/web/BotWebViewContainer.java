@@ -4275,6 +4275,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                         // Relay: the agent terminated a frozen page's renderer (it closes the browser itself), or the
                         // alert cannot show: close the dead page instead of leaving it (docs/relay/AGENT-BROWSER.md §8.2).
                         org.telegram.relay.agent.RelayAgentHooks.noteRenderGone("browser");
+                        if (!bot && org.telegram.relay.agent.RelayAgentHooks.personPageStopped(botWebViewContainer, MyWebView.this)) return true; // Relay: the person's page shows "This page stopped — Reload"
                         if (org.telegram.relay.agent.RelayAgentHooks.isAgentTerminate() || org.telegram.relay.agent.RelayAgentHooks.headlessRenderGone(MyWebView.this) || !AndroidUtilities.isSafeToShow(getContext())) {
                             if (botWebViewContainer != null && botWebViewContainer.delegate != null) {
                                 botWebViewContainer.delegate.onCloseRequested(null);
