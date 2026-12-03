@@ -1,0 +1,101 @@
+# Relay for Android — Agent Browser parallel tasks (as built)
+
+The design is shared with iOS: `docs/relay-agent-tasks.md` in the iOS repo (worktree `ios-tasks`, branch
+`relay/agent-tasks`), cited here as **design §<section>**. This file records what the Android build does, where it
+differs, what was measured, and how it was tested. It builds on `AGENT-BROWSER.md` (the session, contract v2) and
+`AGENT-OFFSCREEN.md` (the stage, the pill, the cards, keep-awake); both link here.
+
+Branch `relay-agent-tasks` (worktree `relay-android-wt/tasks`), on `relay-agent-browser` at `4455090f1`.
+
+## What the person sees
+
+- One task: the pill as before. Two or more: the pill is a **stack** (the front task's thumbnail and lines, the edges of
+  the others, a count; the count turns the accent colour when a task needs the person). The front task is the oldest
+  request, else the one working most recently.
+- Tapping the stack opens the **task list** (modal: a dim layer catches taps outside and only closes it). A row:
+  thumbnail, "<bot> · <title>", "<site> · <activity>", the dot, ⚡ for Awake. Tap watches; touch and hold (or ⋯):
+  Watch, Take over, Stop <bot> · <title>, and for an always-allowed bot "Stop all of <bot>'s tasks and forget". Footer:
+  Stop all.
+- While a task is watched and others live: "N more" at the top right under the status bar (accent dot when one needs
+  the person); its tap opens the list. Picking another task puts the watched one back on the stage (it settles, ≤1.5 s)
+  and shows the other.
+- An eviction shows "Closed <bot> · <title> to make room" under the status bar for 4 s (announced to TalkBack).
+- The foreground-service notification lists the tasks (InboxStyle, one line per task: "<bot> · <title> — <site> —
+  working / needs you"; title "2 agent tasks are browsing" or "<bot> needs you"; Stop all). Attention heads-ups have an
+  id per task; every agent notification's tap carries the task (data URI and request code) and watches it; a task that
+  is gone opens the list.
+
+## The device (Android map of design §"The device")
+
+| Design | Android, as built |
+| --- | --- |
+| `AgentTask` per `(bot, task)` | `AgentSession.Task` (inner class; key `<bot user id>/<task id>`, default task `<bot>/`). Holds the queue, its **runner thread**, its `Executor` (the task is the `ExecutorHost`), page, bar, cover, hand-over / Take over, request card, keep-awake run, idle timers, dialogs. State stays on the session thread; the `onSession` hops are unchanged. |
+| The executor's host is the task | `Task implements ExecutorHost`: `agentPage` opens the task's page through the cap; `closeBrowser` closes the task's stack only; `interruption` reads the task's own Stop, close-all, cancel and person control. |
+| One command per page | A task's own page is driven only by its own runner. The shared surfaces (a bot's app, `app_open`/`app_report`, and the one visible browser with offscreen off) take a fair lock (`withPageLock`). |
+| Consent per bot with waiters | `ConsentGroup` per bot: one card; each waiter leaves on its own cancel, Stop or deadline; the card goes when the last waiter does; one answer answers all. `ConsentPrompt.addHost` lets a card name every site waiting (the Android card keeps its first host; see Known gaps). |
+| Code cards queued | A fair semaphore: one code card or sheet at a time; the others wait with their own deadlines. |
+| Permission per bot | `allowedBots` lasts while the bot has a live page or a command (`releaseBotIfIdle`); an eviction keeps it for 5 min (`evictionGraceMs`). Per-task Stop adds the bot to `askAgain`: any new page asks, eval is not trusted (`effectivePermissions`), persisted as `askNextTime` with its last live task. |
+| Person-waits carry the task | `CommandStore.PersonWait.task`; Done / I can't / Give back / Stop end only that task's waits (`takePersonWaits(task)`). Relaunch: all `app_lost` as before. |
+| The cap | `AgentSession.MAX_LIVE_PAGES = 3` (measured below), per bot N − 1 (= 2); `do=max-pages n=` overrides. Oldest evictable first (own bot first), else `busy` (`retry_after_s` 30, `tasks_running`). Checked before the consent card and again where the page is made. |
+| Evictable | a live page, nothing running or queued, no question up, not person-held, not watched or in transit, 90 s since its last command (`evictableAfterMs`; `do=evictable-after s=`). |
+| Evicted memory | 10 min: `no_browser` with `task_closed: "evicted"`, `last_url`, and the reopen hint; `status`/`close` there answer ok with `task_closed`. |
+| Memory warning | `onTrimMemory` `RUNNING_LOW`, `RUNNING_CRITICAL`, `MODERATE`, `COMPLETE`: every evictable page closes; the cap is one lower for 10 min (`do=memory-warning`). |
+| Throttle (Android) | an evictable staged page gets `PageLayout.pause()` (WebView `onPause`) and loses forceVisible; resumed before its next command or when watched. |
+| Media hold (Android) | a document-start script on agent pages (every frame) pauses media that starts without a user gesture. |
+| Person-held, unwatched 30 min | ends as the person closing it (`browser_closed`). |
+| Keep-awake | `KeepAwake` runs per task (`<account>|<task key>`); holds = any task working; forceVisible per task; `Holds.lines` and `title` for the notification. Background claims: a bot whose any run holds with the service. |
+| Stage | `RelayAgentStage.Entry.task`; `open/top` by task; a popup has its opener's task; `watched(account)`; per-stack transit. |
+| Bar and cover | `RelayAgentUi` keeps a bar state per task page; the one bar sits on the watched page and moves with the watch; a cover per page. |
+| Request cards | `RelayAgentPresence` keeps one per handed-over page; the watched task's shows. |
+| Browsing context | visits record `{driver, bot, task}` (title) and coalesce only when all three match; bot visits never become `page` or the live browser; `recent` keeps driver and bot, the title only in the task's own DM (its channel); what a DM was told is keyed by channel and thread root; `page_text` reads the person's browser or the asking bot's own task page. |
+
+### Protocol (design §"The protocol")
+
+- The ack sends `"features": ["tasks"]` only while offscreen is on. With offscreen off a command's `task` is ignored
+  (every command is the bot's default task) and the plugin's view carries `task_ignored`.
+- A command naming a task this device does not hold (and not `open`/`navigate`) waits 500 ms before claiming.
+- Every result of a task carries `task`; `status` adds `tasks` (the bot's own, `{task, title, url, state}`, never
+  `watched`; evicted tasks as `closed`); `close` adds `channel_pages`; `close {all: true}` closes every task of the bot
+  (their running and queued commands answer `no_browser` with `task_closed: "closed"`).
+- A per-task Stop answers the running command `stopped` (Android before: the executor's own outcome, e.g. "waited 3s,
+  then the person stopped you").
+
+### DEBUG remote (`org.relaychat.DEBUG_AGENT`)
+
+`op=state` gains `tasks` (`key, bot, botName, task, title, url, placement, live, evictable, idleS, watched,
+personHas, attention, handOverId, takenOver, queue, running, epoch, throttled, waitingConsent, reserved, channel, bar,
+requestCard, keepAwake`), `maxLivePages`, `livePages`, `evictions`, `evicted`, `askAgain`, `frontTask`,
+`consentCards`, `evalWaiting`, and `keepAwake.holdCount` / `keepAwake.tasks` / `keepAwake.lines`. Ops: `watch task=`,
+`stop task= [forget=1]`, `stop-all`, `takeover task=`, `giveback task=`, `done task=`, `task-list on=1|0`,
+`max-pages n=|default`, `memory-warning`, `evictable-after s=|default`, `js task=` (that task's page). A key is
+`<bot>/<task>` or the bare task id. Without `task=`: `stop` is Stop all (the only task when there is one), `done` acts on
+the oldest hand-over, the others on the front task. `op=presence` adds `pillCount`, `pillCountAccent`, `more`,
+`moreRect`, `notice`, `taskListOpen` and `taskList.rows[{key, label, rect, menuRect}]`, `stopAllRect`, `cardRect`.
+
+## Measurements (design §"Measurements")
+
+emulator-5554 (API 35, arm64, 4 vCPU, 4 GB, WebView 124.0.6367.219, 750x1536), Relay in front, a debug probe
+(`RelayAgentStageProbe`, `Tools/relay-agent-tasks-measure.py`, commit `4f03c6ee0`) staging N pages exactly as the
+stage does; per N a fresh process, 30 s idle, 30 s scrolling every 2 s. Raw data and the full tables:
+`<scratchpad>/tasks-measure/android/RESULTS.md`.
+
+- **One renderer for all pages:** every WebView of Relay shares one `sandboxed_process0` (the object returned by
+  `getWebViewRenderProcess` is the same for every page). A renderer death ends every task page and the person's own
+  browser at once.
+- Added memory (app + renderer PSS − the app's own) with six different sites: N 1: 131 MB, 2: 194, **3: 224**, 4: 325,
+  5: 501, 6: 500; with the three sites rotating: 135, 189, **234**, 266, 268, 285. The first page costs ~130 MB (WebView
+  start-up); further pages 30–175 MB depending on the site.
+- Added CPU idle (% of one core): 5–11 % for ordinary pages at any N; one news site with muted autoplay video: 135 %
+  alone (the media hold above exists for this).
+- In the background with a service: the renderer has the app's kill priority (0 in front, 50 working, 700 released).
+
+**N = 3** (design: N pages add at most ~450 MB): 218–234 MB in both runs, room for one heavy page; a 4th page reaches
+325 MB with mixed news and adds little concurrency (one renderer thread). The CPU rule cannot be met by any N (one
+autoplaying page breaks it), hence the media hold and the throttle.
+
+Unverified until a phone run: GPU memory (the emulator reports `Graphics: 0`), real-phone LMK with N pages, energy,
+N pages forced visible with the screen off.
+
+## Tests
+
+See "Results" below (filled in by the runs).

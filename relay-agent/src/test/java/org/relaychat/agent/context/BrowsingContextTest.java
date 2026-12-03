@@ -55,18 +55,27 @@ public class BrowsingContextTest {
         BrowsingContext c = context();
         c.recordVisit("https://shop.test/item?id=1", "Item", "web", "person", null, screen);
         clock.advance(1000);
-        c.recordVisit("https://shop.test/item?id=2#reviews", "", "web", "bot", "agent-browser", screen);
+        c.recordVisit("https://shop.test/item?id=3", "", "web", "person", null, screen);
         List<BrowsingContext.Visit> v = c.visits();
-        assertEquals(1, v.size());
-        assertEquals("https://shop.test/item?id=2#reviews", v.get(0).url);
+        assertEquals("the same origin and path coalesce", 1, v.size());
+        assertEquals("https://shop.test/item?id=3", v.get(0).url);
         assertEquals("an empty title keeps the old one", "Item", v.get(0).title);
         assertEquals(T0, v.get(0).firstAt);
         assertEquals(T0 + 1000, v.get(0).lastAt);
-        assertEquals("bot", v.get(0).driver);
-        assertEquals("agent-browser", v.get(0).bot);
-        // The person driving again keeps the bot as the driver of this visit (iOS only upgrades to bot).
+        // Parallel tasks (design "The browsing context"): visits coalesce only when driver, bot and task match, so a
+        // bot's visit of the same page is its own, and the person's next visit updates the person's own.
+        clock.advance(1000);
+        c.recordVisit("https://shop.test/item?id=2#reviews", "", "web", "bot", "agent-browser", "flights", "dm1", new Object());
+        v = c.visits();
+        assertEquals(2, v.size());
+        assertEquals("bot", v.get(1).driver);
+        assertEquals("agent-browser", v.get(1).bot);
+        assertEquals("flights", v.get(1).task);
+        assertEquals("person", v.get(0).driver);
         c.recordVisit("https://shop.test/item", "Item 2", "web", "person", null, screen);
-        assertEquals("bot", c.visits().get(0).driver);
+        assertEquals("the person's own visit is updated, not the bot's", 2, c.visits().size());
+        assertEquals("Item 2", c.visits().get(0).title);
+        assertEquals("bot", c.visits().get(1).driver);
         for (int i = 0; i < 40; i++) {
             c.recordVisit("https://site.test/p" + i, "P" + i, "web", "person", null, screen);
         }
@@ -102,9 +111,12 @@ public class BrowsingContextTest {
         BrowsingContext c = context();
         c.recordVisit("https://news.test/old", "Old news", "web", "person", null, screen);
         clock.advance(60_000);
-        c.recordVisit("https://kettle.test/review?utm=1", "Lumen K-7 kettle:\n a field review", "web", "bot", "Agent Browser", screen);
+        c.recordVisit("https://kettle.test/review?utm=1", "Lumen K-7 kettle:\n a field review", "web", "person", null, screen);
         c.setLiveState("minimized", screen, "https://kettle.test/review");
         c.addSnapshot(BrowsingContext.Snapshot.capture("https://kettle.test/review", "K", "v", "t", "boils in 90 s", "minimize", clock.wallMs()));
+        // A bot task's visit (parallel tasks): never the page; in recent with its driver and bot, its title only in its DM.
+        clock.advance(1_000);
+        c.recordVisit("https://flights.test/search", "Flights", "web", "bot", "Agent Browser", "flights", "dm1", new Object());
         c.recordApp("water", "Hydration", "Water Bot", true);
         BrowsingContext.Prepared p = c.prepare("dm1");
         assertNotNull(p);
@@ -115,16 +127,22 @@ public class BrowsingContextTest {
         assertEquals("android-test", o.get("device_id").getAsString());
         assertEquals(clock.wallMs(), o.get("sent_at").getAsLong());
         JsonObject page = o.getAsJsonObject("page");
-        assertEquals("[at, bot, driver, selection, state, title, url]", new ArrayList<String>(page.keySet()).toString());
+        assertEquals("[at, driver, selection, state, title, url]", new ArrayList<String>(page.keySet()).toString());
         assertEquals("https://kettle.test/review?utm=1", page.get("url").getAsString());
         assertEquals("Lumen K-7 kettle: a field review", page.get("title").getAsString());
         assertEquals("minimized", page.get("state").getAsString());
-        assertEquals("bot", page.get("driver").getAsString());
-        assertEquals("Agent Browser", page.get("bot").getAsString());
+        assertEquals("person", page.get("driver").getAsString());
         assertEquals("boils in 90 s", page.get("selection").getAsString());
         JsonArray recent = o.getAsJsonArray("recent");
-        assertEquals(1, recent.size());
-        assertEquals("[at, title, url]", new ArrayList<String>(recent.get(0).getAsJsonObject().keySet()).toString());
+        assertEquals(2, recent.size());
+        JsonObject bot = recent.get(0).getAsJsonObject();
+        assertEquals("[at, bot, driver, task, title, url]", new ArrayList<String>(bot.keySet()).toString());
+        assertEquals("flights", bot.get("task").getAsString());
+        assertEquals("[at, title, url]", new ArrayList<String>(recent.get(1).getAsJsonObject().keySet()).toString());
+        // Another DM (another bot's) gets no title of this bot's task.
+        JsonObject other = c.prepare("dm2").json.getAsJsonArray("recent").get(0).getAsJsonObject();
+        assertFalse(other.has("task"));
+        assertEquals("bot", other.get("driver").getAsString());
         JsonObject app = o.getAsJsonObject("app");
         assertEquals("[at, bot, id, name, open]", new ArrayList<String>(app.keySet()).toString());
         assertTrue(app.get("open").getAsBoolean());

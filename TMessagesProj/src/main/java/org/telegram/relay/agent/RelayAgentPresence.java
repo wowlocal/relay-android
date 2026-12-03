@@ -459,7 +459,8 @@ final class RelayAgentPresence {
         }
         AgentPill pill = l.pill();
         int top = -1;
-        if (pill.getVisibility() == View.VISIBLE && pill.getHeight() > 0) top = pill.getBottom() + AndroidUtilities.dp(6);
+        // Under the pill when it rests in the upper half; else under the status bar (the list never runs off the bottom).
+        if (pill.getVisibility() == View.VISIBLE && pill.getHeight() > 0 && pill.getBottom() < l.getHeight() / 2) top = pill.getBottom() + AndroidUtilities.dp(6);
         l.showList(RelayAgentUi.theme(), rows, top, new org.relaychat.agent.android.ui.TaskList.Listener() {
             @Override
             public void onWatch(final String key) {

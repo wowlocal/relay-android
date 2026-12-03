@@ -135,18 +135,35 @@ final class RelayBrowsing {
         if (p == null) return;
         // The session's page and the rest of its stack (an opener under its popup) are the bot's (independent review,
         // Important 3).
-        final boolean bot = RelayAgentStage.botOwnsStack(owner, v);
+        boolean owned = RelayAgentStage.botOwnsStack(owner, v);
         // Parallel tasks: the bot and task of the page's own task (never "the active bot").
         RelayAgentStage.Entry entry = RelayAgentStage.entryOf(v);
+        String[] labels = null;
+        if (!owned && entry != null) {
+            // An agent's task page loads before the session holds it (its first load races the session thread): it is
+            // still the task's, never the person's, unless the person holds that task's page (a hand-over, Take over).
+            boolean personHolds = false;
+            for (RelayAgentStage.Entry x : RelayAgentStage.stackOf(RelayAgentStage.rootOf(entry))) {
+                if (owner.session.personHasPageNow(owner.screens.new Page(x.viewer))) personHolds = true;
+            }
+            labels = owner.session.taskLabels(entry.task);
+            owned = !personHolds;
+        }
+        final boolean bot = owned;
         RelayBrowserHost.Page rootPage = entry != null ? owner.screens.new Page(RelayAgentStage.rootOf(entry).viewer) : owner.screens.new Page(v);
         RelayBrowserHost.Page here = owner.screens.new Page(v);
+        if (bot && labels == null && entry != null) labels = owner.session.taskLabels(entry.task);
         String name = bot ? owner.session.drivingBotName(here) : null;
         if (bot && "Agent".equals(name)) name = owner.session.drivingBotName(rootPage);
+        if (bot && "Agent".equals(name) && labels != null) name = labels[0];
         final String botName = name;
         String taskTitle = bot ? owner.session.drivingTaskTitle(here) : "";
         if (bot && taskTitle.isEmpty()) taskTitle = owner.session.drivingTaskTitle(rootPage);
+        if (bot && taskTitle.isEmpty() && labels != null) taskTitle = labels[1];
         final String task = taskTitle;
-        final String taskChannel = bot ? owner.session.drivingTaskChannel(here.equals(rootPage) ? here : rootPage) : "";
+        String channel = bot ? owner.session.drivingTaskChannel(here.equals(rootPage) ? here : rootPage) : "";
+        if (bot && channel.isEmpty() && labels != null) channel = labels[2];
+        final String taskChannel = channel;
         final boolean minimized = isMinimized(v);
         String seen = p[0] + "\n" + p[1] + "\n" + bot;
         final boolean changed = !seen.equals(lastSeen.get(v));

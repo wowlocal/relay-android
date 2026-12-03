@@ -1959,6 +1959,20 @@ public final class AgentSession implements PluginEvents.Listener {
         return t != null ? t.channelId : "";
     }
 
+    /**
+     * The task {@code key}'s labels for the browsing context: {bot name, title, channel}, or null without a record. Any
+     * thread (an agent page loads before the session holds it: its visits are still the task's).
+     */
+    public String[] taskLabels(String key) {
+        for (Task t : taskSnapshot) {
+            if (t.key.equals(key)) {
+                String name = !t.botName.isEmpty() ? t.botName : t.activeBot != null ? t.activeBot.botName() : "Agent";
+                return new String[]{name, t.title, t.channelId};
+            }
+        }
+        return null;
+    }
+
     /** The bot user id of the task that drives or owns {@code page}, or null. Any thread. */
     public String drivingBotUserId(AgentHost.BrowserPage page) {
         Task t = taskOfPage(page);
