@@ -158,6 +158,41 @@ public final class RelayAgentDebug {
                 }, new JsonObject()));
                 return true;
             }
+            // The agent page and the person's per-site cache (WebMetadataCache): what the cache holds for url's site, and
+            // the agent page's title (what its header shows) before and after the load path's cached-meta step for url.
+            case "meta-probe": {
+                final String url = intent.getStringExtra("url");
+                JsonObject r = RelayMain.call(new Callable<JsonObject>() {
+                    @Override
+                    public JsonObject call() {
+                        JsonObject o = new JsonObject();
+                        WebView w = RelayBrowserHost.webView(viewer(c, "agent"));
+                        if (!(w instanceof org.telegram.ui.web.BotWebViewContainer.MyWebView) || url == null) return null;
+                        org.telegram.ui.web.BotWebViewContainer.MyWebView mw = (org.telegram.ui.web.BotWebViewContainer.MyWebView) w;
+                        String domain = AndroidUtilities.getHostAuthority(url, true);
+                        org.telegram.ui.web.WebMetadataCache.WebMetadata meta = org.telegram.ui.web.WebMetadataCache.getInstance().get(domain);
+                        o.addProperty("domain", domain);
+                        o.addProperty("cached", meta != null);
+                        if (meta != null) {
+                            o.addProperty("cachedTitle", meta.title);
+                            o.addProperty("cachedSitename", meta.sitename);
+                        }
+                        String before = mw.getTitle();
+                        o.addProperty("before", before);
+                        mw.checkCachedMetaProperties(url);
+                        o.addProperty("after", mw.getTitle());
+                        mw.setTitle(before);
+                        o.addProperty("agentPage", w instanceof RelayAgentWebView);
+                        return o;
+                    }
+                }, null);
+                if (r == null) {
+                    out.addProperty("error", "no agent page (or no url)");
+                    return false;
+                }
+                extra.add("metaProbe", r);
+                return true;
+            }
             // The owner's switch "Show bot-message banners while browsing" (RelayBotBanners): on=0|1 sets it.
             case "bot-banners": {
                 String on = intent.getStringExtra("on");

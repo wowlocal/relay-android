@@ -10,6 +10,7 @@ person; screenshots of what the person sees. Any signed-in account works (no com
         --dm <DM> --shots DIR      # O1: every row of §3.6 + review B5 on headless.html, the chat on top
     ... ime-handover (same arguments)  # 1b after a real hand_over Done (review Important 4)
     ... bot-banners (same arguments)   # the switch "Show bot-message banners while browsing" on and off (a bot test post)
+    ... person-meta (same arguments)   # the bot's page never shows the person's cached title of the same site
     Tools/relay-agent-offscreen.py selfcheck   # offline: harness flags, test pages, extras.js (no device)
 
 Needs Tools/relay-agent-testpage/serve.py on the page's port and `adb reverse` of that port. Writes o0-results.json and
@@ -542,6 +543,66 @@ def bot_banners(a):
     return failed
 
 
+def person_meta(a):
+    """The bot's page and the person's per-site cache (WebMetadataCache): bob reads Wikipedia's French press article in
+    his own browser (debug `browse`, as a link tap) and minimizes it; the bot opens another Wikipedia article on its
+    staged page. The load path's cached-meta step must not put bob's page title on the bot's page (its header showed
+    "French press - Wikipedia" over the bot's Spitzer article while that loaded: campaign 16's screenshot). Debug
+    `meta-probe url=` runs that step on the agent page and reports the title before and after; then bob watches the
+    bot's next navigation and the header is captured (screenshots)."""
+    r = Run(a)
+    d = r.d
+    base, token = os.environ.get("RELAY_BROWSER_MM_URL", "http://127.0.0.1:8065"), smoke.token_from_env()
+
+    def cmd(action, args=None, timeout=60):
+        res = smoke.command(base, token, a.user, a.channel, action, args, timeout)
+        print("  %s -> ok=%s %s" % (action, res.get("ok"), (res.get("outcome") or res.get("error") or "")[:100]))
+        return res
+
+    r.remote("stage-close")
+    d.adb("shell", "am broadcast -a org.relaychat.DEBUG_OPEN_CHAT -p %s --es channel %s" % (PKG, a.dm or a.channel))
+    time.sleep(2.5)
+    r.remote("browse", url="https://en.wikipedia.org/wiki/French_press")
+    time.sleep(7.0)
+    mine = r.js("return document.title", which="top")
+    r.check("bob's own browser shows the French press article", isinstance(mine, str) and "French press" in mine, mine)
+    r.remote("minimize")
+    time.sleep(1.5)
+    with smoke.ConsentAnswerer(d):
+        res = cmd("open", {"url": "https://en.wikipedia.org/wiki/Kepler_space_telescope"}, 90)
+    r.check("the bot's page is staged on Kepler", res.get("ok") and d.state().get("placement") == "staged", res.get("outcome"))
+    probe = (r.remote("meta-probe", url="https://en.wikipedia.org/wiki/Spitzer_Space_Telescope").get("extra") or {}).get("metaProbe") or {}
+    print("  meta-probe:", probe)
+    cached = (probe.get("cachedSitename") or "") + " " + (probe.get("cachedTitle") or "")
+    r.check("precondition: the per-site cache holds bob's page for en.wikipedia.org", probe.get("cached") and "French press" in cached, probe)
+    r.check("the bot's page keeps its own title through the cached-meta step (not bob's French press)",
+            probe.get("agentPage") and probe.get("after") == probe.get("before") and "French press" not in (probe.get("after") or ""), probe)
+    import threading
+    box = {}
+    th = threading.Thread(target=lambda: box.setdefault("r", smoke.command(base, token, a.user, a.channel, "open",
+                                                                         {"url": "https://en.wikipedia.org/wiki/Spitzer_Space_Telescope"}, 60)))
+    th.start()
+    time.sleep(0.3)
+    pill = ((d.remote("presence").get("extra") or {}).get("presenceViews") or {}).get("pillRect")
+    if pill:
+        d.tap(pill["cx"], pill["cy"])
+    for i in range(3):
+        time.sleep(0.2)
+        r.shot("person-meta-%02d-watch-during-load.png" % i, "bob watches while the bot's page loads Spitzer: the header must not show his French press title", "watch")
+    th.join(60)
+    r.check("the bot's open answered", (box.get("r") or {}).get("ok"), box.get("r"))
+    r.check("the bot's page title is its own page's", "Spitzer" in str(r.js("return document.title", which="agent")))
+    r.remote("unwatch")
+    time.sleep(1.0)
+    cmd("close")
+    r.remote("close-browser")   # bob's own minimized page (restore)
+    json.dump({"checks": r.checks, "data": {"probe": probe}}, open(os.path.join(a.shots, "person-meta-%s.json" % a.serial), "w"), indent=1, ensure_ascii=False)
+    smoke.merge_index(a.shots, r.index)
+    failed = [c for c in r.checks if not c["ok"]]
+    print("\n%d/%d checks passed" % (len(r.checks) - len(failed), len(r.checks)))
+    return failed
+
+
 def selfcheck(a):
     """Offline (no device): the harnesses import, their flags exist, the test pages serve and hold every element and
     text the device modes look for, extras.js still parses."""
@@ -601,7 +662,7 @@ def selfcheck(a):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["o0", "headless", "ime-handover", "bot-banners", "selfcheck"])
+    ap.add_argument("mode", choices=["o0", "headless", "ime-handover", "bot-banners", "person-meta", "selfcheck"])
     ap.add_argument("--user")
     ap.add_argument("--channel")
     ap.add_argument("--serial", default="emulator-5554")
@@ -614,7 +675,7 @@ def main():
     a = ap.parse_args()
     if a.mode == "selfcheck":
         sys.exit(1 if selfcheck(a) else 0)
-    failed = {"o0": o0, "headless": headless, "ime-handover": ime_handover, "bot-banners": bot_banners}[a.mode](a)
+    failed = {"o0": o0, "headless": headless, "ime-handover": ime_handover, "bot-banners": bot_banners, "person-meta": person_meta}[a.mode](a)
     sys.exit(1 if failed else 0)
 
 

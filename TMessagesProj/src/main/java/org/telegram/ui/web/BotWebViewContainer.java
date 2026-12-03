@@ -5349,6 +5349,9 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
 
         public void checkCachedMetaProperties(String url) {
             if (bot) return;
+            // Relay: the person's per-site cache (title, colours, icon of their own visits) is not shown on a bot's page:
+            // its header showed the person's last page title on that site until the bot's page had its own.
+            if (this instanceof org.telegram.relay.agent.RelayAgentWebView) return;
             String domain = AndroidUtilities.getHostAuthority(url, true);
             WebMetadataCache.WebMetadata meta = WebMetadataCache.getInstance().get(domain);
             applyCachedMeta(meta);
