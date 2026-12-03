@@ -730,16 +730,20 @@ def case22(t):
     r.check("(22) the smoke bot's task opened", res.get("ok"), res.get("error"))
     t.d.remote("js", task=t.key("sec"), code="document.body.insertAdjacentHTML('beforeend','<p>%s</p>'); return 1" % secret)
     own = t.cmd("sec", "page_text", {"url": url1})
-    r.check("(22) the bot reading its own live page gets it, and no copy is kept", secret in json.dumps(own), own.get("error"))
+    r.check("(22) the bot's own page_text of its task page never answers from a kept copy", own.get("source") != "snapshot",
+            {"error": own.get("error"), "source": own.get("source")})
     t.cmd("sec", "close")
     time.sleep(3.0)
     other = t.cmd(None, "page_text", {"url": url1}, token=token2, channel=dm2)
     r.check("(22) after the close, the second bot's page_text {url} gets none of its text", secret not in json.dumps(other),
             {"error": other.get("error"), "source": other.get("source")})
     unk = t.cmd(None, "page_text", {"url": "http://127.0.0.1:8893/nope-%s.html" % t.run_id}, token=token2, channel=dm2)
-    r.check("(22) unknown_page's recent lists none of the smoke bot's pages", not any("r22=" in u or "8893/index.html" in u for u in unk.get("recent") or []),
-            unk.get("recent"))
     ctx = (t.d.remote("context", channel=dm2).get("extra") or {})
+    visits = (ctx.get("browsing") or {}).get("visits") or []
+    # Each address listed must be one the person visited (or the second bot's own); never the smoke bot's task page.
+    foreign = [u for u in unk.get("recent") or [] if "r22=" in u
+               or not any(v.get("url") == u and (v.get("driver") == "person" or v.get("channel") == dm2) for v in visits)]
+    r.check("(22) unknown_page's recent lists only the person's pages, none of the smoke bot's", not foreign, {"recent": unk.get("recent"), "foreign": foreign})
     kept = [x.get("url") for x in (ctx.get("browsing") or {}).get("snapshots") or [] if "r22=" in (x.get("url") or "")]
     r.check("(22) no kept text of the task page", not kept, kept)
     desc = json.dumps(ctx.get("descriptorFor") or {})

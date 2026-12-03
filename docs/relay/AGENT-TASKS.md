@@ -36,7 +36,7 @@ Branch `relay-agent-tasks` (worktree `relay-android-wt/tasks`), on `relay-agent-
 | Code cards queued | A fair semaphore: one code card or sheet at a time; the others wait with their own deadlines. |
 | Permission per bot | `allowedBots` lasts while the bot has a live page or a command (`releaseBotIfIdle`); an eviction keeps it for 5 min (`evictionGraceMs`). Per-task Stop adds the bot to `askAgain`: any new page asks, eval is not trusted (`effectivePermissions`), persisted as `askNextTime` with its last live task. |
 | Person-waits carry the task | `CommandStore.PersonWait.task`; Done / I can't / Give back / Stop end only that task's waits (`takePersonWaits(task)`). Relaunch: all `app_lost` as before. |
-| The cap | `AgentSession.MAX_LIVE_PAGES = 3` (measured below), per bot N − 1 (= 2); `do=max-pages n=` overrides. Oldest evictable first (own bot first), else `busy` (`retry_after_s` 30, `tasks_running`). Checked before the consent card and again where the page is made. |
+| The cap | `AgentSession.MAX_LIVE_PAGES = 3` (measured below); per bot N − 1 (= 2) only while another bot has a live page (a bot alone may use all N); `do=max-pages n=` overrides. At its own cap a bot's own oldest evictable page goes; a full device evicts from the bot holding the most (own on a tie, oldest first); else `busy` with `reason` `bot_limit` or `device_full` (`retry_after_s` 30, `tasks_running`). Before the consent card only checked (nothing is evicted before the person's Allow); the eviction happens where the page is made. |
 | Evictable | a live page, nothing running or queued, no question up, not person-held, not watched or in transit, 90 s since its last command (`evictableAfterMs`; `do=evictable-after s=`). |
 | Evicted memory | 10 min: `no_browser` with `task_closed: "evicted"`, `last_url`, and the reopen hint; `status`/`close` there answer ok with `task_closed`. |
 | Memory warning | `onTrimMemory` `RUNNING_LOW`, `RUNNING_CRITICAL`, `MODERATE`, `COMPLETE`: every evictable page closes; the cap is one lower for 10 min (`do=memory-warning`). |
@@ -178,8 +178,7 @@ here on :8909); an A5 run killed mid-way left a probe post its later runs matche
 
 - **Stop without `task=`** (the debug remote): Stop all, as before (with one task it is that task's Stop); the design
   says "the only task, or the front one". Kept because every existing suite uses `op=stop` to end everything.
-- **Per-bot cap with N = 3:** one bot can hold at most 2 live pages; a bot's third task evicts its own oldest evictable
-  page or answers `busy`. The smoke's 3-task interleave raises the cap to 4 for that case.
+- **Per-bot cap** (iOS review A): N − 1 only while another bot has a live page; alone a bot may use all N.
 - **Memory warning levels:** `UI_HIDDEN` (20) and `BACKGROUND` (40) are not warnings (every trip to the background sends
   `UI_HIDDEN`); `RUNNING_LOW`, `RUNNING_CRITICAL`, `MODERATE`, `COMPLETE` are.
 - **Media hold** is a document-start script (Android has no `setAllMediaPlaybackSuspended`): it pauses media that starts
@@ -192,6 +191,25 @@ here on :8909); an A5 run killed mid-way left a probe post its later runs matche
   drives it.
 - **`page_text`** while another bot's task page is watched reads the person's minimized browser (or the kept copy),
   never the watched page.
+
+### The independent review (Android) and the iOS review: what changed
+
+- **Another bot's pages stay out of a bot's reach** (review 1, C): agent pages are never kept (no snapshot on close,
+  minimize or the bot's own `page_text`); `page_text` serves a kept copy only of a page the person visited; its
+  `no_text` and `unknown_page`'s `recent` cover only the person's visits and the asking bot's own; the relay_context of a
+  DM lists only the person's pages and that DM's bot's, a bot's address without its query string.
+- **Nothing is evicted before Allow** (review 2): before the card the cap is only checked.
+- **The pill's hold menu** acts on the task it showed when it opened (review 3).
+- **A renderer death** (review 4): every WebView shares one renderer, so a frozen page's terminate or a crash ends every
+  task page. The host tells the session (`rendererGone`); each task whose page closed by itself within 15 s answers
+  `page_crashed` once (`task_closed: crashed`, `last_url`), then `no_browser` with the same; it reopens without a card
+  for a while (as after an eviction). `task_closed: crashed` is Android's own value (iOS has a process per page).
+- **A per-task Stop** persists `askNextTime` at once (review 5, B): the bot's other tasks run on, every new page asks,
+  after a process death too; Allow clears it.
+- **Page lock** (D): a command that waited for the shared page lock (offscreen off, a bot's app) checks for a Stop before
+  it acts. **Claims** (E): no 500 ms claim delay for `page_text` and `status`. **Scenario 18** (F): the overlap is a pair
+  of commands, one per task, that ran at the same time.
+- **Nits:** the eviction notice is a small toast by the pill, clear of the chat header; "1 agent task is browsing".
 
 ### Known gaps
 
