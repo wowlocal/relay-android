@@ -190,6 +190,11 @@ public final class RelayAgentDebug {
                 extra.addProperty("result", result);
                 return !result.startsWith("no ") && !result.startsWith("unknown");
             }
+            case "fgs-deny":
+                // The fallback (§6.2) where this device would allow the start: the next starts are refused.
+                RelayAgentAwake.debugDenyStart = "1".equals(intent.getStringExtra("on"));
+                extra.addProperty("fgsDeny", RelayAgentAwake.debugDenyStart);
+                return true;
             case "account-switched": {
                 // As LaunchActivity.switchToAccount's hook (one account on the test emulator): the others' holds go.
                 int to = Integer.parseInt(intent.getStringExtra("to"));

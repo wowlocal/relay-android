@@ -1005,28 +1005,63 @@ Build number ×7 → Developer options → USB debugging, through a window on th
 re-enables adb). Nothing else on it was changed: `wm size` 750x1536, `stay_on_while_plugged_in` 2,
 `screen_off_timeout`, `low_power` 0 and `always_finish_activities` 0 were restored before; bob is signed in; Relay's
 `agent_offscreen` was left **on** (the debug switch; `op=offscreen on=0` turns it off); the `adb reverse`s are gone
-with the connection.
+with the connection. **Resolved by the lead** (USB debugging re-enabled through the console after a relaunch with
+`-qt-hide-window`; data kept). Rule since: never touch Developer options or USB debugging; "Don't keep activities"
+only through `settings put global always_finish_activities 1/0`.
+
+### Second device pass (emulator-5554 after the lead restored adb; relay-api36)
+
+- `keep-awake --sleep-s 120` → **37/40**; then `--parts screen` (fixed ordering) → 2/2. Passed now: Stop by a real tap
+  on the notification's action in the shade; Battery Saver on (battery unplugged for it) with every hold held; the
+  gap's hold log `idle`; the screen stays Awake 25 s into a 15 s screen-off timeout while WORKING
+  (`Awake ×5` sampled every 5 s) and goes off after release (the first failures came from setting the 15 s timeout
+  before the run started, so the screen timed out before `KEEP_SCREEN_ON` existed). 120 s windows:
+
+  | | fetches / s | timer / s | `visibilityState` |
+  |---|---|---|---|
+  | screen off, holds | 1.00 (115/115) | 10.0 | visible |
+  | screen off, no holds | 0.50 | 0.6 | hidden |
+  | another app in front, holds | 1.00 (117/117) | 10.0 | visible |
+  | another app in front, no holds | 0.06 | 1.0 | hidden |
+
+  Still failing: "Don't keep activities" through `settings put global always_finish_activities 1` alone (the lead's
+  rule; the activity manager does not pick the setting up, the activity is not destroyed). The behaviour itself was
+  measured once with the Developer options toggle (above).
+- `fgs-matrix` on API 35 → **6/6**: the service starts in front (`types=0x40000000`). **Relay may start it from the
+  background on this emulator** (`infoAllowStartForeground … code:ACTIVITY_STARTER`, 15 s after HOME, no keep-alive
+  running), so Android never refused here; the fallback was driven by the debug refusal (`op=fgs-deny on=1`, the same
+  path as `ForegroundServiceStartNotAllowedException`): "Gepetto paused: Relay is in the background, so the task on
+  127.0.0.1 is paused. Open Relay to let it continue." posted in the background, gone in front where the service then
+  starts.
+- **relay-api36:** booted headless, the APK installed, but Relay there is **not signed in** (the server screen), and
+  bob must not be signed in there: no session, so no Relay run on API 36. Shut down after. The API 36 start rules
+  remain those of the O0 probe (front: allowed; background: refused; keep-alive / battery optimisation off: allowed).
+- **Passcode + notification tap (B2)**: a passcode set in Settings → Passcode Lock, the app locked (the chats' lock
+  icon), a hand-over, HOME, a real tap on "Gepetto needs you" in the shade: Relay shows its PIN screen and the watch
+  waits (`agentWatch`: "waiting: blocked"); after the PIN (real taps) "watching (request) after 12500 ms of waiting:
+  watched", the request card on the page. Passcode turned off again afterwards (no lock icon).
+- **Dialog hosting** (`wm size reset`, tablet layout, then `wm size 750x1536` restored) → 8/8: the pill; a real tap
+  watches in a dialog window, the bar there with ⌄; ⌄ → staged; the dialog's system Back unwatches (B2), not
+  closes; the request card on the dialog-hosted page, Done by a real tap; nothing held after.
+- **Android 14+ dismiss** (API 35 emulator): swiping "Gepetto is browsing 127.0.0.1" away → the service posted it again
+  (`serviceDismissals 1`, still running, Stop reachable).
 
 ### Not run yet
 
-- With the bot (token missing): `--offscreen --o2` (1, 3, 4, 5, 5b with real taps, I can't via the features override
-  against 0.8.1 → 400 → done), `--background`, `--keyboard` with offscreen, and O1's pending runs on this build:
-  `scratchpad/ab-o23-device-run.sh bot` and `… o1-pending`.
-- Without the bot, after adb is back: the keep-awake re-run with the harness fixes (notification Stop, Battery
-  Saver, 120 s windows: `--sleep-s 120`), `fgs-matrix` on API 35 and on `relay-api36` (`ab-o23-device-run.sh
-  fgs-matrix`, `fgs-matrix-api36`), passcode + notification tap (Relay's passcode is Telegram's Privacy and Security
-  → Passcode Lock; not set up here), the dialog-hosting watch from the pill (tablet layout), the Android 14+
-  notification dismiss → repost, the heads-up under a dialog.
+- With the bot (token missing): `--offscreen --o2`, `--background`, `--keyboard` with offscreen, and O1's pending runs
+  on this build: `scratchpad/ab-o23-device-run.sh bot` and `… o1-pending`.
+- A Relay run on API 36 (needs an account signed in there other than bob); the heads-up under a dialog (D6);
+  "<bot> stopped" after a gap in the background on the device.
 
 ### Review corrections: status after O2–O3
 
 | Item | Status |
 |---|---|
-| B2 notification tap | done (`RelayAgentWatch`: resumed, no passcode wait, no dialog on top); measured without a passcode (o2: watched); with a passcode: not run |
+| B2 notification tap | done (`RelayAgentWatch`: resumed, no passcode wait, no dialog on top); measured without a passcode (o2) and with one (watched 12.5 s after the tap, once the PIN was entered); dialog hosting watch/⌄/system Back measured |
 | B4 `FLAG_KEEP_SCREEN_ON` | done: the presence layer's `setKeepScreenOn`, the window manager shows `KEEP_SCREEN_ON` and holds its screen wake lock; `state.keepAwake.screenOn/screenView/screenWindowFlag` |
 | Important 5 | done: gap and claim gate on the session thread (a claim restarts the gap; claims in flight hold), fail-fast `client_unavailable` in the fallback, no terminate in the background (`BackgroundClaimTest`) |
 | Important 6 | done: holds released at the account switch (JVM; on the device through the hook) |
-| Important 7 | done: `START_NOT_STICKY` (process kill: not restarted, measured), `onTaskRemoved` (measured), dead-man tied to the gap, `setReferenceCounted(false)`, `getForegroundService`, API 34+ dismiss → posted again (not measured) |
+| Important 7 | done: `START_NOT_STICKY` (process kill: not restarted, measured), `onTaskRemoved` (measured), dead-man tied to the gap, `setReferenceCounted(false)`, `getForegroundService`, API 34+ dismiss → posted again (measured on API 35) |
 | Important 8 | done: `features` kept on the copy and with the hand-over, `declined` → `done` only on 400 (`HandOverWireTest`) |
 | D2 | done: no run cap (JVM: 2 h of commands keeps WORKING), "<bot> is browsing <host>" + Stop, hold durations in `state.keepAwake.holds` and logcat |
 | D3 | done: 10 min → plain "needs you" (measured with 8 s) |

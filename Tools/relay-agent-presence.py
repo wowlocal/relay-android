@@ -691,13 +691,18 @@ def background_runs(r):
 def screen_timeout(r):
     """The screen flag itself: with a 15 s screen-off timeout (and not kept on by USB) the screen stays on while WORKING."""
     d = r.d
-    r.setting("global", "stay_on_while_plugged_in", "0")
-    r.setting("system", "screen_off_timeout", "15000")
     r.open_dm()
     r.fresh_page("ka-screen")
-    time.sleep(25)
+    time.sleep(1.5)
+    r.setting("global", "stay_on_while_plugged_in", "0")
+    r.setting("system", "screen_off_timeout", "15000")
+    samples = []
+    for _ in range(5):
+        time.sleep(5)
+        samples.append(re.search(r"mWakefulness=(\w+)", d.adb("shell", "dumpsys power")).group(1))
+    r.data["screenSamples"] = samples
     awake = "mWakefulness=Awake" in d.adb("shell", "dumpsys power")
-    r.check("WORKING: still awake 25 s into a 15 s screen-off timeout (the layer's keepScreenOn)", awake, awake)
+    r.check("WORKING: still awake 25 s into a 15 s screen-off timeout (the layer's keepScreenOn)", awake, samples)
     r.remote("stop")
     time.sleep(25)
     asleep = "mWakefulness=Awake" not in d.adb("shell", "dumpsys power")
@@ -754,13 +759,33 @@ def fgs_matrix(a):
     res = r.remote("sim", what="run", bot=a.bot)
     time.sleep(2.5)
     k = r.ka()
-    r.check("API %s: from the background (HOME 15 s) the start is refused: the fallback" % sdk, not k.get("serviceRunning") and k.get("lastFgsError"),
+    svc = d.adb("shell", "dumpsys activity services " + PKG)
+    why = re.findall(r"RelayAgentService[\s\S]*?infoAllowStartForeground=\[[^]]*?code:(\w+)", svc)
+    r.data["backgroundStart"] = {"running": k.get("serviceRunning"), "error": k.get("lastFgsError"), "allowedBy": why[:1]}
+    print("  note: API %s, a start from the background: %s" % (sdk, r.data["backgroundStart"]))
+    if k.get("serviceRunning"):
+        # This device lets Relay start it from the background (the reason above): the fallback is then driven by the
+        # debug refusal (`fgs-deny`), the same path Android's ForegroundServiceStartNotAllowedException takes.
+        r.remote("stop")
+        time.sleep(1.5)
+        r.remote("fgs-deny", on="1")
+        r.restore.append(lambda: r.remote("fgs-deny", on="0"))
+        d.launch()
+        time.sleep(3)
+        r.fresh_page("fgs-bg")
+        d.adb("shell", "input keyevent HOME")
+        time.sleep(3)
+        r.remote("sim", what="command")
+        time.sleep(2)
+        k = r.ka()
+    r.check("API %s: the start refused (Android's, or the debug refusal): the fallback" % sdk, not k.get("serviceRunning") and k.get("lastFgsError"),
             {"running": k.get("serviceRunning"), "error": k.get("lastFgsError"), "sim": res.get("extra")})
     notes = (d.remote("notifications").get("extra") or {}).get("notifications") or []
     paused = [n for n in notes if n.get("title", "").endswith(" paused")]
     r.check("the fallback posts '<bot> paused' while Relay is in the background", paused and "Open Relay to let it continue" in paused[0].get("text", ""), paused[:1])
     r.shade("fgs-01-paused-%s.png" % sdk, "O3 (API %s): the service could not start from the background: '%s paused: Relay is in the background…'" % (sdk, a.bot), "fallback")
     r.collapse()
+    r.remote("fgs-deny", on="0")
     d.launch()
     time.sleep(3)
     k = r.ka()

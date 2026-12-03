@@ -191,8 +191,17 @@ final class RelayAgentAwake implements KeepAwake.Effector {
                 + " service=" + RelayAgentService.running + ")");
     }
 
+    /** Debug: the next starts fail as Android's refusal would (the fallback where the device allows the start). */
+    static volatile boolean debugDenyStart;
+
     private static void startService(Context c) {
         fgsStartAttempts++;
+        if (debugDenyStart) {
+            lastFgsError = "ForegroundServiceStartNotAllowedException: (debug: refused by fgs-deny)";
+            Log.w(TAG, "keep-awake: the service did not start: " + lastFgsError);
+            machine().fgsReport(false, "ForegroundServiceStartNotAllowedException(debug)");
+            return;
+        }
         Intent i = new Intent(c, RelayAgentService.class).setAction(RelayAgentService.ACTION_UPDATE);
         try {
             if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i);
