@@ -875,3 +875,25 @@ Bugs found by these runs and fixed:
    `commitText` (as an IME commits a word). Also after a take-over Chromium kept the page blurred
    (`document.hasFocus()` false) and dropped commits until `onFocusChanged(true)` is replayed when the view becomes
    non-focusable again.
+
+### Review corrections: status after O0–O1
+
+| Item | Status |
+|---|---|
+| B1 ownership | done (`ownedPage`, `botOwnsPage` gates history, `forViewer` by `relayAgent`); device check pending (`--context`) |
+| B2 dialog hosting | done for watch/unwatch and the dialog's Back (O0 dialog run 17/17); the `AGENT_WATCH` notification tap is O2 |
+| B3 layout while stopped | done in `StageHolder` (measure + layout by hand); the screen-off popup check is O3's `--keep-awake` |
+| B4 `FLAG_KEEP_SCREEN_ON` | deferred to O3 (keep-awake) |
+| B5 headless UI | done (gates, `onJsBeforeUnload`, autofill/sound, picker taps); device check pending (`headless`) |
+| Important 1, 2, 3 | done |
+| Important 4 | done: measured fresh, after a take-over (API 36 and 35) and two bugs fixed; after a real hand-over Done: `ime-handover` pending |
+| Important 5, 7 | deferred to O3 |
+| Important 6 | partly: stage reaper for stopped/re-created sessions done; releasing holds at an account switch is O3 |
+| Important 8 | deferred to O2 |
+| Minor: API 36 and two WebView versions | done for forceVisible, commitText, the FGS start matrix (probe); WebView 124 and 133 |
+
+### O1 device runs: pending (no bot token at the time of writing)
+
+Script: `scratchpad/ab-off-device-run.sh <step>` (emulator-5554, bob; steps `setup selfcheck o0 o0-dialog` done). The
+rest, in this order: `ime-handover smoke-off extras-off http-off headless pointer-off popups-off eval-off context-off`
+(offscreen on), then `smoke-on extras-on popups-on` (offscreen off).
