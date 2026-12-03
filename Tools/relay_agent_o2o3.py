@@ -1,0 +1,304 @@
+"""Offscreen O2/O3 smoke modes with a real bot (docs/relay/AGENT-OFFSCREEN.md §10.2 `--offscreen` 1-5b, `--background`,
+`--keyboard` as amended), for Tools/relay-agent-browser-smoke.py --offscreen --o2 | --background | --keyboard.
+
+Cards, the pill, the request card and the notification are answered by real taps (`adb shell input tap` at rects from
+the debug state, iOS review #12), never only by `do=allow`. Against mmdev's plugin 0.8.1: no `features`, so I can't is
+absent; 5b turns it on with the DEBUG override (`op=features add=handover_declined`) and checks the 400 -> done
+fallback. The no-bot parts (pill states, the keep-awake matrix) are Tools/relay-agent-presence.py.
+"""
+import json, os, re, time
+
+from relay_agent_modes import background as bg
+
+
+def ime_shown(d):
+    return "isOnScreen=true" in d.adb("shell", "dumpsys window InputMethod")
+
+
+def pv(d):
+    return (d.remote("presence").get("extra") or {}).get("presenceViews") or {}
+
+
+def open_dm(r):
+    r.d.adb("shell", "am broadcast -a org.relaychat.DEBUG_OPEN_CHAT -p %s --es channel %s" % (r.smoke.PACKAGE, r.a.dm or r.a.channel))
+    time.sleep(2.5)
+
+
+def focus_composer(r, text=None):
+    c = r.d.remote("composer").get("extra") or {}
+    if not c.get("field"):
+        return False
+    r.d.tap(c["field"]["cx"], c["field"]["cy"])
+    time.sleep(1.2)
+    if text:
+        r.d.adb("shell", "input text " + text)
+        time.sleep(0.6)
+    return ime_shown(r.d)
+
+
+def wait_card(r, kind, seconds=25):
+    end = time.time() + seconds
+    while time.time() < end:
+        card = pv(r.d).get("card") or {}
+        if card.get("kind") == kind and card.get("rects"):
+            return card
+        time.sleep(0.4)
+    return {}
+
+
+def tap(r, rect):
+    r.d.tap(rect["cx"], rect["cy"])
+
+
+def consent_by_card(r, url, how="allow", shot=None):
+    """`open url` with the permission card answered by a real tap (allow) or touch and hold (always) or Don't Allow."""
+    pending = bg(lambda: r.step("open", {"url": url}, timeout=90))
+    card = wait_card(r, "permission")
+    if not card:
+        return None, pending.join(120)
+    time.sleep(0.9)  # armed after 0.7 s
+    if shot:
+        r.shot(shot[0], shot[1], "card")
+    if how == "always":
+        a = card["rects"]["allow"]
+        r.d.long_press(a["cx"], a["cy"], 900)
+        time.sleep(1.0)
+        items = (pv(r.d).get("menu") or {}).get("items") or []
+        if items and items[0].get("rect"):
+            tap(r, items[0]["rect"])
+    else:
+        tap(r, card["rects"]["allow" if how == "allow" else "deny"])
+    return card, pending.join(120)
+
+
+def offscreen_o2(r):
+    """--offscreen 1, 3, 4, 5, 5b with a real bot."""
+    a, d = r.a, r.d
+    page = a.page
+    r.check("offscreen is on", (d.remote("offscreen").get("extra") or {}).get("offscreen"))
+    r.check("the bot is not always allowed (the card must ask)", r.ensure_not_always_allowed())
+    d.remote("stage-close")
+    open_dm(r)
+
+    # (4) The permission card over the chat while the person types: the keyboard stays, Allow by a real tap.
+    kb = focus_composer(r, "draft%d" % int(time.time() % 10000))
+    r.check("(4) the composer has the keyboard with a draft", kb)
+    card, res = consent_by_card(r, page, "allow", ("o2b-01-permission-card.png", "(4) the permission card over bob's DM while his keyboard stays up for the composer"))
+    r.check("(4) the permission card asked (not a sheet)", card and card.get("kind") == "permission", card.get("text") if card else None)
+    r.check("(4) open answered after Allow (real tap)", res and res.get("ok"), res)
+    r.check("(4) the keyboard stayed up for the composer", ime_shown(d) and (d.remote("composer").get("extra") or {}).get("focused"))
+    st = d.state()
+    r.check("(1) the page is staged, the chat stays frontmost, the pill shows", st.get("placement") == "staged" and (st.get("presenceViews") or {}).get("pillVisible"),
+            {"placement": st.get("placement"), "pill": (st.get("presenceViews") or {}).get("pill")})
+    # (1) the bot works while the person types and sends.
+    pending = bg(lambda: r.step("snapshot"))
+    d.adb("shell", "input text hello%20from%20bob")
+    comp = d.remote("composer").get("extra") or {}
+    if comp.get("sendVisible") and comp.get("send"):
+        d.tap(comp["send"]["cx"], comp["send"]["cy"])
+    res = pending.join(90)
+    r.check("(1) a command answered while the person typed and sent", res and res.get("ok"), res.get("error") if res else None)
+    r.shot("o2b-02-working-chat.png", "(1) bob types and sends in the DM while the bot works on its staged page: the pill", "working")
+
+    # (3) The pill's tap watches the same page (no reload); swipe down / Back unwatch while commands run.
+    load = d.js("return window.__loadId || location.href", which="agent")
+    tap(r, pv(d).get("pillRect"))
+    time.sleep(1.5)
+    st = d.state()
+    r.check("(3) pill tap (real) watched the page, same load", st.get("placement") == "watched" and d.js("return window.__loadId || location.href", which="agent") == load,
+            st.get("placement"))
+    pending = bg(lambda: r.step("wait", {"seconds": 2}))
+    d.adb("shell", "input keyevent BACK")
+    res = pending.join(60)
+    st = d.state()
+    r.check("(3) Back unwatched while a wait ran; it answered", st.get("placement") == "staged" and res and res.get("ok"), (st.get("placement"), res.get("error") if res else None))
+
+    # (5) hand_over with message and index while bob is in the chat.
+    snap = r.step("snapshot")
+    obs = snap.get("observation") or ""
+    m = re.search(r"\[(\d+)\]", obs)
+    index = int(m.group(1)) if m else 0
+    haptics0 = pv(d).get("pillHaptics", 0)
+    msg = "Please tap the highlighted button for me, then tap Done. I'll continue after."
+    ho = r.step("hand_over", {"reason": "needs the person", "message": msg, "index": index})
+    hid = ho.get("handover_id")
+    r.check("(5) hand_over accepted with a message and an index", ho.get("ok") and hid, ho.get("outcome"))
+    time.sleep(1.5)
+    p = pv(d)
+    r.check("(5) attention: pill, pulse, glow, one haptic", p.get("pillState") == "attention" and p.get("glow") and p.get("pillHaptics") == haptics0 + 1,
+            {k: p.get(k) for k in ("pillState", "glow", "pillHaptics")})
+    r.shot("o2b-03-attention.png", "(5) the bot's hand_over while bob is in the chat: the pill's ring, the edge glow", "attention")
+    tap(r, p.get("pillRect"))
+    time.sleep(1.8)
+    rc = pv(d).get("requestCard") or {}
+    r.check("(5) the pill's tap shows the request card with the bot's message", msg in rc.get("text", ""), rc.get("text"))
+    r.check("(5) no I can't against plugin 0.8.1 (no features)", "I can't" not in rc.get("text", ""), rc.get("text"))
+    ring = d.js("return !!document.querySelector('[data-relay-highlight], .relay-highlight, [id*=highlight]')", which="agent")
+    r.data_ring = ring
+    r.shot("o2b-04-request-card.png", "(5) the watched page with the request card (the bot's message) and the ringed element", "request-card")
+    tap(r, rc["rects"]["done"])
+    time.sleep(2)
+    status, h = r.handover(hid)
+    r.check("(5) Done (real tap) ended the hand-over done", (h or {}).get("state") == "done", h)
+    d.adb("shell", "input keyevent BACK")
+    time.sleep(1.2)
+    # In the background: the notification's text is the message; its tap opens the watched page.
+    ho = r.step("hand_over", {"reason": "needs the person", "message": msg})
+    hid = ho.get("handover_id")
+    d.adb("shell", "input keyevent HOME")
+    time.sleep(2.5)
+    notes = (d.remote("notifications").get("extra") or {}).get("notifications") or []
+    nyou = [n for n in notes if n.get("title", "").endswith(" needs you")]
+    r.check("(5) Relay in the background: the needs-you notification's text is the message (high channel)", nyou and nyou[0].get("text") == msg
+            and nyou[0].get("channel") == "relay_agent_needs_you", nyou[:1])
+    d.adb("shell", "cmd statusbar expand-notifications")
+    time.sleep(1.5)
+    r.shot("o2b-05-shade.png", "(5) the shade while Relay is in the background: '<bot> needs you' with the message", "notification")
+    xml = d.adb("shell", "uiautomator dump /sdcard/relay-ui.xml >/dev/null && cat /sdcard/relay-ui.xml")
+    mm = re.search(r'text="[^"]*needs you"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
+    if mm:
+        x1, y1, x2, y2 = map(int, mm.groups())
+        d.tap((x1 + x2) // 2, (y1 + y2) // 2)
+        time.sleep(3)
+    st = d.state()
+    r.check("(5) the notification's tap opened Relay with the watched page and the card", st.get("placement") == "watched" and (st.get("presenceViews") or {}).get("requestCard"),
+            {"placement": st.get("placement"), "watch": st.get("agentWatch")})
+    rc = (st.get("presenceViews") or {}).get("requestCard") or {}
+    if rc.get("rects"):
+        tap(r, rc["rects"]["done"])
+        time.sleep(2)
+    status, h = r.handover(hid)
+    r.check("(5) …and Done there ended it done", (h or {}).get("state") == "done", h)
+    d.adb("shell", "input keyevent BACK")
+    time.sleep(1.2)
+
+    # (5b) I can't with the DEBUG features override against 0.8.1: declined -> 400 -> done once.
+    d.remote("features", add="handover_declined")
+    ho = r.step("hand_over", {"reason": "captcha", "message": "Please solve the captcha."})
+    hid = ho.get("handover_id")
+    time.sleep(1.2)
+    tap(r, pv(d).get("pillRect"))
+    time.sleep(1.8)
+    rc = pv(d).get("requestCard") or {}
+    r.check("(5b) with handover_declined the card offers I can't", "I can't" in rc.get("text", ""), rc.get("text"))
+    r.shot("o2b-06-cant.png", "(5b) with the features override the request card offers I can't", "request-card")
+    if (rc.get("rects") or {}).get("cant"):
+        tap(r, rc["rects"]["cant"])
+        time.sleep(3)
+    status, h = r.handover(hid)
+    r.check("(5b) plugin 0.8.1 refused declined (400): the device ended it done once", (h or {}).get("state") == "done", h)
+    ev = d.state().get("events") or []
+    r.check("(5b) the fallback is in the events", any("declined refused (400" in e for e in ev), ev[-6:])
+    nxt = r.step("snapshot")
+    r.check("(5b) the next result begins 'The person tapped I can't'", (nxt.get("outcome") or "").startswith("The person tapped I can't"), nxt.get("outcome"))
+    d.remote("features", remove="handover_declined")
+
+    # (3) ✕ closes the page: the next command is no_browser. The code card (4).
+    pending = bg(lambda: r.step("eval", {"code": "return document.title", "purpose": "Read the page title"}, timeout=90))
+    card = wait_card(r, "code")
+    r.check("(4) the code card asked", card.get("kind") == "code", card.get("text"))
+    time.sleep(0.9)
+    if card.get("rects"):
+        tap(r, card["rects"]["review"])
+        time.sleep(1.8)
+        ui = d.remote("ui").get("extra") or {}
+        once = (ui.get("sheetRects") or {}).get("once")
+        r.check("(4) Review… opened the code sheet", once is not None)
+        r.shot("o2b-07-code-sheet.png", "(4) Review… on the code card opened the code sheet", "cards")
+        if once:
+            tap(r, once)
+    res = pending.join(120)
+    r.check("(4) eval ran once after Run Once (real taps)", res and res.get("ok") and res.get("approval") == "once", res)
+    tap(r, pv(d).get("pillRect"))
+    time.sleep(1.5)
+    xr = (d.remote("screen-rect").get("extra") or {})
+    if xr.get("y") is not None:
+        d.tap(50, max(60, xr["y"] - 50))  # the browser's ✕ (top left of its action bar)
+        time.sleep(1.5)
+    res = r.step("click", {"index": 0})
+    r.check("(3) ✕ closed the agent page: the next command is no_browser", res.get("error") == "no_browser", res.get("error"))
+    d.remote("stop")
+    return r.finish("offscreen-o2")
+
+
+def background_mode(r):
+    """--background (§7): with the run's service up the bot's commands are claimed in the background; without, none;
+    no presence from the background, one wake after a run ended there (the bot side's client_unavailable)."""
+    a, d = r.a, r.d
+    d.remote("stage-close")
+    open_dm(r)
+    card, res = consent_by_card(r, a.page, "allow")
+    r.check("a run starts in front (open after the card)", res and res.get("ok"), res.get("error") if res else None)
+    ka = (d.remote("keep-awake").get("extra") or {}).get("keepAwake") or {}
+    r.check("the service is up", ka.get("serviceRunning"), ka.get("state"))
+    d.adb("logcat", "-c")
+    d.adb("shell", "input keyevent HOME")
+    time.sleep(3)
+    res = r.step("snapshot")
+    r.check("Relay in the background with the service: the run's bot's command is claimed and answered", res.get("ok"), res.get("error"))
+    res = r.step("click", {"index": 0})
+    r.check("…a click too (the page runs at full rate under forceVisible)", res.get("ok") or res.get("error") not in ("client_unavailable",), res.get("error"))
+    log = d.adb("logcat", "-d", "-s", "RelayAgent:*", "RelayAppAgent:*")
+    posts = [l for l in log.splitlines() if "presence" in l.lower() and ("post" in l.lower() or "sent" in l.lower())]
+    r.check("no presence POST from the background", not posts, posts[:3])
+    # Stop from the notification: later commands are not claimed (client_unavailable -> one wake on the bot's side).
+    d.adb("shell", "cmd statusbar expand-notifications")
+    time.sleep(1.5)
+    xml = d.adb("shell", "uiautomator dump /sdcard/relay-ui.xml >/dev/null && cat /sdcard/relay-ui.xml")
+    mm = re.search(r'text="Stop"[^>]*package="com.android.systemui"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml) or \
+        re.search(r'text="Stop"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
+    if mm:
+        x1, y1, x2, y2 = map(int, mm.groups())
+        d.tap((x1 + x2) // 2, (y1 + y2) // 2)
+    time.sleep(2)
+    d.adb("shell", "cmd statusbar collapse")
+    res = r.step("snapshot", timeout=30)
+    r.check("after Stop in the notification: not claimed in the background (client_unavailable)", res.get("error") == "client_unavailable", res.get("error"))
+    # Back in front: presence once (the bot's wake), never a loop.
+    d.adb("logcat", "-c")
+    d.launch()
+    time.sleep(8)
+    log = d.adb("logcat", "-d", "-s", "RelayAgent:*", "RelayAppAgent:*")
+    posts = [l for l in log.splitlines() if "presence" in l.lower() and ("post" in l.lower() or "sent" in l.lower())]
+    r.check("in front again: at most one presence POST (no wake loop)", len(posts) <= 1, posts[:3])
+    # Without the service (the fallback): nothing is claimed in the background.
+    card, res = consent_by_card(r, a.page, "allow")
+    d.remote("keep-awake-end", reason="background_test")
+    d.adb("shell", "input keyevent HOME")
+    time.sleep(3)
+    res = r.step("snapshot", timeout=30)
+    r.check("no run's service: not claimed in the background", res.get("error") == "client_unavailable", res.get("error"))
+    d.launch()
+    time.sleep(3)
+    d.remote("stop")
+    return r.finish("background")
+
+
+def keyboard_offscreen(r):
+    """--keyboard with offscreen on (§10.2 amended): the permission card leaves the keyboard up; the code sheet after
+    Review… hides it (the person asked for it)."""
+    a, d = r.a, r.d
+    d.adb("shell", "settings put secure show_ime_with_hard_keyboard 1")
+    r.check("the bot is not always allowed", r.ensure_not_always_allowed())
+    d.remote("stage-close")
+    open_dm(r)
+    draft = "draft%dkept" % int(time.time() % 10000)
+    r.check("the composer has the keyboard and a draft", focus_composer(r, draft))
+    card, res = consent_by_card(r, a.page, "allow", ("kbd-off-01-card.png", "--keyboard offscreen: the permission card; the keyboard stays up"))
+    r.check("the permission card left the keyboard up", ime_shown(d))
+    r.check("the draft is kept", draft in ((d.remote("composer").get("extra") or {}).get("text") or ""))
+    pending = bg(lambda: r.step("eval", {"code": "return 1", "purpose": "a test"}, timeout=90))
+    card = wait_card(r, "code")
+    r.check("the code card left the keyboard up", ime_shown(d))
+    time.sleep(0.9)
+    tap(r, card["rects"]["review"])
+    time.sleep(1.8)
+    r.check("Review… opened the code sheet and the keyboard went away (§4.8)", not ime_shown(d))
+    r.shot("kbd-off-02-code-sheet.png", "--keyboard offscreen: Review… opened the code sheet; the keyboard went away", "eval")
+    ui = d.remote("ui").get("extra") or {}
+    if (ui.get("sheetRects") or {}).get("deny"):
+        tap(r, ui["sheetRects"]["deny"])
+    pending.join(90)
+    r.check("the draft is still there", draft in ((d.remote("composer").get("extra") or {}).get("text") or ""))
+    d.remote("stop")
+    return r.finish("keyboard-offscreen")
