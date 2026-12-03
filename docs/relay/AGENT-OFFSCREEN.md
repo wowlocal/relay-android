@@ -371,14 +371,17 @@ It stays until the page is watched, the hand-over ends, or the bot cancels. No r
 
 `unwatch(entry)`: `animateDismiss` (the close animation, not the tab one), then in its completion `fragment.removeSheet`,
 `activeSheets.remove`, `StageHolder.add(windowView)`; **no** `release()` (it pauses, AV:16051-16056); the person's
-focus on the page ends (`setPersonFocus(false)` unless they still have it, §8). Placement STAGED; the pill returns.
+focus on the page ends (`setPersonFocus(false)`; never focusable while staged, §8 rule 1: given during a hand-over or
+Take over, it comes back when they watch again, `Entry.personWants`). Placement STAGED; the pill returns.
 
 Routing in `Sheet.dismiss(boolean tabs)` (AV:16027): `if (RelayAgentHooks.onAgentSheetDismiss(viewer, tabs,
 relayBackDismiss)) return;` — for an agent page held by a session: `dismiss(true)` (swipe-down, every programmatic
-minimize) → unwatch; `dismiss(false)` reached from Back at the first page (AV:16134, the action bar's back AV:4557,
-which set `relayBackDismiss`) → unwatch; any other `dismiss(false)` (✕, `close()` AV:5992, an external-app link
-AV:3928) → close the page: the permission ends (`allowedBots` as AS:681-687), a hand-over ends `browser_closed`.
-After the session no longer holds the page, the hook passes through.
+minimize) → unwatch; `dismiss(false)` reached from Back at the first page (AV:16134, which sets `relayBackDismiss`)
+→ unwatch; the browser's own swipe-back at the first page → unwatch (`onAgentSwipeBack`; it destroyed the sheet
+directly before, independent review); any other `dismiss(false)` (✕ — the action bar's left button, which on an
+agent's page shows ✕ even with a back history, AV:4557 —, `close()` AV:5992, an external-app link AV:3928) → close
+the page: the permission ends (`allowedBots` as AS:681-687), a hand-over ends `browser_closed`. After the session no
+longer holds the page, the hook passes through.
 
 On the watched page the person can:
 
@@ -388,7 +391,7 @@ On the watched page the person can:
 | Take over / Give back (bar) | as today; while taken: `setPersonFocus(true)`; Give back: `setPersonFocus(false)` |
 | Done / I can't / Stop (request card, §5.5) | hand-over end |
 | Stop (bar, hold: Forget) | as today; the page stays as the person's ordinary browser (§3.8) |
-| ⌄, swipe down, Back at the first page | unwatch; the agent goes on |
+| ⌄, swipe down, Back at the first page, the browser's swipe-back | unwatch; the agent goes on |
 | ✕ | close the agent's page |
 
 #### 5.5 Cards
@@ -1241,6 +1244,68 @@ Known after the probes: the notification's own tap (#6) was not automated on thi
 pristine `vibrate` in an `about:blank` iframe it writes itself if WebView does not run document-start scripts there
 (not measured); vibration is denied on a watched agent page too (the bot's page never vibrates, even watched).
 
+
+## Independent review: findings and fixes (2026-12-03, branch `relay-ab-fix`)
+
+An independent review of the offscreen build (`relay-ab-probe` at `81eb01645`) found one blocking, three important, eight minor
+items and three from a sub-review, with its own probes (A–E). Each finding below: what it was, the fix, the evidence (the reviewer's
+probe failing on the base APK and passing on the fixed one, or a JVM test / probe for the minor items). Device:
+emulator-5554 (API 35, WebView 124, 750x1536, bob, mmdev plugin 0.8.3, offscreen on). Code: `7139ed818`, `87b5e3972`
+(a destroyed browser's stopped views); probes and pages: `c482d7448`. The reviewer's probes are now regression probes
+in `Tools/relay-agent-review-fixes.py` (its pages copied to `Tools/relay-agent-testpage/review-*.html`, served by
+`serve.py` on 8890), with probes for the minor items. Logs and screenshots: session scratchpad
+`report-shots/android/offscreen-review-fixes/` (`before/`, `after/`, `suites/`, `index.json`).
+
+| Finding | Before (base APK `81eb01645`) | Fix | After |
+|---|---|---|---|
+| **Blocking 1** — a staged page raises Android's share sheet over the person's chat: `TelegramWebviewProxy.resolveShare` is on every browser page, gated only by "a touch on this WebView in the last 10 s", and the agent's own native tap stamps that window (`MyWebView.onTouchEvent`); `isAttachedToWindow()` is true on the stage | reviewer probe B 5/7: type then click Share, and the page sharing by itself 1.5 s after the bot's typing, both put `ChooserActivityLauncher` over the DM (`before/probe-b.txt`, shots `B-2-click.png`, `B-3-after-type.png`) | `RelayAgentHooks.agentBridgeDenied(webView)`: an agent's page the person does not have (staged; watched while the bot holds it; closing, its entry gone) — the person has it only while watched with their focus (Take over, a hand-over) or once released. Then: `resolveShare` answers `"security"` first and the bot is told (`dialogs: "share sheet refused …"`); `onWebEventReceived` (the bridge's `postEvent`) passes only the page's own sheet events (`actionBarColor`, `navigationBarColor`, `allowScroll`, `siteName`) and refuses the rest, `oauth_request` included (Telegram's sign-in sheet, alerts and a server request); `onTouchEvent` never stamps `lastClickMs` (nor lifts the media gesture requirement) for such a page. The audit of `TelegramWebviewProxy`: it has only `postEvent` and `resolveShare` (the file write and the activity are in `resolveShare`). `headless.html` has Share and Sign in with Telegram rows (and `?share-after-type=1`) | reviewer probe B 7/7 (`after/probe-b.txt`); `fixes share` 10/10: the four agent cases (bot's click alone, type+click, the page by itself after typing, **watched** while the bot holds it) answer `security` with no chooser and the bot told; control: the person's own browser, their real tap on Share opens the share sheet (`share-person.png`); `headless` rows below |
+| **Important 2** — a page that freezes while Relay is in the background leaves the person's pages dead with no "This page stopped": `closeBrowser` passed `terminate = frozen && foreground`, so in the background the host closed the page without the ladder; the spinning shared renderer stayed, nothing remembered it | reviewer probe A 16/19: back in front the person's minimized page did not run (0 pings / 5 s), did not answer `1+1`, no "This page stopped" (`before/probe-a.txt`) | the host gets the real `frozen` (`page.close(frozen)`); `RendererRecovery.recover(…, Gate, …)` asks "Relay in front?" **right before** the terminate (and again on the main thread), so in the background the ladder runs stop → close → settle → probe and stops there with `Report.stuckLeft`; `RelayBrowserHost` remembers it and `RelayAgentCoordinator.onForeground` runs probe → terminate → `markDeadPagesStopped` (`recoverLeftStuck`); `closeNow` gets the real `frozen` (a watched frozen page closes, never released to the person). Debug state `rendererLeftStuck`. JVM: `BackgroundClaimTest.aFrozenPageInTheBackgroundIsClosedAsFrozen` (the host is told) | reviewer probe A 17/19: its "the person's page is told (This page stopped)" now passes, `1+1` answers; the two FAILs are expectations of the old code: "no ladder ran in the background (as the code says)" (the ladder now runs up to the probe there; its steps end "terminate: not done (Relay is in the background …)") and "the person's page runs again after they open it" (after the terminate it is told and comes back by Reload, which the probe does not tap); `fixes bgfreeze` 18/18: in the background no terminate (`stuckLeft`), in front the left renderer probed and terminated, the person's page shows "This page stopped — Relay ended its web process …" (`bgfreeze-01-person-page.png`), Reload by a real tap brings it back (pings), `1+1` answers, a new page runs |
+| **Important 3** — ownership under a popup: `isBotDriving` owned only the session's page (the popup); the staged opener's OAuth callback (`?code=`) was the person's visit: browsing context `driver: person`, Telegram's BrowserHistory +1 (and it would go out in `relay_context`) | reviewer probe D 4/6 (`before/probe-d.txt`): `driver: person`, BrowserHistory 8 → 9 | `RelayAgentStage.botOwnsStack(c, viewer)`: the session's page and every entry of `stackOf(rootOf(e))` are the bot's while the person does not have the page; used by `RelayAgentHooks.botOwnsPage` (Telegram's history at both BWVC sites) and `RelayBrowsing.pageChanged` (the browsing context) | reviewer probe D 6/6 (run after the debug `clear-history`: the base APK's earlier runs had recorded those callbacks as the person's); `fixes popup` 6/6: `driver: bot`, `bot: Agent Browser`, BrowserHistory 17 → 17 |
+| **Important 4** — "This page stopped" went only with its own Reload: the person typing another address left it over the new page, and Reload loaded the old address; `SHOWN` mapped the container to its child view, whose parent reference kept the key alive | `fixes stopped` (base APK): after typing another address in the address bar (real taps and keys) the new page ran under the overlay, which still offered the old address (`before/fixes-minor-before.txt`, the manual screenshot `before/f-typed.png`); after closing the browser the stopped views stayed registered | `RelayPageStopped`: the view is found as the container's child, the registry is a `WeakHashMap<PageStoppedView, Boolean>`; `RelayAgentHooks.onPageNavigates` (the three `MyWebView.loadUrl` overloads and `onPageStarted`, not for `about:`/`data:`) and `onContainerDestroyed` (`destroyWebView`) and `stoppedViewsGone` (the browser's destroy, whose WebViews die through `CachedWeb.destroy`) remove view and entry. A released agent page (now the person's) also gets "This page stopped" (`isPersonsPage`) | `fixes stopped` 6/6: typed address loads and runs, overlay gone, `dismissCount` 1, nothing registered; stopped again, the browser closed: no view, `registered: 0` |
+| Minor — put-away card hidden while watching (`refresh()` brought a put-away card back only in `pillTapped()`) | reviewer probe E: 1 failed (watched: no card, badge 1) | `RelayAgentPresence.refresh()`: when the pill is hidden, put-away cards go back to the queue (newest first) and one shows | reviewer probe E: its finding check passes (the card is on screen while watched); its next check, "after unwatch the pill is back with its badge" (badge 0), now fails by design: the card is not put away any more but on screen, and the pill's tap still brings it (the probe's last check passes); `fixes putaway` 5/5 (answered by a real tap on the card shown over the watched page) |
+| Minor — gates fail open after the entry is removed (close removes the entry; the destroy waits up to 2.5 s) | reviewer probe C passed on the base APK too (11/11: the window was not hit in practice) | `RelayAgentWebView.setPersonsPage()` (set by `releaseOne`); `headless()`, `isAgentPage()`, `headlessRenderGone()` and the bridge gate treat an agent WebView that was never released as an agent page even without its entry: `headless` true, a closing page's `window.open` opens nothing | reviewer probe C 11/11; `fixes late` 9/9 |
+| Minor — activity leak: the layer was dropped without cancelling `EdgeGlow`'s and `AgentPill`'s infinite animators | code (an infinite `ValueAnimator` is held by the animation handler; its listener holds the view and the activity) | `PresenceLayer.release()` (glow off, pill pulse stopped) on `activityDestroyed` and when a new layer replaces the old; both views also stop their animator in `onDetachedFromWindow` (the pill restarts its pulse on attach in attention) | not measured on the device (recreating the activity needs "Don't keep activities", which this run must not touch); `relay-agent-check.sh` (lint) clean |
+| Minor — the bot's name not cleaned in notifications (cards and pill clean it) | `fixes notify` (base APK): the code-card notification's title was `Ge‮petto​ wants to run code …` | `RelayAgentNotifications`: bot names `AgentText.clean(…, 60)` ("Agent" when empty), messages `AgentText.clean`, hosts capped, in every notification (service, needs-you, paused, stopped, code, consent, heads-up) | `fixes notify` 2/2: `Gepetto wants to run code on 127.0.0.1:8890` |
+| Minor — the ladder decided "Relay in front" ~4 s before the terminate | code | the `Gate` above, asked after the probe and again on the main thread right before `terminate()` | `fixes bgfreeze` (the background run stops at the gate: "terminate: not done (Relay is in the background …)") |
+| Minor — focusable while staged for a hand-over (`startHandOver` → `personFocus(true)` on a staged page) | `fixes focus` (base APK): hand_over while staged → `focusable: true`, `personFocus: true`; staged again during the hand-over: still focusable | `RelayAgentStage.personFocus` records `Entry.personWants` and applies the focus only to a watched page; `watch` applies it, `stageAgain` always clears it (§8 rule 1). The `ime-handover` mode now checks this | `fixes focus` 5/5; `ime-handover` below |
+| Minor — a second bot's `denied` ended the first bot's keep-awake run | JVM `IndependentReviewTest.aSecondBotsDenialKeepsTheFirstBotsRun` fails on the base session code (`expected WORKING but was IDLE`, `before/jvm-independent-review-before.txt`) | `KeepAwake.endIfBot`: a `denied` ends the run only when it is that bot's | passes |
+| Minor — the keep-awake gap check shared the single-thread hand-over lane with the hand-over end POSTs (20 s each, retried) | JVM `…theGapIsNotLateBehindASlowHandOverEndPost` fails on the base code (the run ended only after the 6 s POST) | its own `awakeTimer` (single-thread scheduled executor), shut down with the session | passes (IDLE within the 0.8 s gap) |
+| Sub-review — the file-picker guard only while staged (B5: never native-tap pickers) | verified: `fixes picker` (base APK), a watched agent page in the native mode: the bot's clicks on a select, a date input and a file input were **native**, and the file input opened Android's DocumentsUI picker in front of the person; JVM `…neverANativeTapOnAPickerOfAWatchedAgentPage` fails on the base code | `Executor.tap`: pickers never get a native tap on an agent's page (`isAgentPage()`), staged or watched; the person's own browser (offscreen off) unchanged | `fixes picker` 4/4 (synthetic, nothing in front); JVM passes |
+| Sub-review — swipe-back and the action bar's back arrow close a watched bot-driven page instead of unwatching | verified: (a) the **browser's own swipe-back** (from inside the page, x 150 → 720) ended in `sheet.release(); destroy()`, past `Sheet.dismiss` and its hook: the page closed, the next command `no_browser` (`before/fixes-swipe-arrow-before.txt`); the system Back gesture from the screen edge already unwatched. (b) The action bar's left button on a watched agent page is always the **✕** (screenshots `before/fixes/arrow-00-watched.png`, also with a back history): it closes the agent's page, as §5.4's table says and the O2 suite checks ("(3) ✕ closes the page") — by design, not changed; §5.4's routing paragraph, which said the action bar's back sets `relayBackDismiss`, was wrong and is corrected | (a) `ArticleViewer`'s swipe-back end: `RelayAgentHooks.onAgentSwipeBack` unwatches a watched agent page (Back at the first page) instead of destroying it; `watch`/`stageAgain` reset the sheet's back progress | (a) `fixes swipe` 4/4: staged again, the next `snapshot` on the same page |
+| Sub-review — a deferred HTTP sign-in overwritten without cancelling the previous handler | verified by reading: `DEFERRED.put` replaced the older `Prompt`, whose `HttpAuthHandler` was never answered | `RelayHttpAuth.onRequest`: the older deferred prompt is cancelled first (before the new one is pending); debug `httpAuthDeferredReplaced` | `fixes httpauth` 3/3: the second challenge replaced the first (`replaced: 1`), one dialog when watched |
+
+### Re-runs (emulator-5554, the fixed APK)
+
+`SMOKE` = `RELAY_BROWSER_MM_TOKEN_FILE=<bot token file> Tools/relay-agent-browser-smoke.py --user
+b4e4o4h1obfwtkep68bfxehb5w --channel gncnx4cobbfhzmfxaz9qbj46da --shots <dir>`. Logs, exit codes and durations:
+`report-shots/android/offscreen-review-fixes/suites/` (`runs.tsv`, `logs/`). The APK is `87b5e3972` (code) for every
+row unless noted; the tools are `c482d7448`.
+
+| Suite | Command | Result | s |
+|---|---|---|---|
+| JVM + library gate | `Tools/relay-agent-check.sh` | pass: no Telegram references, **237 tests, 0 failed** (3 new: `IndependentReviewTest`), library assembles, lint (NewApi fatal) clean | — |
+| Smoke default | `SMOKE` | **14/14** | 27 |
+| `--offscreen --o2` | `SMOKE --offscreen --o2` | **27/27** (its check (3) "✕ closes the page" included) | 66 |
+| `--renderer` | `SMOKE --renderer` | **17/17** | 65 |
+| `--background` | `SMOKE --background` | **9/9** | 67 |
+| `--popups` | `SMOKE --popups` | **72/72** | 83 |
+| `--permissions` | `SMOKE --permissions` | **20/20** | 71 |
+| `--context` (real model) | `SMOKE --context --person-token-file <bob's token file>` | **37/37** | 253 |
+| Headless page (with the new share / oauth rows) | `Tools/relay-agent-offscreen.py headless --user … --channel … --dm … --page http://127.0.0.1:8890/offscreen.html --shots <dir>` | **53/53** (47 + 6 new: share after the agent's native tap → `security`, oauth_request refused, the page sharing by itself after typing → `security`, nothing over the chat each time) | 64 |
+| Hand-over IME | `Tools/relay-agent-offscreen.py ime-handover …` (same args) | **12/12** (staged: not focusable, `personWants`; watched: focusable; typed; Done) | 19 |
+| `--keep-awake --parts ends` | `Tools/relay-agent-presence.py keep-awake --serial emulator-5554 --dm … --parts ends --only <every case but dont-keep-activities> --shots <dir>` | **31/31** | 200 |
+| Offscreen **off**: smoke | `SMOKE --offscreen-off` | **13/13** | 10 |
+| Offscreen off: `--extras` | `SMOKE --offscreen-off --extras` | **33/33** | 27 |
+| The iOS review's eight probes | `Tools/relay-agent-review-probes.py --user … --channel … --shots <dir>` | **111/111** (1: 6, 2: 37, 3: 9, 4: 26, 5: 11, 6: 7, 7: 4, 8: 11) | 535 |
+| Review fixes (all items) | `Tools/relay-agent-review-fixes.py --user … --channel … --shots <dir>` | full run (11 items, APK `7139ed818`) **70/72**: the two FAILs were the share probe reading the bot's dialogs only from `status` (they come in the click's own result; probe fixed) and the stopped views of a destroyed browser still registered (fixed in `87b5e3972`); `share,stopped` re-run on the final APK **16/16** | ~1500 |
+| The reviewer's own probes, unchanged | `indep-review/probe_*.py` (reading `ab-probe`'s Tools) | B **7/7**, C **11/11**, D **6/6**, A 17/19 and E 1 failed: expectations of the old behaviour (see the table above) | — |
+
+Settings: the run changed none of Android's settings by hand; the keep-awake suite's Battery Saver case writes
+`low_power` and puts it back; its "Don't keep activities" case was **not** run (it writes `always_finish_activities`).
+`settings-before.txt` and `settings-after.txt` in `logs/` match.
+
+Not fixed or not measured: the animator leak is fixed in code but not measured on the device (see above); the action
+bar's ✕ on a watched agent page closes it by design (§5.4).
 
 ## Single-page assumptions (for parallel tasks)
 
