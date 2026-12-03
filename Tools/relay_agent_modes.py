@@ -354,6 +354,10 @@ def permissions(r):
     prompted, res = r.open_page(answer=None)
     r.check("3. after an app relaunch, open runs without a prompt", not prompted and res.get("ok"), res.get("outcome"))
     # 4. Stop (a real tap): the next command asks again; Allow keeps the saved permission.
+    if getattr(a, "offscreen", False):
+        # Offscreen: the bar is on the page; the person watches it to reach Stop (the pill's menu has Stop too).
+        r.check("   offscreen: watch the agent's page (its bar)", d.remote("watch").get("ok"))
+        time.sleep(1.2)
     st = d.state()
     stop = (st.get("barRects") or {}).get("stop")
     r.check("   the bar offers Stop (hold: Forget) for an always-allowed bot", "[Stop (hold: Forget)]" in st.get("barView", ""), st.get("barView"))
@@ -368,6 +372,10 @@ def permissions(r):
     r.check("4. after Stop, the next command asks again", prompted and res.get("ok"), res.get("outcome"))
     r.check("   Allow keeps the saved permission and ends ask-next-time", bot in st.get("alwaysAllowedBots", []) and bot not in st.get("askNextTime", []))
     # 5. Stop and Forget Permission: a real touch and hold on Stop.
+    if getattr(a, "offscreen", False):
+        r.check("   offscreen: watch the agent's page again", d.remote("watch").get("ok"))
+        time.sleep(1.2)
+        st = d.state()
     stop = (st.get("barRects") or {}).get("stop")
     used_real = False
     if stop:
@@ -543,6 +551,122 @@ def eval_mode(r):
     return r.finish("eval")
 
 
+# MARK: --renderer (O4: the shared renderer's recovery ladder and the person's stopped pages)
+
+def renderer(r):
+    """The shared-renderer risk (docs/relay/AGENT-OFFSCREEN.md "Offscreen as built"). A: the bot's page alone on the
+    renderer freezes (`while (true) {}`): the ladder closes it and the probe answers (Chromium ended the renderer with
+    its last page), no terminate. B: the person has a browser shown and one minimized when the bot's page freezes: the
+    probe gets no answer, the renderer is terminated as the last rung, and both of the person's pages show "This page
+    stopped" with Reload; real taps on Reload load them again (a new load, the same address). Needs the code card
+    answered (Review…, then Run Once by real taps)."""
+    a, d = r.a, r.d
+    person_url = "http://127.0.0.1:8899/offscreen.html?person=renderer"
+
+    def rec():
+        return d.state().get("rendererRecovery") or {}
+
+    def stopped():
+        return (d.state().get("pageStopped") or {}).get("pages") or []
+
+    def freeze(label):
+        answerer.answers.append(("once", None))
+        t0 = time.time()
+        res = r.step("eval", {"purpose": "Spin (renderer test)", "code": "while (true) {}", "timeout_ms": 2000}, timeout=120)
+        return res, time.time() - t0
+
+    r.check("the bot is not always allowed (the code card must ask)", r.ensure_not_always_allowed())
+    answerer = EvalAnswerer(r)
+    # Nothing of the person's open: the bot's page is the renderer's only page.
+    for _ in range(4):
+        st = d.state()
+        if not st.get("browsersShown") and not st.get("browsersMinimized"):
+            break
+        if st.get("browsersMinimized") and not st.get("browsersShown"):
+            d.remote("maximize")
+            time.sleep(1.5)
+        d.remote("close-browser")
+        time.sleep(1.5)
+    prompted, res = r.open_page(answer="allow")
+    r.check("A: open the shop (staged)", res.get("ok") and d.state().get("placement") == "staged", res.get("error"))
+    res, took = freeze("A")
+    rr = rec()
+    print("--- A ladder:", json.dumps(rr, indent=1)[:1500])
+    r.check("A: page_frozen", res.get("error") == "page_frozen", (res.get("error"), round(took, 1)))
+    r.check("A: the bot's page was the only one: closed, the probe answered, no terminate",
+            rr.get("closed") and rr.get("probeAnswered") and not rr.get("terminated") and rr.get("outcome") == "freed_without_terminate",
+            (rr.get("outcome"), rr.get("steps")))
+    r.check("A: page_frozen within 15 s (2 s budget + probe + ladder)", took < 15, round(took, 1))
+    # B: the person's own pages share the renderer.
+    d.remote("browse", url=person_url + "&n=min")
+    time.sleep(4)
+    min_before = d.js("return probeViewport()", which="top")
+    d.remote("minimize")
+    time.sleep(1.5)
+    d.remote("browse", url=person_url + "&n=shown")
+    time.sleep(4)
+    shown_before = d.js("return probeViewport()", which="top")
+    st = d.state()
+    r.check("B: the person has one browser shown and one minimized",
+            st.get("browsersShown", 0) >= 1 and st.get("browsersMinimized", 0) >= 1 and isinstance(min_before, dict) and isinstance(shown_before, dict),
+            (st.get("browsersShown"), st.get("browsersMinimized")))
+    prompted, res = r.open_page(answer="allow")
+    r.check("B: the bot opens the shop on the stage (the person's browser stays on top)", res.get("ok") and d.state().get("placement") == "staged", res.get("error"))
+    gone0 = d.state().get("renderGone", 0)
+    res, took = freeze("B")
+    time.sleep(2.0)
+    rr = rec()
+    st = d.state()
+    print("--- B ladder:", json.dumps(rr, indent=1)[:1500])
+    print("--- B stopped:", json.dumps(st.get("pageStopped"), indent=1)[:1500])
+    r.check("B: page_frozen", res.get("error") == "page_frozen", (res.get("error"), round(took, 1)))
+    r.check("B: the ladder: stop, close, probe without an answer, then terminate (last rung)",
+            rr.get("closed") and not rr.get("probeAnswered") and rr.get("terminated") and rr.get("outcome") == "terminated",
+            (rr.get("outcome"), rr.get("steps")))
+    r.check("B: page_frozen within 15 s", took < 15, round(took, 1))
+    pages = stopped()
+    on = [p for p in pages if p.get("onScreen")]
+    off = [p for p in pages if not p.get("onScreen")]
+    r.check("B: the person's shown page shows \"This page stopped\" with Reload (not closed, not blank)",
+            len(on) == 1 and "n=shown" in on[0].get("url", "") and on[0].get("reloadRect") and st.get("browsersShown", 0) >= 1,
+            (pages, st.get("browsersShown")))
+    r.check("B: the person's minimized page is kept (in the tab strip) and stopped too", len(off) == 1 and "n=min" in off[0].get("url", "") and st.get("browsersMinimized", 0) >= 1,
+            (pages, st.get("browsersMinimized")))
+    r.check("B: no \"Chrome crashed\" alert, Relay's process alive", d.remote("state").get("ok") and st.get("renderGone", 0) > gone0, st.get("lastRenderGone"))
+    r.shot("renderer-01-stopped-shown.png", "--renderer B: the person's shown page after the last-resort terminate: \"This page stopped\" with Reload", "stopped")
+    if on and on[0].get("reloadRect"):
+        d.tap_rect(on[0]["reloadRect"])
+        time.sleep(4)
+    after = d.js("return probeViewport()", which="top")
+    r.check("B: Reload (a real tap) loads the shown page again: same address, a new load",
+            isinstance(after, dict) and after.get("loadId") != shown_before.get("loadId") and "n=shown" in str(d.js("return location.href", which="top")),
+            (after, shown_before))
+    r.shot("renderer-02-reloaded-shown.png", "--renderer B: after Reload the person's page is back", "reload")
+    d.remote("close-browser")
+    time.sleep(1.5)
+    d.remote("maximize")
+    time.sleep(2.0)
+    pages = stopped()
+    on = [p for p in pages if p.get("onScreen")]
+    r.check("B: the minimized page, opened again, shows \"This page stopped\" with Reload", len(on) == 1 and "n=min" in on[0].get("url", "") and on[0].get("reloadRect"), pages)
+    r.shot("renderer-03-stopped-minimized.png", "--renderer B: the person's minimized page, opened from the tab strip after the terminate", "stopped")
+    if on and on[0].get("reloadRect"):
+        d.tap_rect(on[0]["reloadRect"])
+        time.sleep(4)
+    after = d.js("return probeViewport()", which="top")
+    r.check("B: Reload (a real tap) loads the minimized page again", isinstance(after, dict) and after.get("loadId") != min_before.get("loadId") and not stopped(),
+            (after, min_before, stopped()))
+    d.remote("close-browser")
+    time.sleep(1.5)
+    answerer.close()
+    prompted, res = r.open_page(answer="allow")
+    snap = r.step("snapshot")
+    r.check("after the terminate the bot's next open and snapshot work", res.get("ok") and snap.get("ok"), (res.get("error"), snap.get("error")))
+    if not a.keep_open:
+        r.step("close")
+    return r.finish("renderer")
+
+
 # MARK: --durability
 
 def durability(r):
@@ -557,6 +681,10 @@ def durability(r):
                 r.shot(shot_name, "The permission sheet after Stop: " + st.get("consentPrompt", ""), "consent", settle=0.8)
             if check_text:
                 prompt = st.get("consentPrompt", "")
+                if getattr(a, "offscreen", False):
+                    # Offscreen (O2): a card; the old sheet's text is behind its "More".
+                    card = ((d.remote("presence").get("extra") or {}).get("presenceViews") or {}).get("card") or {}
+                    prompt = prompt + " | " + (card.get("more") or "")
                 r.check("1. the consent text says page reads leave out password fields", "Its page reads leave out what you type into password fields" in prompt, prompt)
                 r.check("   and it has the touch-and-hold hint", "Touch and hold Allow to always allow this bot." in prompt)
                 r.check("   and never says the bot never sees what is typed", "never sees" not in prompt)
@@ -577,7 +705,12 @@ def durability(r):
     status, view = r.handover(hid)
     r.check("   the plugin has the hand-over, active", status == 202 and view.get("state") == "active", (status, view.get("state")))
     st = d.state()
-    r.check("   the bar shows the reason and Done", "[Done]" in st.get("barView", "") and "sign in" in st.get("barView", ""), st.get("barView"))
+    if getattr(a, "offscreen", False):
+        # Offscreen (O2): Done lives on the request card over the watched page, the bar has none during a hand-over.
+        r.check("   the request card has the reason and Done (offscreen: not the bar)", "[Done]" in st.get("requestCard", "") and "sign in" in st.get("requestCard", "")
+                and "[Done]" not in st.get("barView", ""), (st.get("requestCard"), st.get("barView")))
+    else:
+        r.check("   the bar shows the reason and Done", "[Done]" in st.get("barView", "") and "sign in" in st.get("barView", ""), st.get("barView"))
     r.check("   no cover while the person has the page", not st.get("coverUp"))
     r.shot("dur-02-handover-bar.png", "hand_over: \"" + st.get("barView", "") + "\"", "hand_over")
     r2 = r.step("snapshot", {})
@@ -935,8 +1068,11 @@ def keyboard(r):
 def minimized(r):
     """The minimized-browser rules (iOS "On the device"): a browser the person minimizes while a bot drives it stays
     minimized for the task's later commands (they run on it where it is), until the person writes to the bot in its DM
-    (a real message from the composer), and a hand_over brings it back."""
+    (a real message from the composer), and a hand_over brings it back. With offscreen on (the default since O4) those
+    rules do not exist: see minimized_offscreen."""
     a, d = r.a, r.d
+    if getattr(a, "offscreen", False):
+        return minimized_offscreen(r)
     import re
     prompted, res = r.open_page(answer="allow")
     r.check("open the shop", res.get("ok"))
@@ -973,6 +1109,71 @@ def minimized(r):
     st = d.state()
     r.check("a hand_over brings a person-minimized browser back", res.get("ok") and st.get("topHosting") in ("activity", "dialog") and st.get("handedOver"), st.get("topHosting"))
     d.remote("done")
+    if not a.keep_open:
+        r.step("close")
+    return r.finish("minimized")
+
+
+def minimized_offscreen(r):
+    """--minimized with offscreen on (O4): the person never minimizes the bot's page, they only stop watching it. A
+    swipe down (Sheet.dismiss(true), as the person's gesture) on the watched agent page puts it back on the stage, never
+    into the tab strip; the task's next commands run there; the person's new request changes nothing; a hand_over does
+    not pull the page up (the pill asks), the person watches and answers on the request card (a real tap). The person's
+    own minimized browser stays untouched (the harness's end check)."""
+    a, d = r.a, r.d
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import relay_agent_o2o3 as o23
+
+    def placement():
+        return d.state().get("placement")
+
+    def tabs():
+        return d.state().get("browsersMinimized", 0)
+
+    tabs0 = tabs()
+    prompted, res = r.open_page(answer="allow")
+    r.check("open the shop: staged", res.get("ok") and placement() == "staged", (res.get("error"), placement()))
+    r.check("the person watches (pill)", d.remote("watch").get("ok") and placement() == "watched", placement())
+    running = background(lambda: r.step("wait", {"seconds": 3}, timeout=30))
+    time.sleep(1.0)
+    d.remote("minimize")  # the person's swipe down on the watched agent page
+    running.join(30)
+    time.sleep(0.8)
+    st = d.state()
+    r.check("a swipe down while the bot drives: the page goes back to the stage, not to the tab strip",
+            st.get("placement") == "staged" and tabs() == tabs0 and not st.get("personMinimized"), (st.get("placement"), tabs(), tabs0, st.get("personMinimized")))
+    res = r.step("scroll", {"direction": "down"})
+    r.check("the task's next command runs on the stage", res.get("ok") and placement() == "staged", (res.get("error"), placement()))
+    r.shot("min-off-01-staged.png", "--minimized offscreen: after the person's swipe down the bot's page is back on the stage; the chat stays in front", "scroll")
+    d.remote("person-request")
+    time.sleep(0.8)
+    res = r.step("scroll", {"direction": "up"})
+    st = d.state()
+    r.check("a new request from the person changes nothing: the next command still runs staged, nothing shown",
+            res.get("ok") and st.get("placement") == "staged" and not st.get("browsersShown"), (res.get("error"), st.get("placement"), st.get("browsersShown")))
+    res = r.step("hand_over", {"reason": "Check the cart, please.", "message": "Please check the cart and tap Done."})
+    time.sleep(1.2)
+    st = d.state()
+    views = o23.pv(d)
+    r.check("a hand_over leaves the page staged and asks through the pill (attention)",
+            res.get("ok") and st.get("handedOver") and st.get("placement") == "staged" and views.get("pillState") == "attention",
+            (res.get("error"), st.get("placement"), views.get("pillState")))
+    pill = views.get("pillRect")
+    if pill:
+        o23.tap(r, pill)
+    else:
+        d.remote("watch")
+    time.sleep(1.5)
+    card = (o23.pv(d).get("requestCard") or {})
+    done = (card.get("rects") or {}).get("done")
+    r.shot("min-off-02-request-card.png", "--minimized offscreen: the person tapped the pill; the request card (docked %s) with Done" % card.get("docked"), "hand_over")
+    r.check("the person watched by tapping the pill: the request card is there", placement() == "watched" and bool(done), (placement(), card.get("text")))
+    if done:
+        o23.tap(r, done)
+        time.sleep(1.5)
+    r.check("Done on the request card (a real tap) ends the hand-over", not d.state().get("handedOver"), d.state().get("handedOver"))
+    d.remote("unwatch")
+    time.sleep(1.0)
     if not a.keep_open:
         r.step("close")
     return r.finish("minimized")

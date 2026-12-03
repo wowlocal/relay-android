@@ -18,10 +18,13 @@ Device screenshots, the agent's annotated image, smoke-log.json and index.json (
 
 --popups (phase 8): sign-in popups with real taps and the agent's click into a popup (Tools/relay_agent_popups.py).
 
---offscreen (docs/relay/AGENT-OFFSCREEN.md O1) runs the default smoke or any mode with offscreen on: the debug switch
-on first (and back off at the end), the person's own browser opened at offscreen.html and minimized before (it must be
-untouched after: same load, same address, still minimized), and the person's chat (--dm, default the bot's DM) on top
-while the bot works; the bot's pages are staged. Modes that tap the page watch it first (`op=watch`).
+Offscreen (docs/relay/AGENT-OFFSCREEN.md) is on by default since O4: every run turns the debug switch on first (the
+app's default; a device may still hold an earlier "off"), keeps the person's own browser open at offscreen.html and
+minimized before (it must be untouched after: same load, same address, still minimized; --no-person-page or the modes
+that manage the person's browsers themselves skip it), and the person's chat (--dm, default the bot's DM) on top while
+the bot works; the bot's pages are staged. Modes that tap the page watch it first (`op=watch`). --offscreen is the
+same (kept for older commands). --offscreen-off runs the phases 1-8 behaviour for comparison: the switch off for the
+run, back on (the default) at the end.
 
 --context (phase 3) needs the real model: the relaybrowser Hermes profile answers the person in the bot's DM. It sends
 real DM posts from Relay's composer (real taps, `adb shell input text`), reads the posts back with REST (the person's
@@ -252,6 +255,7 @@ def main():
     ap.add_argument("--real-site", action="store_true", help="--http-auth: also the-internet.herokuapp.com/basic_auth")
     ap.add_argument("--keyboard", action="store_true", help="sheets never under the keyboard, the draft kept, the bar above the keyboard")
     ap.add_argument("--tablet", action="store_true", help="--keyboard: the display is at its own size (wm size reset): dialog hosting")
+    ap.add_argument("--renderer", action="store_true", help="O4: the shared renderer's recovery ladder (alone: no terminate; with the person's pages: terminate as the last rung, their pages show Reload; real taps)")
     ap.add_argument("--minimized", action="store_true", help="the minimized-browser rules: kept minimized for the task, a DM to the bot, hand_over")
     # Phase 3 (browsing context), Tools/relay_agent_modes.py.
     ap.add_argument("--context", action="store_true", help="browsing context with the real model: DM posts from Relay's composer after browsing, page_text, Clear Browsing History")
@@ -271,13 +275,17 @@ def main():
     ap.add_argument("--popups", action="store_true", help="sign-in popups: popup, blank-first, written, post, cookies, closed (Back), redirect (real taps), the agent's click into a popup and back, a hand-over on a popup")
     ap.add_argument("--popup-cases", help="--popups: only these cases (comma list)")
     # Offscreen O1 (docs/relay/AGENT-OFFSCREEN.md §10.3).
-    ap.add_argument("--offscreen", action="store_true", help="offscreen on: the bot's pages are staged, the person's chat stays on top, the person's own browser is untouched")
+    ap.add_argument("--offscreen", action="store_true", help="(the default since O4) offscreen on: the bot's pages are staged, the person's chat stays on top, the person's own browser is untouched")
+    ap.add_argument("--offscreen-off", action="store_true", help="the phases 1-8 behaviour for comparison: offscreen off for the run, back on (the default) at the end")
+    ap.add_argument("--no-person-page", action="store_true", help="offscreen: no minimized browser of the person's own kept during the run")
     ap.add_argument("--dm", help="--offscreen: the chat the person keeps open (default --channel)")
     ap.add_argument("--person-page", default="http://127.0.0.1:8899/offscreen.html?person=1", help="--offscreen: the person's own minimized browser")
     # Offscreen O2/O3 (docs/relay/AGENT-OFFSCREEN.md §10.2): Tools/relay_agent_o2o3.py.
     ap.add_argument("--o2", action="store_true", help="with --offscreen: 1-5b with real taps on the cards, the pill, the request card and the notification (I can't via the features override against 0.8.1)")
     ap.add_argument("--background", action="store_true", help="with --offscreen: §7, commands claimed in the background with the run's service, none without; no presence from the background")
     a = ap.parse_args()
+    # O4: offscreen is the default; --offscreen-off is the comparison run.
+    a.offscreen = not a.offscreen_off
     global USE_V1
     USE_V1 = a.v1
     base, token = os.environ.get("RELAY_BROWSER_MM_URL", "http://127.0.0.1:8065"), token_from_env()
@@ -293,14 +301,22 @@ def main():
     device = Device(a.serial)
     # --popups and --context open and close the person's own browsers themselves (their person cases): no extra one
     # kept there (--context's Clear Browsing History and closes would fail "untouched" by construction).
-    person = offscreen_begin(device, a, keep_person_page=not (a.popups or a.context)) if a.offscreen else None
+    person = None
+    if a.offscreen:
+        # No kept page of the person's where the mode relaunches the app (a minimized tab does not survive the
+        # process: "untouched" would fail by construction) or manages the person's browsers itself.
+        person = offscreen_begin(device, a, keep_person_page=not (a.popups or a.context or a.renderer or a.permissions or a.durability or a.no_person_page))
+    else:
+        print("offscreen (comparison run):", device.remote("offscreen", on="0").get("extra"))
+    failed_count_end = 0
     try:
         failed_count = run_all(a, device, base, token)
     finally:
         if a.offscreen:
             failed_count_end = offscreen_end(device, a, person)
-    if a.offscreen:
-        failed_count += failed_count_end
+        else:
+            print("offscreen back to the default:", device.remote("offscreen", on="1").get("extra"))
+    failed_count += failed_count_end
     sys.exit(1 if failed_count else 0)
 
 
@@ -325,22 +341,50 @@ def offscreen_begin(device, a, keep_person_page=True):
 
 
 def offscreen_end(device, a, person):
-    """The person's own browser untouched (same load, address, still minimized); offscreen back off. Failed count."""
+    """The person's own browser untouched (same load, address, still minimized); offscreen stays on (the default since
+    O4). Failed count."""
     if person is None:
         device.remote("stage-close")
-        print("offscreen:", device.remote("offscreen", on="0").get("extra"))
+        close_leftover_browsers(device)
         return 0
     st = device.remote("state").get("extra") or {}
     after = device.js("return window.probeViewport ? probeViewport() : location.href", which="minimized")
     b = (person or {}).get("before")
     ok = isinstance(b, dict) and isinstance(after, dict) and after.get("loadId") == b.get("loadId") \
         and st.get("browsersMinimized", 0) >= 1 and (person or {}).get("minimized", 0) >= 1
-    print(("  PASS " if ok else "  FAIL ") + "offscreen: the person's own browser is untouched (same load, still minimized)",
-          {"before": b, "after": after, "minimized": st.get("browsersMinimized")})
+    stopped = [p for p in ((st.get("pageStopped") or {}).get("pages") or []) if p.get("url") == a.person_page]
+    rec = st.get("rendererRecovery") or {}
+    if not ok and stopped and rec.get("terminated") and st.get("browsersMinimized", 0) >= 1:
+        # O4: the run froze the shared renderer on purpose (--eval's `while (true) {}`) and the ladder ended with the
+        # terminate: the person's page must be kept (still minimized) with "This page stopped" and Reload, and a real
+        # tap on Reload must load it again.
+        print("  PASS offscreen: the person's own browser was kept (still minimized) and shows \"This page stopped\" after the run's last-resort terminate",
+              {"ladder": rec.get("steps")})
+        device.remote("maximize")
+        time.sleep(2.0)
+        st2 = device.remote("state").get("extra") or {}
+        on = [p for p in ((st2.get("pageStopped") or {}).get("pages") or []) if p.get("onScreen") and p.get("reloadRect")]
+        if on:
+            device.screenshot(os.path.join(a.shots, "person-page-stopped.png"))
+            merge_index(a.shots, [{"file": "person-page-stopped.png", "caption": "The person's own page after the agent's stuck page forced a terminate of the shared renderer: \"This page stopped\" with Reload", "step": "end"}])
+            device.tap_rect(on[0]["reloadRect"])
+            time.sleep(4)
+        again = device.js("return window.probeViewport ? probeViewport() : location.href", which="top")
+        ok = bool(on) and isinstance(again, dict) and again.get("loadId") != b.get("loadId") and \
+            a.person_page in str(device.js("return location.href", which="top"))
+        print(("  PASS " if ok else "  FAIL ") + "offscreen: Reload (a real tap) loaded the person's page again (same address, a new load)", {"after": again})
+    else:
+        print(("  PASS " if ok else "  FAIL ") + "offscreen: the person's own browser is untouched (same load, still minimized)",
+              {"before": b, "after": after, "minimized": st.get("browsersMinimized")})
     comp = device.remote("composer").get("extra") or {}
     print("offscreen: chat on top at the end:", bool(comp.get("field")), comp.get("dialogId"))
     device.remote("stage-close")
-    # Leave no browser behind: the next suite counts browsers (measured: a kept one made popups' "nothing shown" 1).
+    close_leftover_browsers(device)
+    return 0 if ok else 1
+
+
+def close_leftover_browsers(device):
+    """Leave no browser behind: the next suite counts browsers (measured: a kept one made popups' "nothing shown" 1)."""
     for _ in range(4):
         st = device.remote("state").get("extra") or {}
         if not st.get("browsersShown") and not st.get("browsersMinimized"):
@@ -350,12 +394,10 @@ def offscreen_end(device, a, person):
             time.sleep(1.5)
         device.remote("close-browser")
         time.sleep(1.5)
-    print("offscreen:", device.remote("offscreen", on="0").get("extra"))
-    return 0 if ok else 1
 
 
 def run_all(a, device, base, token):
-    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "context", "apps", "native_helpers", "agent", "widgets", "scrollbench", "popups", "o2", "background") if getattr(a, m)]
+    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "renderer", "context", "apps", "native_helpers", "agent", "widgets", "scrollbench", "popups", "o2", "background") if getattr(a, m)]
     if modes:
         spec = importlib.util.spec_from_file_location("relay_agent_modes", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_modes.py"))
         mods = importlib.util.module_from_spec(spec)

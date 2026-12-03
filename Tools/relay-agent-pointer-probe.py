@@ -59,6 +59,8 @@ def main():
     os.makedirs(a.shots, exist_ok=True)
     base, token = os.environ.get("RELAY_BROWSER_MM_URL", "http://127.0.0.1:8065"), smoke.token_from_env()
     device = smoke.Device(a.serial)
+    if not a.offscreen:
+        device.remote("offscreen", on="0")  # the person's browser (phases 1-8): the comparison run
     if a.offscreen:
         device.remote("offscreen", on="1")
         device.remote("stage-close")
@@ -155,8 +157,8 @@ def main():
             orders[mode + " (staged)"] = device.js("return window.__probeLog")
         device.remote("input", mode="auto")
     cmd("close")
-    if a.offscreen:
-        device.remote("offscreen", on="0")
+    if not a.offscreen:
+        device.remote("offscreen", on="1")  # back to the default (on since O4)
 
     lines = ["| Pattern | synthetic (extras, Android order) | native MotionEvent | auto (chosen) | real finger (`adb shell input tap`) |",
              "| --- | --- | --- | --- | --- |"]
