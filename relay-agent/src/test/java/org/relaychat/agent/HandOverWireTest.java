@@ -134,6 +134,9 @@ public class HandOverWireTest {
         assertFalse("0.8.1: no I can't", card.declinable);
         assertNotNull("the ring's place is known", card.ringTop);
         assertTrue("the element is ringed: " + a.screens.agent.runtime.calls, a.screens.agent.runtime.calls.contains("highlight"));
+        // O4: the ring stays for the person (it was cleared at the end of the hand_over itself before).
+        java.util.List<String> calls = new java.util.ArrayList<String>(a.screens.agent.runtime.calls);
+        assertTrue("not cleared after the highlight: " + calls, calls.lastIndexOf("clearHighlight") < calls.lastIndexOf("highlight"));
         assertTrue(a.screens.agent.runtime.calls.contains("reveal"));
         assertTrue(a.ui.presence != null && a.ui.presence.attention());
         assertEquals(card.message, a.ui.presence.attention);

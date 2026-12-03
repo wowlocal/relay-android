@@ -176,8 +176,9 @@ def offscreen_o2(r):
         r.check("(5) the plugin sent handover_declined (0.8.2+): the card offers I can't", "I can't" in rc.get("text", ""), rc.get("text"))
     else:
         r.check("(5) no I can't against plugin 0.8.1 (no features)", "I can't" not in rc.get("text", ""), rc.get("text"))
-    ring = d.js("return !!document.querySelector('[data-relay-highlight], .relay-highlight, [id*=highlight]')", which="agent")
+    ring = d.js("return !!document.querySelector('#__gep_overlay .__gep_ring')", which="agent")
     r.data_ring = ring
+    r.check("(5) the element is ringed on the page while the person has it", ring is True, ring)
     r.shot("o2b-04-request-card.png", "(5) the watched page with the request card (the bot's message) and the ringed element", "request-card")
     tap(r, rc["rects"]["done"])
     time.sleep(2)
@@ -474,6 +475,8 @@ def card_placement(r):
     ho, idx = handover_at("#go", "0.25")
     rc = watch_and_card()
     r.check("(b) index %s ringed in the top half: the card docks at the bottom" % idx, ho.get("ok") and idx is not None and rc.get("docked") == "bottom", (ho.get("outcome"), rc.get("docked")))
+    ring = d.js("var g=document.querySelector('#__gep_overlay .__gep_ring'); return g ? Math.round(g.getBoundingClientRect().top) : null", which="agent")
+    r.check("(b) the ring stays on the page while the person has it", isinstance(ring, (int, float)), ring)
     wait_heads_up(d)
     r.shot("card-04-ring-top-card-bottom.png", "O4: the ringed \"Search\" button in the top half; the card at the bottom, away from it", "hand_over")
     done(rc)
@@ -481,6 +484,8 @@ def card_placement(r):
     ho, idx = handover_at("#login button[type=submit]", "0.75")
     rc = watch_and_card()
     r.check("(c) index %s ringed in the bottom half: the card goes to the top" % idx, ho.get("ok") and idx is not None and rc.get("docked") == "top", (ho.get("outcome"), rc.get("docked")))
+    ring = d.js("var g=document.querySelector('#__gep_overlay .__gep_ring'); return g ? Math.round(g.getBoundingClientRect().top) : null", which="agent")
+    r.check("(c) the ring stays on the page while the person has it", isinstance(ring, (int, float)), ring)
     wait_heads_up(d)
     r.shot("card-05-ring-bottom-card-top.png", "O4: the ringed \"Sign in\" button in the bottom half; the card at the top, away from it", "hand_over")
     done(rc)

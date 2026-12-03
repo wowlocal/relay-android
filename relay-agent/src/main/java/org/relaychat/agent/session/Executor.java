@@ -101,6 +101,9 @@ public final class Executor {
         }
     }
 
+    /** A hand_over left its ring on the page for the person (cleared at the start of the next command). */
+    private volatile boolean handOverRing;
+
     private AgentResult run(AgentCommand command, final PageRuntime runtime, String openUrl) {
         final AgentPage page = new AgentPage(runtime, clock);
         // A load behind an HTTP sign-in dialog never finishes by itself: stop waiting as soon as one shows.
@@ -110,6 +113,11 @@ public final class Executor {
                 return host.pendingHttpAuth() != null;
             }
         };
+        if (handOverRing) {
+            // The ring a hand_over left for the person goes with the bot's next command (O4).
+            handOverRing = false;
+            page.clearHighlight();
+        }
         PageSnapshot before = page.observe(false, false);
         if (page.isFrozen()) {
             return frozenResult("the page stopped responding (its JavaScript is stuck)");
@@ -122,6 +130,7 @@ public final class Executor {
         boolean includeObservation = true;
         boolean fullObservation = false;
         JsonObject extra = new JsonObject();
+        boolean keepRing = false;
 
         switch (command.action) {
             case "open":
@@ -360,6 +369,7 @@ public final class Executor {
                         // it); an element revealed from out of view lands in the middle: the card goes to the top.
                         ringTop = e.inView && before != null && before.viewportHeight > 0 && e.y + e.h / 2 < before.viewportHeight / 2;
                         ringNote = " " + label(index) + " is ringed for them.";
+                        keepRing = true;
                     } else {
                         ringNote = " (index " + index + " is not in your latest observation: nothing is ringed.)";
                     }
@@ -388,7 +398,12 @@ public final class Executor {
         if (page.isFrozen()) {
             return frozenResult("the page stopped responding during " + command.action + " (its JavaScript is stuck)");
         }
-        page.clearHighlight();
+        if (keepRing) {
+            // O4: the ring stays on the page while the person has it (it was cleared here at once before: never seen).
+            handOverRing = true;
+        } else {
+            page.clearHighlight();
+        }
         AgentResult result = new AgentResult(ok, outcome, ok ? null : "action_failed");
         result.url = runtime.url();
         result.title = runtime.title();
