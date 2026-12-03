@@ -2332,3 +2332,101 @@ turns); no model or website flake needed a rerun.
 - Bot apps left for bob: `water-tracker-2` (v5, with the widget), `hacker-news-2`, `quotes`, `github-open-prs-4`
   (kept as the scenarios' evidence; delete with the plugin's `DELETE /v1/apps/<id>` if not wanted). The bot stays
   Always Allowed on the emulator (9).
+
+## 17. Checkpoint regression (Android, 2026-12-02/03)
+
+The whole Agent Browser port (phases 1–8 and the campaign, `relay-agent-browser` at `89dfaffb8`) before the offscreen
+agent mode starts: every Agent Browser suite and Relay's base e2e suites (`Tools/relay-e2e/`, PROGRESS.md "Final
+regression" plus DM threads and the tab bar) on one build. Branch `relay-ab-reg`; one APK, built fresh into
+`/Volumes/X5/relay-android/build-ab-reg` (`Tools/relay-build.sh`, 3 min 30 s) and installed with
+`Tools/relay-build.sh --no-build --reverse -s emulator-5554 -l` (signed in as bob, `wm size 750x1536`); the base suites
+install the same APK (`RELAY_APK`). Server mmdev with plugin 0.8.1, Hermes profile `relaybrowser` as it was (its
+model chooses the tools in `--context` and `--agent`).
+
+Common arguments of the smoke script: `RELAY_BROWSER_MM_TOKEN_FILE=<bot token file> Tools/relay-agent-browser-smoke.py
+--user b4e4o4h1obfwtkep68bfxehb5w --channel gncnx4cobbfhzmfxaz9qbj46da --shots <dir>`; `--context` and `--agent` also
+`RELAY_PERSON_MM_TOKEN_FILE=<bob's token file>`. Durations are wall clock, in seconds.
+
+### 17.1 Agent Browser suites
+
+| Suite | Command | Result | Duration | Notes |
+|---|---|---|---|---|
+| Check script | `Tools/relay-agent-check.sh` | pass: no Telegram references; JVM **188 tests, 0 failed**; library assembles; lint (NewApi fatal) clean | 66 | |
+| relay-mattermost JVM | `cd relay-mattermost && ./gradlew test` (`RELAY_BUILD_ROOT` = the build root) | pass: **184 tests, 0 failed, 0 skipped**, live tests included; `PresenceKeeperTest` 9/9; `PresenceLiveTest` (alice): without the keeper 5/5 reconnects offline, with it 5/5 online (5 corrections) | 64 | |
+| Goldens | `Tools/relay-agent-goldens.py` | pass: `expected.json` regenerated from iOS's Swift (ios-device `84370e0b53`) is byte-identical to the committed one (22 descriptions, 65 receipts, 5 SIDEWAYS, 15 labels) | 5 | |
+| Smoke default | `…` | **13/13** (run 2) | 15 | Run 1: 12/13, "the person was asked once": the campaign had left the bot Always Allowed (§16.4), so nothing asked. The `forget` op (open, allow, Stop and Forget through the debug remote) emptied the saved list; then 13/13 |
+| Smoke `--v1` | `… --v1` | **13/13** | 15 | |
+| `--one status` | `… --one status` | pass: `{"ok": true, "outcome": "no browser is open", client_contract_version 2}` | 1 | |
+| Device contract | `Tools/relay-agent-device-contract.py --user … --channel … --shots <dir>` | **16/16** (run 2) | 48 | Run 1: 15/16: case 6 expected `unknown_page` for `page_text` in the background, the app answered the kept copy of the page the smoke had just closed (`source: snapshot`, phase 3's browsing context). Expectation updated (either is "claimed"), rerun |
+| Page checks | `Tools/relay-agent-page-checks.py --user … --channel … --shots <dir>` | **13/13** | 9 | |
+| `--extras` | `… --extras` | **33/33** | 19 | |
+| `--permissions` | `… --permissions` | **19/19** | 32 | |
+| `--eval --all-sites` | `… --eval --all-sites` | **22/22** | 36 | bot not always allowed at the start (checked: saved list empty) |
+| `--durability` | `… --durability` | **30/30** | 144 | |
+| `--http-auth --real-site` | `… --http-auth --real-site` | **11/11** | 15 | |
+| `--keyboard` (phone) | `… --keyboard` | **20/20** | 30 | |
+| `--keyboard --tablet` | `adb shell wm size reset`; `… --keyboard --tablet`; `adb shell wm size 750x1536` | **20/20** (dialog hosting) | 33 | size restored to 750x1536 |
+| `--minimized` | `… --minimized` | **8/8** | 13 | |
+| `--context` (real model) | `RELAY_PERSON_MM_TOKEN_FILE=… … --context` | **37/37** (first run) | 256 | |
+| `--apps` | `… --apps` | **51/51** | 107 | |
+| `--native-helpers` | `… --native-helpers` | **44/44** | 73 | |
+| `--agent` (live worker) | `RELAY_PERSON_MM_TOKEN_FILE=… … --agent --state-db ~/.hermes/profiles/relaybrowser/state.db` | **35/35** | 126 | `app_worker: false` not run here (run at 18:37 in a quiet window; Hermes config untouched) |
+| `--widgets` | `… --widgets` | **55/55** | 105 | |
+| `--popups` | `… --popups` | **76/76** | 75 | |
+| Presence | `Tools/relay-agent-presence-check.py --user … --channel … --iterations 15` | run 2: **0/15 offline, 0/15 refused** | 63 | Run 1 (64 s): 0/15 ended offline, but 1/15 commands sent the instant after a reconnect was refused (`client_unavailable`, iteration 6: the status read offline at 0.0 s, online at 0.1 s): the known §10.6 residual (1 of 45 in phase 2). Rerun once: clean |
+
+No plugin reload was seen (no failed command, no gap); no real-model rerun was needed.
+
+### 17.2 Relay's base suites
+
+Each suite installs the APK and clears the app's data itself, then signs in through `DEBUG_LOGIN`. **Users:** the
+device signs in only as bob or alice; carol and dave are the iOS runs' users (an Android client of theirs would claim
+their agent commands), so the suites that defaulted to them now default to bob (A6, A6b, A7b: bob is also what polish 2a
+used) or alice (Polish 2b, A7c, A8), and `relaye2e.forbid_ios_user` stops any run that names carol or dave. A2's
+wrong-password case typed dave's name on the login screen (a failed attempt counts toward dave's lockout on the
+server): it now uses alice (`--wrong-password-user`, one failed attempt, reset by the successful login right after).
+No suite was skipped. A2 ends with bob's debug login; after the last suite the app was cleared and signed in as bob
+only (`Tools/relay-agent-device-setup.py`; bob online on the server, no second account). The bot's token file had
+been removed from the scratchpad by then (01:00, not by this run), so no smoke ran after that last sign-in.
+
+| Suite | Command (`RELAY_APK=<APK> RELAY_SERIAL=emulator-5554 python3 Tools/relay-e2e/…`) | App user | Result | Duration | Notes |
+|---|---|---|---|---|---|
+| A2 login | `test_a2_login.py` | alice, then bob | **27/27** | 134 | wrong password as alice (was dave) |
+| A3 read | `test_a3_read.py` | alice | **31/31** | 114 | |
+| A4 live | `test_a4_live.py` | alice | **54/54** | 227 | |
+| A5 write | `test_a5_write.py` | alice | **32/34** (twice) | 250, 244 | Below: not an Agent Browser regression |
+| A6 hygiene | `test_a6_hygiene.py` (`--user bob`, the new default) | bob | **43/43** (run 2) | 155 | Run 1: 42/43: the Threads tab showed bob's followed thread "RFC: Message ID allocation for the Telegram-iOS fork" and the sweep took "Telegram" in that post for a Telegram-only item. User content: the sweep now skips rows that show a followed thread's root (from REST) |
+| A6b screens | `test_a6b_screens.py` (bob) | bob | **65/65** | 269 | t.me / telegram.me still go to the system browser (`RelayLinks.openInBrowser`, not the in-app one): unchanged, passes as before |
+| A7a threads + links | `test_a7a_threads_links.py` | alice | **46/46** | 307 | |
+| A7b find + members | `test_a7b_find_members.py` (bob) | bob | **70/70** | 522 | |
+| A7c composer/profile | `test_a7c_composer_profile.py` (`RELAY_A7C_USER` default alice) | alice | **52/52** | 445 | full 2-minute background wait |
+| A8 calls | `test_a8_calls.py` (`RELAY_A8_USER` default alice) | alice | **52/52** | 267 | `relay-livekit` was stopped (since 17:32 UTC); started for A8 and Polish 2a, stopped again after (no Mattermost setting or plugin touched) |
+| Polish 1 | `test_polish1.py` | alice | **33/33** | 284 | |
+| Polish 2a | `test_polish2a.py` (with the calls case) | alice | **48/48** | 305 | |
+| Polish 2b | `test_polish2b.py` (`--user alice`, the new default) | alice | **119/119** | 925 | |
+| DM threads | `test_dm_threads.py` | alice | **43/43** | 266 | |
+| Tab bar | `test_tabs.py` | alice, bob as the second account | **45/45** | 253 | Expectation updated: the bar is Chats · Threads · Mentions · **Apps** · Settings · Profile (phase 4); the old list filtered "Apps" out, so it would have passed without checking it |
+
+**A5 (2 of 34 failing, both runs).** After "Edit" of alice's newest post in the sandbox channel, the edited message is
+left under the composer (keyboard up: the bubble at y 845–951 behind a composer at 837–917; keyboard down: 1395–1501
+behind 1387–1467), so the next "Delete" tap lands on the composer and "delete reaches Mattermost" fails, and the
+"bob's post" check after it with it. Reproduced by hand with a script (send, Edit, type, Send) on this build **and on
+the pre-Agent-Browser build** (`~/.relay-build/build-tabs`, 1.0.1, installed for the check, then this APK reinstalled):
+same layout, so it is not caused by the port. Not seen in the earlier regressions most likely because the edited post
+used to have inline replies below it (collapsed threads now hide them, so it is the newest message). Left for the lead
+(a real UX issue: after editing the newest message, it stays hidden under the composer until a scroll). Run 1
+overlapped the second alice client on emulator-5556 (23:36–~23:38) and the scripted `click`/`type` sent to alice by
+another agent; run 2 ran after both and failed the same way, and the hand repro shows the layout, so neither caused it.
+
+### 17.3 Changes on `relay-ab-reg`
+
+- `c192bb68c` tests: `relaye2e.forbid_ios_user`, the bob/alice defaults, A2's `--wrong-password-user`, A6's
+  user-content rows (and an A6b label change, taken back in the next commit: t.me goes to the system browser).
+- `1dcfa5cf4` tests: the device contract's background `page_text` (kept copy or `unknown_page`), the tab bar's Apps tab.
+- The docs commit: this section, PROGRESS.md, the A6b label back to "system browser".
+- No app code changed: nothing in the Agent Browser suites or the base suites failed because of the port.
+
+Consoles (`<suite>/run*.txt`, with the command, exit code and duration), checks, the smoke modes' screenshots with their
+own `index.json`, the base suites' screens (copied from `docs/relay/screens`, which were restored in the tree) and an
+`index.json` per suite (`[{file, caption, step}]`): session scratchpad `report-shots/android/regression/`; `runs.tsv`
+lists every run with its exit code and duration.
