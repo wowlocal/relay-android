@@ -610,4 +610,51 @@ public class TaskTest {
             assertFalse("the stopped command never scrolled: " + call, call.startsWith("scroll"));
         }
     }
+
+    /** Review p9 race: a third task opens while another bot waits for an over-cap page: never more than N live pages. */
+    @Test
+    public void aThirdTaskDuringTheOverCapWaitNeverMakesNPlusOnePages() throws Exception {
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        d.session.debugEvictableAfterMs(60_000);
+        final int n = AgentSession.MAX_LIVE_PAGES;
+        for (int i = 0; i < n; i++) {
+            assertTrue(run(plugin, FakePlugin.BOT, "p" + i, "open", "{\"url\":\"https://shop.example/p" + i + "\"}").get("ok").getAsBoolean());
+        }
+        for (int i = 0; i < n; i++) send(plugin, FakePlugin.BOT, "p" + i, "wait", "{\"seconds\":2}");
+        Thread.sleep(300);
+        final int[] most = {0};
+        final boolean[] watching = {true};
+        Thread watcher = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (watching[0]) {
+                    most[0] = Math.max(most[0], d.session.debugState().get("livePages").getAsInt());
+                    try {
+                        Thread.sleep(20);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+            }
+        });
+        watcher.start();
+        String bot3 = "bot3bot3bot3bot3bot3bot3bo";
+        FakePlugin.Record x = send(plugin, BOT2, "x", "open", "{\"url\":\"https://shop.example/x\"}");
+        Thread.sleep(300);
+        // During BOT2's wait, a third task (another bot) opens too.
+        FakePlugin.Record z = send(plugin, bot3, "z", "open", "{\"url\":\"https://shop.example/z\"}");
+        JsonObject rx = result(x, 12_000);
+        JsonObject rz = result(z, 12_000);
+        Thread.sleep(300);
+        watching[0] = false;
+        watcher.join();
+        assertTrue("never more than N live pages (" + most[0] + ")", most[0] <= n);
+        int ok = (rx.get("ok").getAsBoolean() ? 1 : 0) + (rz.get("ok").getAsBoolean() ? 1 : 0);
+        assertEquals("one of the two got the page beyond N − 1: " + rx + " " + rz, 1, ok);
+        JsonObject refused = rx.get("ok").getAsBoolean() ? rz : rx;
+        assertEquals(refused.toString(), "busy", refused.get("error").getAsString());
+        assertEquals("device_full", refused.get("reason").getAsString());
+        assertEquals(n - 1, d.session.debugState().get("livePages").getAsInt() - 1);
+    }
 }
