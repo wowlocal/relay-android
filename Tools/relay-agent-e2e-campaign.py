@@ -15,13 +15,13 @@ Environment of the runs (defaults of the options):
   person   bob, b4e4o4h1obfwtkep68bfxehb5w (signed in on the emulator; never on a second agent-capable client)
   DM       gncnx4cobbfhzmfxaz9qbj46da (bob ⇄ agent-browser)
   bot      agent-browser, wkknx6834ty1bbq367n5w99btr; token in RELAY_BROWSER_MM_TOKEN_FILE, default
-           /private/tmp/claude-502/-Users-michael-Developer/f634ed10-f7a4-46ed-ae9f-67b5913d9578/scratchpad/mmdev-agent-browser.token
+           $RELAY_SCRATCH/mmdev-agent-browser.token
            (read, never printed)
   Hermes   ~/.hermes/profiles/relaybrowser/state.db, opened read-only (sqlite3 `file:…?mode=ro`); Hermes is never
            started, stopped or reloaded by this script
   device   emulator-5554 (API 35, `wm size 750x1536`), org.relaychat.android.debug (afatDebug: the debug remotes)
   mmdev    http://127.0.0.1:8065 (the device reaches it through `adb reverse tcp:8065 tcp:8065`, set at start)
-  shots    /private/tmp/claude-502/-Users-michael-Developer/f634ed10-f7a4-46ed-ae9f-67b5913d9578/scratchpad/report-shots/android/campaign-offscreen/
+  shots    $RELAY_SCRATCH/report-shots/android/campaign-offscreen/
 
 Nothing here talks to the bot except through the person's composer: the script types each request into the DM's
 composer (tap the composer, `input text`, tap Send; a "/" command that is unknown to the server is confirmed with
@@ -297,7 +297,7 @@ STEPS = {
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 PERSON = "bob"
-DEFAULT_SCRATCH = "/private/tmp/claude-502/-Users-michael-Developer/f634ed10-f7a4-46ed-ae9f-67b5913d9578/scratchpad"
+DEFAULT_SCRATCH = os.environ.get("RELAY_SCRATCH", os.path.expanduser("~/.relay-scratch"))
 STATUS_PREFIXES = ("💾", "⚙️", "📖", "🌐", "👀", "📸", "🧪", "🧾", "👆", "📄", "⌨️", "🤝", "✖️", "↕️", "🖱️", "☑️", "⏎",
                    "⬅️", "📦", "🗂", "📥", "⏪", "✏", "📊", "📱", "💻", "📝", "🔧", "⏰", "✍", "🔍", "🔎", "📚", "⚡", "🐍",
                    "🧠", "⏳", "💭", "✨ Session reset", "⚠️ **Confirm")
