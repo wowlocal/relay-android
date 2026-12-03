@@ -401,6 +401,15 @@ class EvalAnswerer:
     def run(self):
         while not self.stop.is_set():
             st = self.r.d.state()
+            if st.get("evalPromptVisible") and not (st.get("sheetRects") or {}) and self.answers:
+                # Offscreen since O2 (AGENT-OFFSCREEN.md): the code card first; Review… (a real tap, once armed) opens the sheet.
+                pv = (self.r.d.remote("presence").get("extra") or {}).get("presenceViews") or {}
+                card = pv.get("card") or {}
+                review = (card.get("rects") or {}).get("review")
+                if card.get("kind") == "code" and card.get("armed") and review:
+                    self.r.d.tap_rect(review)
+                    time.sleep(1.5)
+                    continue
             if st.get("evalPromptVisible") and (st.get("sheetRects") or {}) and self.answers:
                 entry = self.answers.pop(0)
                 answer, shot = entry[0], entry[1]
@@ -1239,14 +1248,24 @@ def context(r):
         elif acting.get("runningAction") == "wait" and acting.get("coverVisible"):
             break
         time.sleep(0.3)
-    r.check("the bot's wait acts on the page (the cover is up) before the person minimizes", acting.get("coverVisible"),
-            {k: acting.get(k) for k in ("runningAction", "coverVisible", "consentVisible", "topHosting")})
+    off = bool(getattr(a, "offscreen", False))
+    if off:
+        # AGENT-OFFSCREEN.md §4: the person's own browsers are never a target while offscreen is on; with no agent
+        # page of its own the bot's wait answers no_browser (naming the person's live page in its detail).
+        res_wait = pending.join(30) or {}
+        r.check("offscreen: the bot's wait does not act on the person's page (no_browser, §4)",
+                res_wait.get("error") == "no_browser" and not acting.get("coverVisible"),
+                dict({k: acting.get(k) for k in ("runningAction", "coverVisible", "topHosting")}, error=res_wait.get("error")))
+    else:
+        r.check("the bot's wait acts on the page (the cover is up) before the person minimizes", acting.get("coverVisible"),
+                {k: acting.get(k) for k in ("runningAction", "coverVisible", "consentVisible", "topHosting")})
     d.remote("minimize")  # as the person's swipe down (Sheet.dismiss(true))
     pending.join(30)
     time.sleep(1.0)
     st = d.state()
-    r.check("the person minimized it while the bot worked on it: kept minimized for the task",
-            st.get("personMinimized") and st.get("topHosting") == "minimized" and st.get("browsersShown") == 0,
+    r.check("the person minimized it while the bot worked on it: kept minimized for the task" if not off else
+            "offscreen: the person minimized their own page; it stays minimized",
+            (st.get("personMinimized") or off) and st.get("topHosting") == "minimized" and st.get("browsersShown") == 0,
             {k: st.get(k) for k in ("personMinimized", "topHosting", "browsersShown", "browsersMinimized")})
     r.shot("ctx-2b-minimized.png", "The person minimized the browser (it stays in the tab strip)", "minimize")
     b = browsing()
@@ -1259,8 +1278,9 @@ def context(r):
     post3, replies3 = ask("How much is the thing I selected, and which item on that page is the cheapest?", "2-minimized")
     ctx3 = (post3.get("props") or {}).get("relay_context") or {}
     st = d.state()
-    r.check("the person's real post to the bot (composer → RelayWrite.createPost) was a new request: no longer kept minimized",
-            not st.get("personMinimized") and any("a new request from the person" in e for e in st.get("events", [])), (st.get("personMinimized"), [e for e in st.get("events", []) if "request" in e][-2:]))
+    r.check("the person's real post to the bot (composer → RelayWrite.createPost) was a new request: no longer kept minimized"
+            if not off else "offscreen: the person's post leaves their page minimized (nothing was kept for the bot)",
+            not st.get("personMinimized") and (off and st.get("topHosting") == "minimized" or any("a new request from the person" in e for e in st.get("events", []))), (st.get("personMinimized"), [e for e in st.get("events", []) if "request" in e][-2:]))
     r.check("the post says the page is minimized, with the selection",
             (ctx3.get("page") or {}).get("state") == "minimized" and (ctx3.get("page") or {}).get("selection") == "Kettle $41", ctx3)
     turn3 = api_content(post3.get("id"))
@@ -1284,9 +1304,11 @@ def context(r):
     st = d.state()
     prompted, res = r.open_page(url=SHOP, answer="allow", timeout=60)
     st2 = d.state()
-    r.check("open reuses the minimized browser (it comes back on top; no second browser)",
-            res.get("ok") and st2.get("browsersShown") == 1 and st2.get("browsersMinimized") == 0
-            and any("maximized the minimized browser" in e for e in st2.get("events", [])),
+    r.check("open reuses the minimized browser (it comes back on top; no second browser)" if not off else
+            "offscreen: open stages the bot's own page; the person's minimized browser stays minimized (§4)",
+            res.get("ok") and (st2.get("placement") == "staged" and st2.get("browsersMinimized") == st.get("browsersMinimized") and not st2.get("browsersShown") if off else
+                               st2.get("browsersShown") == 1 and st2.get("browsersMinimized") == 0
+                               and any("maximized the minimized browser" in e for e in st2.get("events", []))),
             {"before": {k: st.get(k) for k in ("browsersShown", "browsersMinimized")}, "after": {k: st2.get(k) for k in ("browsersShown", "browsersMinimized")}, "error": res.get("error")})
     r.shot("ctx-2d-open-reused.png", "The bot's open on the minimized browser: the same browser back on top, now on the shop", "open")
     b = browsing()

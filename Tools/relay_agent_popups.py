@@ -322,7 +322,7 @@ class Popups:
             r.shot("agent-handover-2-opener.png", "agent-handover: back on the opener, signed in, the bar still asks for Done", "agent-handover")
             status, view = r.handover(hid or "missing")
             r.check("agent-handover: the plugin's hand-over is still active after the popup closed", status == 202 and view.get("state") == "active", (status, view.get("state")))
-            done = (d.ui().get("barRects") or {}).get("done")
+            done = self.done_rect()
             r.check("agent-handover: Done on the bar (a real tap)", bool(done), done)
             if done:
                 d.tap_rect(done)
@@ -335,10 +335,21 @@ class Popups:
 
     # Offscreen (docs/relay/AGENT-OFFSCREEN.md §3.7): the agent's popups are staged over their opener.
     def staged(self, st=None):
+        """`shown` counts the browsers shown beyond those at the case's start (--offscreen keeps the person's own
+        browser minimized during the run; it is not the agent's)."""
         st = st or self.state()
         entries = (st.get("stage") or {}).get("entries") or []
         return {"staged": [e.get("placement") for e in entries], "popups": sum(1 for e in entries if e.get("popup")),
-                "shown": st.get("browsersShown"), "sessionOnPopup": st.get("browserIsPopup")}
+                "shown": (st.get("browsersShown") or 0) - getattr(self, "shown0", 0), "sessionOnPopup": st.get("browserIsPopup")}
+
+    def done_rect(self):
+        """Done during a hand-over: on the bar before O2; on the request card over the watched page since O2
+        (AGENT-OFFSCREEN.md, O2: the card carries Done and the bar shows ⌄ and Stop only)."""
+        done = (self.d.ui().get("barRects") or {}).get("done")
+        if done:
+            return done
+        pv = (self.d.remote("presence").get("extra") or {}).get("presenceViews") or {}
+        return ((pv.get("requestCard") or {}).get("rects") or {}).get("done")
 
     def chat_on_top(self):
         return bool((self.d.remote("composer").get("extra") or {}).get("field"))
@@ -346,6 +357,7 @@ class Popups:
     def agent_offscreen_case(self):
         r, d = self.r, self.d
         smoke = r.smoke
+        self.shown0 = self.state().get("browsersShown") or 0
         with smoke.ConsentAnswerer(d) as person:
             res = r.step("open", {"url": OPENER}, timeout=90)
             r.check("agent (offscreen): open the client page on the stage", res.get("ok") and self.state().get("placement") == "staged", res.get("outcome"))
@@ -376,6 +388,7 @@ class Popups:
     def agent_handover_offscreen_case(self):
         r, d = self.r, self.d
         smoke = r.smoke
+        self.shown0 = self.state().get("browsersShown") or 0
         with smoke.ConsentAnswerer(d):
             res = r.step("open", {"url": OPENER}, timeout=90)
             r.step("click", {"index": smoke.find(res.get("observation"), "Sign in with Provider (popup)")})
@@ -388,17 +401,17 @@ class Popups:
             r.check("agent-handover (offscreen): watch (the popup over its opener)", d.remote("watch").get("ok"))
             time.sleep(1.5)
             st = self.state()
-            r.check("agent-handover (offscreen): watched: two browsers shown, the popup on top", st.get("browsersShown") == 2 and st.get("topIsPopup"), self.staged(st))
+            r.check("agent-handover (offscreen): watched: two browsers shown, the popup on top", self.staged(st)["shown"] == 2 and st.get("topIsPopup"), self.staged(st))
             r.shot("agent-handover-off-1-watched.png", "agent-handover (offscreen): the person watches the handed-over popup (over its opener)", "agent-handover")
             self.tap("#continue", "Continue as Test User (the person, in the watched popup)")
             self.wait(lambda: not self.state().get("topIsPopup"), 8)
             time.sleep(1.0)
             st = self.state()
             r.check("agent-handover (offscreen): the popup closed; the opener is watched with the hand-over going on",
-                    st.get("handedOver") and not st.get("topIsPopup") and st.get("browsersShown") == 1 and "Done" in (st.get("barView") or ""),
-                    {k: st.get(k) for k in ("handedOver", "topIsPopup", "browsersShown", "barView")})
-            done = (d.ui().get("barRects") or {}).get("done")
-            r.check("agent-handover (offscreen): Done on the bar (a real tap)", bool(done), done)
+                    st.get("handedOver") and not st.get("topIsPopup") and self.staged(st)["shown"] == 1 and self.done_rect(),
+                    dict({k: st.get(k) for k in ("handedOver", "topIsPopup", "barView")}, shown=self.staged(st)["shown"], done=self.done_rect()))
+            done = self.done_rect()
+            r.check("agent-handover (offscreen): Done (the request card's since O2; a real tap)", bool(done), done)
             if done:
                 d.tap_rect(done)
             status, view = r.handover(hid or "missing", 20)

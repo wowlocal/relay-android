@@ -302,7 +302,9 @@ def headless(a):
     pending = []
 
     def idx(needle):
-        return smoke.find(obs, needle)
+        # Indexes are those of the bot's latest observation (each click's result re-numbers the elements in view),
+        # so a fresh full snapshot first: measured, a stale index clicked the next row's element.
+        return smoke.find(cmd("snapshot", {"full": True}).get("observation") or "", needle)
 
     def results():
         v = r.js("return window.__results")
@@ -355,14 +357,14 @@ def headless(a):
     row("download", "Download a file", "download not started: headless-download.bin")
     obs = cmd("snapshot", {"full": True}).get("observation") or ""
     # Pickers: the agent's click never taps them natively (B5); the select verb works.
-    for label, needle in (("select", "Apple"), ("date input", "type=date"), ("time input", "type=time"), ("color input", "type=color"), ("file input", "type=file")):
+    for label, needle in (("select", "Apple|Banana"), ("date input", "type=date"), ("time input", "type=time"), ("color input", "type=color"), ("file input", "type=file")):
         i = idx(needle)
         res = cmd("click", {"index": i}) if i is not None else {"ok": False, "error": "not found: " + needle}
         time.sleep(0.8)
         inp = d.state().get("lastInput")
         r.check("%s: the agent's click was synthetic (no native tap on a picker)" % label, res.get("ok") and inp == "synthetic", {"input": inp, "res": res.get("error")})
         unchanged(label)
-    i = idx("Apple")
+    i = idx("Apple|Banana")
     res = cmd("select", {"index": i, "value": "Banana"})
     r.check("select verb chose Banana", results().get("choice") == "b", results().get("choice"))
     # Worst case: a native tap on the file input anyway (the debug remote): the chooser is cancelled.

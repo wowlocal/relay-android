@@ -291,8 +291,9 @@ def main():
         return
     os.makedirs(a.shots, exist_ok=True)
     device = Device(a.serial)
-    # --popups opens and closes the person's own browsers itself (its person cases): no extra one kept there.
-    person = offscreen_begin(device, a, keep_person_page=not a.popups) if a.offscreen else None
+    # --popups and --context open and close the person's own browsers themselves (their person cases): no extra one
+    # kept there (--context's Clear Browsing History and closes would fail "untouched" by construction).
+    person = offscreen_begin(device, a, keep_person_page=not (a.popups or a.context)) if a.offscreen else None
     try:
         failed_count = run_all(a, device, base, token)
     finally:
@@ -339,6 +340,16 @@ def offscreen_end(device, a, person):
     comp = device.remote("composer").get("extra") or {}
     print("offscreen: chat on top at the end:", bool(comp.get("field")), comp.get("dialogId"))
     device.remote("stage-close")
+    # Leave no browser behind: the next suite counts browsers (measured: a kept one made popups' "nothing shown" 1).
+    for _ in range(4):
+        st = device.remote("state").get("extra") or {}
+        if not st.get("browsersShown") and not st.get("browsersMinimized"):
+            break
+        if st.get("browsersMinimized") and not st.get("browsersShown"):
+            device.remote("maximize")
+            time.sleep(1.5)
+        device.remote("close-browser")
+        time.sleep(1.5)
     print("offscreen:", device.remote("offscreen", on="0").get("extra"))
     return 0 if ok else 1
 
