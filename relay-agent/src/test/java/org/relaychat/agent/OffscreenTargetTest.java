@@ -95,9 +95,13 @@ public class OffscreenTargetTest {
         FakePlugin plugin = new FakePlugin();
         Fakes.Device a = device(plugin);
         Fakes.Page person = a.openPage();
+        a.screens.personLive = "https://news.example/story";
         JsonObject r = run(plugin, "click", "{\"index\":0}");
         assertFalse(r.get("ok").getAsBoolean());
         assertEquals("no_browser", r.get("error").getAsString());
+        // §4.1 rule 5 (O4): the detail names the person's live address, theirs, not the bot's.
+        String detail = r.has("detail") ? r.get("detail").getAsString() : r.toString();
+        assertTrue(detail, detail.contains("https://news.example/story") && detail.contains("page_text"));
         assertEquals("not asked: nothing to act on", 0, a.ui.asked.get());
         assertTrue(person.runtime.calls.isEmpty());
     }

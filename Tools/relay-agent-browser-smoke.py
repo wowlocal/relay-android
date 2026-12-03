@@ -282,6 +282,7 @@ def main():
     ap.add_argument("--person-page", default="http://127.0.0.1:8899/offscreen.html?person=1", help="--offscreen: the person's own minimized browser")
     # Offscreen O2/O3 (docs/relay/AGENT-OFFSCREEN.md §10.2): Tools/relay_agent_o2o3.py.
     ap.add_argument("--o2", action="store_true", help="with --offscreen: 1-5b with real taps on the cards, the pill, the request card and the notification (I can't via the features override against 0.8.1)")
+    ap.add_argument("--card-placement", action="store_true", help="O4: where the request card sits (no index: bottom; ring top half: bottom; ring bottom half: top), the keyboard, the fold; real taps")
     ap.add_argument("--background", action="store_true", help="with --offscreen: §7, commands claimed in the background with the run's service, none without; no presence from the background")
     a = ap.parse_args()
     # O4: offscreen is the default; --offscreen-off is the comparison run.
@@ -304,8 +305,9 @@ def main():
     person = None
     if a.offscreen:
         # No kept page of the person's where the mode relaunches the app (a minimized tab does not survive the
-        # process: "untouched" would fail by construction) or manages the person's browsers itself.
-        person = offscreen_begin(device, a, keep_person_page=not (a.popups or a.context or a.renderer or a.permissions or a.durability or a.no_person_page))
+        # process: "untouched" would fail by construction) or opens and minimizes the person's own browsers itself
+        # (--apps, --native-helpers: the Browser tile; the end check reads the last minimized browser).
+        person = offscreen_begin(device, a, keep_person_page=not (a.popups or a.context or a.renderer or a.permissions or a.durability or a.card_placement or a.apps or a.native_helpers or a.no_person_page))
     else:
         print("offscreen (comparison run):", device.remote("offscreen", on="0").get("extra"))
     failed_count_end = 0
@@ -397,7 +399,7 @@ def close_leftover_browsers(device):
 
 
 def run_all(a, device, base, token):
-    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "renderer", "context", "apps", "native_helpers", "agent", "widgets", "scrollbench", "popups", "o2", "background") if getattr(a, m)]
+    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "renderer", "context", "apps", "native_helpers", "agent", "widgets", "scrollbench", "popups", "o2", "background", "card_placement") if getattr(a, m)]
     if modes:
         spec = importlib.util.spec_from_file_location("relay_agent_modes", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_modes.py"))
         mods = importlib.util.module_from_spec(spec)
@@ -426,12 +428,13 @@ def run_all(a, device, base, token):
                 popups_spec.loader.exec_module(popups_mod)
                 failed += popups_mod.popups(run, a.popup_cases)
                 continue
-            if m in ("o2", "background") or (m == "keyboard" and a.offscreen):
+            if m in ("o2", "background", "card_placement") or (m == "keyboard" and a.offscreen):
                 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
                 o23_spec = importlib.util.spec_from_file_location("relay_agent_o2o3", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_o2o3.py"))
                 o23 = importlib.util.module_from_spec(o23_spec)
                 o23_spec.loader.exec_module(o23)
-                failed += (o23.offscreen_o2 if m == "o2" else o23.background_mode if m == "background" else o23.keyboard_offscreen)(run)
+                failed += (o23.offscreen_o2 if m == "o2" else o23.background_mode if m == "background"
+                           else o23.card_placement if m == "card_placement" else o23.keyboard_offscreen)(run)
                 continue
             fn = (mods.eval_mode if m == "eval" else apps_mod.apps if m == "apps" else native_mod.native_helpers if m == "native_helpers"
                   else native_mod.agent if m == "agent" else getattr(mods, m))

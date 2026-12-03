@@ -91,7 +91,7 @@ public final class Executor {
             if (command.action.equals("status")) {
                 return AgentResult.ok("no browser is open");
             }
-            return AgentResult.failure("no_browser", "no browser is open on the person's device; call open (with a url) first");
+            return AgentResult.failure("no_browser", host.noBrowserDetail());
         }
         runtime.setActing(true);
         try {
@@ -365,7 +365,7 @@ public final class Executor {
                     }
                 }
                 if (!host.handOver(command, reason, message, ringTop)) {
-                    return AgentResult.failure("no_browser", "no browser is open on the person's device; call open (with a url) first");
+                    return AgentResult.failure("no_browser", host.noBrowserDetail());
                 }
                 outcome = host.offscreen()
                         ? "handed the page to the person; they see your message on a card over the page with Done" + (command.handOverDeclinable() ? " and I can't" : "")
@@ -572,7 +572,7 @@ public final class Executor {
         int lines = EvalCode.lineCount(code);
         PageRuntime runtime = host.agentPage(false, null);
         if (runtime == null) {
-            return AgentResult.failure("no_browser", "no browser is open on the person's device; call open (with a url) first");
+            return AgentResult.failure("no_browser", host.noBrowserDetail());
         }
         runtime.setActing(true);
         try {

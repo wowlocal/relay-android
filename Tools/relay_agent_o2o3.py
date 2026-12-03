@@ -358,4 +358,131 @@ def keyboard_offscreen(r):
     pending.join(90)
     r.check("the draft is still there", draft in ((d.remote("composer").get("extra") or {}).get("text") or ""))
     d.remote("stop")
+    d.remote("compose", text="")  # leave bob's DM without the test's draft
+    if ime_shown(d):
+        d.adb("shell", "input keyevent KEYCODE_BACK")  # the keyboard down
     return r.finish("keyboard-offscreen")
+
+
+def wait_heads_up(d, limit=12.0):
+    """Until SystemUI has no pinned heads-up (Relay's in-app notification for a bot post covers the top)."""
+    began = time.time()
+    while time.time() - began < limit:
+        out = d.adb("shell", "dumpsys activity service com.android.systemui/.SystemUIService | grep -m1 headsUpPinned=")
+        if "headsUpPinned=true" not in out:
+            return
+        time.sleep(0.5)
+
+
+def card_placement(r):
+    """O4 (the lead's decision): where the request card sits on the watched page, with real taps and screenshots.
+    (a) no index: docked at the bottom, above the bar; the page (its WebView) ends above the card, so nothing of the page
+    is under it; a real tap into a field brings the keyboard: card and bar move above it, the field stays in view above
+    the card. (b) an index ringed in the top half: the bottom. (c) an index ringed in the bottom half: the top, away from
+    it. The chevron folds the card; Done (a real tap) ends each hand-over."""
+    a, d = r.a, r.d
+    r.check("offscreen is on", (d.remote("offscreen").get("extra") or {}).get("offscreen"))
+    d.remote("stage-close")
+    open_dm(r)
+    card, res = consent_by_card(r, a.page, "allow")
+    r.check("the bot's page is staged", res and res.get("ok") and d.state().get("placement") == "staged", res and res.get("error"))
+
+    def watch_and_card():
+        p = pv(d)
+        if p.get("pillRect"):
+            tap(r, p["pillRect"])
+        else:
+            d.remote("watch")
+        time.sleep(1.8)
+        return pv(d).get("requestCard") or {}
+
+    def bar_rect():
+        return (d.state().get("barRects") or {}).get("bar")
+
+    def done(rc):
+        if (rc.get("rects") or {}).get("done"):
+            tap(r, rc["rects"]["done"])
+            time.sleep(1.5)
+        d.remote("unwatch")
+        time.sleep(1.0)
+
+    # (a) No index.
+    r.step("navigate", {"url": a.page})
+    ho = r.step("hand_over", {"reason": "sign in", "message": "Please sign in with your e-mail, then tap Done."})
+    rc = watch_and_card()
+    card_r = (rc.get("rects") or {}).get("card") or {}
+    bar = bar_rect() or {}
+    web = d.remote("screen-rect").get("extra") or {}
+    print("  card", card_r, "bar", bar, "webview", web)
+    r.check("(a) no index: docked at the bottom", rc.get("docked") == "bottom", rc.get("docked"))
+    r.check("(a) the card sits above the bar", card_r and bar and card_r["y"] + card_r["h"] <= bar["y"], (card_r, bar))
+    r.check("(a) the page ends above the card (nothing of the page under it)", web and card_r and web["y"] + web["height"] <= card_r["y"], (web, card_r))
+    wait_heads_up(d)
+    r.shot("card-01-no-index-bottom.png", "O4: a hand-over without an index: the request card docked at the bottom above the bar; the page ends above it", "hand_over")
+    email = d.js("var e=document.getElementById('email'); e.scrollIntoView({block:'center'}); var b=e.getBoundingClientRect(); return {y:b.top+b.height/2, x:b.left+b.width/2, ih: innerHeight}", which="agent")
+    time.sleep(0.6)
+    web = d.remote("screen-rect").get("extra") or {}
+    if isinstance(email, dict) and web:
+        scale = web["width"] / 375.0 if web.get("width") else 2.0
+        d.tap(int(web["x"] + email["x"] * scale), int(web["y"] + email["y"] * scale))
+        time.sleep(2.0)
+    rc = pv(d).get("requestCard") or {}
+    card_r = (rc.get("rects") or {}).get("card") or {}
+    bar = bar_rect() or {}
+    web = d.remote("screen-rect").get("extra") or {}
+    ime = ime_shown(d)
+    field = d.js("var b=document.getElementById('email').getBoundingClientRect(); return {top:b.top, bottom:b.bottom, ih: innerHeight, focused: document.activeElement && document.activeElement.id}", which="agent")
+    print("  keyboard:", ime, "card", card_r, "bar", bar, "webview", web, "field", field)
+    r.check("(a) a real tap into the e-mail field brings the keyboard; the card and the bar stay above it, card over bar",
+            ime and card_r and bar and card_r["y"] + card_r["h"] <= bar["y"] and web and web["y"] + web["height"] <= card_r["y"], (ime, card_r, bar, web))
+    r.check("(a) the focused field is in view above the card (inside the page's shortened viewport)",
+            isinstance(field, dict) and field.get("focused") == "email" and field.get("bottom", 1e9) <= field.get("ih", 0) and field.get("top", -1) >= 0, field)
+    r.shot("card-02-keyboard.png", "O4: the person taps the e-mail field: the keyboard comes up, the card and the bar sit above it, the field stays in view above the card", "keyboard")
+    if ime:
+        d.adb("shell", "input keyevent BACK")
+        time.sleep(1.0)
+    rc = pv(d).get("requestCard") or {}
+    chev = (rc.get("rects") or {}).get("chevron")
+    if chev:
+        tap(r, chev)
+        time.sleep(0.8)
+    rc = pv(d).get("requestCard") or {}
+    r.check("(a) the chevron folds the card to one line (real tap)", rc.get("collapsed") is True, rc.get("text"))
+    r.shot("card-03-folded.png", "O4: the card folded by its chevron (one line at the bottom); the page grows back down to it", "fold")
+    if (rc.get("rects") or {}).get("chevron"):
+        tap(r, rc["rects"]["chevron"])
+        time.sleep(0.8)
+    rc = pv(d).get("requestCard") or {}
+    done(rc)
+    r.check("(a) Done (real tap) ended the hand-over", not d.state().get("handedOver"))
+
+    def handover_at(selector, where):
+        # Scroll the element to `where` (fraction of the viewport), take a fresh observation, ring it by its index.
+        d.js("var e=document.querySelector(%s); var b=e.getBoundingClientRect(); window.scrollBy(0, b.top + b.height/2 - innerHeight*%s); return true" % (json.dumps(selector), where), which="agent")
+        time.sleep(0.6)
+        snap = r.step("snapshot")
+        obs = snap.get("observation") or ""
+        label = {"#go": "Search", "#login button[type=submit]": "Sign in"}[selector]
+        idx = None
+        for line in obs.splitlines():
+            m = re.match(r"\s*\[(\d+)\]\s*<button>" + re.escape(label) + r"</button>", line)
+            if m:
+                idx = int(m.group(1))
+        return r.step("hand_over", {"reason": "tap it", "message": "Please tap the ringed \"%s\" button, then tap Done." % label, "index": idx}), idx
+
+    # (b) Ringed in the top half: the bottom.
+    ho, idx = handover_at("#go", "0.25")
+    rc = watch_and_card()
+    r.check("(b) index %s ringed in the top half: the card docks at the bottom" % idx, ho.get("ok") and idx is not None and rc.get("docked") == "bottom", (ho.get("outcome"), rc.get("docked")))
+    wait_heads_up(d)
+    r.shot("card-04-ring-top-card-bottom.png", "O4: the ringed \"Search\" button in the top half; the card at the bottom, away from it", "hand_over")
+    done(rc)
+    # (c) Ringed in the bottom half: the top.
+    ho, idx = handover_at("#login button[type=submit]", "0.75")
+    rc = watch_and_card()
+    r.check("(c) index %s ringed in the bottom half: the card goes to the top" % idx, ho.get("ok") and idx is not None and rc.get("docked") == "top", (ho.get("outcome"), rc.get("docked")))
+    wait_heads_up(d)
+    r.shot("card-05-ring-bottom-card-top.png", "O4: the ringed \"Sign in\" button in the bottom half; the card at the top, away from it", "hand_over")
+    done(rc)
+    r.step("close")
+    return r.finish("card-placement")

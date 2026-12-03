@@ -481,7 +481,16 @@ def apps(r):
             r.d.remote("allow")
         time.sleep(0.5)
     pending_res = pending.join(60)
-    r.check("the agent's snapshot works on the tile's browser", pending_res.get("ok") and "8893" in (pending_res.get("url") or ""), {k: pending_res.get(k) for k in ("ok", "url", "error")})
+    if getattr(r.a, "offscreen", False):
+        # Offscreen (AGENT-OFFSCREEN.md §4.1 rule 5): the person's own browser is never the bot's; with no page of its
+        # own the bot gets no_browser naming the person's live address (it can open it, or read it with page_text).
+        said = " ".join(str(pending_res.get(k) or "") for k in ("detail", "outcome", "error"))
+        r.check("offscreen: the agent's snapshot does not act on the person's tile browser: no_browser naming its address",
+                pending_res.get("error") == "no_browser" and "8893/index.html" in said, said[:300])
+        r.d.remote("close-browser")  # the person closes their browser
+        time.sleep(1.5)
+    else:
+        r.check("the agent's snapshot works on the tile's browser", pending_res.get("ok") and "8893" in (pending_res.get("url") or ""), {k: pending_res.get(k) for k in ("ok", "url", "error")})
     st = x.state()
     r.check("about:blank is not in the browser's history (Recently Visited)", not st.get("historyHasBlank"), st.get("historyHasBlank"))
     r.step("close", {})

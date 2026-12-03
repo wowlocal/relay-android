@@ -45,4 +45,12 @@ public interface ExecutorHost {
 
     /** The page at {@code url} is the bot's own app (its code needs no permission: {@code approval: app}). */
     boolean isOwnApp(String url, String botUserId);
+
+    /**
+     * The no_browser detail. Offscreen (§4.1 rule 5): the person's own browser is never the bot's, so the detail names
+     * the address it shows, if any: the bot can open it, or read it with page_text.
+     */
+    default String noBrowserDetail() {
+        return "no browser is open on the person's device; call open (with a url) first";
+    }
 }

@@ -274,10 +274,20 @@ def native_helpers(r):
             d.remote("allow")
         time.sleep(0.5)
     res = pending.join(60) or {}
-    r.check("the agent's snapshot works on the tile's browser (github.com)", res.get("ok") and "github.com" in (res.get("url") or ""), {k: res.get(k) for k in ("ok", "url", "error")})
-    r.shot("native-02-browser-tile-agent.png", "The bot's snapshot on the tile's browser: the agent bar on it as on any browser", "browser-tile")
-    r.step("close", {})
-    time.sleep(1.0)
+    if getattr(r.a, "offscreen", False):
+        # Offscreen (AGENT-OFFSCREEN.md §4.1 rule 5): the person's own browser is never the bot's: no_browser, naming
+        # the person's live address; the person closes their browser.
+        said = " ".join(str(res.get(k) or "") for k in ("detail", "outcome", "error"))
+        r.check("offscreen: the agent's snapshot does not act on the person's tile browser (github.com): no_browser naming its address",
+                res.get("error") == "no_browser" and "github.com" in said, said[:300])
+        r.shot("native-02-browser-tile-agent.png", "Offscreen: the bot's snapshot left the person's own browser alone (no_browser)", "browser-tile")
+        d.remote("close-browser")
+        time.sleep(1.5)
+    else:
+        r.check("the agent's snapshot works on the tile's browser (github.com)", res.get("ok") and "github.com" in (res.get("url") or ""), {k: res.get(k) for k in ("ok", "url", "error")})
+        r.shot("native-02-browser-tile-agent.png", "The bot's snapshot on the tile's browser: the agent bar on it as on any browser", "browser-tile")
+        r.step("close", {})
+        time.sleep(1.0)
 
     # 2. Signed out, then a sign-in in Relay's browser, then relay.fetch.
     res = h.open()

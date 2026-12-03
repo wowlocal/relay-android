@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import org.relaychat.agent.page.PageRuntime;
+import org.relaychat.agent.observe.PageSnapshot;
 import org.relaychat.agent.policy.AgentText;
 import org.relaychat.agent.policy.EvalGrants;
 import org.relaychat.agent.policy.Permissions;
@@ -899,7 +900,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             if (command.action.equals("close") || command.action.equals("status")) {
                 return AgentResult.ok("no browser is open");
             }
-            return AgentResult.failure("no_browser", "no browser is open on the person's device; call open (with a url) first");
+            return AgentResult.failure("no_browser", noBrowserDetail());
         }
         boolean allowed = onSession(new Callable<Boolean>() {
             @Override
@@ -1513,6 +1514,23 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     @Override
     public boolean offscreen() {
         return offscreen;
+    }
+
+    @Override
+    public String noBrowserDetail() {
+        String plain = "no browser is open on the person's device; call open (with a url) first";
+        if (!offscreen) return plain;
+        String live = null;
+        try {
+            live = screens.personLiveUrl();
+        } catch (RuntimeException ignored) {
+        }
+        if (live == null || !(live.startsWith("https://") || live.startsWith("http://"))) {
+            return "no page of yours is open; call open (with a url) first";
+        }
+        // §4.1 rule 5: the person's own browser is never the bot's.
+        return "no page of yours is open; the person's own browser shows " + PageSnapshot.prefix(live, 300)
+                + " (it is theirs, not yours): open that address in your own page, or read it with page_text";
     }
 
     /**

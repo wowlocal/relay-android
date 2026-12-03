@@ -16,6 +16,7 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.relay.bridge.RelayHooks;
 import org.telegram.ui.ArticleViewer;
 import org.telegram.ui.ActionBar.BottomSheetTabs;
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.ui.LaunchActivity;
 
 import java.io.File;
@@ -823,6 +824,11 @@ public final class RelayAgentDebug {
     /** Main thread: the open chat's composer (rects in display px for `adb shell input tap`). */
     static JsonObject composerState() {
         org.telegram.ui.ActionBar.BaseFragment f = LaunchActivity.getSafeLastFragment();
+        if (!(f instanceof org.telegram.ui.ChatActivity) && LaunchActivity.instance != null && AndroidUtilities.isTablet()
+                && LaunchActivity.instance.getRightActionBarLayout() != null) {
+            // The tablet layout: the chat is in the right pane.
+            f = LaunchActivity.instance.getRightActionBarLayout().getLastFragment();
+        }
         if (!(f instanceof org.telegram.ui.ChatActivity)) return null;
         org.telegram.ui.ChatActivity chat = (org.telegram.ui.ChatActivity) f;
         org.telegram.ui.Components.ChatActivityEnterView enter = chat.getChatActivityEnterView();
