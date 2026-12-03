@@ -2786,7 +2786,7 @@ before each tap (`bot-banners/incident-…png`).
 
 Branch `relay-widget-only` (from `relay-agent-browser` at `4455090f1`). The owner: "On the apps page, a link to a website
 is tied to a widget. I want to have the ability to have a widget without a website link." Same manifest keys as iOS,
-the server plugin and Hermes. **Code, JVM tests and a build only: not run on a device yet** (the lead schedules device
+the server plugin (0.9.2, which accepts widget-only apps) and Hermes (plugin 0.13.0). **Code, JVM tests and a build only: not run on a device yet** (the lead schedules device
 time).
 
 ### 20.1 The manifest
@@ -2886,3 +2886,8 @@ widget's route shows the same.
   - remove all → the fallback icon → a real tap brings the widgets back;
   - an `opens: false` widget on a normal app (the icon stays and opens the app, the widget opens nothing);
   - delete.
+- Results (2026-12-03): `Tools/relay-agent-check.sh --jvm` passed **254 tests, 0 failed** (`WidgetOnlyAppsTest` 15
+  new, `AppVerbsTest` 12). `./gradlew :relay-agent-android:assembleDebug :relay-agent-android:lintDebug
+  :TMessagesProj:compileDebugJavaWithJavac` passed (lint with NewApi fatal is clean). No APK was built: the native
+  submodules are not checked out in this worktree, and a fresh CMake build is long. Build it with
+  `Tools/relay-build.sh` before the device run.
