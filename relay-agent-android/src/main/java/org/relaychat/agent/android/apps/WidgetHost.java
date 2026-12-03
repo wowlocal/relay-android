@@ -327,7 +327,8 @@ public final class WidgetHost {
         AppWebPage page = AppWebPage.createWidget(env.context(), key.app, env.account(), source, e.spec, key.size, theme, new AppWebPage.Host() {
             @Override
             public void openExternal(String url) {
-                // A widget's links to websites open the app instead (it decides what to show).
+                // A widget's links to websites open the app instead (it decides what to show); not one that opens nothing.
+                if (!e.spec.opens) return;
                 env.openApp(key, e.spec.open);
             }
 
@@ -358,6 +359,10 @@ public final class WidgetHost {
 
             @Override
             public void onOpen(String path) {
+                if (!e.spec.opens) {
+                    note(key + ": open " + path + " ignored (the widget does not open its app)");
+                    return;
+                }
                 env.openApp(key, path);
             }
 

@@ -22,6 +22,8 @@ Cases (iOS's numbering):
   8. snapshots on disk; the apps renderer terminated: the tiles fall back to their snapshots, the pages come back ready
   9. snapshotOnly: no live pages but the interactive one; back to live
  10. a version without the bad widget drops it; a rollback brings it back; delete removes tiles and snapshots
+
+`--widget-only` (widget_only, UNVERIFIED on a device): relay.json "page": false and a widget's "opens": false (§20).
 """
 import base64, json, os, subprocess, time
 
@@ -445,6 +447,190 @@ def widgets(r):
     json.dump(timings, open(os.path.join(a.shots, "widgets-timings.json"), "w"), indent=1, ensure_ascii=False)
     print("timings:", json.dumps(timings)[:800])
     return r.finish("widgets")
+
+
+# Widget-only apps (docs/relay/AGENT-BROWSER.md §20): relay.json "page": false, and "opens": false on one widget.
+WIDGET_ONLY_PAGES = {
+    # Interactive: its button counts in the app's localStorage; a tap elsewhere opens nothing. Shows the data too.
+    "status.html": "<!doctype html><link rel=stylesheet href=w.css><div>server <span id=o></span></div><div class=n id=n>0</div><div id=d>-</div><button id=b data-relay-action style='font-size:18px;width:100%;height:44px'>+1</button><script>document.getElementById('o').textContent=String(relay.widget.opens); const k='smoke.wo'; const r=()=>document.getElementById('n').textContent=localStorage.getItem(k)||0; document.getElementById('b').onclick=()=>{localStorage.setItem(k,String(Number(localStorage.getItem(k)||0)+1)); r();}; const show=async()=>{const d=await relay.data('n'); document.getElementById('d').textContent=d?d.value:'none';}; relay.onData(show); r(); show().then(()=>relay.widget.ready());</script>",
+    # Plain, with a link to another page of the app (refused: it does not open).
+    "plain.html": "<!doctype html><link rel=stylesheet href=w.css><div>plain</div><a id=l href='/other.html'>other</a><script>relay.widget.ready()</script>",
+}
+WIDGET_ONLY_MANIFEST = {"page": False, "widgets": [
+    {"id": "status", "name": "Server", "entry": "status.html", "sizes": ["s", "m"], "interactive": True},
+    {"id": "plain", "name": "Plain", "entry": "plain.html", "sizes": ["s"]},
+]}
+
+
+def widget_only_files(manifest, pages, index=False):
+    out = {"w.css": WIDGET_CSS}
+    if index:
+        out["index.html"] = "<!doctype html><h1 style='margin:90px 20px'>Smoke Opens</h1>"
+    out.update(pages)
+    out["relay.json"] = json.dumps(manifest)
+    return {k: base64.b64encode(v.encode()).decode() for k, v in out.items()}
+
+
+def widget_only(r):
+    """--widget-only: widget-only apps (page: false) and a widget with opens: false. UNVERIFIED: written with the
+    feature (2026-12-03), not yet run on a device; the lead schedules device time."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("relay_agent_apps", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_apps.py"))
+    appsmod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(appsmod)
+    a, d = r.a, r.d
+    x = appsmod.Apps(r)
+
+    def wjs(app_id, widget, code, size=None, timeout="8000"):
+        extras = {"app": app_id, "widget": widget, "code": code, "timeout": timeout}
+        if size:
+            extras["size"] = size
+        res = x.remote("widget-js", **extras)
+        return (res.get("extra") or {}).get("value") if res.get("ok") else None
+
+    def wstate():
+        return (x.remote("widgets").get("extra") or {})
+
+    def entry(st, key):
+        return next((e for e in st.get("entries", []) if e.get("key") == key), {})
+
+    def wait_for(fn, timeout=8.0, every=0.4):
+        end = time.time() + timeout
+        value = fn()
+        while not value and time.time() < end:
+            time.sleep(every)
+            value = fn()
+        return value
+
+    def tile_frame(item):
+        return next((t["frame"] for t in wstate().get("tiles", []) if t.get("item") == item), None)
+
+    x.remote("tab")
+    x.remote("bench-close")
+    time.sleep(1.0)
+    status, app = x.api("POST", "", {"user_id": a.user, "channel_id": a.channel, "slug": "smoke-widget-only", "name": "Smoke Server", "icon": "🖥", "color": "#5856d6"})
+    r.check("wo. create the widget-only app", status == 201, {"status": status, "app": app})
+    if status != 201:
+        return r.finish("widget-only")
+    app_id = app["id"]
+    other_id = None
+    try:
+        status, out = x.api("POST", f"/{app_id}/versions", {"files": widget_only_files({"page": False}, {}), "message": "no widgets"})
+        r.check("wo. the plugin refuses page: false without widgets (400 bad_manifest)", status == 400 and out.get("error") == "bad_manifest", {"status": status, "out": out})
+        status, out = x.api("POST", f"/{app_id}/versions", {"files": widget_only_files(WIDGET_ONLY_MANIFEST, WIDGET_ONLY_PAGES), "message": "v1"})
+        r.check("wo. v1 (no index.html) stored", status == 200 and (out.get("version") or {}).get("id") == "v1", {"status": status, "out": out})
+
+        # The tab: the two widgets, no icon; the manifests say page false.
+        x.remote("pull")
+        st = wait_for(lambda: (lambda s: s if any(i.startswith("widget:" + app_id) for i in s.get("layout", [])) else None)(x.state()), 12) or {}
+        layout = st.get("layout", [])
+        r.check("wo. the widgets are on the tab and the app has no icon tile",
+                f"widget:{app_id}/status:s" in layout and f"widget:{app_id}/plain:s" in layout and f"app:{app_id}" not in layout, layout[:8])
+        m = (st.get("manifests") or {}).get(app_id, {})
+        r.check("wo. the manifest: page false, both widgets noopen", m.get("page") is False and m.get("widgets") == ["status:sm:interactive:noopen", "plain:s:plain:noopen"], m)
+        r.check("wo. a widget-only app adds nothing to the tab's badge", not any(a_.get("id") == app_id and a_.get("badge") for a_ in st.get("apps", [])), [a_ for a_ in st.get("apps", []) if a_.get("id") == app_id])
+        x.remote("tab-scroll", y="0")
+        ready = wait_for(lambda: entry(wstate(), f"{app_id}/status:s").get("ready") and entry(wstate(), f"{app_id}/plain:s").get("ready"), 15)
+        r.check("wo. both widgets render ready", ready, {k: entry(wstate(), k).get("ready") for k in (f"{app_id}/status:s", f"{app_id}/plain:s")})
+        r.check("wo. relay.widget.opens is false in the widget", wjs(app_id, "status", "return relay.widget.opens") is False)
+        time.sleep(1.0)
+        r.shot("widget-only-01-tab.png", "A widget-only app: its two widgets on the tab, no icon tile", "widget-only")
+
+        # A real tap on the plain widget: nothing opens.
+        frame = tile_frame(f"widget:{app_id}/plain:s")
+        if frame:
+            d.tap(int(frame[0] + frame[2] * 0.8), int(frame[1] + frame[3] * 0.8))
+        time.sleep(1.5)
+        st = x.state()
+        r.check("wo. a real tap on the plain widget opens nothing (no app screen)", frame and st.get("top") != "RelayAppScreen", {"top": st.get("top"), "frame": frame})
+        tapped = x.remote("tap", app=app_id, widget="plain")
+        r.check("wo. the debug tap answers opened: false with the reason", tapped.get("ok") and (tapped.get("extra") or {}).get("opened") is False and "page: false" in (tapped.get("extra") or {}).get("reason", ""), tapped)
+        warned = wjs(app_id, "plain", "const w=[]; const o=console.warn; console.warn=(...a)=>{w.push(a.join(' ')); o.apply(console,a)}; relay.widget.open('/x'); console.warn=o; return w")
+        r.check("wo. relay.widget.open() does nothing and warns", isinstance(warned, list) and any("does not open its app" in s_ for s_ in warned) and x.state().get("top") != "RelayAppScreen", warned)
+        wjs(app_id, "plain", "document.getElementById('l').click(); return 1")
+        time.sleep(1.0)
+        r.check("wo. a link to another page of the app does nothing", x.state().get("top") != "RelayAppScreen")
+
+        # The interactive widget: its button still counts; a tap elsewhere opens nothing.
+        frame = tile_frame(f"widget:{app_id}/status:s")
+        rect = wjs(app_id, "status", "const r = document.getElementById('b').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2, innerWidth]")
+        wjs(app_id, "status", "localStorage.setItem('smoke.wo', '0'); return 0")
+        if frame and isinstance(rect, list):
+            scale = frame[2] / max(1.0, rect[2])
+            d.tap(int(frame[0] + rect[0] * scale), int(frame[1] + rect[1] * scale))
+            count = wait_for(lambda: wjs(app_id, "status", "return localStorage.getItem('smoke.wo')") == "1", 5)
+            r.check("wo. a real tap on the interactive widget's button counts (1)", count, wjs(app_id, "status", "return localStorage.getItem('smoke.wo')"))
+            d.tap(int(frame[0] + frame[2] / 2), int(frame[1] + 14 * scale))
+            time.sleep(1.5)
+            r.check("wo. a real tap outside the button opens nothing", x.state().get("top") != "RelayAppScreen", x.state().get("top"))
+        else:
+            r.check("wo. the interactive widget's tile and button are found", False, {"frame": frame, "rect": rect})
+
+        # The menu: no Open item; Size, Remove Widget, Ask, Reset Data, Delete.
+        frame = tile_frame(f"widget:{app_id}/status:s")
+        if frame:
+            d.long_press(int(frame[0] + frame[2] / 2), int(frame[1] + frame[3] / 2), 900)
+            time.sleep(0.8)
+            items = [i.get("text") for i in (x.ui().get("menu") or [])]
+            r.check("wo. the widget's menu: Size, Remove Widget, Ask, Reset Data, Delete, and no Open",
+                    all(t in items for t in ("Size", "Remove Widget", "Reset Data", "Delete")) and not any((t or "").startswith("Open") for t in items), items)
+            r.shot("widget-only-02-menu.png", "A widget-only app's widget menu: no Open", "widget-only")
+            d.adb("shell", "input keyevent KEYCODE_BACK")
+            time.sleep(0.6)
+
+        # Data refreshes it.
+        status, _ = r.http("PUT", PLUGIN + f"/v1/apps/{app_id}/data/n", 7)
+        seen = wait_for(lambda: wjs(app_id, "status", "return document.getElementById('d').textContent") == "7", 8)
+        r.check("wo. a data push refreshes the widget (7)", status == 200 and seen, {"status": status})
+
+        # The agent: app_open refused, app_report renders.
+        res = r.step("app_open", {"app": app_id}, timeout=30)
+        r.check("wo. app_open answers no_page", res.get("ok") is False and res.get("error") == "no_page" and "widget-only" in (res.get("outcome") or ""), {"error": res.get("error"), "outcome": res.get("outcome")})
+        res = r.step("app_report", {"app": app_id, "version": "v1", "wait_ms": 2000}, timeout=40)
+        ws = res.get("widgets") or []
+        r.check("wo. app_report renders both widgets (open false, page false, opens false)",
+                res.get("ok") and res.get("open") is False and res.get("page") is False and len(ws) == 2 and all(w.get("rendered") and w.get("opens") is False for w in ws),
+                {"open": res.get("open"), "page": res.get("page"), "widgets": [(w.get("id"), w.get("rendered"), w.get("opens")) for w in ws]})
+
+        # Remove both: the fallback icon; a tap on it brings them back and it goes.
+        x.remote("widget-remove", app=app_id, widget="plain")
+        x.remote("widget-remove", app=app_id, widget="status")
+        time.sleep(1.0)
+        st = x.state()
+        r.check("wo. all widgets removed: the fallback icon shows", f"app:{app_id}" in st.get("layout", []), st.get("layout", [])[:6])
+        r.shot("widget-only-03-fallback.png", "All its widgets removed: the widget-only app's fallback icon", "widget-only")
+        icon = x.tile("app:" + app_id)
+        if icon:
+            d.tap(icon["frame"]["cx"], icon["frame"]["cy"])
+        st = wait_for(lambda: (lambda s: s if f"widget:{app_id}/status:s" in s.get("layout", []) else None)(x.state()), 6) or {}
+        layout = st.get("layout", [])
+        r.check("wo. a real tap on the fallback icon brings both widgets back and the icon goes; no app screen",
+                f"widget:{app_id}/status:s" in layout and f"widget:{app_id}/plain:s" in layout and f"app:{app_id}" not in layout and st.get("top") != "RelayAppScreen",
+                {"layout": layout[:6], "top": st.get("top")})
+
+        # A normal app with an opens: false widget keeps its icon, which opens the app; the widget opens nothing.
+        status, other = x.api("POST", "", {"user_id": a.user, "channel_id": a.channel, "slug": "smoke-opens", "name": "Smoke Opens", "icon": "🔒", "color": "#ff9500"})
+        if status == 201:
+            other_id = other["id"]
+            manifest = {"widgets": [{"id": "plain", "name": "Plain", "entry": "plain.html", "sizes": ["s"], "opens": False}]}
+            status, _ = x.api("POST", f"/{other_id}/versions", {"files": widget_only_files(manifest, WIDGET_ONLY_PAGES, index=True), "message": "v1"})
+            x.remote("pull")
+            st = wait_for(lambda: (lambda s: s if f"widget:{other_id}/plain:s" in s.get("layout", []) else None)(x.state()), 12) or {}
+            r.check("wo. opens: false on a normal app: the widget and the icon are both on the tab", f"app:{other_id}" in st.get("layout", []), st.get("layout", [])[:8])
+            tapped = x.remote("tap", app=other_id, widget="plain")
+            r.check("wo. …its widget opens nothing (opens: false)", (tapped.get("extra") or {}).get("opened") is False and "opens: false" in (tapped.get("extra") or {}).get("reason", ""), tapped)
+            tapped = x.remote("tap", app=other_id)
+            st = wait_for(lambda: (lambda s: s if s.get("top") == "RelayAppScreen" else None)(x.state()), 8) or {}
+            r.check("wo. …its icon opens the app", st.get("top") == "RelayAppScreen", {"tap": tapped, "top": st.get("top")})
+            x.remote("close", app=other_id)
+            time.sleep(1.0)
+    finally:
+        status, _ = x.api("DELETE", f"/{app_id}")
+        gone = wait_for(lambda: not any(app_id in i for i in x.state().get("layout", [])), 10)
+        r.check("wo. delete: every tile of the widget-only app is gone", status == 200 and gone, {"status": status})
+        if other_id:
+            x.api("DELETE", f"/{other_id}")
+    return r.finish("widget-only")
 
 
 def scrollbench(r, matrix="quick"):

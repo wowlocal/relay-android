@@ -17,16 +17,30 @@ import java.util.TreeSet;
  * last opened ("fresh", the NEW badge), and every app's widgets as its head declares them (so the tab never reads a
  * version's files to lay itself out). New apps and widgets go in at the top once (after the Browser) and then stay
  * where they are. Not thread-safe: the apps lane owns it.
+ *
+ * <p>A widget-only app ({@code "page": false}, docs/relay/AGENT-BROWSER.md §20) has no icon item while one of its
+ * widgets is on the tab; when none is (the person removed them all), its icon comes back as a fallback (a tap shows
+ * its widgets again, its menu has Show Widget ▸ and Delete), and goes away when one of its widgets is shown again.
  */
 public final class LayoutState {
     /** One app's widgets as a version declares them. */
     public static final class AppWidgets {
         public final String version;
         public final List<AppManifest.Widget> widgets;
+        /** The version's {@code relay.json} {@code page} (false: a widget-only app); absent in the file = true. */
+        public final boolean page;
+        /** {@link AppManifest#PARSER_REVISION} of the parse (0: before revisions); an older one is read again. */
+        public final int parser;
 
         public AppWidgets(String version, List<AppManifest.Widget> widgets) {
+            this(version, widgets, true, AppManifest.PARSER_REVISION);
+        }
+
+        public AppWidgets(String version, List<AppManifest.Widget> widgets, boolean page, int parser) {
             this.version = version;
             this.widgets = new ArrayList<AppManifest.Widget>(widgets);
+            this.page = page;
+            this.parser = parser;
         }
     }
 
@@ -101,14 +115,46 @@ public final class LayoutState {
                     if (!firstLaunch) fresh.add(key);
                 }
             }
-            if (!items.contains(GridItem.app(app.id)) && !inserted.contains(GridItem.app(app.id))) {
+            boolean icon = hasPage(app.id) || (!hasWidgetIn(items, app.id) && !hasWidgetIn(inserted, app.id));
+            if (icon && !items.contains(GridItem.app(app.id)) && !inserted.contains(GridItem.app(app.id))) {
                 inserted.add(GridItem.app(app.id));
             }
         }
         if (!inserted.isEmpty()) {
             items.addAll(items.indexOf(GridItem.BROWSER) + 1, inserted);
         }
+        // A widget-only app keeps no icon while one of its widgets is on the tab (it was an app with a page before).
+        for (AppRef app : apps) {
+            if (!hasPage(app.id) && hasWidgetIn(items, app.id)) items.remove(GridItem.app(app.id));
+        }
         return !before.equals(Util.toJson(toJson()));
+    }
+
+    /** False for a widget-only app ({@code "page": false} in its head); true when its head is not known yet. */
+    public boolean hasPage(String app) {
+        AppWidgets w = manifests.get(app);
+        return w == null || w.page;
+    }
+
+    /** The app's icon on the tab is the widget-only fallback (none of its widgets is on the tab). */
+    public boolean isFallbackIcon(String app) {
+        return !hasPage(app) && items.contains(GridItem.app(app));
+    }
+
+    /** The app's widgets that are not on the tab (Show Widget ▸), in declared order. */
+    public List<AppManifest.Widget> hiddenWidgets(String app) {
+        List<AppManifest.Widget> out = new ArrayList<AppManifest.Widget>();
+        for (AppManifest.Widget w : widgets(app)) {
+            if (indexOfWidget(app + "/" + w.id) < 0) out.add(w);
+        }
+        return out;
+    }
+
+    private static boolean hasWidgetIn(List<GridItem> list, String app) {
+        for (GridItem item : list) {
+            if (item.type == GridItem.Type.WIDGET && item.app.equals(app)) return true;
+        }
+        return false;
     }
 
     public List<AppManifest.Widget> widgets(String app) {
@@ -137,12 +183,22 @@ public final class LayoutState {
         String key = app + "/" + widget;
         removed.add(key);
         fresh.remove(key);
-        for (Iterator<GridItem> it = items.iterator(); it.hasNext(); ) {
-            if (key.equals(it.next().widgetKey())) it.remove();
+        int at = -1;
+        for (int i = items.size() - 1; i >= 0; i--) {
+            if (key.equals(items.get(i).widgetKey())) {
+                items.remove(i);
+                at = i;
+            }
+        }
+        // A widget-only app's last widget gone: its icon comes back where the widget was, so the person can get the
+        // widgets back (a tap, Show Widget ▸) or delete the app.
+        if (!hasPage(app) && manifests.containsKey(app) && !hasWidgetIn(items, app) && !items.contains(GridItem.app(app))) {
+            int browser = items.indexOf(GridItem.BROWSER);
+            items.add(Math.max(at >= 0 ? at : browser + 1, browser + 1), GridItem.app(app));
         }
     }
 
-    /** Show Widget: back at the top, at its default size. */
+    /** Show Widget: back at the top, at its default size (a widget-only app's fallback icon goes). */
     public void showWidget(String app, String widget) {
         String key = app + "/" + widget;
         removed.remove(key);
@@ -151,6 +207,17 @@ public final class LayoutState {
             return;
         }
         items.add(items.indexOf(GridItem.BROWSER) + 1, GridItem.widget(app, widget, spec.defaultSize));
+        if (!hasPage(app)) items.remove(GridItem.app(app));
+    }
+
+    /**
+     * A tap on a widget-only app's fallback icon: every widget of the app that is not on the tab comes back (as Show
+     * Widget for each, in declared order at the top). True when any did.
+     */
+    public boolean showAllWidgets(String app) {
+        List<AppManifest.Widget> hidden = hiddenWidgets(app);
+        for (int i = hidden.size() - 1; i >= 0; i--) showWidget(app, hidden.get(i).id);
+        return !hidden.isEmpty();
     }
 
     /** The person opened the app: its widgets are no longer new. */
@@ -208,6 +275,8 @@ public final class LayoutState {
         for (Map.Entry<String, AppWidgets> e : manifests.entrySet()) {
             JsonObject entry = new JsonObject();
             entry.addProperty("version", e.getValue().version);
+            entry.addProperty("parser", e.getValue().parser);
+            if (!e.getValue().page) entry.addProperty("page", false); // absent = true (older files)
             JsonArray w = new JsonArray();
             for (AppManifest.Widget spec : e.getValue().widgets) w.add(spec.toJson());
             entry.add("widgets", w);
@@ -246,7 +315,10 @@ public final class LayoutState {
                     }
                 }
                 String version = Util.str(entry, "version");
-                if (version != null) state.manifests.put(e.getKey(), new AppWidgets(version, widgets));
+                if (version != null) {
+                    state.manifests.put(e.getKey(), new AppWidgets(version, widgets, Util.bool(entry, "page", true),
+                            (int) Util.num(entry, "parser", 0)));
+                }
             }
         }
         return state;

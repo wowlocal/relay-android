@@ -152,10 +152,13 @@ public final class AppSync {
         return d;
     }
 
-    /** "New" (never opened), "Updated" (a head since it was opened), or null. */
+    /**
+     * "New" (never opened), "Updated" (a head since it was opened), or null. A widget-only app has none (it is never
+     * opened; its new widgets carry their own NEW, cleared by a tap on one of them), so it never counts in the tab's badge.
+     */
     public synchronized String badge(String id) {
         AppSummary app = app(id);
-        if (app == null || app.headVersion() == null) {
+        if (app == null || app.headVersion() == null || !layout.hasPage(id)) {
             return null;
         }
         String seen = seenHeads.get(id);
@@ -235,6 +238,22 @@ public final class AppSync {
             cache.writeLayout(layout);
         }
         listener.changed();
+    }
+
+    /** A tap on a widget-only app's fallback icon: all its removed widgets come back. True when any did. */
+    public boolean showAllWidgets(String app) {
+        boolean any;
+        synchronized (this) {
+            any = layout.showAllWidgets(app);
+            if (any) cache.writeLayout(layout);
+        }
+        if (any) listener.changed();
+        return any;
+    }
+
+    /** False for a widget-only app ({@code "page": false} in the head this device read); true when not known yet. */
+    public synchronized boolean hasPage(String app) {
+        return layout.hasPage(app);
     }
 
     /** Deletes the app on the server (for every device), then here: its cache and storage. False when refused. */
@@ -499,7 +518,8 @@ public final class AppSync {
             String head = app.headVersion();
             if (head == null) continue;
             LayoutState.AppWidgets known = layout.manifests.get(app.id);
-            if (known != null && known.version.equals(head)) continue;
+            // Read again when an older parser read it (it may have missed page / opens).
+            if (known != null && known.version.equals(head) && known.parser == AppManifest.PARSER_REVISION) continue;
             AppSnapshot snapshot = snapshot(app.id, head);
             if (snapshot == null) continue;
             List<AppManifest.Widget> widgets = snapshot.manifest().widgets;
@@ -508,7 +528,7 @@ public final class AppSync {
                     if (snapshot.manifest().widget(before.id) == null) forgotten.add(new String[]{app.id, before.id});
                 }
             }
-            layout.manifests.put(app.id, new LayoutState.AppWidgets(head, widgets));
+            layout.manifests.put(app.id, new LayoutState.AppWidgets(head, widgets, snapshot.manifest().page, AppManifest.PARSER_REVISION));
         }
         List<AppSummary> newestFirst = new ArrayList<AppSummary>(apps);
         Collections.sort(newestFirst, new Comparator<AppSummary>() {

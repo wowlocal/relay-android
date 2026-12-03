@@ -126,6 +126,14 @@ public class AppVerbsTest {
             return showsWidgets;
         }
 
+        /** False: the app is widget-only (relay.json "page": false). */
+        volatile boolean page = true;
+
+        @Override
+        public boolean hasPage(String appId) {
+            return page;
+        }
+
         volatile JsonArray frontWidgets;
         volatile byte[] sheet;
         volatile boolean showsWidgets;
@@ -350,5 +358,52 @@ public class AppVerbsTest {
         assertTrue(r.get("ok").getAsBoolean());
         assertEquals(1, mine.closed);
         assertEquals(0, d.ui.asked.get());
+    }
+
+    @Test
+    public void appOpenOnAWidgetOnlyAppAnswersNoPageAndShowsNothing() {
+        FakePlugin plugin = new FakePlugin();
+        Apps[] apps = new Apps[1];
+        Fakes.Device d = device(plugin, apps);
+        apps[0].page = false;
+        JsonObject r = run(plugin, "app_open", "{\"app\":\"counter\"}");
+        assertFalse(r.toString(), r.get("ok").getAsBoolean());
+        assertEquals("no_page", str(r, "error"));
+        assertEquals("counter is a widget-only app (relay.json page: false): it has no page to open; app_report shows its widgets", str(r, "outcome"));
+        assertFalse(r.get("page").getAsBoolean());
+        assertTrue("nothing was shown", apps[0].open == null);
+        assertEquals(0, d.ui.asked.get());
+        // Another bot's app is still not_your_app (checked first), an unknown one app_not_found.
+        assertEquals("not_your_app", str(run(plugin, "app_open", "{\"app\":\"theirs\"}"), "error"));
+    }
+
+    @Test
+    public void appReportOnAWidgetOnlyAppRendersItsWidgetsAndSaysPageFalse() {
+        FakePlugin plugin = new FakePlugin();
+        Apps[] apps = new Apps[1];
+        device(plugin, apps);
+        apps[0].page = false;
+        JsonArray front = new JsonArray();
+        JsonObject w = new JsonObject();
+        w.addProperty("id", "status");
+        w.addProperty("size", "s");
+        w.addProperty("rendered", true);
+        w.addProperty("ready", "signal");
+        w.addProperty("ready_ms", 40);
+        w.addProperty("opens", false);
+        front.add(w);
+        apps[0].frontWidgets = front;
+        JsonObject r = run(plugin, "app_report", "{\"app\":\"counter\",\"version\":\"v2\"}");
+        assertTrue(r.toString(), r.get("ok").getAsBoolean());
+        assertFalse(r.get("open").getAsBoolean());
+        assertFalse(r.get("page").getAsBoolean());
+        assertEquals("v2", str(r, "cached_version"));
+        assertTrue(str(r, "outcome"), str(r, "outcome").startsWith("Counter is a widget-only app (page: false)"));
+        assertTrue(str(r, "outcome"), str(r, "outcome").contains("widgets: "));
+        assertFalse(r.getAsJsonArray("widgets").get(0).getAsJsonObject().get("opens").getAsBoolean());
+        // With a page: no page key (the older shape).
+        apps[0].page = true;
+        r = run(plugin, "app_report", "{\"app\":\"counter\",\"version\":\"v2\"}");
+        assertFalse(r.has("page"));
     }
 }

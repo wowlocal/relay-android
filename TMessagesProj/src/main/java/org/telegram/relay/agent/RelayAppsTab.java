@@ -376,6 +376,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         boolean backdropChanged = updateBackdrop(apps, list, bg);
         long now = System.currentTimeMillis();
         int appCount = 0;
+        int widgetCount = 0;
         List<GridItem> items = new ArrayList<GridItem>();
         List<View> next = new ArrayList<View>();
         Map<String, View> kept = new HashMap<String, View>();
@@ -388,6 +389,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
                 final AppSummary app = summaryOf(apps, item.app);
                 final AppManifest.Widget spec = apps != null ? specOf(apps, item, layout) : null;
                 if (app == null || spec == null) continue;
+                widgetCount++; // a widget-only app shows only widgets: the tab is not empty
                 WidgetCellView cell = existing instanceof WidgetCellView ? (WidgetCellView) existing : new WidgetCellView(fragmentView.getContext(), item);
                 int[] g = grid.glassSizePx(item.size);
                 boolean fresh = layout != null && layout.fresh.contains(item.widgetKey());
@@ -413,6 +415,8 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
                 final AppSummary app = summaryOf(apps, item.app);
                 if (app == null) continue;
                 appCount++;
+                // A widget-only app's icon is only here when none of its widgets is (the fallback): a tap brings them back.
+                final boolean fallback = layout != null && !layout.hasPage(item.app);
                 tile.configure(app, benchItems != null ? null : apps.sync.badge(app.id), text, secondary, now);
                 tile.setOnClickListener(v -> openItem(item, null));
                 tile.setOnLongClickListener(v -> {
@@ -420,7 +424,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
                     return true;
                 });
                 tile.setOnTouchListener((v, ev) -> {
-                    if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) touchDown(item, null);
+                    if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && !fallback) touchDown(item, null);
                     return false;
                 });
             }
@@ -463,7 +467,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
             });
         }
         emptyLabel.setTextColor(secondary);
-        emptyLabel.setVisibility(appCount == 0 && benchItems == null ? View.VISIBLE : View.GONE);
+        emptyLabel.setVisibility(appCount == 0 && widgetCount == 0 && benchItems == null ? View.VISIBLE : View.GONE);
         boolean offline = apps != null && apps.sync.lastSyncFailed() && benchItems == null;
         statusLabel.setText("Offline · apps open from this device");
         statusLabel.setTextColor(0xFFFF9500);
@@ -537,6 +541,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         public void onTouchDown(WidgetCellView cell) {
             RelayApps apps = apps();
             AppManifest.Widget spec = apps != null ? specOf(apps, cell.item, apps.sync.layout()) : null;
+            if (spec != null && !spec.opens) return; // nothing to prewarm: the tap opens nothing (the press scale stays)
             touchDown(cell.item, spec != null ? spec.open : null);
         }
 
@@ -544,6 +549,10 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         public void onTap(WidgetCellView cell) {
             RelayApps apps = apps();
             AppManifest.Widget spec = apps != null ? specOf(apps, cell.item, apps.sync.layout()) : null;
+            if (spec != null && !spec.opens) {
+                if (benchItems == null) apps.tappedWithoutOpen(cell.item.app, cell.item.widget);
+                return;
+            }
             openItem(cell.item, spec != null ? spec.open : "/");
         }
 
@@ -578,6 +587,18 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         final RelayApps apps = apps();
         if (apps == null || item.app == null || benchItems != null) return false;
         if (apps.sync.app(item.app) == null) return false;
+        if (!apps.sync.hasPage(item.app)) {
+            // A widget-only app: its fallback icon brings its widgets back; its widgets open nothing.
+            if (item.type == GridItem.Type.APP) {
+                apps.showAllWidgets(item.app);
+                return true;
+            }
+            return false;
+        }
+        if (item.type == GridItem.Type.WIDGET) {
+            AppManifest.Widget spec = specOf(apps, item, apps.sync.layout());
+            if (spec != null && !spec.opens) return false;
+        }
         final AppMorph.Source source = tileSource(item, false);
         if (source == null || !shown) {
             apps.open(item.app, path, null);
@@ -1003,21 +1024,41 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         return statusLabel != null && statusLabel.getVisibility() == View.VISIBLE;
     }
 
-    /** Debug remote {@code tap app= [widget=]}: as the UI's tap (the morph when the tile is on screen). */
-    boolean debugTap(String app, String widget) {
-        if (grid == null) return false;
+    /**
+     * Debug remote {@code tap app= [widget=]}: as the UI's tap (the morph when the tile is on screen). Null when there
+     * is no such tile; else {@code {opened, [shown_widgets], [reason]}}: a widget that does not open its app opens
+     * nothing ({@code opened: false, reason}); a widget-only app's fallback icon brings its widgets back.
+     */
+    JsonObject debugTap(String app, String widget) {
+        if (grid == null) return null;
+        RelayApps apps = apps();
         for (GridItem item : grid.items()) {
             boolean match = widget != null ? item.type == GridItem.Type.WIDGET && item.app.equals(app) && item.widget.equals(widget)
                     : item.type == GridItem.Type.APP && item.app.equals(app);
             if (!match) continue;
+            JsonObject o = new JsonObject();
             String path = null;
             if (widget != null) {
-                RelayApps apps = apps();
                 AppManifest.Widget spec = apps != null ? specOf(apps, item, apps.sync.layout()) : null;
+                if (spec != null && !spec.opens) {
+                    if (apps != null) apps.tappedWithoutOpen(app, widget);
+                    o.addProperty("opened", false);
+                    o.addProperty("reason", apps != null && !apps.sync.hasPage(app)
+                            ? "a widget-only app's widget (relay.json page: false) opens nothing"
+                            : "the widget says opens: false: a tap opens nothing");
+                    return o;
+                }
                 path = spec != null ? spec.open : "/";
+            } else if (apps != null && !apps.sync.hasPage(app)) {
+                o.addProperty("opened", false);
+                o.addProperty("shown_widgets", apps.sync.layout().hiddenWidgets(app).size());
+                o.addProperty("reason", "a widget-only app's fallback icon: its widgets come back");
+                openItem(item, null);
+                return o;
             }
-            return openItem(item, path);
+            o.addProperty("opened", openItem(item, path));
+            return o;
         }
-        return false;
+        return null;
     }
 }

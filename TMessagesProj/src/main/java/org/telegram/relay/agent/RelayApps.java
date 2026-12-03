@@ -160,6 +160,8 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
             public void used(String app) {
                 AppSummary a = sync.app(app);
                 if (a != null) RelayApps.this.owner.browsing.appUsed(app, a.name, a.botName(), false);
+                // A widget-only app is never opened: using its widget is what clears its widgets' NEW.
+                if (!sync.hasPage(app)) markSeenSoon(app);
             }
 
             @Override
@@ -426,6 +428,11 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
      * tab's tap: pushed without the stack's slide). Main thread.
      */
     RelayAppScreen open(String app, String path, org.relaychat.agent.android.apps.AppMorph morph) {
+        if (!sync.hasPage(app)) {
+            // A widget-only app (relay.json "page": false) has no page: nothing opens, whoever asks.
+            sync.noteFromHost("open " + app + " refused: a widget-only app (page: false)");
+            return null;
+        }
         RelayAppScreen top = topScreen();
         if (top != null && top.appId.equals(app) && path == null) {
             return top;
@@ -444,6 +451,8 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
 
     /** A widget asked to open its app (a tap outside an interactive widget's controls, a link): the tab morphs it. */
     void openFromWidget(org.relaychat.agent.apps.WidgetKey key, String path) {
+        AppManifest.Widget spec = sync.layout().widget(key.app, key.widget);
+        if (spec != null && !spec.opens) return; // the host checked its own spec; the layout's is the newer one
         RelayAppsTab tab = RelayAppsTab.visible;
         if (tab != null && tab.openWidget(key, path)) return;
         open(key.app, path, null);
@@ -468,6 +477,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
 
     /** Makes the app's page off screen (the widgets' holder) so the tap's screen shows it at once. Main thread. */
     void prewarm(final String app, final String path) {
+        if (!sync.hasPage(app)) return;
         if (prewarmed != null && prewarmed.app.equals(app) && eq(prewarmed.path, path) && SystemClock.elapsedRealtime() - prewarmed.at < 3_000) return;
         dropPrewarmed();
         LaunchActivity a = LaunchActivity.instance;
@@ -495,6 +505,38 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 if (prewarmed == p) dropPrewarmed();
             }
         }, 3_000);
+    }
+
+    /**
+     * A tap on a widget that does not open its app ({@code "opens": false}, or a widget-only app's): no screen, no
+     * prewarm; it counts as the person seeing the app (its widgets' NEW goes). Main thread.
+     */
+    void tappedWithoutOpen(String app, String widget) {
+        sync.noteFromHost("tap " + app + "/" + widget + ": the widget does not open its app");
+        markSeenSoon(app);
+    }
+
+    /**
+     * A tap on a widget-only app's fallback icon (none of its widgets on the tab): they all come back, as Show Widget
+     * for each. Main thread.
+     */
+    void showAllWidgets(final String app) {
+        onLane(new Runnable() {
+            @Override
+            public void run() {
+                sync.showAllWidgets(app);
+                sync.markSeen(app);
+            }
+        });
+    }
+
+    private void markSeenSoon(final String app) {
+        onLane(new Runnable() {
+            @Override
+            public void run() {
+                sync.markSeen(app);
+            }
+        });
     }
 
     /** The prewarmed page of {@code app} at {@code path} (taken: the caller owns it now), or null. Main thread. */
@@ -656,6 +698,13 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         org.relaychat.agent.android.apps.WidgetTheme[] themes = mine.dark ? new org.relaychat.agent.android.apps.WidgetTheme[]{other, mine}
                 : new org.relaychat.agent.android.apps.WidgetTheme[]{mine, other};
         return widgets.contactSheet(appId, snapshot.manifest().widgets, placedWidgets(appId), themes);
+    }
+
+    @Override
+    public boolean hasPage(String appId) {
+        // The head this device has (app_open may just have fetched it), else what the layout read.
+        AppSnapshot s = sync.headSnapshot(appId);
+        return s != null ? s.manifest().page : sync.hasPage(appId);
     }
 
     @Override

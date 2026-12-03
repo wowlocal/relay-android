@@ -17,10 +17,21 @@ import java.util.Locale;
  * {@code bad_manifest} on the first problem); the device skips what it cannot use instead of failing, so an old or
  * hand-made version still opens. Every manifest the plugin accepts parses here to the same widgets (the plugin trims
  * white space in entry, sizes, default and open; iOS did not, so a few plugin-accepted manifests lost a widget there).
+ *
+ * <p>A widget-only app (docs/relay/AGENT-BROWSER.md §20, "Widget-only apps") says {@code "page": false}: it has no page
+ * (its versions need no {@code index.html}), no icon on the Apps tab (unless none of its widgets is there), and its
+ * widgets open nothing. One widget of an app with a page may say {@code "opens": false} instead: a tap on it opens
+ * nothing, the app's icon still opens the app. A non-bool {@code page} or {@code opens} is a problem and counts as true.
  */
 public final class AppManifest {
     public static final String FILE_NAME = "relay.json";
     public static final int MAX_WIDGETS = 4;
+    /**
+     * Bumped when {@link #parse} reads more: the layout file's manifests read with an older parser are read again
+     * ({@link LayoutState.AppWidgets#parser}; absent in older files = 0), so a head cached before keeps no stale spec.
+     * 1: {@code page}, {@code opens}. (iOS counts its own: 3 there for the same keys.)
+     */
+    public static final int PARSER_REVISION = 1;
     public static final AppManifest EMPTY = new AppManifest(Collections.<Widget>emptyList());
 
     /** A widget's size on the 4-column grid: S 2×2 cells, M 4×2, L 4×4 (as on the iOS home screen). */
@@ -62,8 +73,19 @@ public final class AppManifest {
         public final String open;
         /** Taps go to the widget's page; other taps still open the app. */
         public final boolean interactive;
+        /**
+         * A tap (on the tile, outside an interactive widget's controls, {@code relay.widget.open}, a link to another page
+         * of the app) opens the app at {@link #open}. False for {@code "opens": false} and for every widget of a
+         * widget-only app ({@code "page": false}): the one flag every tap path checks.
+         */
+        public final boolean opens;
 
         public Widget(String id, String name, String entry, List<Size> sizes, Size defaultSize, String open, boolean interactive) {
+            this(id, name, entry, sizes, defaultSize, open, interactive, true);
+        }
+
+        public Widget(String id, String name, String entry, List<Size> sizes, Size defaultSize, String open, boolean interactive, boolean opens) {
+            this.opens = opens;
             this.id = id;
             this.name = name;
             this.entry = entry;
@@ -84,6 +106,7 @@ public final class AppManifest {
             o.addProperty("default", defaultSize.wire);
             o.addProperty("open", open);
             o.addProperty("interactive", interactive);
+            if (!opens) o.addProperty("opens", false); // absent = true: older layout files decode as before
             return o;
         }
 
@@ -104,7 +127,8 @@ public final class AppManifest {
             Collections.sort(sizes);
             String name = Util.str(o, "name");
             String open = Util.str(o, "open");
-            return new Widget(id, name != null ? name : id, entry, sizes, def, open != null ? open : "/", Util.bool(o, "interactive", false));
+            return new Widget(id, name != null ? name : id, entry, sizes, def, open != null ? open : "/", Util.bool(o, "interactive", false),
+                    Util.bool(o, "opens", true));
         }
 
         @Override
@@ -130,9 +154,16 @@ public final class AppManifest {
     }
 
     public final List<Widget> widgets;
+    /** False: a widget-only app ({@code "page": false}), with no page to open. */
+    public final boolean page;
 
     public AppManifest(List<Widget> widgets) {
+        this(widgets, true);
+    }
+
+    public AppManifest(List<Widget> widgets, boolean page) {
         this.widgets = Collections.unmodifiableList(new ArrayList<Widget>(widgets));
+        this.page = page;
     }
 
     public Widget widget(String id) {
@@ -166,13 +197,25 @@ public final class AppManifest {
             problems.add("relay.json is not a JSON object");
             return new Parsed(EMPTY, problems);
         }
+        // page: a JSON boolean; anything else keeps the page (the plugin refuses it; the device skips it).
+        boolean page = true;
+        JsonElement rawPage = root.getAsJsonObject().get("page");
+        if (rawPage != null) {
+            Boolean flag = jsonBool(rawPage);
+            if (flag != null) {
+                page = flag;
+            } else {
+                problems.add("page must be true or false");
+            }
+        }
         JsonElement raw = root.getAsJsonObject().get("widgets");
         if (raw == null) {
-            return new Parsed(EMPTY, problems);
+            if (!page) problems.add("page: false needs at least one widget");
+            return new Parsed(page ? EMPTY : new AppManifest(Collections.<Widget>emptyList(), false), problems);
         }
         if (!raw.isJsonArray()) {
             problems.add("widgets must be a list");
-            return new Parsed(EMPTY, problems);
+            return new Parsed(new AppManifest(Collections.<Widget>emptyList(), page), problems);
         }
         JsonArray list = raw.getAsJsonArray();
         List<Widget> widgets = new ArrayList<Widget>();
@@ -239,24 +282,43 @@ public final class AppManifest {
             }
             String name = Util.str(w, "name");
             name = name != null ? name.trim() : "";
+            // opens: false, or a widget-only app, and a tap opens nothing (its open path is then ignored).
+            boolean opens = page;
+            JsonElement rawOpens = w.get("opens");
+            if (rawOpens != null) {
+                Boolean flag = jsonBool(rawOpens);
+                if (flag == null) {
+                    problems.add(at + ".opens must be true or false");
+                } else if (!flag) {
+                    opens = false;
+                }
+            }
             Collections.sort(sizes);
             widgets.add(new Widget(id, Util.prefix(name.isEmpty() ? id : name, 40), entry, sizes, defaultSize,
-                    Util.prefix(open, 200), Util.bool(w, "interactive", false)));
+                    Util.prefix(open, 200), Util.bool(w, "interactive", false), opens));
             if (widgets.size() == MAX_WIDGETS && index < list.size() - 1) {
                 problems.add("an app has at most " + MAX_WIDGETS + " widgets");
                 break;
             }
         }
-        return new Parsed(new AppManifest(widgets), problems);
+        if (!page && widgets.isEmpty()) {
+            problems.add("page: false needs at least one widget");
+        }
+        return new Parsed(new AppManifest(widgets, page), problems);
+    }
+
+    /** A JSON {@code true} / {@code false}, else null (a string "false" or a number is not one). */
+    static Boolean jsonBool(JsonElement e) {
+        return e != null && e.isJsonPrimitive() && e.getAsJsonPrimitive().isBoolean() ? e.getAsBoolean() : null;
     }
 
     @Override
     public boolean equals(Object other) {
-        return other instanceof AppManifest && ((AppManifest) other).widgets.equals(widgets);
+        return other instanceof AppManifest && ((AppManifest) other).widgets.equals(widgets) && ((AppManifest) other).page == page;
     }
 
     @Override
     public int hashCode() {
-        return widgets.hashCode();
+        return widgets.hashCode() * 31 + (page ? 1 : 0);
     }
 }

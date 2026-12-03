@@ -269,6 +269,7 @@ def main():
     ap.add_argument("--native-helpers", action="store_true", help="relay.fetch / relay.browse from a bot app, the Browser tile, real sign-ins (no model)")
     ap.add_argument("--agent", action="store_true", help="relay.agent against the relaybrowser profile's live worker: tools, call, ask, into, cache, tells, the outbox, presence wakes, §8.1 (not app_worker: false)")
     # Phase 7 (widgets, the scroll benchmark), Tools/relay_agent_widgets.py.
+    ap.add_argument("--widget-only", dest="widget_only", action="store_true", help="widget-only apps (relay.json page: false) and opens: false (UNVERIFIED on a device, §20)")
     ap.add_argument("--widgets", action="store_true", help="widgets: relay.json, the tab, app_report widgets + contact sheet, data, interactive (real taps), the morph, Size/Remove/Show, snapshots, renderer kill, policies, versions")
     ap.add_argument("--scrollbench", choices=["quick", "full", "smoke"], help="the DEBUG scroll benchmark on the device (apps do=scrollbench), its results and the posted report")
     # Phase 8 (sign-in popups), Tools/relay_agent_popups.py.
@@ -307,7 +308,7 @@ def main():
         # No kept page of the person's where the mode relaunches the app (--permissions, --durability, --widgets, --agent: a minimized tab does not survive the
         # process: "untouched" would fail by construction) or opens and minimizes the person's own browsers itself
         # (--apps, --native-helpers: the Browser tile; the end check reads the last minimized browser).
-        person = offscreen_begin(device, a, keep_person_page=not (a.popups or a.context or a.renderer or a.permissions or a.durability or a.widgets or a.agent or a.card_placement or a.apps or a.native_helpers or a.no_person_page))
+        person = offscreen_begin(device, a, keep_person_page=not (a.popups or a.context or a.renderer or a.permissions or a.durability or a.widgets or a.widget_only or a.agent or a.card_placement or a.apps or a.native_helpers or a.no_person_page))
     else:
         print("offscreen (comparison run):", device.remote("offscreen", on="0").get("extra"))
     failed_count_end = 0
@@ -399,7 +400,7 @@ def close_leftover_browsers(device):
 
 
 def run_all(a, device, base, token):
-    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "renderer", "context", "apps", "native_helpers", "agent", "widgets", "scrollbench", "popups", "o2", "background", "card_placement") if getattr(a, m)]
+    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "renderer", "context", "apps", "native_helpers", "agent", "widgets", "widget_only", "scrollbench", "popups", "o2", "background", "card_placement") if getattr(a, m)]
     if modes:
         spec = importlib.util.spec_from_file_location("relay_agent_modes", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_modes.py"))
         mods = importlib.util.module_from_spec(spec)
@@ -421,6 +422,9 @@ def run_all(a, device, base, token):
                 continue
             if m == "scrollbench":
                 failed += widgets_mod.scrollbench(run, a.scrollbench)
+                continue
+            if m == "widget_only":
+                failed += widgets_mod.widget_only(run)
                 continue
             if m == "popups":
                 popups_spec = importlib.util.spec_from_file_location("relay_agent_popups", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_popups.py"))

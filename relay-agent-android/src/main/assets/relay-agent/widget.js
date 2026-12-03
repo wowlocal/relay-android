@@ -1,12 +1,13 @@
 // Relay widgets: a widget page's additions at document start, after the bridge (docs/relay/AGENT-BROWSER.md §5 B7;
 // port of iOS RelayAppPage.widgetScript). Installed with WebViewCompat.addDocumentStartJavaScript on a widget's own
 // WebView only (https://*.relayapp.invalid, top frame); the native side fills __RELAY_WIDGET_CONFIG__ ({id, size,
-// interactive, open}), __RELAY_WIDGET_THEME__ ({"--relay-text": …}) and __RELAY_WIDGET_DARK__.
+// interactive, open, opens}), __RELAY_WIDGET_THEME__ ({"--relay-text": …}) and __RELAY_WIDGET_DARK__.
 //
 // - <html class="relay-widget relay-s|m|l"> (+ relay-interactive, relay-dark), a viewport tag, zero-specificity
 //   defaults (transparent, no margin, nothing scrolls or selects), Relay's colours as CSS variables (updated in place:
 //   window.__relayWidgetTheme(vars, dark));
-// - relay.widget = {id, size, interactive, ready(), onRefresh(fn), onSize(fn), open(path)};
+// - relay.widget = {id, size, interactive, opens, ready(), onRefresh(fn), onSize(fn), open(path)}; opens false (relay.json
+//   "page": false or the widget's "opens": false): open() and a click outside the controls do nothing (open() warns);
 // - the ready gate: relay.widget.ready(), or else load + document.fonts.ready + two frames + no /__data or /__relay/*
 //   request (and no relay.fetch / relay.browse call) in flight for 50 ms, at most 5 s (timeout); relay.agent never
 //   counts. A ready() after an automatic one is reported again. Each report carries the layout (viewport, content
@@ -140,18 +141,23 @@
     return 'unknown';
   }});
   const relay = window.relay || {};
+  const opens = W.opens !== false;
+  const noOpen = 'relay.widget.open: this widget does not open its app (relay.json page: false / opens: false)';
   relay.widget = {
-    id: W.id, size: W.size, interactive: !!W.interactive,
+    id: W.id, size: W.size, interactive: !!W.interactive, opens: opens,
     ready: () => { requestAnimationFrame(() => requestAnimationFrame(() => report('signal'))); },
     onRefresh: (fn) => { if (typeof fn === 'function') window.__relayRefresh.push(fn); },
     onSize: (fn) => { if (typeof fn === 'function') addListener.call(window, 'resize', () => fn({width: window.innerWidth, height: window.innerHeight, size: W.size})); },
-    open: (path) => post({type: 'widget-open', path: path == null ? W.open : String(path)})
+    open: (path) => {
+      if (!opens) { console.warn(noOpen); return; }
+      post({type: 'widget-open', path: path == null ? W.open : String(path)});
+    }
   };
   const controls = 'a, button, input, select, textarea, label, summary, [data-relay-action], [role=button], [onclick], [contenteditable]';
   const onClick = (e) => {
     const t = e.target && e.target.closest ? e.target.closest(controls) : null;
     if (t || e.defaultPrevented) { post({type: 'widget-used'}); return; }
-    post({type: 'widget-tap'});
+    if (opens) post({type: 'widget-tap'});
   };
   // On <html> (as iOS, where WebKit sends a tap's click only to an element that looks clickable); after the page's own
   // listeners, so a click it cancelled is seen as handled.

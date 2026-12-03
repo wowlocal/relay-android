@@ -163,6 +163,10 @@ final class RelayAppsDebug {
                         return apps.open(app);
                     }
                 }, null, 5_000);
+                if (s == null && !apps.sync.hasPage(app)) {
+                    extra.addProperty("page", false);
+                    return fail(out, app + " is a widget-only app (relay.json page: false): it has no page to open");
+                }
                 if (s == null) return fail(out, "the app cannot be opened (unknown, or nothing to open it from)");
                 long timeout = intent.getStringExtra("load_ms") != null ? Long.parseLong(intent.getStringExtra("load_ms")) : 8_000;
                 if (s.page() != null) {
@@ -332,14 +336,17 @@ final class RelayAppsDebug {
             case "tap": {
                 if (app == null) return fail(out, "app= is required");
                 final String widget = intent.getStringExtra("widget");
-                Boolean ok = RelayMain.call(new Callable<Boolean>() {
+                JsonObject tapped = RelayMain.call(new Callable<JsonObject>() {
                     @Override
-                    public Boolean call() {
+                    public JsonObject call() {
                         RelayAppsTab tab = RelayAppsTab.visible;
-                        return tab != null && tab.debugTap(app, widget);
+                        return tab != null ? tab.debugTap(app, widget) : null;
                     }
-                }, Boolean.FALSE);
-                return ok != null && ok || fail(out, "no such tile on the shown Apps tab");
+                }, null);
+                if (tapped == null) return fail(out, "no such tile on the shown Apps tab");
+                for (Map.Entry<String, JsonElement> e : tapped.entrySet()) extra.add(e.getKey(), e.getValue());
+                // A widget that opens nothing answers ok with opened: false (the UI's tap did what it does).
+                return !tapped.has("reason") && !tapped.get("opened").getAsBoolean() ? fail(out, "the tap did not open the app") : true;
             }
             case "widget-policy": {
                 final org.relaychat.agent.apps.WidgetPool.Policy p = org.relaychat.agent.apps.WidgetPool.Policy.of(intent.getStringExtra("policy"));
@@ -541,11 +548,14 @@ final class RelayAppsDebug {
         for (Map.Entry<String, org.relaychat.agent.apps.LayoutState.AppWidgets> e : layout.manifests.entrySet()) {
             JsonObject m = new JsonObject();
             m.addProperty("version", e.getValue().version);
+            m.addProperty("page", e.getValue().page);
+            m.addProperty("parser", e.getValue().parser);
             JsonArray list = new JsonArray();
             for (org.relaychat.agent.apps.AppManifest.Widget w : e.getValue().widgets) {
                 StringBuilder sizes = new StringBuilder();
                 for (org.relaychat.agent.apps.AppManifest.Size s : w.sizes) sizes.append(s.wire);
-                list.add(w.id + ":" + sizes + ":" + (w.interactive ? "interactive" : "plain"));
+                // ":noopen" only for a widget that opens nothing (the older form stays for the rest).
+                list.add(w.id + ":" + sizes + ":" + (w.interactive ? "interactive" : "plain") + (w.opens ? "" : ":noopen"));
             }
             m.add("widgets", list);
             o.add(e.getKey(), m);

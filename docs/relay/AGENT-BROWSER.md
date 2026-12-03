@@ -1,6 +1,6 @@
 # Relay for Android — Agent Browser (design)
 
-Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Phase 1 (B0, B1) is built on `relay-ab-p1`: §9. Phase 2 (B2, person UX) is built on `relay-ab-p2`: §10. Phase 3 (B3, browsing context) is built on `relay-ab-p3`: §11. Phase 4 (B4, bot apps and the Apps tab) is built on `relay-ab-p4`: §12. Phases 5 and 6 (B5 native helpers, B6 relay.agent) are built on `relay-ab-p5`: §13. Phase 7 (B7, widgets) is built on `relay-ab-p7`: §14. Phase 8 (B8, sign-in popups) is built on `relay-ab-p8`: §15. The end-to-end campaign is §16, the checkpoint regression §17. **Offscreen** (the bot's pages never shown over the person's screens; `AGENT-OFFSCREEN.md`) is built and **on by default** since O4 on `relay-ab-o4`: §18.
+Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Phase 1 (B0, B1) is built on `relay-ab-p1`: §9. Phase 2 (B2, person UX) is built on `relay-ab-p2`: §10. Phase 3 (B3, browsing context) is built on `relay-ab-p3`: §11. Phase 4 (B4, bot apps and the Apps tab) is built on `relay-ab-p4`: §12. Phases 5 and 6 (B5 native helpers, B6 relay.agent) are built on `relay-ab-p5`: §13. Phase 7 (B7, widgets) is built on `relay-ab-p7`: §14. Phase 8 (B8, sign-in popups) is built on `relay-ab-p8`: §15. The end-to-end campaign is §16, the checkpoint regression §17. **Offscreen** (the bot's pages never shown over the person's screens; `AGENT-OFFSCREEN.md`) is built and **on by default** since O4 on `relay-ab-o4`: §18. Widget-only apps (`relay.json` `page: false`, a widget's `opens: false`) are on `relay-widget-only`: §20.
 This is the build spec for the port of iOS's Relay Agent Browser. The iOS reference is
 `~/Developer/relay-calls-integration/ios-device` on branch `relay/agent-browser` at `d19e9cfb58`, which is read-only from
 here. Its complete design, wire contract and test record is `docs/relay-agent-browser.md` there (cited below as
@@ -2781,3 +2781,108 @@ before each tap (`bot-banners/incident-…png`).
 - Bot apps left for bob: `github-pr-brief-2` (12's; its setup deleted §16's `github-open-prs-4`), `water-tracker-2` (v8
   with the widget), `hacker-news-2`, `quotes`. The bot is not Always Allowed at the end (7's setup forgot it after 9);
   its page is staged (it closes itself after 5 idle minutes); the banner switch is on (default).
+
+## 20. Widget-only apps (2026-12-03)
+
+Branch `relay-widget-only` (from `relay-agent-browser` at `4455090f1`). The owner: "On the apps page, a link to a website
+is tied to a widget. I want to have the ability to have a widget without a website link." Same manifest keys as iOS,
+the server plugin and Hermes. **Code, JVM tests and a build only: not run on a device yet** (the lead schedules device
+time).
+
+### 20.1 The manifest
+
+```json
+{"page": false,
+ "widgets": [{"id": "status", "name": "Server", "entry": "widget.html", "sizes": ["s", "m"], "interactive": true}]}
+```
+
+- Top-level `page` (bool, default true). `false`: a widget-only app. It has no page (its versions need no
+  `index.html`), no icon tile on the Apps tab, and its widgets open nothing.
+- Per widget `opens` (bool, default true). `false`: a tap on that widget opens nothing; an app with a page still opens
+  from its icon.
+- A non-bool `page` or `opens` is a problem (`page must be true or false`, `widgets[i].opens must be true or false`)
+  and counts as true. `page: false` with no widget left is a problem (`page: false needs at least one widget`). The
+  plugin refuses these pushes; the device skips what it cannot use and never fails.
+- Effective rule: `AppManifest.Widget.opens = page != false && opens != false`, set by the parser. Every tap path
+  checks this one flag. A widget's `open` path is ignored while it does not open.
+- `AppManifest.PARSER_REVISION` = 1 (new on Android; iOS's `parserRevision` is 3 for the same keys). The layout
+  file's per-app record (`LayoutState.AppWidgets`) gains `parser` (absent = 0) and `page` (written only when false;
+  absent = true), and a spec gains `opens` (written only when false). `AppSync` reads a head again when its record's
+  parser is older, so a layout cached by an older build picks up `page` and `opens` at the next launch. Old layout
+  files still decode.
+
+### 20.2 Behaviour, as built
+
+- **The tab** (`LayoutState.reconcile`): a widget-only app's widgets go on the tab like any others. They keep their
+  sizes, the data refresh, snapshots, the Size menu and interactive controls. No icon item while one of its widgets is
+  on the tab. Android has no Telegram/Web renderer switch, so that part of the spec does not apply here.
+- **The fallback icon**: when none of its widgets is on the tab, its icon comes back. Remove Widget on the last one
+  puts the icon where that widget was. The icon stays across a relaunch and a reconcile. A tap on it
+  (`LayoutState.showAllWidgets`, `RelayApps.showAllWidgets`) brings every removed widget back, in declared order at the
+  top (as Show Widget for each), and marks the app seen. Touch-down does not prewarm. Its touch-and-hold menu is the
+  normal icon menu (Show Widget ▸, Ask <bot>, Reset Data, Delete). When a widget is shown again, the icon goes.
+- **page true ↔ false**: a new head that says `page: false` drops the icon (unless no widget is on the tab: then it
+  is the fallback). Back to `page: true`, the icon comes back on top as a new item.
+- **A tap on a widget that does not open** (`RelayAppsTab` cell listener, `openItem`, `RelayApps.open/openFromWidget/
+  prewarm`): nothing is pushed, no page is prewarmed and no picture is taken. The press scale bounce stays.
+  `RelayApps.open` refuses a widget-only app whoever asks: the tab, the agent or the debug remote.
+- **Inside the widget** (`widget.js`, `AppWebPage`, `WidgetHost`): `relay.widget.opens` (bool) is exposed.
+  - With `opens` false, `relay.widget.open(path)` does nothing and logs `console.warn("relay.widget.open: this widget
+    does not open its app (relay.json page: false / opens: false)")`.
+  - An interactive widget's click outside its controls posts nothing. Its controls still work and still count as
+    using the app.
+  - A link or navigation to another page of the app is cancelled, with a `warn:` console line of the same text.
+  - Native drops a stale page's `widget-tap` / `widget-open` too.
+  - **Website links**: on Android a widget's http(s) link opens its app (§14, unchanged for widgets that open). For a
+    widget that does not open, it does nothing and logs a `warn:` line. iOS's widget pages have no external-link
+    handler, so they do nothing either.
+- **The menu**: Android's widget menu never had an "Open <app>" item (Size ▸, Remove Widget, Ask <bot>, Reset Data,
+  Delete), so nothing was dropped.
+- **Badges** (Android decision, for the lead to align iOS): a widget-only app is never opened, so `AppSync.badge` is
+  null for it. It never counts in the tab's badge. Its new widgets still carry NEW on their tiles. That NEW clears on a
+  tap on one of its widgets, a use of an interactive control, or a tap on its fallback icon (`markSeen`).
+- **The empty label** ("no apps") stays hidden when the tab shows only widgets.
+- **The agent** (`AgentSession.runAppCommand`, `AgentHost.Apps.hasPage`, read from the head snapshot the device has):
+  - `app_open` on a widget-only app answers `no_page`: "<id> is a widget-only app (relay.json page: false): it has no
+    page to open; app_report shows its widgets", plus `extra {app, page: false}`.
+  - `app_report` renders its widgets as before and answers `open: false, page: false`, with the outcome "<name> is a
+    widget-only app (page: false): it has no page to open; <version> is cached on the person's phone; widgets: …".
+  - Each widget's report carries `opens: false` when it does not open.
+- **Debug remote**:
+  - `tap app= widget=` on a widget that does not open answers ok with `{opened: false, reason}`.
+  - `tap app=` on a fallback icon answers `{opened: false, shown_widgets, reason}`.
+  - `open app=` on a widget-only app fails with the same `page: false` wording and `page: false`.
+  - `state.manifests` gains `page` and `parser`, and `:noopen` on a widget that does not open.
+
+### 20.3 Old devices
+
+A build before this change ignores both keys. A widget-only app gets an icon tile, and its widgets' taps morph the app
+open. **Old Android**: the app screen opens at `/` → `AppRouter` maps it to `index.html`, which is not in the version,
+so the WebView shows the plain-text 404 body "not found: index.html is not in version vN" under the capsule. A
+widget's route shows the same.
+
+### 20.4 Tests
+
+- JVM, `relay-agent` (`Tools/relay-agent-check.sh --jvm`):
+  - New `apps.WidgetOnlyAppsTest`. Parser: page false/true/absent/non-bool, opens false/non-bool, the effective-opens
+    table, page false without `index.html`, page false with no widgets, and `opens` round trips through the layout
+    file. Layout: no icon, the fallback appearing, surviving and going away, `showAllWidgets`, an app with no widgets,
+    page true→false→true, and a normal app with an `opens: false` widget keeping its icon. An old `layout.json`
+    without the new fields still decodes. Sync: layout, no badge, the fallback and back, page false → true, and a head
+    read by an older parser read again at launch.
+  - `AppVerbsTest` +2: `app_open` → `no_page` and nothing shown; `app_report` → `page: false` and the widgets'
+    `opens: false`.
+- Smoke: `Tools/relay-agent-browser-smoke.py --widget-only` (`relay_agent_widgets.widget_only`). **UNVERIFIED: not run
+  on a device**, only `python3 -m py_compile`. It covers:
+  - the plugin's refusal of page false without widgets;
+  - a widget-only push (no `index.html`): widgets, no icon, `page: false` / `:noopen` in the manifests, no badge;
+  - `relay.widget.opens` false;
+  - a real tap that opens nothing, and the debug tap's `opened: false`;
+  - `relay.widget.open()` warning, and a link to another page refused;
+  - the interactive button counting while a tap outside it opens nothing;
+  - the widget menu without Open;
+  - a data push refreshing the widget;
+  - `app_open` → `no_page`, and `app_report` with `page: false` and `opens: false`;
+  - remove all → the fallback icon → a real tap brings the widgets back;
+  - an `opens: false` widget on a normal app (the icon stays and opens the app, the widget opens nothing);
+  - delete.

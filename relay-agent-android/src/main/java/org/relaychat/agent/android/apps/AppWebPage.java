@@ -81,6 +81,9 @@ public final class AppWebPage {
 
     public enum Purpose { SHOW, RESET, WIDGET }
 
+    /** The console line for a tap / open / navigation in a widget that does not open its app (widget.js says the same). */
+    public static final String NO_OPEN_WARNING = "relay.widget.open: this widget does not open its app (relay.json page: false / opens: false)";
+
     /**
      * What a widget page tells its host (docs/relay-agent-browser.md "Widget pages"; iOS {@code RelayAppPage} purpose
      * {@code .widget}). Main thread.
@@ -458,6 +461,7 @@ public final class AppWebPage {
         config.addProperty("size", widgetSize.wire);
         config.addProperty("interactive", widgetSpec.interactive);
         config.addProperty("open", widgetSpec.open);
+        config.addProperty("opens", widgetSpec.opens);
         return widgetSource.replace("__RELAY_WIDGET_CONFIG__", Util.toJson(config))
                 .replace("__RELAY_WIDGET_THEME__", widgetTheme.cssJson())
                 .replace("__RELAY_WIDGET_DARK__", String.valueOf(widgetTheme.dark));
@@ -970,9 +974,15 @@ public final class AppWebPage {
                 break;
             }
             case "widget-tap":
+                // widget.js posts none for a widget that does not open; a stale page's is dropped here too.
+                if (!widgetSpec.opens) return;
                 if (l != null) l.onOpen(widgetSpec.open);
                 break;
             case "widget-open": {
+                if (!widgetSpec.opens) {
+                    appendConsole("warn: " + NO_OPEN_WARNING);
+                    return;
+                }
                 String path = Util.str(m, "path");
                 if (path == null || path.isEmpty()) path = widgetSpec.open;
                 if (!path.startsWith("/")) path = "/" + path;
@@ -1130,6 +1140,11 @@ public final class AppWebPage {
                     // A widget only ever shows its entry: a link (or a form) to another page of the app opens the app there.
                     String path = u.getPath() == null || u.getPath().isEmpty() ? "/" : u.getPath();
                     if (path.equals("/" + widgetSpec.entry)) return false;
+                    if (!widgetSpec.opens) {
+                        // A widget that does not open its app stays on its entry: the navigation does nothing.
+                        appendConsole("warn: " + NO_OPEN_WARNING + "; navigation to " + path + " refused");
+                        return true;
+                    }
                     if (u.getEncodedQuery() != null) path += "?" + u.getEncodedQuery();
                     if (u.getEncodedFragment() != null) path += "#" + u.getEncodedFragment();
                     WidgetListener l = widgetListener;
@@ -1141,6 +1156,11 @@ public final class AppWebPage {
                 return true;
             }
             if (scheme.equals("http") || scheme.equals("https")) {
+                if (purpose == Purpose.WIDGET && !widgetSpec.opens) {
+                    // A widget's website link opens its app (WidgetHost); one that does not open its app does nothing.
+                    appendConsole("warn: " + NO_OPEN_WARNING + "; link to " + u + " not opened");
+                    return true;
+                }
                 // Links to websites open outside the app: in Relay's browser.
                 if (hostCallbacks != null) hostCallbacks.openExternal(u.toString());
                 return true;

@@ -480,6 +480,14 @@ public final class AgentHost {
 
         /** The Apps tab is on screen (Relay in front) with one of the app's widgets: this device claims a report at once. */
         boolean showsWidgetsOf(String appId);
+
+        /**
+         * False for a widget-only app ({@code relay.json} {@code "page": false} in the head this device has): it has no
+         * page, so {@code app_open} answers {@code no_page}. True when the head is not known yet.
+         */
+        default boolean hasPage(String appId) {
+            return true;
+        }
     }
 
     /** The app's state, for what may be claimed now. */

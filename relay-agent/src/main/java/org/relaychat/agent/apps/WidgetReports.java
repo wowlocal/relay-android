@@ -137,6 +137,7 @@ public final class WidgetReports {
         for (AppManifest.Size s : spec.sizes) sizes.add(s.wire);
         o.add("sizes", sizes);
         o.addProperty("interactive", spec.interactive);
+        if (!spec.opens) o.addProperty("opens", false); // a tap on it opens nothing (relay.json page / opens: false)
         o.addProperty("shown_in_tab", shownInTab);
         o.addProperty("rendered_by", renderedBy);
         return o;

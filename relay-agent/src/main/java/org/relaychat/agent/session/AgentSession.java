@@ -1023,7 +1023,15 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         }
         String name = a.nameOf(appId);
         String head = a.headOf(appId) != null ? a.headOf(appId) : "";
+        boolean page = a.hasPage(appId);
         if (command.action.equals("app_open")) {
+            if (!page) {
+                // A widget-only app (relay.json "page": false) has nothing to show; its widgets are what app_report renders.
+                AgentResult refused = AgentResult.failure("no_page", appId + " is a widget-only app (relay.json page: false): it has no page to open; app_report shows its widgets");
+                refused.extra.addProperty("app", appId);
+                refused.extra.addProperty("page", false);
+                return refused;
+            }
             final AgentHost.AppPage screen = a.show(appId);
             if (screen == null) {
                 return AgentResult.failure("unavailable", "the app cannot be shown now");
@@ -1066,11 +1074,14 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         boolean wantsSheet = "widgets".equals(command.string("screenshot"));
         Boolean shotArg = command.bool("screenshot");
         boolean wantsShot = shotArg != null && shotArg;
-        AgentHost.AppPage screen = a.openScreen(appId);
+        AgentHost.AppPage screen = page ? a.openScreen(appId) : null;
         if (screen == null) {
-            AgentResult result = AgentResult.ok(name + " is not open on the person's phone; " + want
-                    + " is cached there (its icon in the Apps tab shows New or Updated) and loads when they open it");
+            AgentResult result = AgentResult.ok(page
+                    ? name + " is not open on the person's phone; " + want
+                    + " is cached there (its icon in the Apps tab shows New or Updated) and loads when they open it"
+                    : name + " is a widget-only app (page: false): it has no page to open; " + want + " is cached on the person's phone");
             result.extra.addProperty("open", false);
+            if (!page) result.extra.addProperty("page", false);
             result.extra.addProperty("app", appId);
             result.extra.addProperty("cached_version", a.cachedVersion(appId));
             if (widgets != null) {
