@@ -36,6 +36,11 @@ final class Fakes {
         final AtomicInteger changes = new AtomicInteger();
         /** Runs when the page is clicked (a popup's Continue that closes its window). */
         volatile java.lang.Runnable onClick;
+        /** What tapInfo answers (the element's box, onScreen, picker, activation). */
+        volatile String tapInfo = "{\"ok\":true,\"x\":10,\"y\":10,\"onScreen\":false}";
+        /** An agent's offscreen page; staged (headless) or watched; on screen for native input. */
+        volatile boolean agentPage, headless, onScreen;
+        final AtomicInteger nativeTaps = new AtomicInteger();
 
         @Override
         public JsonElement call(String function, JsonElement... args) throws PageFrozenException {
@@ -64,7 +69,7 @@ final class Fakes {
                 case "changes":
                     return JsonParser.parseString(String.valueOf(changes.get()));
                 case "tapInfo":
-                    return JsonParser.parseString("{\"ok\":true,\"x\":10,\"y\":10,\"onScreen\":false}");
+                    return JsonParser.parseString(tapInfo);
                 case "click":
                     changes.incrementAndGet();
                     if (onClick != null) onClick.run();
@@ -116,7 +121,9 @@ final class Fakes {
         @Override public void goForward() { }
         @Override public void reload() { }
         @Override public byte[] screenshotJpeg(int maxWidth, int quality) { return new byte[]{1, 2, 3}; }
-        @Override public boolean nativeTap(double x, double y, double l, double t, double w) { return false; }
+        @Override public boolean nativeTap(double x, double y, double l, double t, double w) { if (!onScreen) return false; nativeTaps.incrementAndGet(); return true; }
+        @Override public boolean isAgentPage() { return agentPage; }
+        @Override public boolean isHeadless() { return headless; }
         @Override public boolean nativeKey(String key) { return false; }
         /** A bot app's console (null: a website, nothing captured). */
         volatile String[] consoleLines;
@@ -126,7 +133,7 @@ final class Fakes {
         final List<Boolean> acting = Collections.synchronizedList(new ArrayList<Boolean>());
 
         @Override public void setActing(boolean acting) { this.acting.add(acting); }
-        @Override public boolean isOnScreen() { return false; }
+        @Override public boolean isOnScreen() { return onScreen; }
         /** The page closed itself (a popup's window.close()). */
         volatile boolean gone;
 
@@ -143,7 +150,7 @@ final class Fakes {
         @Override public String appId() { return null; }
         @Override public String appBotUserId() { return null; }
         @Override public boolean isAlive() { return alive; }
-        /** Whether the last close asked for the renderer to be terminated (a frozen page in front). */
+        /** Whether the last close said the page is frozen (the host decides the terminate, in front only). */
         volatile Boolean closedFrozen;
 
         @Override public void close(boolean frozen) { alive = false; closed++; closedFrozen = frozen; }

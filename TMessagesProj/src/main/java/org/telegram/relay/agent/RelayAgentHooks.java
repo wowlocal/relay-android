@@ -437,28 +437,117 @@ public final class RelayAgentHooks {
         if (sheet instanceof ArticleViewer.Sheet) ((ArticleViewer.Sheet) sheet).relayBackDismiss = true;
     }
 
-    /** The page belongs to an agent (staged or watched). */
+    /**
+     * The page belongs to an agent (staged or watched), or was one and is closing (its entry gone, its destroy deferred):
+     * a closing agent page's {@code window.open} opens nothing (independent review, minor "gates fail open").
+     */
     public static boolean isAgentPage(WebView webView) {
-        return RelayAgentStage.entryOf(webView) != null;
+        return RelayAgentStage.entryOf(webView) != null || everAgent(webView);
     }
 
-    /** True for a staged agent page: nothing on it may present UI (§3.6, deny by default). */
+    /** An agent's WebView that was never released to the person (whether or not its stage entry still exists). */
+    private static boolean everAgent(WebView webView) {
+        return webView instanceof RelayAgentWebView && !((RelayAgentWebView) webView).isPersonsPage();
+    }
+
+    /**
+     * True for a staged agent page: nothing on it may present UI (§3.6, deny by default). Fails closed (independent
+     * review, minor): a page that was an agent's and is not the person's stays headless after its entry is removed
+     * (the close removes the entry first; the WebView's destroy may wait up to 2.5 s for the browsing-context read).
+     */
     public static boolean headless(WebView webView) {
-        return webView instanceof RelayAgentWebView && RelayAgentStage.isStaged(webView);
+        if (!everAgent(webView)) return false;
+        RelayAgentStage.Entry e = RelayAgentStage.entryOf(webView);
+        return e == null || e.placement == RelayAgentStage.Placement.STAGED;
+    }
+
+    /**
+     * Independent review (blocking 1): Telegram's page bridge ({@code TelegramWebviewProxy}: the share sheet, the
+     * Telegram sign-in sheet) and its 10 s "recent touch" gate are the person's. An agent's page the person does not
+     * have (staged; watched while the bot holds it; closing) gets nothing from it, and its touches (the agent's own
+     * native taps) never open that gate. The person has the page only while watched with their focus (Take over, a
+     * hand-over), or once it is theirs (released). Main thread.
+     */
+    public static boolean agentBridgeDenied(WebView webView) {
+        if (!everAgent(webView)) return false;
+        RelayAgentWebView w = (RelayAgentWebView) webView;
+        RelayAgentStage.Entry e = RelayAgentStage.entryOf(webView);
+        return !(w.hasPersonFocus() && e != null && e.placement == RelayAgentStage.Placement.WATCHED && !e.unwatching);
+    }
+
+    /** BWVC's WebViewProxy.resolveShare on an agent's page the person does not have: refused, the bot told. */
+    public static boolean shareDenied(WebView webView) {
+        if (!agentBridgeDenied(webView)) return false;
+        noteDialog(webView, "share sheet refused (a page the person does not have cannot share: hand_over for that)");
+        return true;
+    }
+
+    /**
+     * BWVC.onWebEventReceived (the browser's {@code TelegramWebviewProxy.postEvent}) on an agent's page the person does
+     * not have: only the events that stay inside the page's own sheet (its colours, scrolling, site name); anything
+     * that shows Telegram UI or asks Telegram's server ({@code oauth_request}) is refused and told.
+     */
+    public static boolean webEventAllowed(WebView webView, String type) {
+        if (!agentBridgeDenied(webView)) return true;
+        if ("actionBarColor".equals(type) || "navigationBarColor".equals(type) || "allowScroll".equals(type) || "siteName".equals(type)) {
+            return true;
+        }
+        noteDialog(webView, "page bridge event refused: " + clip(type));
+        return false;
     }
 
     /**
      * Review B1: the bot owns its agent page (a session holds it, the person does not have it), also between commands:
-     * its visits stay out of the person's Recently Visited.
+     * its visits stay out of the person's Recently Visited. Independent review (Important 3): the whole stack of the
+     * session's page is the bot's (an OAuth opener under the session's popup going to its callback is the bot's visit).
      */
     public static boolean botOwnsPage(WebView webView) {
         try {
             RelayAgentStage.Entry e = RelayAgentStage.entryOf(webView);
             if (e == null) return false;
-            RelayAgentCoordinator c = RelayAgentCoordinator.of(e.account);
-            return c != null && c.session.isBotDriving(c.screens.new Page(e.viewer));
+            return RelayAgentStage.botOwnsStack(RelayAgentCoordinator.of(e.account), e.viewer);
         } catch (Throwable t) {
             return false;
+        }
+    }
+
+    /**
+     * ArticleViewer's swipe-back that would close the sheet (the first page; it destroys the browser directly, past
+     * Sheet.dismiss): for an agent's watched page it unwatches, as Back at the first page (§5.4; independent review,
+     * sub-review item). True = handled (the caller does not destroy).
+     */
+    public static boolean onAgentSwipeBack(ArticleViewer viewer) {
+        try {
+            RelayAgentStage.Entry e = RelayAgentStage.entryOf(viewer);
+            if (e == null) return false;
+            if (e.unwatching) return true;
+            if (e.placement == RelayAgentStage.Placement.WATCHED) return RelayAgentStage.unwatch(e);
+            return false;
+        } catch (Throwable t) {
+            Log.e(TAG, "agent swipe back", t);
+            return false;
+        }
+    }
+
+    /**
+     * A browser page starts loading another address ({@code MyWebView.loadUrl}, onPageStarted): a "This page stopped"
+     * over it goes (independent review, Important 4: typing another address left it, and Reload loaded the old one).
+     */
+    public static void onPageNavigates(BotWebViewContainer container, String url) {
+        try {
+            if (container == null || url == null || url.isEmpty() || url.startsWith("about:") || url.startsWith("data:")) return;
+            RelayPageStopped.dismiss(container);
+        } catch (Throwable t) {
+            Log.e(TAG, "page stopped dismiss", t);
+        }
+    }
+
+    /** BWVC.destroyWebView: its "This page stopped" goes with it. */
+    public static void onContainerDestroyed(BotWebViewContainer container) {
+        try {
+            RelayPageStopped.dismiss(container);
+        } catch (Throwable t) {
+            Log.e(TAG, "page stopped destroy", t);
         }
     }
 
@@ -562,7 +651,7 @@ public final class RelayAgentHooks {
      * only new load.
      */
     public static boolean headlessRenderGone(WebView webView) {
-        if (!(webView instanceof RelayAgentWebView) || RelayAgentStage.entryOf(webView) == null) return false;
+        if (!everAgent(webView)) return false;
         agentCrashes++;
         noteDialog(webView, "the page crashed (its renderer is gone) and closed; it is not reloaded: open it again if you need it");
         return true;

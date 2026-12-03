@@ -375,8 +375,11 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
     }
 
     /**
-     * Closes a browser: shown (dismiss), or minimized (its tab goes). {@code frozen} (a stuck page, Relay in front):
-     * the recovery ladder of {@link RendererRecovery} runs, and the shared renderer is terminated only as its last rung.
+     * Closes a browser: shown (dismiss), or minimized (its tab goes). {@code frozen} (a stuck page): the recovery ladder
+     * of {@link RendererRecovery} runs, and the shared renderer is terminated only as its last rung, only with Relay in
+     * front at that moment. In the background the ladder stops before it (review Important 5) and the stuck renderer is
+     * remembered: the person's pages share it, so the ladder runs again when Relay is in front (independent review,
+     * Important 2: they were left dead with no "This page stopped").
      */
     void closePage(final Page page, final boolean frozen) {
         if (frozen) {
@@ -408,10 +411,57 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
         RelayMain.call(new Callable<Void>() {
             @Override
             public Void call() {
-                closeNow(page.viewer, false);
+                // The real frozen (independent review): a watched frozen page is closed, never released to the person.
+                closeNow(page.viewer, frozen);
                 return null;
             }
         }, null);
+    }
+
+    /** Relay is in front now (main or any thread): the terminate's gate, asked right before it runs. */
+    private static final RendererRecovery.Gate IN_FRONT = new RendererRecovery.Gate() {
+        @Override
+        public boolean mayTerminate() {
+            return !ApplicationLoader.mainInterfacePaused;
+        }
+    };
+
+    /** A frozen page closed in the background left the shared renderer stuck (Important 2): recovered in front. */
+    private static volatile boolean stuckLeft;
+    private static volatile boolean recoveringLeft;
+    private static volatile int leftRecoveries;
+    private static volatile String lastLeftOutcome = "";
+
+    static boolean stuckLeft() {
+        return stuckLeft;
+    }
+
+    static com.google.gson.JsonObject leftDebug() {
+        com.google.gson.JsonObject o = new com.google.gson.JsonObject();
+        o.addProperty("stuckLeft", stuckLeft);
+        o.addProperty("recovering", recoveringLeft);
+        o.addProperty("recoveries", leftRecoveries);
+        o.addProperty("lastOutcome", lastLeftOutcome);
+        return o;
+    }
+
+    /**
+     * RelayAgentCoordinator.onForeground: a renderer left stuck in the background is probed again; still stuck, it is
+     * terminated (Relay is in front) and the person's pages that shared it show "This page stopped — Reload".
+     */
+    void recoverLeftStuck() {
+        if (!stuckLeft || recoveringLeft) return;
+        recoveringLeft = true;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    recoverFrozen(null, null);
+                } finally {
+                    recoveringLeft = false;
+                }
+            }
+        }, "relay-renderer-recovery-front").start();
     }
 
     /** Main thread: the plain close (no renderer work). */
@@ -435,7 +485,10 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
         }
     }
 
-    /** The ladder for a frozen browser page (off the main thread). */
+    /**
+     * The ladder for a frozen browser page (off the main thread); {@code page} null: only the probe and the terminate,
+     * for a renderer left stuck in the background.
+     */
     private void recoverFrozen(final Page page, final WebView frozen) {
         final android.content.Context context = frozen != null ? frozen.getContext() : ApplicationLoader.applicationContext;
         RendererRecovery.Report report = RendererRecovery.recover(new RendererRecovery.Main() {
@@ -449,7 +502,7 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
                     }
                 }, null, 5_000);
             }
-        }, frozen, new Runnable() {
+        }, frozen, page == null ? null : new Runnable() {
             @Override
             public void run() {
                 closeNow(page.viewer, true);
@@ -465,12 +518,19 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
                 if (holder != null) holder.add(w);
                 return w;
             }
-        }, true, new Runnable() {
+        }, IN_FRONT, new Runnable() {
             @Override
             public void run() {
                 RelayAgentHooks.agentTerminating();
             }
         });
+        if (page == null) {
+            leftRecoveries++;
+            lastLeftOutcome = report.outcome;
+        }
+        // Still stuck and not terminated because Relay is not in front: again at the next onForeground.
+        stuckLeft = report.stuckLeft;
+        if (report.stuckLeft) android.util.Log.w("RelayAgent", "the shared renderer is left stuck (Relay in the background): recovered when Relay is in front");
         if (report.terminated) {
             // Every browser shared the renderer (§4.10): a minimized one is not told while detached. Its page shows
             // "This page stopped — Reload" when the person opens it again, as a shown one does at once.

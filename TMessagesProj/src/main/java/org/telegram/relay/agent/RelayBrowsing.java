@@ -133,8 +133,9 @@ final class RelayBrowsing {
     void pageChanged(final ArticleViewer v) {
         final String[] p = page(v);
         if (p == null) return;
-        RelayBrowserHost.Page screen = owner.screens.new Page(v);
-        final boolean bot = owner.session.isBotDriving(screen);
+        // The session's page and the rest of its stack (an opener under its popup) are the bot's (independent review,
+        // Important 3).
+        final boolean bot = RelayAgentStage.botOwnsStack(owner, v);
         final String botName = bot ? owner.session.drivingBotName() : null;
         final boolean minimized = isMinimized(v);
         String seen = p[0] + "\n" + p[1] + "\n" + bot;

@@ -109,7 +109,10 @@ final class RelayAgentPresence {
             return layer;
         }
         if (!create) return null;
-        if (layer != null) AndroidUtilities.removeFromParent(layer);
+        if (layer != null) {
+            layer.release();
+            AndroidUtilities.removeFromParent(layer);
+        }
         layer = new PresenceLayer(activity, RelayAgentUi.theme());
         layerActivity = activity;
         activity.frameLayout.addView(layer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -257,6 +260,13 @@ final class RelayAgentPresence {
             HoldMenu m = HoldMenu.current();
             if (m != null && m.title().startsWith("Watch")) m.dismiss();
             if (!done) doneText = null;
+            // Independent review (minor): a card put away behind the pill's badge would be unreachable while the pill is
+            // hidden (the page watched from the menu or the notification): it comes back on screen, newest first.
+            if (!PUT_AWAY.isEmpty()) {
+                for (Card c : PUT_AWAY) QUEUE.add(0, c);
+                PUT_AWAY.clear();
+                if (shownCard == null) showNextCard();
+            }
         }
         l.glow().setGlowing(visible && p != null && p.attention());
         // A card follows the topmost window (watched in a dialog, or the activity again after unwatch).
@@ -730,7 +740,11 @@ final class RelayAgentPresence {
 
     /** The activity went: every view goes with it (the cards' prompts are answered by their sessions). */
     static void activityDestroyed() {
-        if (layer != null) AndroidUtilities.removeFromParent(layer);
+        if (layer != null) {
+            // Its infinite animators (glow, pill) stop: they would keep the destroyed activity (independent review).
+            layer.release();
+            AndroidUtilities.removeFromParent(layer);
+        }
         layer = null;
         layerActivity = null;
         shownCard = null;

@@ -232,6 +232,24 @@ public final class AgentPill extends LinearLayout {
         pulse.start();
     }
 
+    /** Every animation of the pill stops (the layer is dropped with its activity). */
+    public void stopAnimations() {
+        stopPulse();
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if ("attention".equals(state) && pulse == null) startPulse();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        // An infinite animator outliving the window would keep this view (and its activity) referenced.
+        stopPulse();
+        super.onDetachedFromWindow();
+    }
+
     private void stopPulse() {
         if (pulse != null) pulse.cancel();
         pulse = null;

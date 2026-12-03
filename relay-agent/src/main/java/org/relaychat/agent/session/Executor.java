@@ -434,9 +434,11 @@ public final class Executor {
     private AgentPage.ActionResult tap(AgentPage page, PageRuntime runtime, int index, PageSnapshot before) {
         JsonObject info = page.tapInfo(index);
         boolean canNative = info != null && AgentPage.isTrue(info.get("onScreen")) && runtime.isOnScreen();
-        if (canNative && AgentPage.isTrue(info.get("picker")) && runtime.isHeadless()) {
+        if (canNative && AgentPage.isTrue(info.get("picker")) && (runtime.isHeadless() || runtime.isAgentPage())) {
             // Review B5: a trusted tap on a staged page would open Chromium's own picker (select, date, colour, file)
-            // where nobody sees it; only plain elements get native taps offscreen.
+            // where nobody sees it; only plain elements get native taps offscreen. Never on an agent's page, watched
+            // too (B5 "never native-tap select or input pickers"; independent review): a picker the bot opened would
+            // sit in front of the person watching; the select verb and synthetic events do the bot's part.
             canNative = false;
         }
         boolean activation = info != null && AgentPage.isTrue(info.get("activation"));

@@ -50,6 +50,15 @@ public final class PresenceLayer extends FrameLayout {
         return pill;
     }
 
+    /**
+     * The layer is dropped (its activity went): the infinite animators stop. A running ValueAnimator is held by the
+     * process's animation handler, and its listener holds the view and so the activity (independent review, minor).
+     */
+    public void release() {
+        glow.setGlowing(false);
+        pill.stopAnimations();
+    }
+
     public EdgeGlow glow() {
         return glow;
     }

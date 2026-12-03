@@ -223,7 +223,7 @@ public class BackgroundClaimTest {
     }
 
     @Test
-    public void aFrozenPageInTheBackgroundIsNotTerminated() {
+    public void aFrozenPageInTheBackgroundIsClosedAsFrozen() {
         FakePlugin plugin = new FakePlugin();
         Fakes.Device a = device(plugin, 60_000);
         startRunInFront(plugin, a);
@@ -233,7 +233,10 @@ public class BackgroundClaimTest {
         JsonObject c = run(plugin, "click", "{\"index\":0}");
         assertEquals("page_frozen", c.get("error").getAsString());
         assertNotNull(page.closedFrozen);
-        assertFalse("no renderer terminate in the background (review Important 5)", page.closedFrozen);
+        // Independent review (Important 2): the host gets the real frozen; it never terminates from the background
+        // (its ladder asks "in front?" right before the terminate, review Important 5) and recovers the stuck renderer
+        // in front, where the person's pages show "This page stopped".
+        assertTrue("the host is told the page is frozen", page.closedFrozen);
         assertEquals(KeepAwake.State.IDLE, awake.state(0));
         assertTrue(fx.last().nothing());
     }

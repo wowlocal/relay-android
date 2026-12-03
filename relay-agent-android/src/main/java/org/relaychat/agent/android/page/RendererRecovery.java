@@ -38,10 +38,12 @@ import java.util.concurrent.atomic.AtomicReference;
  *       the stage (it joins the renderer if one is still running) must answer a trivial evaluation within
  *       {@link #GRACE_MS}. An answer means the renderer serves pages again (it was
  *       ended with its last page, or the loop finished): stop here, no terminate;</li>
- *   <li><b>terminate</b> (last resort): only when the probe got no answer and the caller allows it (Relay in front;
- *       in the background it never terminates, review Important 5). The pages that shared the renderer then show
- *       "This page stopped — Reload" ({@link org.relaychat.agent.android.ui.PageStoppedView}); apps and widgets reload
- *       themselves in a new WebView.</li>
+ *   <li><b>terminate</b> (last resort): only when the probe got no answer and the caller allows it <i>at that
+ *       moment</i> ({@link Gate}, asked right before the terminate: Relay in front; in the background it never
+ *       terminates, review Important 5). The pages that shared the renderer then show "This page stopped — Reload"
+ *       ({@link org.relaychat.agent.android.ui.PageStoppedView}); apps and widgets reload themselves in a new WebView.
+ *       Refused by the gate, the report says {@link Report#stuckLeft}: the host runs the ladder again (probe, then
+ *       terminate) when Relay is in front again (independent review, Important 2).</li>
  * </ol>
  *
  * {@link #recover} blocks its caller (never the main thread) for at most about {@link #GRACE_MS} + 1 s.
@@ -71,12 +73,19 @@ public final class RendererRecovery {
         WebView create();
     }
 
+    /** Whether the last rung may run now: asked right before the terminate (the ladder takes ~4 s). */
+    public interface Gate {
+        boolean mayTerminate();
+    }
+
     public static final class Report {
         public final List<String> steps = new ArrayList<String>();
         public boolean closed;
         public boolean probeAnswered;
         public long probeMs = -1;
         public boolean terminated;
+        /** The renderer was still stuck and the gate refused the terminate (Relay in the background). */
+        public boolean stuckLeft;
         public String outcome = "";
         public long startedAt = System.currentTimeMillis();
         public long tookMs;
@@ -95,6 +104,7 @@ public final class RendererRecovery {
             o.addProperty("probeAnswered", probeAnswered);
             o.addProperty("probeMs", probeMs);
             o.addProperty("terminated", terminated);
+            o.addProperty("stuckLeft", stuckLeft);
             o.addProperty("outcome", outcome);
             o.addProperty("startedAt", startedAt);
             o.addProperty("tookMs", tookMs);
@@ -117,6 +127,21 @@ public final class RendererRecovery {
      */
     public static Report recover(Main main, final WebView frozen, final Runnable close, final ProbeFactory probes,
                                  final boolean mayTerminate, final Runnable beforeTerminate) {
+        return recover(main, frozen, close, probes, new Gate() {
+            @Override
+            public boolean mayTerminate() {
+                return mayTerminate;
+            }
+        }, beforeTerminate);
+    }
+
+    /**
+     * As above with the terminate decided at the moment it would run ({@code gate}). {@code frozen} and {@code close}
+     * may be null: the frozen page closed already (a stuck renderer left from the background), only probe and
+     * terminate run.
+     */
+    public static Report recover(Main main, final WebView frozen, final Runnable close, final ProbeFactory probes,
+                                 final Gate gate, final Runnable beforeTerminate) {
         final Report report = new Report();
         last = report;
         long t0 = SystemClock.elapsedRealtime();
@@ -132,6 +157,10 @@ public final class RendererRecovery {
                 } catch (Throwable t) {
                     report.step("stop: failed (" + t + ")");
                 }
+                if (close == null) {
+                    report.step("close: nothing to close (the frozen page closed earlier)");
+                    return;
+                }
                 try {
                     close.run();
                     report.closed = true;
@@ -144,12 +173,14 @@ public final class RendererRecovery {
         // Settle: with nothing else on it, the system ends the renderer as soon as its last page is destroyed
         // (measured: "isolated not needed" within milliseconds). A probe made before that joins the stuck renderer and
         // keeps it alive (measured), so it waits first.
-        try {
-            Thread.sleep(SETTLE_MS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        if (close != null) {
+            try {
+                Thread.sleep(SETTLE_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            report.step("settle: " + SETTLE_MS + " ms for the renderer to end with its last page");
         }
-        report.step("settle: " + SETTLE_MS + " ms for the renderer to end with its last page");
         // The probe: a fresh page must answer within the grace. Made again when its renderer dies under it (measured:
         // a probe made right after the close can land on the renderer that is shutting down with its last page).
         final AtomicReference<WebView> probe = new AtomicReference<WebView>();
@@ -233,14 +264,21 @@ public final class RendererRecovery {
             }
         }
         if (w != null && !report.probeAnswered) {
-            if (!mayTerminate || debugNoTerminate) {
+            if (debugNoTerminate || !gate.mayTerminate()) {
                 report.step(debugNoTerminate ? "terminate: not done (debug: terminate off)"
-                        : "terminate: not done (Relay is in the background: the person's pages are never killed from there)");
+                        : "terminate: not done (Relay is in the background: the person's pages are never killed from there; again when Relay is in front)");
+                report.stuckLeft = !debugNoTerminate;
                 report.outcome = "stuck_not_terminated";
             } else {
                 main.run(new Runnable() {
                     @Override
                     public void run() {
+                        if (!gate.mayTerminate()) {
+                            // Asked again on the main thread, right before: Relay may have left the front meanwhile.
+                            report.stuckLeft = true;
+                            report.step("terminate: not done (Relay went to the background during the ladder; again when Relay is in front)");
+                            return;
+                        }
                         if (Build.VERSION.SDK_INT < 29 || !WebViewFeature.isFeatureSupported(WebViewFeature.GET_WEB_VIEW_RENDERER)
                                 || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_TERMINATE)) {
                             report.step("terminate: not supported on this WebView");

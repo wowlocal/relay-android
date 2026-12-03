@@ -105,6 +105,11 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     private final ScheduledExecutorService ackLane;
     private final ScheduledExecutorService resultLane;
     private final ScheduledExecutorService handoverLane;
+    /**
+     * The periodic idle / keep-awake gap check only (independent review, minor): on the hand-over lane it waited behind
+     * a hand-over end POST (up to 20 s, retried), so the gap could end a run late.
+     */
+    private final ScheduledExecutorService awakeTimer;
     /** page_text reads (live, with a wall-clock timeout) beside the queue, never on the session thread. */
     private final ExecutorService textLane;
     private volatile Thread sessionThread;
@@ -214,6 +219,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         this.ackLane = Executors.newScheduledThreadPool(3, factory("agent-ack-" + name, false));
         this.resultLane = Executors.newScheduledThreadPool(2, factory("agent-result-" + name, false));
         this.handoverLane = Executors.newScheduledThreadPool(1, factory("agent-handover-" + name, false));
+        this.awakeTimer = Executors.newSingleThreadScheduledExecutor(factory("agent-awake-" + name, false));
         this.textLane = Executors.newCachedThreadPool(factory("agent-text-" + name, false));
     }
 
@@ -247,7 +253,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         // The idle close, the keep-awake gap (§6.1) and the pill's idle state (20 s) are checked on the session thread.
         long period = Math.max(50, Math.min(Math.min(5_000, timing.agentIdleCloseMs / 4), awake.timing.gapMs / 8));
         try {
-            handoverLane.scheduleAtFixedRate(new Runnable() {
+            awakeTimer.scheduleAtFixedRate(new Runnable() {
                 @Override
                 public void run() {
                     post(new Runnable() {
@@ -332,6 +338,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         ackLane.shutdownNow();
         resultLane.shutdownNow();
         handoverLane.shutdownNow();
+        awakeTimer.shutdownNow();
         textLane.shutdownNow();
     }
 
@@ -829,7 +836,8 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         } else if ("no_browser".equals(result.error) && browser == null) {
             awake.end(awakeAccount, "page_closed");
         } else if ("denied".equals(result.error) && !allowedBots.contains(command.botUserId)) {
-            awake.end(awakeAccount, "denied");
+            // Only this bot's own run ends (independent review: a second bot's denial ended the first bot's run).
+            if (!awake.endIfBot(awakeAccount, command.botUserId, "denied")) awake.commandEnded(awakeAccount, agentHost);
         } else {
             awake.commandEnded(awakeAccount, agentHost);
         }
@@ -1592,6 +1600,9 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     public void closeBrowser(final boolean frozen) {
         // Review Important 5: in the background (a forceVisible regression makes a working page look frozen there) the
         // shared renderer is never terminated, which would kill the person's tabs: the page closes, the holds go.
+        // Independent review (Important 2): the host still gets the real frozen. Its ladder closes the page and asks
+        // "in front?" right before the terminate; refused there, the stuck renderer (which the person's own pages
+        // share) is recovered when Relay comes to the front, with "This page stopped" on their pages.
         final boolean terminate = frozen && app.isForeground();
         AgentHost.BrowserPage page = onSession(new Callable<AgentHost.BrowserPage>() {
             @Override
@@ -1610,13 +1621,13 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                     endPersonControl("browser_closed");
                 }
                 refreshDriving();
-                note(frozen ? "browser closed: page_frozen" + (terminate ? "" : " (in the background: no renderer terminate)") : "browser closed by the bot");
+                note(frozen ? "browser closed: page_frozen" + (terminate ? "" : " (in the background: no renderer terminate now; the host recovers it in front)") : "browser closed by the bot");
                 updatePresence();
                 return p;
             }
         });
         if (page != null) {
-            page.close(terminate);
+            page.close(frozen);
         }
     }
 

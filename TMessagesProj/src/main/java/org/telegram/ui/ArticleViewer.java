@@ -1338,7 +1338,9 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
                                     }
                                 } else {
                                     if (!backAnimation) {
-                                        if (sheet != null) {
+                                        if (sheet != null && org.telegram.relay.agent.RelayAgentHooks.onAgentSwipeBack(ArticleViewer.this)) {
+                                            // Relay: a swipe-back on a watched agent page unwatches (Back at the first page, §5.4), never destroys it
+                                        } else if (sheet != null) {
                                             sheet.release();
                                             destroy();
                                         } else {

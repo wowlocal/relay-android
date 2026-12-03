@@ -1136,6 +1136,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
 
     public void destroyWebView() {
         d("destroyWebView preserving=" + preserving);
+        org.telegram.relay.agent.RelayAgentHooks.onContainerDestroyed(this); // Relay: its "This page stopped" goes too
         if (webView != null) {
             if (webView.getParent() != null) {
                 removeView(webView);
@@ -1338,6 +1339,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
     private void onWebEventReceived(String type, String data) {
         if (bot) return;
         if (delegate == null) return;
+        if (!org.telegram.relay.agent.RelayAgentHooks.webEventAllowed(webView, type)) return; // Relay: an agent's page the person does not have gets no Telegram UI (independent review)
 
         if (trustedOrigin != null) {
             final String origin = getOriginHost();
@@ -3615,6 +3617,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
         public void resolveShare(String json, byte[] file, String fileName, String fileMimeType) {
             AndroidUtilities.runOnUIThread(() -> {
                 if (container == null) return;
+                if (org.telegram.relay.agent.RelayAgentHooks.shareDenied(webView)) { webView.evaluateJS("window.navigator.__share__receive(\"security\")"); return; } // Relay: never from an agent's page the person does not have (independent review)
                 if (System.currentTimeMillis() - container.lastClickMs > 10_000) {
                     webView.evaluateJS("window.navigator.__share__receive(\"security\")");
                     return;
@@ -4401,6 +4404,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                     if (bot && botWebViewContainer != null) {
                         botWebViewContainer.documentGeneration++;
                     }
+                    if (!bot) org.telegram.relay.agent.RelayAgentHooks.onPageNavigates(botWebViewContainer, url); // Relay
                     if (botWebViewContainer == null || !botWebViewContainer.isVerifyingAge()) {
                         getSettings().setMediaPlaybackRequiresUserGesture(true);
                     }
@@ -5262,7 +5266,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
         @SuppressLint("ClickableViewAccessibility")
         @Override
         public boolean onTouchEvent(MotionEvent event) {
-            if (botWebViewContainer != null && event.getAction() == MotionEvent.ACTION_DOWN) {
+            if (botWebViewContainer != null && event.getAction() == MotionEvent.ACTION_DOWN && !org.telegram.relay.agent.RelayAgentHooks.agentBridgeDenied(this)) { // Relay: the agent's own native tap is not the person's gesture (independent review)
                 botWebViewContainer.lastClickMs = System.currentTimeMillis();
                 if (!botWebViewContainer.isVerifyingAge()) {
                     getSettings().setMediaPlaybackRequiresUserGesture(false);
@@ -5306,6 +5310,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
             url = tonsite2magic(url);
             currentUrl = url;
             d("loadUrl " + url);
+            org.telegram.relay.agent.RelayAgentHooks.onPageNavigates(botWebViewContainer, url); // Relay: "This page stopped" goes with another load
             super.loadUrl(url);
             if (botWebViewContainer != null) {
                 botWebViewContainer.onURLChanged(dangerousUrl ? urlFallback : url, !canGoBack(), !canGoForward());
@@ -5324,6 +5329,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
             url = tonsite2magic(url);
             currentUrl = url;
             d("loadUrl " + url + " " + additionalHttpHeaders);
+            org.telegram.relay.agent.RelayAgentHooks.onPageNavigates(botWebViewContainer, url); // Relay
             super.loadUrl(url, additionalHttpHeaders);
             if (botWebViewContainer != null) {
                 botWebViewContainer.onURLChanged(dangerousUrl ? urlFallback : url, !canGoBack(), !canGoForward());
@@ -5341,6 +5347,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
             url = tonsite2magic(url);
             currentUrl = url;
             d("loadUrl " + url + " with cached meta");
+            org.telegram.relay.agent.RelayAgentHooks.onPageNavigates(botWebViewContainer, url); // Relay: "This page stopped" goes with another load
             super.loadUrl(url);
             if (botWebViewContainer != null) {
                 botWebViewContainer.onURLChanged(dangerousUrl ? urlFallback : url, !canGoBack(), !canGoForward());

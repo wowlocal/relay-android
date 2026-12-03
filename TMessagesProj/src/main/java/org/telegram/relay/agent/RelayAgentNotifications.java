@@ -58,6 +58,23 @@ final class RelayAgentNotifications {
         }
     }
 
+    /**
+     * Independent review (minor): the bot's display name (and its message) as the cards and the pill show them, without
+     * bidi controls or invisible format characters, joined and capped (AgentText.clean, iOS review #9).
+     */
+    static String botName(String bot) {
+        String b = org.relaychat.agent.policy.AgentText.clean(bot, 60);
+        return b.isEmpty() ? "Agent" : b;
+    }
+
+    private static String cleanText(String text) {
+        return org.relaychat.agent.policy.AgentText.clean(text);
+    }
+
+    private static String cleanHost(String host) {
+        return org.relaychat.agent.policy.AgentText.clean(host, 100);
+    }
+
     static boolean allowed() {
         try {
             return NotificationManagerCompat.from(context()).areNotificationsEnabled();
@@ -90,8 +107,8 @@ final class RelayAgentNotifications {
         // In front the pill and the glow already ask (§5.3): the needs-you notification alerts (high channel, heads-up)
         // only while Relay is in the background; going there re-posts it on the high channel.
         boolean alert = needs && ApplicationLoader.mainInterfacePaused;
-        String bot = h.bot != null && !h.bot.isEmpty() ? h.bot : "Agent";
-        String host = h.host != null && !h.host.isEmpty() ? h.host : "a page";
+        String bot = botName(h.bot);
+        String host = !cleanHost(h.host).isEmpty() ? cleanHost(h.host) : "a page";
         NotificationCompat.Builder b = new NotificationCompat.Builder(c, alert ? CH_NEEDS_YOU : CH_BROWSING)
                 .setSmallIcon(R.drawable.notification)
                 .setOngoing(true)
@@ -100,7 +117,7 @@ final class RelayAgentNotifications {
                 .setDeleteIntent(serviceIntent(c, RelayAgentService.ACTION_DISMISSED, 3))
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE);
         if (needs) {
-            String message = h.message != null && !h.message.isEmpty() ? h.message : bot + " needs you on " + host;
+            String message = !cleanText(h.message).isEmpty() ? cleanText(h.message) : bot + " needs you on " + host;
             b.setContentTitle(bot + " needs you")
                     .setContentText(message)
                     .setStyle(new NotificationCompat.BigTextStyle().bigText(message))
@@ -149,13 +166,17 @@ final class RelayAgentNotifications {
     /** D3: the hand-over outlived the service's cap; the hand-over stays open and this stays. */
     static void needsYouPlain(int account, String bot, String message) {
         Context c = context();
-        post(ID_NEEDS_YOU_PLAIN, plain(c, CH_NEEDS_YOU, bot + " needs you", message != null && !message.isEmpty() ? message : "Open Relay to finish on the page.")
+        bot = botName(bot);
+        message = cleanText(message);
+        post(ID_NEEDS_YOU_PLAIN, plain(c, CH_NEEDS_YOU, bot + " needs you", !message.isEmpty() ? message : "Open Relay to finish on the page.")
                 .setContentIntent(watchIntent(c, account, "request")).setCategory(NotificationCompat.CATEGORY_REMINDER).build());
     }
 
     /** §6.2: the fallback (no service) while Relay is in the background. */
     static void paused(int account, String bot, String host) {
         Context c = context();
+        bot = botName(bot);
+        host = cleanHost(host);
         post(ID_PAUSED, plain(c, CH_BROWSING, bot + " paused", "Relay is in the background, so the task on " + (host.isEmpty() ? "the page" : host)
                 + " is paused. Open Relay to let it continue.").setContentIntent(watchIntent(c, account, "open")).build());
     }
@@ -163,6 +184,8 @@ final class RelayAgentNotifications {
     /** Review minor: a run ended by the gap while Relay is in the background. */
     static void stopped(int account, String bot, String host) {
         Context c = context();
+        bot = botName(bot);
+        host = cleanHost(host);
         post(ID_STOPPED, plain(c, CH_BROWSING, bot + " stopped browsing", "Nothing happened on " + (host.isEmpty() ? "the page" : host)
                 + " for 3 minutes, so the phone may sleep again.").setContentIntent(watchIntent(c, account, "open")).setTimeoutAfter(30 * 60_000L).build());
     }
@@ -170,6 +193,8 @@ final class RelayAgentNotifications {
     /** §5.6: a code card waits while Relay is in the background. */
     static void evalWaiting(int account, String bot, String host) {
         Context c = context();
+        bot = botName(bot);
+        host = cleanHost(host);
         post(ID_EVAL, plain(c, CH_NEEDS_YOU, bot + " wants to run code on " + (host == null || host.isEmpty() ? "a page" : host), "Open Relay to review it.")
                 .setContentIntent(watchIntent(c, account, "card")).setPriority(NotificationCompat.PRIORITY_HIGH).build());
     }
@@ -181,6 +206,8 @@ final class RelayAgentNotifications {
     /** iOS review #6: the permission card waits while Relay is in the background; the tap opens Relay with it. */
     static void consentWaiting(int account, String bot, String host) {
         Context c = context();
+        bot = botName(bot);
+        host = cleanHost(host);
         post(ID_CONSENT, plain(c, CH_NEEDS_YOU, bot + " wants to use your browser", (host == null || host.isEmpty() ? "" : "It wants to open " + host + ". ")
                 + "Open Relay to allow or not.")
                 .setContentIntent(watchIntent(c, account, "card")).setPriority(NotificationCompat.PRIORITY_HIGH).build());
@@ -193,7 +220,8 @@ final class RelayAgentNotifications {
     /** §5.1 / D6: attention started while a dialog window is on top (the pill and glow are not over it). */
     static void headsUpNeedsYou(int account, String bot, String message) {
         Context c = context();
-        post(ID_HEADS_UP, plain(c, CH_NEEDS_YOU, bot + " needs you", message != null ? message : "")
+        bot = botName(bot);
+        post(ID_HEADS_UP, plain(c, CH_NEEDS_YOU, bot + " needs you", cleanText(message))
                 .setContentIntent(watchIntent(c, account, "request")).setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_REMINDER).build());
     }

@@ -24,6 +24,8 @@ import org.telegram.ui.web.BotWebViewContainer;
 public final class RelayAgentWebView extends BotWebViewContainer.MyWebView {
     private boolean forceVisible;
     private boolean personFocus;
+    /** Released to the person (Stop while watched, §3.8): an ordinary page of theirs from now on. */
+    private boolean personsPage;
 
     public RelayAgentWebView(Context context) {
         super(context, false, 0);
@@ -113,6 +115,19 @@ public final class RelayAgentWebView extends BotWebViewContainer.MyWebView {
 
     public boolean hasPersonFocus() {
         return personFocus;
+    }
+
+    /**
+     * The page became the person's ordinary browser (released while watched). Until then the WebView is an agent's page
+     * even after its stage entry is gone (closed, its destroy deferred up to 2.5 s): the gates stay closed (independent
+     * review, minor "gates fail open").
+     */
+    public void setPersonsPage() {
+        personsPage = true;
+    }
+
+    public boolean isPersonsPage() {
+        return personsPage;
     }
 
     private void botDrives(boolean bot) {

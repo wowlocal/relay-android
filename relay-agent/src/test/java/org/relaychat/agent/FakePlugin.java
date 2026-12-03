@@ -64,6 +64,8 @@ public final class FakePlugin {
     public volatile boolean v082;
     /** The hand-over end answers this status instead (a 401/403/404 must never become done). */
     public volatile int handoverEndStatus;
+    /** How long each hand-over end POST takes (0: at once). */
+    public volatile long handoverEndDelayMs;
 
     public void subscribe(PluginEvents.Listener device) {
         devices.add(device);
@@ -159,6 +161,15 @@ public final class FakePlugin {
         return new PluginTransport() {
             @Override
             public Response request(String method, String path, byte[] body, int timeoutMs) {
+                long hold = handoverEndDelayMs;
+                if (hold > 0 && path.contains("handovers/")) {
+                    // A slow hand-over end POST (outside the plugin's lock: other requests go on meanwhile).
+                    try {
+                        Thread.sleep(hold);
+                    } catch (InterruptedException ignore) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
                 return handle(device, method, path, body);
             }
         };

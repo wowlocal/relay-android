@@ -30,7 +30,9 @@ public final class AgentHost {
 
         /**
          * Closes the screen (the bot's {@code close}); {@code frozen}: its JavaScript is stuck, so its renderer is
-         * terminated first where the platform allows (docs/relay/AGENT-BROWSER.md §4.10, §8.2).
+         * terminated first where the platform allows (docs/relay/AGENT-BROWSER.md §4.10, §8.2), and only with the app in
+         * front at that moment; from the background the host recovers the stuck renderer when the app is in front again
+         * (AGENT-OFFSCREEN.md, independent review Important 2).
          */
         void close(boolean frozen);
     }

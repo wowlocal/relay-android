@@ -103,6 +103,14 @@ final class RelayHttpAuth {
             return false;
         }
         final Prompt prompt = new Prompt(view, handler, host != null ? host : "", realm != null ? realm : "");
+        // A newer challenge for the same page replaces a deferred one: the older handler is cancelled first (its
+        // request would otherwise wait forever; independent review, sub-review item), before the new one is pending.
+        Prompt older = DEFERRED.remove(view);
+        if (older != null && older != prompt) {
+            older.cancel();
+            deferredReplaced++;
+            android.util.Log.i(RelayAgentCoordinator.TAG, "HTTP sign-in for " + older.host + " replaced by a newer one: the older cancelled");
+        }
         PENDING.put(view, prompt.host);
         if (RelayAgentHooks.headless(view)) {
             // An agent's staged page (AGENT-OFFSCREEN §3.6): the challenge stays pending (blocker http_auth) and the
@@ -114,6 +122,9 @@ final class RelayHttpAuth {
         present(activity, prompt);
         return true;
     }
+
+    /** Deferred challenges replaced by a newer one of the same page (their handler cancelled; debug state). */
+    private static int deferredReplaced;
 
     /** Sign-in challenges of staged pages, shown when the page is watched (main thread). */
     private static final Map<WebView, Prompt> DEFERRED = new WeakHashMap<WebView, Prompt>();
@@ -201,6 +212,7 @@ final class RelayHttpAuth {
     /** Debug state: the dialog, its fields' text and rects (main thread). */
     static void debugState(JsonObject out) {
         Prompt p = current();
+        out.addProperty("httpAuthDeferredReplaced", deferredReplaced);
         out.addProperty("httpAuthDialog", p != null);
         if (p == null) return;
         out.addProperty("httpAuthHost", p.host);

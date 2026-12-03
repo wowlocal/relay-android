@@ -124,6 +124,8 @@ public final class RelayAgentDebug {
                 // O4: the recovery ladder's last run and the person's pages that show "This page stopped".
                 org.relaychat.agent.android.page.RendererRecovery.Report rr = org.relaychat.agent.android.page.RendererRecovery.last();
                 if (rr != null) extra.add("rendererRecovery", rr.toJson());
+                // Independent review (Important 2): a stuck renderer left by a background close, recovered in front.
+                extra.add("rendererLeftStuck", RelayBrowserHost.leftDebug());
                 extra.add("pageStopped", RelayMain.call(new Callable<JsonObject>() {
                     @Override
                     public JsonObject call() {

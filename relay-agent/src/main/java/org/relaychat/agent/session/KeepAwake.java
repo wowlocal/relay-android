@@ -267,6 +267,25 @@ public final class KeepAwake {
         publish(reason);
     }
 
+    /**
+     * Ends the account's run only when it is {@code botUserId}'s (independent review, minor: another bot's
+     * {@code denied} ended the first bot's run). True when it ended.
+     */
+    public synchronized boolean endIfBot(int account, String botUserId, String reason) {
+        Run r = runs.get(account);
+        if (r == null || botUserId == null || !botUserId.equals(r.botUserId)) return false;
+        runs.remove(account);
+        finishRun(r, reason);
+        publish(reason);
+        return true;
+    }
+
+    /** The bot whose run the account has, or null (tests, debug). */
+    public synchronized String runBot(int account) {
+        Run r = runs.get(account);
+        return r != null ? r.botUserId : null;
+    }
+
     /** Ends every run (the activity's end, the debug remote). */
     public synchronized void endAll(String reason) {
         if (runs.isEmpty()) return;

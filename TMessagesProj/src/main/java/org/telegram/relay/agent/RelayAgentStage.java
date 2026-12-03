@@ -38,6 +38,11 @@ final class RelayAgentStage {
         final Entry opener;
         /** An unwatch animation runs (a second Back meanwhile is ignored, review Important 1). */
         boolean unwatching;
+        /**
+         * The session gave the person the page (Take over, a hand-over): their focus applies while it is watched and
+         * never while staged (§8 rule 1; independent review, minor "focusable while staged").
+         */
+        boolean personWants;
         final long createdAt = android.os.SystemClock.elapsedRealtime();
 
         Entry(ArticleViewer viewer, int account, Entry opener) {
@@ -228,6 +233,7 @@ final class RelayAgentStage {
         BottomSheetTabDialog.checkSheet(sheet);
         fragment.addSheet(sheet);
         sheet.reset();
+        sheet.setBackProgress(0f); // a swipe-back unwatch left it slid away
         sheet.relayBackDismiss = false;
         viewer.setParentActivity(fragment.getParentActivity(), fragment);
         sheet.attachInternal(fragment); // with relayAgent set: the person's composer keyboard is left alone
@@ -236,6 +242,8 @@ final class RelayAgentStage {
         e.unwatching = false;
         // The person hears the page they watch (iOS review #8: never while it is staged).
         audible(viewer, true);
+        // A hand-over or Take over given while staged: their focus now that they see the page (§8 rule 1).
+        if (e.personWants) applyPersonFocus(viewer, true);
         watchCount++;
         lastWatch = "watch " + (android.os.SystemClock.elapsedRealtime() - started) + " ms, " + (sheet.dialog != null ? "dialog" : "activity");
         RelayHttpAuth.showDeferred(RelayBrowserHost.webView(viewer));
@@ -303,14 +311,15 @@ final class RelayAgentStage {
         holder.add(sheet.windowView);
         sheet.relaySetDismissing(false);
         sheet.animateDismiss(false, false, null);
+        sheet.setBackProgress(0f);
         if (viewer.pages[0] != null) viewer.pages[0].resume();
         if (viewer.pages[1] != null) viewer.pages[1].resume();
         e.placement = Placement.STAGED;
         audible(viewer, false);
         unwatchCount++;
-        // The person's focus on the page ends unless they still have it (§8 rule 4).
-        RelayAgentCoordinator c = RelayAgentCoordinator.of(e.account);
-        if (c == null || !c.session.personHasPageNow()) personFocus(viewer, false);
+        // Never focusable while staged (§8 rule 1; independent review): the focus ends here and comes back when the
+        // person watches again while they still have the page (personWants).
+        applyPersonFocus(viewer, false);
         Log.i(TAG, "[" + e.account + "] agent page back on the stage");
         RelayAgentPresence.refresh();
     }
@@ -380,6 +389,7 @@ final class RelayAgentStage {
 
     /** One watched page becomes the person's browser. */
     private static void releaseOne(Entry e) {
+        markPersonsPage(e.viewer);
         ENTRIES.remove(e);
         e.viewer.setRelayAgent(-1);
         personFocus(e.viewer, true);
@@ -437,13 +447,49 @@ final class RelayAgentStage {
 
     // MARK: The person's focus, forceVisible
 
+    /**
+     * The session gives the person the page ({@code on}) or takes it back. §8 rule 1 (independent review): an agent's
+     * page is never focusable while staged; given while staged, the focus applies when the person watches it. A page
+     * without an entry (released to the person) takes it at once.
+     */
     static void personFocus(ArticleViewer viewer, boolean on) {
+        Entry e = entryOf(viewer);
+        if (e != null) e.personWants = on;
+        applyPersonFocus(viewer, on && (e == null || (e.placement == Placement.WATCHED && !e.unwatching)));
+    }
+
+    private static void applyPersonFocus(ArticleViewer viewer, boolean on) {
         if (viewer == null || viewer.pages == null) return;
         for (ArticleViewer.PageLayout p : viewer.pages) {
             if (p != null && p.isWeb() && p.getWebView() instanceof RelayAgentWebView) {
                 ((RelayAgentWebView) p.getWebView()).setPersonFocus(on);
             }
         }
+    }
+
+    /** The viewer's agent WebViews are the person's from now on (released, §3.8): the gates open for them. */
+    private static void markPersonsPage(ArticleViewer viewer) {
+        if (viewer == null || viewer.pages == null) return;
+        for (ArticleViewer.PageLayout p : viewer.pages) {
+            if (p != null && p.isWeb() && p.getWebView() instanceof RelayAgentWebView) ((RelayAgentWebView) p.getWebView()).setPersonsPage();
+        }
+    }
+
+    /**
+     * Whether the session of {@code c} owns {@code viewer} now (iOS isBotDriving, review B1). Independent review
+     * (Important 3): the session's page is one entry of a stack (a popup over its opener); every page of that stack is
+     * the bot's while the person does not have it: an OAuth opener going to its callback under the session's popup is
+     * the bot's visit, never the person's Recently Visited or browsing context. Main thread.
+     */
+    static boolean botOwnsStack(RelayAgentCoordinator c, ArticleViewer viewer) {
+        if (c == null || viewer == null) return false;
+        if (c.session.isBotDriving(c.screens.new Page(viewer))) return true;
+        Entry e = entryOf(viewer);
+        if (e == null || c.session.personHasPageNow()) return false;
+        for (Entry x : stackOf(rootOf(e))) {
+            if (x != e && c.session.isBotDriving(c.screens.new Page(x.viewer))) return true;
+        }
+        return false;
     }
 
     private static void forceVisibleOf(ArticleViewer viewer, boolean on) {
@@ -537,6 +583,7 @@ final class RelayAgentStage {
                 }
                 j.addProperty("audioMuted", audioMuted(w));
                 j.addProperty("unwatching", e.unwatching);
+                j.addProperty("personWants", e.personWants);
                 View root = w.getRootView();
                 j.addProperty("inActivityWindow", LaunchActivity.instance != null && root == LaunchActivity.instance.getWindow().getDecorView());
             }

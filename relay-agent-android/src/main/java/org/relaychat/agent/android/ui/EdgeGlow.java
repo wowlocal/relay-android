@@ -56,6 +56,18 @@ public final class EdgeGlow extends View {
         return getVisibility() == VISIBLE;
     }
 
+    /** Whether the breathing animator runs (debug, the leak check). */
+    public boolean isAnimating() {
+        return breathing != null && breathing.isRunning();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        // An infinite animator outliving the window would keep this view (and its activity) referenced.
+        setGlowing(false);
+        super.onDetachedFromWindow();
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
         float half = paint.getStrokeWidth() / 2f;

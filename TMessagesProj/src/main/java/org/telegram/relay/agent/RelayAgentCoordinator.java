@@ -252,6 +252,10 @@ public final class RelayAgentCoordinator {
                 @Override
                 public void run() {
                     c.agent.presence.onForeground();
+                    // Independent review (Important 2): a frozen agent page closed in the background left the shared
+                    // renderer stuck; the person's pages get the ladder's probe and terminate now, with "This page
+                    // stopped — Reload" (posted: mainInterfacePaused is cleared at the end of onResume).
+                    if (RelayBrowserHost.stuckLeft()) c.screens.recoverLeftStuck();
                 }
             });
         }
