@@ -49,7 +49,9 @@ import java.util.concurrent.Callable;
  * (shorter thresholds for tests; {@code s=default} restores), {@code keep-awake-end reason=}, {@code sim what=run|command|
  * result|hand-over|consent-card|eval-card bot= url= message= declinable=1 ring=top|bottom} (a session without a bot:
  * nothing is posted to the plugin), {@code features add= remove=}, {@code card-put-away}, {@code request-done|cant|stop},
- * {@code notifications} (Relay's active notifications). Each answer is
+ * {@code notifications} (Relay's active notifications); parallel tasks phase 0 ({@link RelayAgentStageProbe}):
+ * {@code probe-pages n= urls=a,b,c}, {@code probe-state}, {@code probe-scroll on=1|0 period_ms= dy=},
+ * {@code probe-force-visible on=1|0}, {@code probe-eval i= code=}, {@code probe-close}. Each answer is
  * {@code files/relay-agent-<rid>.json} ({@code {ok, op, error?, extra}}) and the logcat line
  * {@code DEBUG_AGENT <op> ok|failed rid=<rid>} (tag RelayDebug). Ops run off the main thread.
  */
@@ -751,6 +753,68 @@ public final class RelayAgentDebug {
                 extra.addProperty("reloaded", n);
                 return true;
             }
+            // Parallel tasks, phase 0 (RelayAgentStageProbe): N extra staged agent pages for the cost measurements.
+            case "probe-pages": {
+                final int n = Integer.parseInt(intent.getStringExtra("n") != null ? intent.getStringExtra("n") : "1");
+                final String urls = intent.getStringExtra("urls") != null ? intent.getStringExtra("urls") : "about:blank";
+                Integer count = RelayMain.call(new Callable<Integer>() {
+                    @Override
+                    public Integer call() {
+                        return RelayAgentStageProbe.ensure(account, urls.split(","), n);
+                    }
+                }, -1, 10_000);
+                extra.addProperty("pages", count);
+                return count != null && count == n;
+            }
+            case "probe-state": {
+                JsonObject probe = RelayMain.call(new Callable<JsonObject>() {
+                    @Override
+                    public JsonObject call() {
+                        return RelayAgentStageProbe.state();
+                    }
+                }, new JsonObject());
+                for (Map.Entry<String, JsonElement> e : probe.entrySet()) extra.add(e.getKey(), e.getValue());
+                return true;
+            }
+            case "probe-scroll": {
+                final boolean on = "1".equals(intent.getStringExtra("on"));
+                final long period = Long.parseLong(intent.getStringExtra("period_ms") != null ? intent.getStringExtra("period_ms") : "2000");
+                final int dy = Integer.parseInt(intent.getStringExtra("dy") != null ? intent.getStringExtra("dy") : "700");
+                RelayMain.call(new Callable<Void>() {
+                    @Override
+                    public Void call() {
+                        RelayAgentStageProbe.scroll(on, period, dy);
+                        return null;
+                    }
+                }, null);
+                return true;
+            }
+            case "probe-force-visible": {
+                final boolean on = "1".equals(intent.getStringExtra("on"));
+                RelayMain.call(new Callable<Void>() {
+                    @Override
+                    public Void call() {
+                        RelayAgentStageProbe.forceVisible(on);
+                        return null;
+                    }
+                }, null);
+                return true;
+            }
+            case "probe-eval": {
+                int index = Integer.parseInt(intent.getStringExtra("i") != null ? intent.getStringExtra("i") : "0");
+                String value = RelayAgentStageProbe.eval(index, intent.getStringExtra("code"));
+                extra.addProperty("value", value);
+                return value != null;
+            }
+            case "probe-close":
+                RelayMain.call(new Callable<Void>() {
+                    @Override
+                    public Void call() {
+                        RelayAgentStageProbe.closeAll();
+                        return null;
+                    }
+                }, null, 10_000);
+                return true;
             case "renderer": {
                 JsonArray list = new JsonArray();
                 for (Map.Entry<WebView, ScriptRuntime> e : ScriptRuntime.all().entrySet()) {

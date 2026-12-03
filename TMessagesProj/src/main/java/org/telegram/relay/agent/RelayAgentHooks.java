@@ -224,7 +224,7 @@ public final class RelayAgentHooks {
     /** ArticleViewer.updateTitle: the browser's address or title may have changed (main thread). */
     public static void onBrowserPage(org.telegram.ui.ArticleViewer viewer) {
         try {
-            if (viewer == null || viewer.sheet == null) return;
+            if (viewer == null || viewer.sheet == null || RelayAgentStageProbe.owns(viewer)) return; // probe pages: no browsing context
             RelayAgentCoordinator c = RelayAgentCoordinator.forViewer(viewer);
             if (c != null) c.browsing.pageChanged(viewer);
         } catch (Throwable t) {
@@ -252,7 +252,7 @@ public final class RelayAgentHooks {
         try {
             if (viewer == null || viewer.sheet == null) return false;
             RelayAgentCoordinator c = RelayAgentCoordinator.forViewer(viewer);
-            waits = c != null && c.browsing.beforeDestroy(viewer);
+            waits = c != null && !RelayAgentStageProbe.owns(viewer) && c.browsing.beforeDestroy(viewer);
             return waits;
         } catch (Throwable t) {
             Log.e(TAG, "browser destroy", t);

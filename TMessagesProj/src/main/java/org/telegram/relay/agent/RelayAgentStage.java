@@ -144,6 +144,10 @@ final class RelayAgentStage {
 
     /** ArticleViewer.open of an agent's page, where it would {@code sheet.show()}: the page goes on the stage instead. */
     static void stage(ArticleViewer viewer) {
+        if (RelayAgentStageProbe.owns(viewer)) { // DEBUG probe pages (parallel tasks, phase 0): staged alike, no entry
+            RelayAgentStageProbe.stage(viewer);
+            return;
+        }
         Entry e = entryOf(viewer);
         if (e == null) {
             // A viewer that carries relayAgent but was not made here: stage it as the account's root.
