@@ -422,6 +422,9 @@ final class Fakes {
             this.name = name;
             this.accountKv = accountKv;
             this.appKv = appKv;
+            // Offscreen is on by default since O4 (OffscreenDefaultTest). The phases 1-8 tests drive the person's browser:
+            // they run the offscreen-off path (the debug switch, still supported); the offscreen tests turn it on.
+            if (appKv.get("agent_offscreen") == null) appKv.put("agent_offscreen", "0");
             this.transport = new Flaky(null);
             final PluginTransport[] holder = new PluginTransport[1];
             this.session = new AgentSession(new PluginTransport() {

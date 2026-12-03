@@ -441,6 +441,13 @@ public class PersonUxTest {
                 return "stopped".equals(plugin.handoverEnds.get(hand));
             }
         }, 3_000));
+        // The hand_over's own result may land after the end was posted (seen once under load: NPE on a null result).
+        assertTrue("the hand_over answered", Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return r.result != null;
+            }
+        }, 3_000));
         assertNull(r.resultJson().get("error"));
     }
 

@@ -46,6 +46,27 @@ public class OffscreenTargetTest {
         return r.resultJson();
     }
 
+    /** O4: offscreen is on by default (no stored value); the debug switch's "0" turns it off and persists. */
+    @Test
+    public void offscreenIsOnByDefaultAndTheSwitchTurnsItOff() {
+        FakePlugin plugin = new FakePlugin();
+        org.relaychat.agent.store.KeyValueStore app = new org.relaychat.agent.store.KeyValueStore.Memory();
+        org.relaychat.agent.session.AgentSession fresh = new org.relaychat.agent.session.AgentSession(plugin.transport("default-dev"),
+                new Fakes.Screens(), new Fakes.Ui(), new Fakes.App(), new org.relaychat.agent.store.KeyValueStore.Memory(), app,
+                org.relaychat.agent.session.Clock.SYSTEM, Fakes.fastTiming(), null, "default");
+        assertTrue("on with nothing stored", fresh.offscreen());
+        fresh.setOffscreen(false);
+        assertEquals("0", app.get("agent_offscreen"));
+        org.relaychat.agent.session.AgentSession again = new org.relaychat.agent.session.AgentSession(plugin.transport("default-dev"),
+                new Fakes.Screens(), new Fakes.Ui(), new Fakes.App(), new org.relaychat.agent.store.KeyValueStore.Memory(), app,
+                org.relaychat.agent.session.Clock.SYSTEM, Fakes.fastTiming(), null, "default-2");
+        assertFalse("off after the switch, across a relaunch", again.offscreen());
+        again.setOffscreen(true);
+        assertEquals("1", app.get("agent_offscreen"));
+        fresh.stop();
+        again.stop();
+    }
+
     @Test
     public void openMakesTheAgentPageAndThePersonsBrowserIsNeverTouched() {
         FakePlugin plugin = new FakePlugin();

@@ -113,7 +113,8 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     private volatile AgentHost.Apps apps;
     /**
      * Offscreen (docs/relay/AGENT-OFFSCREEN.md §3.9, §4): a bot's commands go to the account's own agent page on the
-     * stage, never to the person's browser. The app store's {@code agent_offscreen} ("1" = on); off by default until O4.
+     * stage, never to the person's browser. The app store's {@code agent_offscreen}: on by default since O4; "0" (the debug
+     * switch) turns it off, back to the phases 1–8 behaviour.
      */
     private volatile boolean offscreen;
     private final KeyValueStore appStore;
@@ -203,7 +204,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         this.log = log;
         this.store = new CommandStore(accountStore, appStore, clock);
         this.appStore = appStore;
-        this.offscreen = "1".equals(appStore.get("agent_offscreen"));
+        this.offscreen = !"0".equals(appStore.get("agent_offscreen"));
         this.executor = new Executor(this, clock);
         this.session = Executors.newSingleThreadExecutor(factory("agent-session-" + name, true));
         this.runner = Executors.newSingleThreadExecutor(factory("agent-run-" + name, false));
@@ -2412,7 +2413,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         });
     }
 
-    /** Turns offscreen on or off (the debug switch until O4). Off releases the agent page the session holds. */
+    /** Turns offscreen on or off (the debug switch; on by default since O4). Off releases the agent page the session holds. */
     public void setOffscreen(final boolean on) {
         offscreen = on;
         appStore.put("agent_offscreen", on ? "1" : "0");
