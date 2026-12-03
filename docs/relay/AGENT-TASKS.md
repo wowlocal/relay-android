@@ -139,7 +139,40 @@ cd ~/Developer/relay-android-wt/tasks && RELAY_SCRATCH=<scratchpad> RELAY_BROWSE
 
 ### Results
 
-RESULTS_TABLE
+Device: emulator-5554 (API 35, bob), plugin 0.9.0 on mmdev. Evidence under the run's scratchpad
+`report-shots/tasks/android/` (`suites/`, `suites-rest/`, `suites-final/`, `rerun/`, `campaign-s18/`; each suite's log
+is `<dir>/logs/<suite>.txt` with its exact command as the first line; `index.json` lists every screenshot).
+
+| Suite | Result | Build |
+|---|---|---|
+| `relay-agent-check.sh` (JVM incl. TaskTest 17, lib assemble + lint) | 254 tests, 0 failed | 2ff3921a9 |
+| relay-mattermost `--rerun-tasks test` | 184 tests, 0 failed | 092619a40 |
+| goldens | regenerated, unchanged | 092619a40 |
+| smoke default (v2) / `--v1` / `--one status` | 14/14 / 14/14 / ok, `_client_features: ["tasks"]` | final / 092619a40 |
+| **`--tasks`** (cases 1–21) | **88/88** | final (2ff3921a9) and 1e58ef167 |
+| device contract / page checks / extras / permissions / eval | 16/16 / 13/13 / 34/34 / 20/20 / 22/22 | 092619a40 |
+| durability / http-auth / keyboard / keyboard tablet / minimized | 30/30 / 13/13 / 7/7 / 7/7 / 8/8 | 092619a40 |
+| renderer / popups / o2 / background / card placement | 17/17 / 72/72 / 27/27 / 9/9 / 13/13 | 092619a40 |
+| widgets / native helpers / apps / agent / context | 55/55 / 44/44 / 51/51 / 35/35 / 37/37 | 092619a40 |
+| headless (this worktree's pages on :8909) | 53/53 | final |
+| ime-handover / presence-check | 12/12 / 0 of 15 offline, 0 refused | 092619a40 |
+| keep-awake | 38/40: the two "Don't keep activities" rows, failing as before this work (AGENT-OFFSCREEN §18: `settings put always_finish_activities` does not reach the activity manager) | 1e58ef167 |
+| e2e A2 / A3 / A4 | 27/27 / 31/31 / all pass | 092619a40 |
+| e2e A5 | 34/34 | final |
+| e2e A6 / A6b / A7a / A7b / A7c / A8 | 43 / 65 / 46 / 70 / 52 / 52, 0 failed | 1e58ef167 |
+| e2e Polish 1 / 2a / 2b / DM threads / Tabs | 33 / 48 / 119 / 43 / 45, 0 failed | 1e58ef167 |
+| s18 live (the lead, Hermes relay_browser 0.12.0) | 8/8; `--reanalyze` pass | 092619a40 |
+| `--s18-selfcheck` | pass (two tasks overlapping, one site each) | final |
+
+Two live tasks of one bot on 127.0.0.1:8931 and :8932 (final build): the pill reads "Agent Browser · 127.0.0.1:8931 |
+Working… | Awake | tasks 2"; the list's rows "127.0.0.1:8931 · Working…" and "127.0.0.1:8932 · Working…"; the
+service notification (InboxStyle, expanded in the shade, read by uiautomator) "2 agent tasks are browsing" with the lines
+"Agent Browser — 127.0.0.1:8932 — working" and "Agent Browser — 127.0.0.1:8931 — working" and its "Stop all".
+
+Fixed on the way: a stage-open page without a bot belonged to no task (keep-awake's screen-off rows measured a page
+that was not the held one); case 20 read an earlier case's visit; TaskTest's person-held end ran its idle check too
+rarely. Harness notes: :8899 was served from another worktree's older test pages (headless's share rows missing; run
+here on :8909); an A5 run killed mid-way left a probe post its later runs matched (deleted; then 34/34).
 
 ### Deviations from the design and decisions (Android)
 
