@@ -561,7 +561,8 @@ def end_cases(r):
         r.remote("sim", what="result")
         time.sleep(22)
         k = r.ka()
-        r.check("180 s without a command (15 s here): released by the gap", k.get("reason") == "idle", k.get("holds", [])[-1:])
+        last = (k.get("holds") or [{}])[-1]
+        r.check("180 s without a command (15 s here): released by the gap", last.get("reason") == "idle", last)
         r.nothing_held("idle gap")
         r.remote("keep-awake-gap", s="default")
     if want("account-switch"):
@@ -577,6 +578,9 @@ def end_cases(r):
         r.nothing_held("offscreen turned off")
         r.remote("offscreen", on="1")
     if want("battery-saver"):
+        # Battery Saver cannot be on while charging: the emulator's battery is unplugged for it (reset after).
+        d.adb("shell", "dumpsys battery unplug")
+        r.restore.append(lambda: d.adb("shell", "dumpsys battery reset"))
         r.setting("global", "low_power", "1")
         time.sleep(1.5)
         start("ka-bs", "Battery Saver on")
@@ -597,7 +601,11 @@ def end_cases(r):
         d.launch()
         time.sleep(6)
         r.nothing_held("after the relaunch (a relaunch starts IDLE)")
-    if want("dont-keep-activities"):
+    if want("dont-keep-activities") and d.adb("shell", "settings get global development_settings_enabled").strip() != "1":
+        # Writing always_finish_activities does not reach the activity manager; the toggle in Developer options does.
+        # Never turn Developer options on or off from here: turning them off disables adb (it happened once).
+        r.check("Don't keep activities: skipped (Developer options are off on this device; toggle it there by hand)", True)
+    elif want("dont-keep-activities"):
         r.setting("global", "always_finish_activities", "1")
         start("ka-dka", "Don't keep activities")
         d.adb("shell", "input keyevent HOME")

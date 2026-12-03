@@ -897,3 +897,138 @@ Bugs found by these runs and fixed:
 Script: `scratchpad/ab-off-device-run.sh <step>` (emulator-5554, bob; steps `setup selfcheck o0 o0-dialog` done). The
 rest, in this order: `ime-handover smoke-off extras-off http-off headless pointer-off popups-off eval-off context-off`
 (offscreen on), then `smoke-on extras-on popups-on` (offscreen off).
+
+## Offscreen O2–O3 as built (2026-12-03, branch `relay-ab-o23`)
+
+Built on `relay-ab-off` at `02e3166f0`. Offscreen stays **off by default** (O4 turns it on); everything below is what
+happens with it on. No server or Hermes change: against mmdev's plugin 0.8.1 the device simply never sees `features`.
+
+### What was built
+
+| Piece | Where | Notes |
+|---|---|---|
+| `KeepAwake` | core `session/KeepAwake.java` | one per process, a run per account: IDLE → WORKING (first command executed on the agent page after consent) → WAITING_PERSON (`hand_over`) → WORKING (Done); every end state → IDLE. Holds for the host: screen, wake lock (timeout `remaining_ms + 210 s` at a command start, 210 s at a result), service + notification (`browsing` / `needs_you`), forceVisible per account, `needsYouPlain` (D3 cap), `paused` (fallback in the background), `deadManMs`. Gap 180 s from the last result; a running command, a queued one or a claim in flight holds; a command past its deadline + 30 s ends it. **No run cap (D2).** Hold durations (working / waiting / total, reason) logged and in `state.keepAwake.holds`. `INVARIANT ok` logged after every IDLE |
+| Claim gate (§7) | core `AgentSession.handle` | offscreen, Relay in the background: the run's bot is claimed while its service is up (WORKING, or WAITING_PERSON before the cap; the claim restarts the gap on the session thread, review Important 5); other bots only `page_text` / `app_report`; no run / no service / Stop / another account / offscreen off: not claimed. A claimed or queued page command that can no longer run (the fallback, the run ended) answers `client_unavailable` at once (the same error the plugin gives, so the bot side registers its one wake) |
+| Watchdog (§7) | tg `RelayAgentCoordinator.configureRuntime` | `Foreground` = in front **or** a run works with its service up (forceVisible); otherwise foreground time only, as before |
+| No terminate in the background (Important 5) | core `AgentSession.closeBrowser` | a page that looks frozen while Relay is in the background is closed without the renderer terminate (the person's tabs share it); the holds go |
+| Presence (§5.2) | core `AgentHost.Presence`, `AgentSession.updatePresence` | `working` (a command ran in the last 20 s), `idle`, `attention` (hand-over, the cleaned message), `done` ("✓ <bot> finished", 2.5 s, on Stop / close / idle close / page closed); `awake` = the account's run is WORKING; `forgettable`. Pill actions: watch, take over (watches first), stop, stop and forget |
+| Request card (§5.5) | core `AgentHost.RequestCard`, `AgentSession.startHandOver` | bot name and the page's host, the message (`AgentText.clean`, else the bot's `reason`, else "<bot> needs you to finish something on this page. Tap Done when you're finished."), `declinable` (the command's `features` has `handover_declined`), `ringTop` (the ringed element is in the top half → the card goes to the bottom). The bar has no Done of its own and no request text during it |
+| Wire (§9, Important 8) | core `AgentCommand.features`, `withDeadline`, `CommandStore.PersonWait.declinable`, `Executor` `hand_over` | `features` kept on the session's copy and saved with the hand-over; `message` and `index` read (the index is revealed and highlighted with the agent's ring); I can't → `POST …/end {state: declined}`; a 400 `bad_request` (0.8.1) → `done` once; 401/403/404 are never turned into done; the next result begins "The person tapped I can't after Ns."; the outcome text says "a card over the page" offscreen |
+| Cards (§5.5) | core `Ui.askConsentCard` / `askEvalCard` (defaults to the sheets); lib `ui.PromptCard`; tg `RelayAgentUi` | permission: "<bot> wants to use your browser" / "It wants to open <host>", the old detail behind More, Don't Allow / Allow, touch and hold Allow → "Always Allow <bot>"; code: "<bot> wants to run code on <host>", "The bot says: …", the first 3 lines, Don't Allow / Review… → the existing `EvalCard` sheet. No focusable child, never `requestFocus`; armed 0.7 s after appearing (earlier taps counted and ignored); swipe up puts away into the pill's badge (only while the pill is there), the pill's tap brings it back; one at a time, queued. Unanswered at the deadline: `denied`, the detail says nobody answered |
+| `PresenceLayer`, `AgentPill`, `EdgeGlow`, `RequestCard` | lib `ui/` | the layer: not clickable (touches pass through), `FOCUS_BLOCK_DESCENDANTS`, reads the insets (status bar + cutout, max(navigation bar, IME)) and keeps 64 dp for the main tabs; the pill: 30×40 thumbnail, status dot, "<bot> · <host>" over the activity / "Needs you: …", ⚡Awake, badge; tap, touch and hold (menu), drag (place remembered in `relay_global` `agent_pill_pos`); attention: an accent ring pulsing every 1.2 s, the 2 dp edge glow breathing 15–35 %, one `REJECT` haptic (`LONG_PRESS` below API 30) |
+| `RelayAgentPresence` | tg | installs the layer as the last child of `LaunchActivity.frameLayout` (again on resume), shows the selected account's pill while its page (the top of its stack) is staged, the thumbnail (`draw()` at 90 px wide, every 2 s while working and on each change), the cards queue, the request card on the watched page's `sheet.windowView` (top, or bottom above the bar), the heads-up "needs you" when attention starts under a dialog window (D6) |
+| Bar ⌄ | lib `AgentBar` (`onHide`), tg `RelayAgentUi` | shown on a watched agent page: unwatch (the stack's lowest watched entry) |
+| `RelayAgentAwake` | tg | the effector: screen = `setKeepScreenOn` on the presence layer (review B4; the window manager sees `KEEP_SCREEN_ON` in the window's flags from the view, checked with `dumpsys window`); `PARTIAL_WAKE_LOCK` "relay:agent", `setReferenceCounted(false)`, re-armed with the machine's timeout; the service started once per wanted period (a refused start is not retried in a loop; again when Relay comes to the front); forceVisible on the working accounts' agent pages and on pages staged meanwhile (popups); plain notifications. Effective values in `state.keepAwake` (`screenOn`, `screenView`, `screenWindowFlag`, `wakeLockHeld`, `serviceRunning`, `forceVisiblePages`, `effectiveInvariant`, `batterySaver`, `lastFgsError`, `notificationsAllowed`, …) |
+| `RelayAgentService` | tg, manifest | `specialUse` (`FOREGROUND_SERVICE_SPECIAL_USE`, `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` as §6.3), `startForeground` first on every start (API 34+ with the type), `START_NOT_STICKY`, `onTaskRemoved` → the run ends and it stops, a dead-man timer fed by every update and tied to the gap (`deadManMs` + 15 s; never a run length), Android 14+ dismiss → posted again (delete intent back to the service), actions by `PendingIntent.getForegroundService` (`getService` below 26) |
+| Notifications (§5.6) | tg `RelayAgentNotifications` | channels `relay_agent_browsing` (low) and `relay_agent_needs_you` (high). WORKING: "<bot> is browsing <host>", "Tap to watch", Stop. WAITING_PERSON: "<bot> needs you", the cleaned message, I can't (only with `handover_declined`) and Stop, `VISIBILITY_PRIVATE` with a public "An agent needs you"; **quiet on the low channel while Relay is in front** (the pill asks), re-posted on the high channel when Relay goes to the background. Plain: needs you after the 10 min cap, "<bot> paused…" (fallback, background), "<bot> stopped browsing…" (gap in the background), "<bot> wants to run code on <host>" (a code card waiting in the background), the heads-up under a dialog |
+| Notification tap (B2) | tg `RelayAgentWatch`, `LaunchActivity.handleIntent` (one `// Relay` line) | `org.relaychat.AGENT_WATCH` (extra account, what): watches once Relay is resumed, `SharedConfig.isWaitingForPasscodeEnter` / `appLocked` are false and no dialog window is on top; polls every 250 ms for at most 2 min; only the selected account |
+| Account switch (Important 6) | tg `RelayAgentCoordinator.onAccountSelected` | the other accounts' runs end at the switch |
+| Focus fix | tg `RelayAgentWebView.setPersonFocus` | see "Bugs found" |
+| DEBUG | `RelayAgentDebug` | `presence`, `keep-awake`, `keep-awake-gap s=`, `keep-awake-cap s=` (`s=default`), `keep-awake-end`, `sim what=run|command|result|hand-over|close|error|consent-card|eval-card` (a session without a bot; nothing posted to the plugin), `features add=|remove=`, `card-put-away`, `request-done|cant|stop`, `notifications`, `account-switched to=`; `state` gains `keepAwake` (machine + effective), `presenceViews` (pill, glow, card, request card, menus, with rects), `presence`, `requestCard`, `handOverMessage`, `handOverDeclinable`, `claimsInFlight`, `debugFeatures`, `agentWatch` |
+| Test page | `Tools/relay-agent-testpage/keepawake.html`, `serve.py` `/ping` `/pings` | a 100 ms timer and a fetch every second, logged by the server (measured from the host while the page cannot be asked) |
+
+Take over releases the keep-awake (iOS parity; the person has the page in front); the bot's next command after Give
+back starts a new run.
+
+### Bugs found by the device runs and fixed
+
+1. **One Back closed the chat after a hand-over** (emulator-5554, WebView 124). O0's `setPersonFocus(false)` replays
+   `onFocusChanged(true)` so Chromium does not keep the page blurred after the person's native focus. Replayed on a
+   WebView that never had native focus (a hand-over Done while staged, or watched but not typed into), the activity
+   window was left so that with the composer's keyboard up one Back hid the keyboard **and** closed the chat
+   (reproduced 4/4 with `person-focus on=1` → `on=0`; without the replay 0/4). The replay now runs only when the view
+   had native focus while the person had the page: after a real take-over with typing, the agent's `commitText`
+   still lands ("héllo 👋") and Back only hides the keyboard; after a staged hand-over Done, Back only hides it.
+2. The needs-you notification popped up as a heads-up while Relay was in front: now quiet there, alerting in the
+   background.
+3. The pill sat over a card when the keyboard shrank the free band: the pill keeps clear of a shown card, and the
+   cards are above it.
+
+### Measured (emulator-5554, API 35, WebView 124, bob; no bot commands: the run is the debug remote's `sim`)
+
+JVM: `Tools/relay-agent-check.sh` → 226 tests, 0 failed (new: `KeepAwakeTest` 13, `BackgroundClaimTest` 9,
+`HandOverWireTest` 8); the library's assemble + NewApi lint ok.
+
+`Tools/relay-agent-presence.py o2 --serial emulator-5554 --dm gncnx4cobbfhzmfxaz9qbj46da --shots …` → **43/43**:
+the pill working (Awake glyph) / idle after 20 s over the DM and the chat list; the layer is `frameLayout`'s last
+child; real tap → watched (no pill, the bar with ⌄), ⌄ → staged; touch and hold → Watch / Take over / Stop Gepetto;
+Take over watches first; attention: ring pulse, edge glow, exactly one haptic, "Needs you: <message>", only the
+service held (dumpsys); the needs-you notification quiet in front (low channel) and on the high channel in the
+background; **its real tap in the shade opened Relay and watched the page** (`AGENT_WATCH`, no passcode); the request
+card with the message, no I can't (0.8.1 path), at the bottom for a ring in the top half, chevron collapse, Done by a
+real tap → WORKING; with `declinable` I can't on the card and in the notification, its real tap → released; the
+permission card over the DM with the composer's keyboard up: keyboard and focus kept, `input text` lands in the
+composer, a tap in the first 0.7 s ignored, touch and hold Allow → Always Allow, swipe up → badge 1 → the pill's tap
+brings it back; the code card → Review… → the code sheet → Run Once; Stop from the pill's menu → "✓ Gepetto
+finished" → gone; nothing held after every end.
+
+`… keep-awake …` (first run, before the harness fixes) → 33/40. Passed, each checked from `dumpsys power` /
+`activity services` / `window` / `notification` and `state.keepAwake` (`INVARIANT ok` every time): WORKING holds
+`KEEP_SCREEN_ON` in the window's flags (from the layer's view flag; WindowManager then holds its
+`SCREEN_BRIGHT_WAKE_LOCK` for Relay), `PARTIAL_WAKE_LOCK 'relay:agent'`, the service (`types=0x40000000`
+specialUse), forceVisible; released on the bot's close, Stop in the app, an error, hand-over (service only) → Done
+(all back) → Stop, the hand-over cap (8 s for the test: the service stops, a plain "needs you" stays, the hand-over
+stays open), the gap (15 s for the test; the harness read the wrong field, the hold log says `idle`), the account
+switch hook, offscreen off, a process kill with the service up (`run-as kill -9`: nothing held, **not restarted**,
+the relaunch starts IDLE), swiping Relay away in Recents (`onTaskRemoved`). Measured with `keepawake.html` (60 s
+windows, fetches counted by the host's server):
+
+| | fetches / s | 100 ms timer / s | `visibilityState` |
+|---|---|---|---|
+| screen off (`KEYCODE_SLEEP`), holds | 1.00 (55/55) | 10.0 | visible |
+| screen off, no holds | 0.51 | 1.0 | hidden |
+| Settings then HOME, holds | 0.99 (56/57) | 10.0 | visible |
+| Settings then HOME, no holds | 0.11 | 1.0 | hidden |
+
+(60 s windows include Chromium's ~60 s hidden-page grace; the run script uses them as is. "No holds" still had
+Relay's process: Relay's own keep-alive service runs on this emulator.)
+
+Failed in that run and what they were:
+
+- "Stop from the notification": the harness found no Stop in the shade (the silent notification is collapsed under
+  others); the harness now scrolls and expands it. Stop through the service itself is covered by the same code path
+  as the tap the o2 run made on the needs-you notification's body; **the action button tap is not yet shown**.
+- "Battery Saver on": Battery Saver cannot turn on while charging; the harness now unplugs the battery for it
+  (`dumpsys battery unplug`, reset after). **Not yet re-run.**
+- "Don't keep activities": writing `always_finish_activities` does not reach the activity manager. Checked by hand
+  with the toggle in Developer options: HOME → the activity is destroyed → `WORKING → IDLE (activity_destroyed)`,
+  wake lock released, service stopped, `INVARIANT ok` (logcat). The harness now skips it unless Developer options
+  are on.
+- "Still awake 25 s into a 15 s screen-off timeout": failed once; not explained yet (the window's `KEEP_SCREEN_ON`
+  and WindowManager's screen wake lock were both present when checked by hand right after). **Open.**
+
+**An incident on emulator-5554:** to toggle "Don't keep activities" the run turned Developer options on and then
+restored the setting by deleting it; turning Developer options off disables USB debugging, and emulator-5554 went
+`offline` for adb (the emulator itself runs; its screen was driven through the emulator console afterwards, but
+re-enabling USB debugging that way did not work). Its adb needs to be re-enabled by the lead (Settings → About →
+Build number ×7 → Developer options → USB debugging, through a window on the emulator, or a restart if its image
+re-enables adb). Nothing else on it was changed: `wm size` 750x1536, `stay_on_while_plugged_in` 2,
+`screen_off_timeout`, `low_power` 0 and `always_finish_activities` 0 were restored before; bob is signed in; Relay's
+`agent_offscreen` was left **on** (the debug switch; `op=offscreen on=0` turns it off); the `adb reverse`s are gone
+with the connection.
+
+### Not run yet
+
+- With the bot (token missing): `--offscreen --o2` (1, 3, 4, 5, 5b with real taps, I can't via the features override
+  against 0.8.1 → 400 → done), `--background`, `--keyboard` with offscreen, and O1's pending runs on this build:
+  `scratchpad/ab-o23-device-run.sh bot` and `… o1-pending`.
+- Without the bot, after adb is back: the keep-awake re-run with the harness fixes (notification Stop, Battery
+  Saver, 120 s windows: `--sleep-s 120`), `fgs-matrix` on API 35 and on `relay-api36` (`ab-o23-device-run.sh
+  fgs-matrix`, `fgs-matrix-api36`), passcode + notification tap (Relay's passcode is Telegram's Privacy and Security
+  → Passcode Lock; not set up here), the dialog-hosting watch from the pill (tablet layout), the Android 14+
+  notification dismiss → repost, the heads-up under a dialog.
+
+### Review corrections: status after O2–O3
+
+| Item | Status |
+|---|---|
+| B2 notification tap | done (`RelayAgentWatch`: resumed, no passcode wait, no dialog on top); measured without a passcode (o2: watched); with a passcode: not run |
+| B4 `FLAG_KEEP_SCREEN_ON` | done: the presence layer's `setKeepScreenOn`, the window manager shows `KEEP_SCREEN_ON` and holds its screen wake lock; `state.keepAwake.screenOn/screenView/screenWindowFlag` |
+| Important 5 | done: gap and claim gate on the session thread (a claim restarts the gap; claims in flight hold), fail-fast `client_unavailable` in the fallback, no terminate in the background (`BackgroundClaimTest`) |
+| Important 6 | done: holds released at the account switch (JVM; on the device through the hook) |
+| Important 7 | done: `START_NOT_STICKY` (process kill: not restarted, measured), `onTaskRemoved` (measured), dead-man tied to the gap, `setReferenceCounted(false)`, `getForegroundService`, API 34+ dismiss → posted again (not measured) |
+| Important 8 | done: `features` kept on the copy and with the hand-over, `declined` → `done` only on 400 (`HandOverWireTest`) |
+| D2 | done: no run cap (JVM: 2 h of commands keeps WORKING), "<bot> is browsing <host>" + Stop, hold durations in `state.keepAwake.holds` and logcat |
+| D3 | done: 10 min → plain "needs you" (measured with 8 s) |
+| D6 | heads-up when attention starts under a dialog: built, not measured |
+| Minor: "<bot> stopped" after a gap in the background | built (JVM), not measured on the device |
