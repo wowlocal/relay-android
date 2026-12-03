@@ -350,4 +350,66 @@ public class TaskTest {
         assertFalse("offscreen off: the task is ignored", a.has("task"));
         assertFalse(plugin.ackBodies.toString(), plugin.ackBodies.get(0).contains("tasks"));
     }
+
+    @Test
+    public void anEvictablePageIsThrottledAndResumedForItsNextCommand() throws Exception {
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        d.session.debugEvictableAfterMs(300);
+        run(plugin, FakePlugin.BOT, "a", "open", "{\"url\":\"https://shop.example/a\"}");
+        assertTrue("throttled once evictable", Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return d.screens.throttles.contains(FakePlugin.BOT + "/a on");
+            }
+        }, 4_000));
+        assertTrue(run(plugin, FakePlugin.BOT, "a", "snapshot", null).get("ok").getAsBoolean());
+        assertTrue("resumed before the command", d.screens.throttles.contains(FakePlugin.BOT + "/a off"));
+    }
+
+    @Test
+    public void aPersonHeldPageNobodyWatchesEndsAsClosed() throws Exception {
+        FakePlugin plugin = new FakePlugin();
+        AgentSession.Timing timing = Fakes.fastTiming();
+        timing.personHeldUnwatchedMs = 600;
+        Fakes.Device d = new Fakes.Device("task-held", plugin, new KeyValueStore.Memory(), new KeyValueStore.Memory(), timing, null);
+        d.session.setOffscreen(true);
+        devices.add(d);
+        run(plugin, FakePlugin.BOT, "a", "open", "{\"url\":\"https://shop.example/a\"}");
+        final FakePlugin.Record h = send(plugin, FakePlugin.BOT, "a", "hand_over", "{\"reason\":\"sign in\"}");
+        result(h, 6_000);
+        final FakePlugin p = plugin;
+        assertTrue("the hand-over ended browser_closed", Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return "browser_closed".equals(p.handoverEnds.get(h.id));
+            }
+        }, 8_000));
+        assertFalse(d.screens.taskPages.get(FakePlugin.BOT + "/a").alive);
+    }
+
+    @Test
+    public void aWaitersDeadlineDoesNotDenyTheOtherWaiters() throws Exception {
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        d.ui.answer = null;
+        ids++;
+        FakePlugin.Record shortOne = plugin.sendTask(String.format("%08d-task-4ccc-8ddd-%012d", ids, ids), FakePlugin.BOT, "a", null, "open",
+                Fakes.args("{\"url\":\"https://shop.example/a\"}"), 2_500);
+        FakePlugin.Record longOne = send(plugin, FakePlugin.BOT, "b", "open", "{\"url\":\"https://shop.example/b\"}");
+        Thread.sleep(4_000);
+        assertTrue("the card stays for the waiter whose deadline is later", d.session.debugState().get("consentVisible").getAsBoolean());
+        assertTrue(d.session.answerConsent(AgentHost.ConsentAnswer.ALLOW));
+        JsonObject b = result(longOne, 4_000);
+        assertTrue(b.toString(), b.get("ok").getAsBoolean());
+        assertEquals("one card for both", 1, d.ui.asked.get());
+    }
+
+    @Test
+    public void taskTitlesAreCleanedAndBadTaskIdsAreTheDefaultTask() {
+        assertEquals("flights to Rome", org.relaychat.agent.wire.AgentCommand.cleanTitle("  flights\n\tto \u202eRome "));
+        assertEquals(40, org.relaychat.agent.wire.AgentCommand.cleanTitle("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").length());
+        assertEquals("", org.relaychat.agent.wire.AgentCommand.validTask("bad task"));
+        assertEquals("s.0123:ab_c-d", org.relaychat.agent.wire.AgentCommand.validTask("s.0123:ab_c-d"));
+    }
 }

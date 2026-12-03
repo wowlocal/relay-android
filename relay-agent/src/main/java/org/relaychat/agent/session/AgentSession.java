@@ -395,6 +395,27 @@ public final class AgentSession implements PluginEvents.Listener {
         });
     }
 
+    /**
+     * The device's command log (debug state {@code commandLog}, the campaign's overlap check): each command's start
+     * and end with its task, action, wall time, the page's address at its end and its error. At most 300 entries.
+     */
+    private final List<JsonObject> commandLog = new ArrayList<JsonObject>();
+
+    void logCommand(AgentCommand command, String phase, AgentResult result) {
+        JsonObject e = new JsonObject();
+        e.addProperty("id", command.id);
+        e.addProperty("task", command.taskKey());
+        e.addProperty("action", command.action);
+        e.addProperty("phase", phase);
+        e.addProperty("t", clock.wallMs());
+        if (result != null) {
+            if (result.url != null) e.addProperty("url", result.url);
+            if (result.error != null) e.addProperty("error", result.error);
+        }
+        commandLog.add(e);
+        while (commandLog.size() > 300) commandLog.remove(0);
+    }
+
     void note(String event) {
         events.add(event);
         while (events.size() > 40) events.remove(0);
@@ -2214,6 +2235,9 @@ public final class AgentSession implements PluginEvents.Listener {
                 for (Map.Entry<String, String> e : store.personWaits().entrySet()) waits.addProperty(e.getKey(), e.getValue());
                 s.add("personWaits", waits);
                 s.add("cancelled", array(cancelledIds));
+                JsonArray log = new JsonArray();
+                for (JsonObject e : commandLog) log.add(e.deepCopy());
+                s.add("commandLog", log);
                 s.add("events", array(events));
                 s.addProperty("appActive", app.isForeground());
                 s.addProperty("selectedAccount", app.isSelectedAccount());
@@ -2388,6 +2412,7 @@ public final class AgentSession implements PluginEvents.Listener {
             closedAll = false;
             capBusy = false;
             epoch = ++epochCounter;
+            logCommand(command, "start", null);
             runner().execute(new Runnable() {
                 @Override
                 public void run() {
@@ -2438,6 +2463,7 @@ public final class AgentSession implements PluginEvents.Listener {
                 result = busyResult();
             }
             result = decorate(command, result);
+            logCommand(command, "end", result);
             if (!resolvedIds.contains(command.id) || cancelledIds.contains(command.id)) {
                 deliver(result, command);
             } else {

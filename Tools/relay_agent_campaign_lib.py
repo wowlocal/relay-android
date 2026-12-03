@@ -62,11 +62,14 @@ class Rest:
         _, posts = self.http("GET", f"/api/v4/channels/{channel}/posts?per_page={int(n)}")
         return [posts["posts"][i] for i in posts.get("order") or [] if i in (posts.get("posts") or {})]
 
-    def command(self, user, channel, action, args=None, timeout=60):
-        """One plugin command as the bot (contract v2: POST ?wait=20, then GET ?wait=20 until it ends)."""
+    def command(self, user, channel, action, args=None, timeout=60, task=None):
+        """One plugin command as the bot (contract v2: POST ?wait=20, then GET ?wait=20 until it ends); `task`: the
+        command's task (plugin 0.9.0, parallel tasks)."""
         cid = str(uuid.uuid4())
         body = {"id": cid, "user_id": user, "channel_id": channel, "action": action, "args": args or {},
                 "timeout_ms": timeout * 1000}
+        if task:
+            body["task"] = task
         started = time.time()
         status, view = self.http("POST", PLUGIN + "/v2/commands?wait=20", body)
         while (status in (0, 202) or status >= 500) and time.time() - started < timeout + 30:

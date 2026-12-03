@@ -380,6 +380,27 @@ final class RelayAgentUi implements AgentHost.Ui {
         public String debugText() {
             return card != null ? card.view.debugText() : "";
         }
+
+        /** The hosts waiting on this card (parallel tasks: commands of several tasks of one bot). */
+        final java.util.LinkedHashSet<String> hosts = new java.util.LinkedHashSet<String>();
+
+        @Override
+        public void addHost(final String host) {
+            RelayMain.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (host == null || host.isEmpty() || !hosts.add(host) || card == null) return;
+                    StringBuilder b = new StringBuilder("It wants to open ");
+                    int i = 0;
+                    for (String h : hosts) {
+                        if (i > 0) b.append(i == hosts.size() - 1 ? " and " : ", ");
+                        b.append(h);
+                        i++;
+                    }
+                    card.view.setSubtitle(b.toString());
+                }
+            });
+        }
     }
 
     @Override
@@ -397,6 +418,7 @@ final class RelayAgentUi implements AgentHost.Ui {
                         detail + "\n\n" + org.relaychat.agent.android.ui.ConsentCard.HINT, null, new String[]{"deny", "allow"}, new String[]{"Don't Allow", "Allow"});
                 final RelayAgentPresence.Card card = new RelayAgentPresence.Card(account, view, "permission", botName, host);
                 prompt.card = card;
+                if (host != null && !host.isEmpty()) prompt.hosts.add(host);
                 view.setListener(new org.relaychat.agent.android.ui.PromptCard.Listener() {
                     @Override
                     public void onButton(String id) {

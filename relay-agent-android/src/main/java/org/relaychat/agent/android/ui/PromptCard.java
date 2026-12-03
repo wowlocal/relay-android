@@ -37,7 +37,8 @@ public final class PromptCard extends LinearLayout {
 
     private final String kind;
     private final String titleText;
-    private final String detailText;
+    private String detailText;
+    private TextView subtitleView;
     private final LinearLayout buttons;
     private final TextView more;
     private final TextView detail;
@@ -81,6 +82,7 @@ public final class PromptCard extends LinearLayout {
             LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
             lp.topMargin = SheetTheme.dp(context, 3);
             addView(s, lp);
+            subtitleView = s;
         }
         if (code != null && !code.isEmpty()) {
             TextView c = label(context, code, 12, false, theme.inputText, 3);
@@ -251,6 +253,12 @@ public final class PromptCard extends LinearLayout {
 
     public String kind() {
         return kind;
+    }
+
+    /** A new subtitle (parallel tasks: a permission card names every site waiting on it). */
+    public void setSubtitle(String subtitle) {
+        detailText = subtitle;
+        if (subtitleView != null) subtitleView.setText(subtitle);
     }
 
     /** A button on screen (px) by id, for real taps; null when not shown. */
