@@ -31,7 +31,17 @@ public final class ContextPost {
      */
     public static <T, E extends Exception> T send(BrowsingContext context, String channelId, String channelType, boolean otherMemberIsBot,
                                                   JsonObject props, Sender<T, E> sender) throws E {
-        BrowsingContext.Prepared prepared = context != null && carries(channelType, otherMemberIsBot) ? context.prepare(channelId) : null;
+        return send(context, channelId, null, channelType, otherMemberIsBot, props, sender);
+    }
+
+    /**
+     * As above for a post in a thread ({@code rootId}): what a DM was told is kept per channel and thread root, so the
+     * second thread of a DM gets the context too (docs relay-agent-tasks.md "The browsing context").
+     */
+    public static <T, E extends Exception> T send(BrowsingContext context, String channelId, String rootId, String channelType, boolean otherMemberIsBot,
+                                                  JsonObject props, Sender<T, E> sender) throws E {
+        String toldKey = rootId == null || rootId.isEmpty() ? channelId : channelId + "/" + rootId;
+        BrowsingContext.Prepared prepared = context != null && carries(channelType, otherMemberIsBot) ? context.prepare(toldKey) : null;
         JsonObject withContext = props;
         if (prepared != null) {
             withContext = props != null ? props.deepCopy() : new JsonObject();

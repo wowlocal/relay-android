@@ -56,7 +56,16 @@ final class RelayAgentPresence {
         AgentHost.BrowserPage requestPage;
         AgentHost.RequestCard request;
         AgentHost.RequestActions requestActions;
+        /** Parallel tasks: the request card of each handed-over task page ({@code page → [card, actions]}). */
+        final java.util.LinkedHashMap<AgentHost.BrowserPage, Object[]> requests = new java.util.LinkedHashMap<AgentHost.BrowserPage, Object[]>();
+        /** The tasks needing the person now (their heads-up notifications). */
+        final java.util.Set<String> attention = new java.util.HashSet<String>();
     }
+
+    /** The task list is open (modal) for the selected account. */
+    private static boolean listOpen;
+    private static String noticeShown;
+    private static long noticeUntil;
 
     private static final AccountState[] ACCOUNTS = new AccountState[UserConfig.MAX_ACCOUNT_COUNT];
     /** A card waiting or shown: its view, and what a dismiss (the deadline, a cancel) answers. */
@@ -205,18 +214,35 @@ final class RelayAgentPresence {
             s.presence = p;
             s.actions = actions;
         }
-        if (account == UserConfig.selectedAccount && p != null && p.attention() && !wasAttention) {
-            // §5.1 / D6: the pill and the glow are not over dialog windows: a heads-up too when one is on top.
-            if (RelayBrowserHost.dialogOnTop() && !ApplicationLoader.mainInterfacePaused) {
-                RelayAgentNotifications.headsUpNeedsYou(account, p.botName, p.attention);
+        // Attention per task (parallel tasks): a heads-up per task that starts needing the person while a dialog window is
+        // on top (the pill and glow are not over it; §5.1 / D6); a task's heads-up goes when its request ends.
+        java.util.List<AgentHost.Presence> all = p == null || "done".equals(p.state) ? new ArrayList<AgentHost.Presence>()
+                : p.tasks.isEmpty() ? java.util.Collections.singletonList(p) : p.tasks;
+        java.util.Set<String> now = new java.util.HashSet<String>();
+        for (AgentHost.Presence t : all) {
+            if (!t.attention()) continue;
+            now.add(t.key);
+            if (!s.attention.contains(t.key) && account == UserConfig.selectedAccount && RelayBrowserHost.dialogOnTop() && !ApplicationLoader.mainInterfacePaused) {
+                RelayAgentNotifications.headsUpNeedsYou(account, t.who(), t.attention, t.key);
                 headsUpPosted = true;
             }
         }
-        if (p == null || !p.attention()) {
-            if (headsUpPosted) {
-                headsUpPosted = false;
-                RelayAgentNotifications.cancelHeadsUp();
-            }
+        for (String k : s.attention) if (!now.contains(k)) RelayAgentNotifications.cancelHeadsUp(account, k);
+        s.attention.clear();
+        s.attention.addAll(now);
+        if (now.isEmpty() && headsUpPosted) {
+            headsUpPosted = false;
+            RelayAgentNotifications.cancelHeadsUp();
+        }
+        if (p != null && p.notice != null) {
+            noticeShown = p.notice;
+            noticeUntil = android.os.SystemClock.uptimeMillis() + 4_000;
+            RelayMain.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    refresh();
+                }
+            }, 4_050);
         }
         lastThumbAt = 0;
         refresh();
@@ -228,9 +254,22 @@ final class RelayAgentPresence {
         ArticleViewer v = ((RelayBrowserHost.Page) p.page).viewer;
         RelayAgentStage.Entry e = RelayAgentStage.entryOf(v);
         if (e == null) return false;
+        // Parallel tasks: no task page of the account is watched (one is watched: the "N more" pill instead).
+        if (RelayAgentStage.watched(e.account) != null) return false;
         // A popup over it: the stack's top decides.
-        RelayAgentStage.Entry top = RelayAgentStage.top(e.account);
+        RelayAgentStage.Entry top = RelayAgentStage.top(e.account, e.task);
         return (top != null ? top : e).placement == RelayAgentStage.Placement.STAGED;
+    }
+
+    /** The presences of every live task of the account (the front first). */
+    private static java.util.List<AgentHost.Presence> tasksOf(AgentHost.Presence p) {
+        if (p == null || "done".equals(p.state)) return new ArrayList<AgentHost.Presence>();
+        return p.tasks.isEmpty() ? java.util.Collections.singletonList(p) : p.tasks;
+    }
+
+    private static boolean anyAttention(java.util.List<AgentHost.Presence> all) {
+        for (AgentHost.Presence t : all) if (t.attention()) return true;
+        return false;
     }
 
     /** Shows what the selected account's state says now. */
@@ -242,17 +281,59 @@ final class RelayAgentPresence {
         AgentPill pill = l.pill();
         boolean done = p == null && doneText != null && android.os.SystemClock.uptimeMillis() < doneUntil;
         boolean visible = (p != null && staged(p)) || done;
+        java.util.List<AgentHost.Presence> all = tasksOf(p);
+        boolean anyNeeds = anyAttention(all);
+        // While one task is watched and others live: "N more" (accent when one needs the person); its tap opens the list.
+        RelayAgentStage.Entry watchedNow = RelayAgentStage.watched(UserConfig.selectedAccount);
+        int others = 0;
+        boolean othersNeed = false;
+        if (watchedNow != null) {
+            String watchedTask = watchedNow.task;
+            for (AgentHost.Presence t : all) {
+                if (!t.key.equals(watchedTask)) {
+                    others++;
+                    othersNeed |= t.attention();
+                }
+            }
+        }
+        l.setMore(watchedNow != null ? others : 0, othersNeed, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openList();
+            }
+        });
+        l.setNotice(noticeShown != null && android.os.SystemClock.uptimeMillis() < noticeUntil ? noticeShown : null);
+        if (listOpen) {
+            if (all.isEmpty()) closeList();
+            else showListRows(all);
+        }
         if (visible) {
             if (done) {
                 pill.update("done", doneText, "", false, doneText);
             } else {
-                String title = p.botName + (p.host.isEmpty() ? "" : " · " + p.host);
+                String title = p.who() + (p.title.isEmpty() && !p.host.isEmpty() ? " · " + p.host : "");
                 String line = p.attention() ? "Needs you: " + p.attention
                         : p.personHasPage ? "You have the page" : "working".equals(p.state) ? (p.activity.isEmpty() ? "Working…" : p.activity) : "Idle";
-                pill.update(p.state, title, line, p.awake, p.botName + " is browsing " + (p.host.isEmpty() ? "a page" : p.host) + ". Double-tap to watch.");
+                if (!p.title.isEmpty() && !p.host.isEmpty() && !p.attention()) line = p.host + " · " + line;
+                String description;
+                if (all.size() >= 2) {
+                    StringBuilder d = new StringBuilder(all.size() + " agent tasks: ");
+                    for (int i = 0; i < all.size(); i++) {
+                        AgentHost.Presence t = all.get(i);
+                        if (i > 0) d.append("; ");
+                        d.append(t.botName).append(t.title.isEmpty() ? (t.host.isEmpty() ? "" : ", " + t.host) : ", " + t.title)
+                                .append(t.attention() ? ", needs you" : "working".equals(t.state) ? ", working" : ", idle");
+                    }
+                    d.append(". Double-tap to show them.");
+                    description = d.toString();
+                } else {
+                    description = p.who() + " is browsing " + (p.host.isEmpty() ? "a page" : p.host) + ". Double-tap to watch.";
+                }
+                pill.update(p.state, title, line, p.awake, description);
                 scheduleThumb(p);
             }
             pill.setBadge(PUT_AWAY.size());
+            pill.setCount(done ? 1 : all.size(), anyNeeds);
             pill.setVisibility(View.VISIBLE);
         } else {
             if (pill.getVisibility() == View.VISIBLE && "attention".equals(pill.state())) pill.update("idle", "", "", false, "");
@@ -268,7 +349,8 @@ final class RelayAgentPresence {
                 if (shownCard == null) showNextCard();
             }
         }
-        l.glow().setGlowing(visible && p != null && p.attention());
+        // The glow is an OR over the tasks (on while any needs the person), with the pill or the "more" pill up.
+        l.glow().setGlowing((visible && p != null && anyNeeds) || (watchedNow != null && othersNeed));
         // A card follows the topmost window (watched in a dialog, or the activity again after unwatch).
         if (shownCard != null) placeCard(shownCard);
         refreshRequest();
@@ -329,12 +411,186 @@ final class RelayAgentPresence {
         AccountState s = state(UserConfig.selectedAccount);
         final AgentHost.PresenceActions a = s != null ? s.actions : null;
         if (a == null) return;
+        // Tap precedence: a put-away question first (above); one task: watch it; two or more: the list.
+        if (s.presence != null && tasksOf(s.presence).size() >= 2) {
+            openList();
+            return;
+        }
         off("watch", new Runnable() {
             @Override
             public void run() {
                 a.watch();
             }
         });
+    }
+
+    // MARK: The task list (parallel tasks)
+
+    /** The debug remote's {@code task-list on=}: the list as the pill's tap opens it. */
+    static void showTaskList(int account, boolean on) {
+        if (account != UserConfig.selectedAccount) return;
+        if (on) openList();
+        else closeList();
+    }
+
+    static void openList() {
+        AccountState s = state(UserConfig.selectedAccount);
+        java.util.List<AgentHost.Presence> all = tasksOf(s != null ? s.presence : null);
+        if (all.isEmpty()) return;
+        listOpen = true;
+        showListRows(all);
+    }
+
+    static void closeList() {
+        listOpen = false;
+        PresenceLayer l = layer(false);
+        if (l != null) l.closeList();
+        HoldMenu.dismissShown();
+    }
+
+    private static void showListRows(java.util.List<AgentHost.Presence> all) {
+        PresenceLayer l = layer(true);
+        if (l == null) return;
+        java.util.List<org.relaychat.agent.android.ui.TaskList.Row> rows = new ArrayList<org.relaychat.agent.android.ui.TaskList.Row>();
+        for (AgentHost.Presence t : all) {
+            String line = (t.host.isEmpty() ? "" : t.host + " · ") + (t.attention() ? "Needs you: " + t.attention
+                    : t.personHasPage ? "You have the page" : "working".equals(t.state) ? (t.activity.isEmpty() ? "Working…" : t.activity) : "Idle");
+            rows.add(new org.relaychat.agent.android.ui.TaskList.Row(t.key, t.who(), line, t.state, t.awake, thumbOf(t)));
+        }
+        AgentPill pill = l.pill();
+        int top = -1;
+        if (pill.getVisibility() == View.VISIBLE && pill.getHeight() > 0) top = pill.getBottom() + AndroidUtilities.dp(6);
+        l.showList(RelayAgentUi.theme(), rows, top, new org.relaychat.agent.android.ui.TaskList.Listener() {
+            @Override
+            public void onWatch(final String key) {
+                closeList();
+                final AgentHost.PresenceActions a = actionsNow();
+                if (a != null) off("watch-task", new Runnable() {
+                    @Override
+                    public void run() {
+                        a.watch(key);
+                    }
+                });
+            }
+
+            @Override
+            public void onMenu(String key, View anchor) {
+                rowMenu(key, anchor);
+            }
+
+            @Override
+            public void onStopAll() {
+                closeList();
+                final AgentHost.PresenceActions a = actionsNow();
+                if (a != null) off("stop-all", new Runnable() {
+                    @Override
+                    public void run() {
+                        a.stopAll();
+                    }
+                });
+            }
+
+            @Override
+            public void onClosed() {
+                closeList();
+            }
+        });
+    }
+
+    private static AgentHost.PresenceActions actionsNow() {
+        AccountState s = state(UserConfig.selectedAccount);
+        return s != null ? s.actions : null;
+    }
+
+    /** A row's thumbnail (drawn while the list is open; docs: thumbnails refresh for the front card and the open list's rows). */
+    private static Bitmap thumbOf(AgentHost.Presence t) {
+        if (!(t.page instanceof RelayBrowserHost.Page)) return null;
+        WebView w = RelayBrowserHost.webView(((RelayBrowserHost.Page) t.page).viewer);
+        if (w == null || w.getWidth() <= 0 || w.getHeight() <= 0) return null;
+        try {
+            float scale = 81f / w.getWidth();
+            int th = Math.max(1, Math.round(w.getHeight() * scale));
+            Bitmap b = Bitmap.createBitmap(81, th, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(b);
+            canvas.scale(scale, scale);
+            canvas.translate(-w.getScrollX(), -w.getScrollY());
+            w.draw(canvas);
+            return b;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /** A row's menu: Watch, Take over, Stop, and for an always-allowed bot "Stop all of <bot>'s tasks and forget". */
+    private static void rowMenu(final String key, View anchor) {
+        AccountState s = state(UserConfig.selectedAccount);
+        AgentHost.Presence row = null;
+        for (AgentHost.Presence t : tasksOf(s != null ? s.presence : null)) if (t.key.equals(key)) row = t;
+        final AgentHost.PresenceActions a = actionsNow();
+        if (row == null || a == null) return;
+        java.util.List<String> titles = new ArrayList<String>();
+        java.util.List<Boolean> red = new ArrayList<Boolean>();
+        java.util.List<Runnable> picks = new ArrayList<Runnable>();
+        titles.add("Watch");
+        red.add(false);
+        picks.add(new Runnable() {
+            @Override
+            public void run() {
+                closeList();
+                off("watch-task", new Runnable() {
+                    @Override
+                    public void run() {
+                        a.watch(key);
+                    }
+                });
+            }
+        });
+        titles.add("Take over");
+        red.add(false);
+        picks.add(new Runnable() {
+            @Override
+            public void run() {
+                closeList();
+                off("takeover-task", new Runnable() {
+                    @Override
+                    public void run() {
+                        a.takeOver(key);
+                    }
+                });
+            }
+        });
+        titles.add("Stop " + row.who());
+        red.add(true);
+        picks.add(new Runnable() {
+            @Override
+            public void run() {
+                off("stop-task", new Runnable() {
+                    @Override
+                    public void run() {
+                        a.stop(key, false);
+                    }
+                });
+            }
+        });
+        if (row.forgettable) {
+            titles.add("Stop all of " + row.botName + "'s tasks and forget");
+            red.add(true);
+            picks.add(new Runnable() {
+                @Override
+                public void run() {
+                    closeList();
+                    off("forget-task", new Runnable() {
+                        @Override
+                        public void run() {
+                            a.stop(key, true);
+                        }
+                    });
+                }
+            });
+        }
+        boolean[] r = new boolean[red.size()];
+        for (int i = 0; i < r.length; i++) r[i] = red.get(i);
+        HoldMenu.showMenu(anchor, RelayAgentUi.theme(), titles.toArray(new String[0]), r, picks.toArray(new Runnable[0]));
     }
 
     private static void pillHeld(View anchor) {
@@ -371,7 +627,8 @@ final class RelayAgentPresence {
                 });
             }
         });
-        titles.add("Stop " + p.botName);
+        final String frontKey = p.key;
+        titles.add("Stop " + p.who());
         red.add(true);
         picks.add(new Runnable() {
             @Override
@@ -379,11 +636,27 @@ final class RelayAgentPresence {
                 off("stop", new Runnable() {
                     @Override
                     public void run() {
-                        a.stop(false);
+                        if (frontKey.isEmpty()) a.stop(false);
+                        else a.stop(frontKey, false);
                     }
                 });
             }
         });
+        if (tasksOf(p).size() >= 2) {
+            titles.add("Stop all");
+            red.add(true);
+            picks.add(new Runnable() {
+                @Override
+                public void run() {
+                    off("stop-all", new Runnable() {
+                        @Override
+                        public void run() {
+                            a.stopAll();
+                        }
+                    });
+                }
+            });
+        }
         if (p.forgettable) {
             titles.add("Stop and Forget Permission");
             red.add(true);
@@ -435,7 +708,7 @@ final class RelayAgentPresence {
      * window view, which is above the activity's (measured O2: a code card under it could not be answered).
      */
     private static android.view.ViewGroup dialogCardHost() {
-        RelayAgentStage.Entry top = RelayAgentStage.top(UserConfig.selectedAccount);
+        RelayAgentStage.Entry top = RelayAgentStage.watched(UserConfig.selectedAccount);
         if (top == null || top.placement != RelayAgentStage.Placement.WATCHED || top.viewer.sheet == null || top.viewer.sheet.dialog == null) return null;
         return top.viewer.sheet.windowView;
     }
@@ -513,9 +786,11 @@ final class RelayAgentPresence {
     static void setRequest(int account, AgentHost.BrowserPage page, AgentHost.RequestCard card, AgentHost.RequestActions actions) {
         AccountState s = state(account);
         if (s == null) return;
-        s.request = card;
-        s.requestPage = card != null ? page : null;
-        s.requestActions = actions;
+        // Parallel tasks: one request card per handed-over task page; the watched task's shows.
+        if (page != null) {
+            if (card != null) s.requests.put(page, new Object[]{card, actions});
+            else s.requests.remove(page);
+        }
         refreshRequest();
     }
 
@@ -523,11 +798,21 @@ final class RelayAgentPresence {
     static void refreshRequest() {
         AccountState s = state(UserConfig.selectedAccount);
         ArticleViewer viewer = null;
-        if (s != null && s.request != null && s.requestPage instanceof RelayBrowserHost.Page) {
-            ArticleViewer v = ((RelayBrowserHost.Page) s.requestPage).viewer;
-            RelayAgentStage.Entry e = RelayAgentStage.entryOf(v);
-            RelayAgentStage.Entry top = e != null ? RelayAgentStage.top(e.account) : null;
-            if (top != null && top.placement == RelayAgentStage.Placement.WATCHED) viewer = top.viewer;
+        if (s != null) {
+            s.request = null;
+            s.requestActions = null;
+            for (java.util.Map.Entry<AgentHost.BrowserPage, Object[]> en : s.requests.entrySet()) {
+                if (!(en.getKey() instanceof RelayBrowserHost.Page)) continue;
+                ArticleViewer v = ((RelayBrowserHost.Page) en.getKey()).viewer;
+                RelayAgentStage.Entry e = RelayAgentStage.entryOf(v);
+                RelayAgentStage.Entry top = e != null ? RelayAgentStage.top(e.account, e.task) : null;
+                if (top != null && top.placement == RelayAgentStage.Placement.WATCHED) {
+                    viewer = top.viewer;
+                    s.request = (AgentHost.RequestCard) en.getValue()[0];
+                    s.requestActions = (AgentHost.RequestActions) en.getValue()[1];
+                    s.requestPage = en.getKey();
+                }
+            }
         }
         if (viewer == null || viewer.sheet == null) {
             if (requestView != null) AndroidUtilities.removeFromParent(requestView);
@@ -675,6 +960,34 @@ final class RelayAgentPresence {
         Rect pr = pill.getVisibility() == View.VISIBLE ? pill.screenRect() : null;
         if (pr != null) o.add("pillRect", RelayAgentUi.rect(pr));
         o.addProperty("glow", l.glow().isGlowing());
+        o.addProperty("pillCount", pill.getVisibility() == View.VISIBLE ? pill.count() : 0);
+        o.addProperty("pillCountAccent", pill.countAccent());
+        o.addProperty("more", l.moreText());
+        Rect mr = l.moreRect();
+        if (mr != null) o.add("moreRect", RelayAgentUi.rect(mr));
+        o.addProperty("notice", l.noticeText());
+        org.relaychat.agent.android.ui.TaskList tl = l.list();
+        o.addProperty("taskListOpen", tl != null);
+        if (tl != null) {
+            JsonArray rows = new JsonArray();
+            for (int i = 0; i < tl.rowCount(); i++) {
+                JsonObject r = new JsonObject();
+                r.addProperty("key", tl.rowKey(i));
+                r.addProperty("label", tl.rowLabel(i));
+                Rect rr = tl.rowRect(i);
+                if (rr != null) r.add("rect", RelayAgentUi.rect(rr));
+                Rect mm = tl.menuRect(i);
+                if (mm != null) r.add("menuRect", RelayAgentUi.rect(mm));
+                rows.add(r);
+            }
+            JsonObject list = new JsonObject();
+            list.add("rows", rows);
+            Rect sa = tl.stopAllRect();
+            if (sa != null) list.add("stopAllRect", RelayAgentUi.rect(sa));
+            Rect cr = tl.cardRect();
+            if (cr != null) list.add("cardRect", RelayAgentUi.rect(cr));
+            o.add("taskList", list);
+        }
         PromptCard card = shownCard != null ? shownCard.view : l.card();
         if (card != null) {
             JsonObject c = new JsonObject();

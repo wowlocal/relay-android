@@ -64,8 +64,20 @@ public final class BrowsingContext {
         /** person, or bot while a bot's command drove the browser. */
         public final String driver;
         public final String bot;
+        /**
+         * Parallel tasks: the bot's task title ("" when none) and the channel of the task's commands (the bot's DM, where
+         * the title may be told), for a bot's visit.
+         */
+        public final String task;
+        public final String channel;
 
         public Visit(String url, String title, String kind, String key, long firstAt, long lastAt, String driver, String bot) {
+            this(url, title, kind, key, firstAt, lastAt, driver, bot, null, null);
+        }
+
+        public Visit(String url, String title, String kind, String key, long firstAt, long lastAt, String driver, String bot, String task, String channel) {
+            this.task = task != null ? task : "";
+            this.channel = channel != null ? channel : "";
             this.url = url;
             this.title = title != null ? title : "";
             this.kind = kind != null ? kind : KIND_WEB;
@@ -86,6 +98,8 @@ public final class BrowsingContext {
             o.addProperty("lastAt", lastAt);
             o.addProperty("driver", driver);
             if (bot != null) o.addProperty("bot", bot);
+            if (!task.isEmpty()) o.addProperty("task", task);
+            if (!channel.isEmpty()) o.addProperty("channel", channel);
             return o;
         }
 
@@ -94,7 +108,7 @@ public final class BrowsingContext {
             String key = Util.str(o, "key");
             if (url == null || key == null) return null;
             return new Visit(url, Util.str(o, "title"), Util.str(o, "kind"), key, Util.num(o, "firstAt", 0),
-                    Util.num(o, "lastAt", 0), Util.str(o, "driver"), Util.str(o, "bot"));
+                    Util.num(o, "lastAt", 0), Util.str(o, "driver"), Util.str(o, "bot"), Util.str(o, "task"), Util.str(o, "channel"));
         }
     }
 
@@ -294,26 +308,56 @@ public final class BrowsingContext {
      * updates it; a bot's driving is recorded as such. {@code screen}: the browser (an opaque token, held weakly).
      */
     public void recordVisit(String url, String title, String kind, String driver, String bot, Object screen) {
+        recordVisit(url, title, kind, driver, bot, null, null, screen);
+    }
+
+    /**
+     * As above with the bot's task (parallel tasks, docs relay-agent-tasks.md "The browsing context"): a visit records
+     * {@code {driver, bot, task}} and coalesces with the newest only when all three match, so tasks never overwrite each
+     * other's attribution; a bot's visit never becomes the live browser (that is the person's).
+     */
+    public void recordVisit(String url, String title, String kind, String driver, String bot, String task, String channel, Object screen) {
         if (url == null || url.isEmpty() || url.equals("about:blank")) {
             return;
         }
         String key = key(url);
         long now = clock.wallMs();
         String t = Util.prefix(title != null ? title : "", 200);
+        boolean byBot = "bot".equals(driver);
+        String who = byBot ? bot : null;
+        String what = byBot && task != null ? task : "";
+        String where = byBot && channel != null ? channel : "";
         synchronized (this) {
-            liveScreen = screen != null ? new WeakReference<Object>(screen) : null;
-            liveKey = key;
-            Visit last = visits.isEmpty() ? null : visits.get(visits.size() - 1);
-            if (last != null && last.key.equals(key)) {
-                boolean byBot = "bot".equals(driver);
-                visits.set(visits.size() - 1, new Visit(url, t.isEmpty() ? last.title : t, kind, key, last.firstAt, now,
-                        byBot ? driver : last.driver, byBot ? bot : last.bot));
+            if (!byBot) {
+                liveScreen = screen != null ? new WeakReference<Object>(screen) : null;
+                liveKey = key;
+            }
+            Visit last = null;
+            int lastIndex = -1;
+            // The newest visit of the same driver, bot and task (a task's visits never coalesce with another's).
+            for (int i = visits.size() - 1; i >= 0 && i >= visits.size() - 3; i--) {
+                Visit v = visits.get(i);
+                if (v.driver.equals(byBot ? "bot" : "person") && eq(v.bot, who) && v.task.equals(what)) {
+                    last = v;
+                    lastIndex = i;
+                    break;
+                }
+            }
+            if (last != null && last.key.equals(key) && lastIndex == visits.size() - 1) {
+                visits.set(lastIndex, new Visit(url, t.isEmpty() ? last.title : t, kind, key, last.firstAt, now, last.driver, last.bot, last.task,
+                        where.isEmpty() ? last.channel : where));
+            } else if (last != null && last.key.equals(key) && !byBot) {
+                visits.set(lastIndex, new Visit(url, t.isEmpty() ? last.title : t, kind, key, last.firstAt, now, last.driver, last.bot, last.task, last.channel));
             } else {
-                visits.add(new Visit(url, t, kind, key, now, now, driver, "bot".equals(driver) ? bot : null));
+                visits.add(new Visit(url, t, kind, key, now, now, byBot ? "bot" : "person", who, what, where));
                 while (visits.size() > MAX_VISITS) visits.remove(0);
             }
         }
         save();
+    }
+
+    private static boolean eq(String a, String b) {
+        return a == null ? b == null : a.equals(b);
     }
 
     /** Where the live browser is now: foreground, minimized, background; closed lets it go. */
@@ -462,6 +506,20 @@ public final class BrowsingContext {
         return build("", false);
     }
 
+    /** A recent entry: a bot's visit keeps its driver and bot, and its task title only in that task's own DM. */
+    private static JsonObject recentEntry(Visit v, String channelId) {
+        JsonObject r = new JsonObject();
+        r.addProperty("url", Util.prefix(v.url, 300));
+        r.addProperty("title", oneLine(v.title, 60));
+        r.addProperty("at", v.lastAt);
+        if ("bot".equals(v.driver)) {
+            r.addProperty("driver", "bot");
+            if (v.bot != null) r.addProperty("bot", v.bot);
+            if (!v.task.isEmpty() && !v.channel.isEmpty() && v.channel.equals(channelId)) r.addProperty("task", v.task);
+        }
+        return r;
+    }
+
     private Prepared build(String channelId, boolean compare) {
         long now = clock.wallMs();
         List<Visit> all;
@@ -490,8 +548,26 @@ public final class BrowsingContext {
         }
         JsonObject page = null;
         JsonArray recent = new JsonArray();
-        if (!recentVisits.isEmpty()) {
-            Visit current = recentVisits.get(recentVisits.size() - 1);
+        // Parallel tasks: the context's page is the person's (a bot's visit never becomes it); bot visits are in recent.
+        Visit current = null;
+        for (int i = recentVisits.size() - 1; i >= 0; i--) {
+            if (!"bot".equals(recentVisits.get(i).driver)) {
+                current = recentVisits.get(i);
+                break;
+            }
+        }
+        String channelOnly = channelId.contains("/") ? channelId.substring(0, channelId.indexOf('/')) : channelId;
+        if (current == null && !recentVisits.isEmpty()) {
+            // Only bot visits: none is the page; they are listed in recent.
+            Set<String> seenBot = new HashSet<String>();
+            for (int i = recentVisits.size() - 1; i >= 0 && recent.size() < 4; i--) {
+                Visit v = recentVisits.get(i);
+                if (!seenBot.add(v.key + "|" + v.bot + "|" + v.task)) continue;
+                recent.add(recentEntry(v, channelOnly));
+                signature.add("recent:" + v.key + "|" + v.bot + "|" + v.task);
+            }
+        }
+        if (current != null) {
             page = new JsonObject();
             String title = oneLine(current.title, 80);
             page.addProperty("url", Util.prefix(current.url, 500));
@@ -520,16 +596,13 @@ public final class BrowsingContext {
             }
             signature.add("page:" + current.url + "|" + title + "|" + selection);
             Set<String> seen = new HashSet<String>();
-            seen.add(current.key);
-            for (int i = recentVisits.size() - 2; i >= 0 && recent.size() < 4; i--) {
+            seen.add(current.key + "|null|");
+            for (int i = recentVisits.size() - 1; i >= 0 && recent.size() < 4; i--) {
                 Visit v = recentVisits.get(i);
-                if (!seen.add(v.key)) continue;
-                JsonObject r = new JsonObject();
-                r.addProperty("url", Util.prefix(v.url, 300));
-                r.addProperty("title", oneLine(v.title, 60));
-                r.addProperty("at", v.lastAt);
-                recent.add(r);
-                signature.add("recent:" + v.key);
+                if (v == current) continue;
+                if (!seen.add(v.key + "|" + v.bot + "|" + v.task)) continue;
+                recent.add(recentEntry(v, channelOnly));
+                signature.add("recent:" + v.key + ("bot".equals(v.driver) ? "|" + v.bot + "|" + v.task : ""));
             }
         }
         JsonObject appEntry = null;

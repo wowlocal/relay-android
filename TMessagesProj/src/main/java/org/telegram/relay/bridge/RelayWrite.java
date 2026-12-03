@@ -280,7 +280,7 @@ final class RelayWrite {
         try {
             // Relay Agent Browser: a post to a bot's DM carries what the person looked at (props.relay_context) when it
             // changed there, counted as told once the post went out; it is also a new request (personSentRequest).
-            Post post = org.telegram.relay.agent.RelayAgentCoordinator.sendPost(account.account, channelId, channelType(channelId),
+            Post post = org.telegram.relay.agent.RelayAgentCoordinator.sendPost(account.account, channelId, rootId, channelType(channelId),
                     isDmWithBot(channelId), props, withProps -> {
                         draft.props = withProps;
                         return account.client.createPost(draft);

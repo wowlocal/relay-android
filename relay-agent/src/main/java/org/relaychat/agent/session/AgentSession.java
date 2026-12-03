@@ -1953,6 +1953,12 @@ public final class AgentSession implements PluginEvents.Listener {
         return t != null ? t.title : "";
     }
 
+    /** The channel of the commands of the task that drives or owns {@code page} ("" when none). Any thread. */
+    public String drivingTaskChannel(AgentHost.BrowserPage page) {
+        Task t = taskOfPage(page);
+        return t != null ? t.channelId : "";
+    }
+
     /** The bot user id of the task that drives or owns {@code page}, or null. Any thread. */
     public String drivingBotUserId(AgentHost.BrowserPage page) {
         Task t = taskOfPage(page);
@@ -2267,10 +2273,10 @@ public final class AgentSession implements PluginEvents.Listener {
         final String botKey;
         final String taskId;
         /** The bot's latest title for the task ("" when none) and its display name. */
-        String title = "";
-        String botName = "";
+        volatile String title = "";
+        volatile String botName = "";
         /** The channel of the task's latest command ({@code channel_pages} on close). */
-        String channelId = "";
+        volatile String channelId = "";
         final Executor executor;
         private ExecutorService runner;
 

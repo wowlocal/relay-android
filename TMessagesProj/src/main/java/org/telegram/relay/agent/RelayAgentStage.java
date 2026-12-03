@@ -23,7 +23,8 @@ import java.util.ArrayList;
  * view lives in the activity's {@link StageHolder}, laid out at the window size and resumed, so it runs at full rate
  * while the person keeps using Relay. <b>Watch</b> moves the same view into a normal browser sheet (BottomSheetTabs.openTab's
  * attach sequence, so the page is not reloaded); <b>unwatch</b> puts it back. Popups a staged page opens are staged
- * over their opener (§3.7). One root page per account. Main thread only.
+ * over their opener (§3.7). Parallel tasks (docs/relay/AGENT-TASKS.md): one root page per task ({@code <bot>/<task>}),
+ * at most the session's cap per account; a popup belongs to its opener's task. Main thread only.
  */
 final class RelayAgentStage {
     private static final String TAG = "RelayAgent";
@@ -44,11 +45,20 @@ final class RelayAgentStage {
          */
         boolean personWants;
         final long createdAt = android.os.SystemClock.elapsedRealtime();
+        /** The task key ({@code <bot>/<task>}) the page belongs to; a popup has its opener's. */
+        final String task;
+        /** Throttled while evictable (WebView paused, forceVisible off). */
+        boolean throttled;
 
         Entry(ArticleViewer viewer, int account, Entry opener) {
+            this(viewer, account, opener, opener != null ? opener.task : "");
+        }
+
+        Entry(ArticleViewer viewer, int account, Entry opener, String task) {
             this.viewer = viewer;
             this.account = account;
             this.opener = opener;
+            this.task = task != null ? task : "";
         }
 
         String placementName() {
@@ -84,11 +94,25 @@ final class RelayAgentStage {
         return null;
     }
 
-    /** The top of the account's stack (its newest live popup, else its root page), or null. */
+    /** The top of the account's newest stack (its newest live popup, else its root page), or null. */
     static Entry top(int account) {
         Entry top = null;
         for (Entry e : ENTRIES) if (e.account == account && e.placement != Placement.CLOSED) top = e;
         return top;
+    }
+
+    /** The top of the task's stack (its newest live popup, else its root page), or null. */
+    static Entry top(int account, String task) {
+        Entry top = null;
+        for (Entry e : ENTRIES) if (e.account == account && e.task.equals(task) && e.placement != Placement.CLOSED) top = e;
+        return top;
+    }
+
+    /** The watched entry of the account (the top of the watched stack), or null. */
+    static Entry watched(int account) {
+        Entry w = null;
+        for (Entry e : ENTRIES) if (e.account == account && e.placement == Placement.WATCHED) w = e;
+        return w;
     }
 
     static boolean isLive(ArticleViewer viewer) {
@@ -120,7 +144,12 @@ final class RelayAgentStage {
 
     /** Makes the account's agent page on the stage at {@code url} (§3.3); the existing one when there is one. */
     static ArticleViewer open(int account, String url) {
-        Entry existing = root(account);
+        return open(account, "", url);
+    }
+
+    /** Makes the task's agent page on the stage at {@code url}; the task's existing page when there is one. */
+    static ArticleViewer open(int account, String task, String url) {
+        Entry existing = root(account, task);
         if (existing != null) {
             WebView w = RelayBrowserHost.webView(existing.viewer);
             if (w != null && url != null) w.loadUrl(url);
@@ -130,15 +159,15 @@ final class RelayAgentStage {
         if (fragment == null || fragment.getParentActivity() == null) return null;
         ArticleViewer viewer = ArticleViewer.makeSheet(fragment);
         viewer.setRelayAgent(account);
-        ENTRIES.add(new Entry(viewer, account, null));
+        ENTRIES.add(new Entry(viewer, account, null, task));
         // All in this main-thread turn: no WebView callback ever sees a detached page.
         viewer.open(url);
-        Log.i(TAG, "[" + account + "] agent page staged at " + url);
+        Log.i(TAG, "[" + account + "] agent page of " + task + " staged at " + url);
         return viewer;
     }
 
-    private static Entry root(int account) {
-        for (Entry e : ENTRIES) if (e.account == account && e.opener == null && e.placement != Placement.CLOSED) return e;
+    private static Entry root(int account, String task) {
+        for (Entry e : ENTRIES) if (e.account == account && e.task.equals(task) && e.opener == null && e.placement != Placement.CLOSED) return e;
         return null;
     }
 
@@ -169,8 +198,8 @@ final class RelayAgentStage {
         e.placement = Placement.STAGED;
         markAgentRuntime(viewer);
         audible(viewer, false);
-        // A page made while its account works (a staged popup) runs at full rate in the background at once (§6.1).
-        if (RelayAgentAwake.forceVisibleFor(e.account)) forceVisible(e.account, true);
+        // A page made while its task works (a staged popup) runs at full rate in the background at once (§6.1).
+        if (RelayAgentAwake.forceVisibleFor(e.account, e.task)) forceVisible(e.account, e.task, true);
         RelayAgentPresence.refresh();
     }
 
@@ -244,6 +273,11 @@ final class RelayAgentStage {
         sheet.animateOpen(true, true, null);
         e.placement = Placement.WATCHED;
         e.unwatching = false;
+        // Parallel tasks: the bar goes onto this task's page with this task's state (one bar, one watched page).
+        RelayAgentCoordinator owner = RelayAgentCoordinator.of(e.account);
+        if (owner != null) owner.ui.watched(viewer);
+        // A throttled page runs again while the person watches it.
+        if (e.throttled) throttle(e, false);
         // The person hears the page they watch (iOS review #8: never while it is staged).
         audible(viewer, true);
         // A hand-over or Take over given while staged: their focus now that they see the page (§8 rule 1).
@@ -489,7 +523,11 @@ final class RelayAgentStage {
         if (c == null || viewer == null) return false;
         if (c.session.isBotDriving(c.screens.new Page(viewer))) return true;
         Entry e = entryOf(viewer);
-        if (e == null || c.session.personHasPageNow()) return false;
+        if (e == null) return false;
+        // The person holds this task's page (parallel tasks: only that task's, not another's).
+        for (Entry x : stackOf(rootOf(e))) {
+            if (c.session.personHasPageNow(c.screens.new Page(x.viewer))) return false;
+        }
         for (Entry x : stackOf(rootOf(e))) {
             if (x != e && c.session.isBotDriving(c.screens.new Page(x.viewer))) return true;
         }
@@ -524,6 +562,42 @@ final class RelayAgentStage {
     static boolean inTransit(int account) {
         for (Entry e : ENTRIES) if (e.account == account && e.unwatching) return true;
         return false;
+    }
+
+    /** Whether a page of {@code e}'s stack is in transit now. */
+    static boolean inTransit(Entry e) {
+        Entry root = rootOf(e);
+        for (Entry x : ENTRIES) if (rootOf(x) == root && x.unwatching) return true;
+        return false;
+    }
+
+    /** forceVisible on the pages of one task (keep-awake: a task that works; a throttled page stays off). */
+    static void forceVisible(int account, String task, boolean on) {
+        for (Entry e : ENTRIES) {
+            if (e.account != account || !e.task.equals(task)) continue;
+            forceVisibleOf(e.viewer, on && !e.throttled);
+        }
+    }
+
+    /**
+     * An evictable task page with no command for a while (docs relay-agent-tasks.md, Android): {@code on} pauses its
+     * stack (WebView.onPause(): no timers, no frames, measured in AGENT-OFFSCREEN.md) and drops forceVisible; off resumes
+     * it before the task's next command. A watched page is never paused.
+     */
+    static void throttle(Entry e, boolean on) {
+        if (e == null) return;
+        for (Entry x : stackOf(rootOf(e))) {
+            x.throttled = on;
+            if (x.viewer.pages == null) continue;
+            if (on && x.placement != Placement.STAGED) continue;
+            for (ArticleViewer.PageLayout p : x.viewer.pages) {
+                if (p == null) continue;
+                if (on) p.pause();
+                else p.resume();
+            }
+            forceVisibleOf(x.viewer, !on && RelayAgentAwake.forceVisibleFor(x.account, x.task));
+        }
+        Log.i(TAG, "[" + e.account + "] " + e.task + (on ? " throttled" : " resumed"));
     }
 
     static void forceVisible(int account, boolean on) {
@@ -565,6 +639,8 @@ final class RelayAgentStage {
         for (Entry e : ENTRIES) {
             com.google.gson.JsonObject j = new com.google.gson.JsonObject();
             j.addProperty("account", e.account);
+            j.addProperty("task", e.task);
+            j.addProperty("throttled", e.throttled);
             j.addProperty("placement", e.placementName());
             j.addProperty("popup", e.opener != null);
             WebView w = RelayBrowserHost.webView(e.viewer);

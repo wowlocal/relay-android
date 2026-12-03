@@ -736,6 +736,40 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
     }
 
     @Override
+    public AgentHost.BrowserPage agentPage(final String task) {
+        return RelayMain.call(new Callable<AgentHost.BrowserPage>() {
+            @Override
+            public AgentHost.BrowserPage call() {
+                RelayAgentStage.Entry e = RelayAgentStage.top(account, task);
+                return e != null ? new Page(e.viewer) : null;
+            }
+        }, null);
+    }
+
+    @Override
+    public AgentHost.BrowserPage openAgentPage(final String task, final String url) {
+        return RelayMain.call(new Callable<AgentHost.BrowserPage>() {
+            @Override
+            public AgentHost.BrowserPage call() {
+                ArticleViewer v = RelayAgentStage.open(account, task, url);
+                return v != null ? new Page(v) : null;
+            }
+        }, null);
+    }
+
+    @Override
+    public void throttle(final AgentHost.BrowserPage page, final boolean on) {
+        if (!(page instanceof Page)) return;
+        RelayMain.call(new Callable<Void>() {
+            @Override
+            public Void call() {
+                RelayAgentStage.throttle(RelayAgentStage.entryOf(((Page) page).viewer), on);
+                return null;
+            }
+        }, null);
+    }
+
+    @Override
     public String placement(final AgentHost.BrowserPage page) {
         if (!(page instanceof Page)) return null;
         return RelayMain.call(new Callable<String>() {
@@ -756,7 +790,7 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
             @Override
             public Boolean call() {
                 RelayAgentStage.Entry e = RelayAgentStage.entryOf(((Page) page).viewer);
-                return e != null && RelayAgentStage.inTransit(e.account);
+                return e != null && RelayAgentStage.inTransit(e);
             }
         }, Boolean.FALSE);
         return b != null && b;

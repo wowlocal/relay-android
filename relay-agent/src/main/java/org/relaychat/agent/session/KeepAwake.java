@@ -79,6 +79,8 @@ public final class KeepAwake {
         public final String title;
         /** Runs holding now (WORKING or WAITING_PERSON before the cap). */
         public final int runs;
+        /** The task key ({@code <bot>/<task>}) of the run the notification shows ("" when none): its tap watches it. */
+        public String task = "";
 
         Holds(boolean screen, boolean wakeLock, long wakeLockTimeoutMs, boolean fgs, Set<Integer> forceVisible, String notification, int account,
               String bot, String host, String message, boolean declinable, long deadManMs, boolean needsYouPlain, boolean paused) {
@@ -640,9 +642,11 @@ public final class KeepAwake {
         if (runs.size() > 1) {
             title = waitingFgs ? (waiting.bot != null ? waiting.bot : "Agent") + " needs you" : holdingRuns + " agent tasks are browsing";
         }
-        return new Holds(working, working, wakeLockMs, fgs, fv, notification, shown != null ? shown.account : -1,
+        Holds out = new Holds(working, working, wakeLockMs, fgs, fv, notification, shown != null ? shown.account : -1,
                 shown != null ? shown.bot : "", shown != null ? shown.host : "", shown != null ? shown.message : "",
                 shown != null && shown.declinable, deadMan, plain && !waitingFgs, paused, fvTasks, lines, title, holdingRuns);
+        out.task = shown != null ? shown.task : "";
+        return out;
     }
 
     private void publish(String reason) {

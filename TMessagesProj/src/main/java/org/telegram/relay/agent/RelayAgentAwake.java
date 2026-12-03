@@ -153,17 +153,19 @@ final class RelayAgentAwake implements KeepAwake.Effector {
                 c.stopService(new Intent(c, RelayAgentService.class));
             }
         }
-        // forceVisible on the working accounts' agent pages.
-        Set<Integer> want = new HashSet<Integer>(h.forceVisible);
-        for (Integer a : new HashSet<Integer>(forced)) {
-            if (!want.contains(a)) RelayAgentStage.forceVisible(a, false);
+        // forceVisible on the working tasks' agent pages (parallel tasks: per task; a throttled page stays off).
+        Set<String> want = new HashSet<String>(h.forceVisibleTasks);
+        for (String k : new HashSet<String>(forcedTasks)) {
+            if (!want.contains(k)) RelayAgentStage.forceVisible(accountOf(k), taskOf(k), false);
         }
-        for (Integer a : want) RelayAgentStage.forceVisible(a, true);
+        for (String k : want) RelayAgentStage.forceVisible(accountOf(k), taskOf(k), true);
+        forcedTasks.clear();
+        forcedTasks.addAll(want);
         forced.clear();
-        forced.addAll(want);
+        forced.addAll(h.forceVisible);
         // Plain notifications.
         if (h.needsYouPlain && !plainPosted) {
-            RelayAgentNotifications.needsYouPlain(h.account, h.bot, h.message);
+            RelayAgentNotifications.needsYouPlain(h.account, h.bot, h.message, h.task);
             plainPosted = true;
         } else if (!h.needsYouPlain && plainPosted) {
             RelayAgentNotifications.cancel(RelayAgentNotifications.ID_NEEDS_YOU_PLAIN);
@@ -245,7 +247,8 @@ final class RelayAgentAwake implements KeepAwake.Effector {
         RelayAgentPresence.off("notification-cant", new Runnable() {
             @Override
             public void run() {
-                c.session.declineHandOver();
+                // The notification shows the front request (its task): I can't ends that one only.
+                c.session.declineHandOver(h.task != null && !h.task.isEmpty() ? h.task : null);
             }
         });
     }
@@ -263,6 +266,26 @@ final class RelayAgentAwake implements KeepAwake.Effector {
     /** A new agent page (a staged popup) of a working account is forced visible at once. */
     static boolean forceVisibleFor(int account) {
         return forced.contains(account);
+    }
+
+    /** The task ({@code <bot>/<task>}) of the account works now: its new pages are forced visible at once. */
+    static boolean forceVisibleFor(int account, String task) {
+        return forcedTasks.contains(account + "|" + task);
+    }
+
+    /** The working tasks whose pages are forced visible ({@code <account>|<bot>/<task>}). */
+    private static final Set<String> forcedTasks = new HashSet<String>();
+
+    private static int accountOf(String key) {
+        try {
+            return Integer.parseInt(key.substring(0, key.indexOf('|')));
+        } catch (RuntimeException e) {
+            return -1;
+        }
+    }
+
+    private static String taskOf(String key) {
+        return key.substring(key.indexOf('|') + 1);
     }
 
     static void foreground(final boolean front) {

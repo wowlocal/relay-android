@@ -56,6 +56,13 @@ final class RelayAgentUi implements AgentHost.Ui {
     }
     private AgentBar bar;
     private AgentHost.BarActions barActions;
+    /**
+     * Parallel tasks: each task page's bar state and actions. The one bar view sits on the watched agent page (or, with
+     * none watched, on the page last shown); watching another task moves it there with that task's state.
+     */
+    private final java.util.WeakHashMap<ArticleViewer, Object[]> barStates = new java.util.WeakHashMap<ArticleViewer, Object[]>();
+    /** The cover per page (two tasks may act at once). */
+    private final java.util.WeakHashMap<ViewGroup, AgentCover> covers = new java.util.WeakHashMap<ViewGroup, AgentCover>();
     private AgentCover cover;
     private String coverBot = "";
     private Sheet<?> sheet;
@@ -526,9 +533,32 @@ final class RelayAgentUi implements AgentHost.Ui {
         RelayMain.post(new Runnable() {
             @Override
             public void run() {
-                barActions = actions;
                 if (!(page instanceof RelayBrowserHost.Page)) return;
                 ArticleViewer viewer = ((RelayBrowserHost.Page) page).viewer;
+                barStates.put(viewer, new Object[]{state, actions});
+                // Another task page is watched now: its bar stays; this page's state is shown when it is watched.
+                ArticleViewer on = barViewer.get();
+                RelayAgentStage.Entry mine = RelayAgentStage.entryOf(viewer);
+                RelayAgentStage.Entry current = on != null && on != viewer && bar != null && bar.getParent() != null ? RelayAgentStage.entryOf(on) : null;
+                if (current != null && current.placement == RelayAgentStage.Placement.WATCHED
+                        && (mine == null || mine.placement != RelayAgentStage.Placement.WATCHED)) {
+                    return;
+                }
+                attachBar(viewer, state, actions);
+            }
+        });
+    }
+
+    /** A task page is watched now (RelayAgentStage.watch): the bar goes onto it with its own state. Main thread. */
+    void watched(ArticleViewer viewer) {
+        Object[] st = barStates.get(viewer);
+        if (st != null) attachBar(viewer, (AgentHost.BarState) st[0], (AgentHost.BarActions) st[1]);
+    }
+
+    private void attachBar(ArticleViewer viewer, final AgentHost.BarState state, final AgentHost.BarActions actions) {
+        {
+            {
+                barActions = actions;
                 if (viewer.sheet == null || viewer.sheet.windowView == null) return;
                 ViewGroup parent = viewer.sheet.windowView;
                 if (bar == null) {
@@ -585,7 +615,7 @@ final class RelayAgentUi implements AgentHost.Ui {
                         RelayAgentStage.entryOf(viewer) != null, state.cardCarriesDone);
                 bar.bringToFront();
             }
-        });
+        }
     }
 
     /** The session's bar actions block on its thread: never on the main thread. */
@@ -740,7 +770,44 @@ final class RelayAgentUi implements AgentHost.Ui {
         RelayMain.post(new Runnable() {
             @Override
             public void run() {
+                barStates.clear();
                 detachBar();
+            }
+        });
+    }
+
+    @Override
+    public void removeBar(final AgentHost.BrowserPage page) {
+        RelayMain.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!(page instanceof RelayBrowserHost.Page)) {
+                    detachBar();
+                    return;
+                }
+                ArticleViewer viewer = ((RelayBrowserHost.Page) page).viewer;
+                barStates.remove(viewer);
+                if (barViewer.get() == viewer) {
+                    detachBar();
+                    // The watched page of another task keeps its bar.
+                    for (java.util.Map.Entry<ArticleViewer, Object[]> e : barStates.entrySet()) {
+                        RelayAgentStage.Entry x = RelayAgentStage.entryOf(e.getKey());
+                        if (x != null && x.placement == RelayAgentStage.Placement.WATCHED) {
+                            attachBar(e.getKey(), (AgentHost.BarState) e.getValue()[0], (AgentHost.BarActions) e.getValue()[1]);
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    @Override
+    public void taskList(final boolean on) {
+        RelayMain.post(new Runnable() {
+            @Override
+            public void run() {
+                RelayAgentPresence.showTaskList(account, on);
             }
         });
     }
@@ -753,8 +820,14 @@ final class RelayAgentUi implements AgentHost.Ui {
             @Override
             public void run() {
                 if (!up) {
-                    if (cover != null) AndroidUtilities.removeFromParent(cover);
-                    cover = null;
+                    ViewGroup own = coverContainer(page);
+                    AgentCover c = own != null ? covers.remove(own) : null;
+                    if (c != null) AndroidUtilities.removeFromParent(c);
+                    if (c == cover || own == null) {
+                        if (own == null && cover != null) AndroidUtilities.removeFromParent(cover);
+                        cover = null;
+                        for (AgentCover other : covers.values()) if (other.getParent() != null) cover = other;
+                    }
                     return;
                 }
                 ViewGroup container;
@@ -768,8 +841,11 @@ final class RelayAgentUi implements AgentHost.Ui {
                     if (viewer.pages == null || viewer.pages[0] == null || !viewer.pages[0].isWeb()) return;
                     container = viewer.pages[0].webViewContainer;
                 }
-                if (cover != null && cover.getParent() == container) return;
-                if (cover != null) AndroidUtilities.removeFromParent(cover);
+                AgentCover existing = covers.get(container);
+                if (existing != null && existing.getParent() == container) {
+                    cover = existing;
+                    return;
+                }
                 coverBot = botName;
                 cover = new AgentCover(container.getContext(), botName, new AgentCover.Listener() {
                     @Override
@@ -780,8 +856,18 @@ final class RelayAgentUi implements AgentHost.Ui {
                 });
                 container.addView(cover, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
                 cover.bringToFront();
+                covers.put(container, cover);
             }
         });
+    }
+
+    /** The container a page's cover goes into (the web view container, or a bot app's). Main thread. */
+    private static ViewGroup coverContainer(AgentHost.BrowserPage page) {
+        if (page instanceof RelayAppScreen.AgentPage) return ((RelayAppScreen.AgentPage) page).screen().webContainer();
+        if (!(page instanceof RelayBrowserHost.Page)) return null;
+        ArticleViewer viewer = ((RelayBrowserHost.Page) page).viewer;
+        if (viewer.pages == null || viewer.pages[0] == null || !viewer.pages[0].isWeb()) return null;
+        return viewer.pages[0].webViewContainer;
     }
 
     // MARK: Debug
@@ -908,6 +994,9 @@ final class RelayAgentUi implements AgentHost.Ui {
             public void run() {
                 detachBar();
                 bar = null;
+                barStates.clear();
+                for (AgentCover c : covers.values()) AndroidUtilities.removeFromParent(c);
+                covers.clear();
                 if (cover != null) AndroidUtilities.removeFromParent(cover);
                 cover = null;
             }

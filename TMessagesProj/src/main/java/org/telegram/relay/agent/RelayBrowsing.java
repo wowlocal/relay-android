@@ -136,7 +136,17 @@ final class RelayBrowsing {
         // The session's page and the rest of its stack (an opener under its popup) are the bot's (independent review,
         // Important 3).
         final boolean bot = RelayAgentStage.botOwnsStack(owner, v);
-        final String botName = bot ? owner.session.drivingBotName() : null;
+        // Parallel tasks: the bot and task of the page's own task (never "the active bot").
+        RelayAgentStage.Entry entry = RelayAgentStage.entryOf(v);
+        RelayBrowserHost.Page rootPage = entry != null ? owner.screens.new Page(RelayAgentStage.rootOf(entry).viewer) : owner.screens.new Page(v);
+        RelayBrowserHost.Page here = owner.screens.new Page(v);
+        String name = bot ? owner.session.drivingBotName(here) : null;
+        if (bot && "Agent".equals(name)) name = owner.session.drivingBotName(rootPage);
+        final String botName = name;
+        String taskTitle = bot ? owner.session.drivingTaskTitle(here) : "";
+        if (bot && taskTitle.isEmpty()) taskTitle = owner.session.drivingTaskTitle(rootPage);
+        final String task = taskTitle;
+        final String taskChannel = bot ? owner.session.drivingTaskChannel(here.equals(rootPage) ? here : rootPage) : "";
         final boolean minimized = isMinimized(v);
         String seen = p[0] + "\n" + p[1] + "\n" + bot;
         final boolean changed = !seen.equals(lastSeen.get(v));
@@ -147,7 +157,7 @@ final class RelayBrowsing {
                 if (changed) {
                     // A bot's command acting on this browser drives it; otherwise the person does (also during a
                     // hand-over or Take over: the trail they browse is theirs).
-                    context.recordVisit(p[0], p[1], p[2], bot ? "bot" : "person", botName, v);
+                    context.recordVisit(p[0], p[1], p[2], bot ? "bot" : "person", botName, task, taskChannel, v);
                 }
                 context.setLiveState(minimized ? "minimized" : "foreground", v, p[0]);
             }
@@ -367,12 +377,20 @@ final class RelayBrowsing {
     }
 
     /** {@code page_text {url?}} (session's text lane). */
-    AgentResult pageText(AgentCommand command) {
+    AgentResult pageText(final AgentCommand command) {
         final String wanted = command.string("url");
         final ArticleViewer v = RelayMain.call(new Callable<ArticleViewer>() {
             @Override
             public ArticleViewer call() {
-                return liveViewer();
+                // The person's own browser, or a page of the asking bot's own task; never another bot's page (a watched
+                // task page is on top, but it is not the person's: docs relay-agent-tasks.md "The browsing context").
+                ArticleViewer live = liveViewer();
+                RelayAgentStage.Entry e = RelayAgentStage.entryOf(live);
+                if (e != null && !e.task.startsWith(command.botUserId + "/")) {
+                    live = owner.screens.minimizedViewer();
+                    if (RelayAgentStage.entryOf(live) != null) live = null;
+                }
+                return live;
             }
         }, null);
         BrowsingContext.LivePage live = null;
