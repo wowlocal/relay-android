@@ -187,7 +187,10 @@ def extras(r):
     r.shot("extras-02-hover-menu.png", "--extras: hover on Categories opened the hover-only menu (Teapots listed)", "hover")
     if teapots is not None:
         res = r.step("click", {"index": teapots})
-        r.check("clicking Teapots picked it", "Picked: Teapots" in (res.get("observation") or "") and "#picked-teapots" in (res.get("url") or ""), res.get("url"))
+        # The line under the menu can be outside the click's visible text (offscreen, 2/2 runs: the URL changed, the
+        # visible text ended at the menu): then read it on the page itself.
+        picked = "Picked: Teapots" in (res.get("observation") or "") or r.d.js("return document.getElementById('menu-picked').textContent", which="agent") == "Picked: Teapots"
+        r.check("clicking Teapots picked it", picked and "#picked-teapots" in (res.get("url") or ""), res.get("url"))
     # 3. The Featured carousel, sideways.
     full = r.step("snapshot", {"full": True}).get("observation")
     first = r.smoke.find(full, "View Blue mug")
@@ -211,7 +214,9 @@ def extras(r):
 
     # 4. The cover and its hint, then Take over during a wait.
     running = background(lambda: r.step("wait", {"seconds": 15}, timeout=60))
-    st = r.wait_state(lambda s: s.get("coverUp") and s.get("runningAction") == "wait", 10)
+    # Both views: the session's (coverVisible, session thread) and the UI's (coverUp, main thread), read at
+    # different moments of one state call; waiting for the UI's alone failed 2/2 with coverVisible false.
+    st = r.wait_state(lambda s: s.get("coverUp") and s.get("coverVisible") and s.get("runningAction") == "wait", 10)
     r.check("the cover is up while a command runs", st.get("coverVisible") and st.get("coverUp"), {k: st.get(k) for k in ("coverVisible", "coverUp")})
     r.check("the bar offers Take over and Stop while the agent drives", "[Take over]" in st.get("barView", "") and "[Stop" in st.get("barView", ""), st.get("barView"))
     if getattr(a, "offscreen", False):
@@ -1410,6 +1415,19 @@ def context(r):
     time.sleep(2.0)
     b = browsing()
     r.check("a page open across the clear is not kept again (minimized, restored, closed: nothing)", not b.get("snapshots") and not b.get("visits"), b)
+    if off:
+        # Offscreen: the bot's open staged its own page (§4), so the person's dynamic page from part 2 is still
+        # minimized; page_text reads a live page of the person (measured: "the text of the page the person's
+        # browser shows now (minimized)"). Closed here, as offscreen-off's reusing open and close did.
+        for _ in range(3):
+            st = d.state()
+            if not st.get("browsersMinimized") and not st.get("browsersShown"):
+                break
+            if st.get("browsersMinimized") and not st.get("browsersShown"):
+                d.remote("maximize")
+                time.sleep(1.5)
+            d.remote("close-browser")
+            time.sleep(1.5)
     res = r.step("page_text", {}, timeout=30)
     r.check("page_text then has nothing to read (unknown_page)", res.get("error") == "unknown_page", res.get("error"))
     post6, replies6 = ask("Anything new I looked at?", "6-after-clear")

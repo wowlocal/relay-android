@@ -342,14 +342,34 @@ class Popups:
         return {"staged": [e.get("placement") for e in entries], "popups": sum(1 for e in entries if e.get("popup")),
                 "shown": (st.get("browsersShown") or 0) - getattr(self, "shown0", 0), "sessionOnPopup": st.get("browserIsPopup")}
 
+    def request_card(self):
+        pv = (self.d.remote("presence").get("extra") or {}).get("presenceViews") or {}
+        return pv.get("requestCard") or {}
+
+    def card_out_of_the_way(self, selector):
+        """As the person: the request card (O2) sits over the page's top when no element is ringed; when it covers
+        the element they need, they fold it with its chevron (measured: it covered "Continue as Test User")."""
+        at = self.wait(lambda: self.rects([selector]).get(selector), 8)
+        rc = self.request_card()
+        card, chev = (rc.get("rects") or {}).get("card"), (rc.get("rects") or {}).get("chevron")
+        if at and card and chev and card["x"] <= at[0] <= card["x"] + card["w"] and card["y"] <= at[1] <= card["y"] + card["h"]:
+            self.d.tap_rect(chev)
+            time.sleep(0.8)
+            return True
+        return False
+
     def done_rect(self):
         """Done during a hand-over: on the bar before O2; on the request card over the watched page since O2
         (AGENT-OFFSCREEN.md, O2: the card carries Done and the bar shows ⌄ and Stop only)."""
         done = (self.d.ui().get("barRects") or {}).get("done")
         if done:
             return done
-        pv = (self.d.remote("presence").get("extra") or {}).get("presenceViews") or {}
-        return ((pv.get("requestCard") or {}).get("rects") or {}).get("done")
+        rects = self.request_card().get("rects") or {}
+        if not rects.get("done") and rects.get("chevron"):
+            self.d.tap_rect(rects["chevron"])  # folded: unfold it to reach Done
+            time.sleep(0.8)
+            rects = self.request_card().get("rects") or {}
+        return rects.get("done")
 
     def chat_on_top(self):
         return bool((self.d.remote("composer").get("extra") or {}).get("field"))
@@ -403,7 +423,8 @@ class Popups:
             st = self.state()
             r.check("agent-handover (offscreen): watched: two browsers shown, the popup on top", self.staged(st)["shown"] == 2 and st.get("topIsPopup"), self.staged(st))
             r.shot("agent-handover-off-1-watched.png", "agent-handover (offscreen): the person watches the handed-over popup (over its opener)", "agent-handover")
-            self.tap("#continue", "Continue as Test User (the person, in the watched popup)")
+            folded = self.card_out_of_the_way("#continue")
+            self.tap("#continue", "Continue as Test User (the person, in the watched popup%s)" % (", the request card folded first" if folded else ""))
             self.wait(lambda: not self.state().get("topIsPopup"), 8)
             time.sleep(1.0)
             st = self.state()

@@ -315,6 +315,7 @@ final class Fakes {
         final List<String> presences = Collections.synchronizedList(new ArrayList<String>());
         volatile AgentHost.PresenceActions presenceActions;
         volatile AgentHost.RequestCard card;
+        volatile AgentHost.BrowserPage cardPage;
         volatile AgentHost.RequestActions requestActions;
         final AtomicInteger cardsAsked = new AtomicInteger();
 
@@ -328,6 +329,7 @@ final class Fakes {
         @Override
         public void requestCard(AgentHost.BrowserPage page, AgentHost.RequestCard c, AgentHost.RequestActions actions) {
             card = c;
+            cardPage = c != null ? page : null;
             requestActions = actions;
         }
 

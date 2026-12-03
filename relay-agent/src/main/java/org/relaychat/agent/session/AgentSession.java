@@ -2490,9 +2490,19 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             coverUp = false;
             ui.setCover(browser, false, "");
         }
+        AgentHost.BrowserPage from = browser;
         browser = page;
         if (bar) {
             showBar();
+        }
+        if (requestCard != null) {
+            // A hand-over goes on across a popup opening or closing: the request card (with its Done) follows the
+            // page the person now has. Measured on the device: after the handed-over popup closed, the opener was
+            // watched with no card and no Done anywhere (O2's bar has none during a hand-over). The ring was the
+            // other page's: no ring placement on the new one.
+            ui.requestCard(from, null, requestActions);
+            requestCard = new AgentHost.RequestCard(requestCard.botName, requestCard.host, requestCard.message, requestCard.declinable, null);
+            ui.requestCard(browser, requestCard, requestActions);
         }
         updateCover();
         note(why);

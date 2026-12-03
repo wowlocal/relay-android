@@ -81,6 +81,42 @@ public class HandOverWireTest {
     }
 
     @Test
+    public void theRequestCardFollowsAPopupAndBackToItsOpener() {
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device a = device(plugin);
+        handOver(plugin, a, "{\"reason\":\"sign in\",\"message\":\"Please sign in with the provider.\",\"index\":0}");
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return a.ui.card != null;
+            }
+        }, 2_000));
+        final Fakes.Page opener = a.screens.agent;
+        assertTrue("the card is on the handed-over page", a.ui.cardPage == opener);
+        final Fakes.Page popup = new Fakes.Page();
+        a.screens.openers.put(popup, opener);
+        a.session.popupOpened(popup, opener);
+        assertTrue("the card goes with the person to the popup", Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return a.ui.cardPage == popup;
+            }
+        }, 2_000));
+        popup.alive = false;
+        a.session.popupClosed(popup);
+        // Measured on the device: the popup closed and the opener was watched with no card, so no Done anywhere.
+        assertTrue("back on the opener, the card (and its Done) with it", Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return a.ui.cardPage == opener && a.ui.card != null;
+            }
+        }, 2_000));
+        assertEquals("Please sign in with the provider.", a.ui.card.message);
+        assertNull("the ring was the other page's", a.ui.card.ringTop);
+        assertTrue(a.session.debugState().get("handedOver").getAsBoolean());
+    }
+
+    @Test
     public void messageAndIndexReachTheCardAndTheRing() {
         FakePlugin plugin = new FakePlugin();
         final Fakes.Device a = device(plugin);
