@@ -1251,3 +1251,15 @@ keyboard → 7.
 13. **The off switch, for comparison (1 min).** `adb shell am broadcast -a org.relaychat.DEBUG_AGENT -p
     org.relaychat.android.debug --es op offscreen --es on 0` brings back the old full-height browser for the bot;
     `--es on 1` (the default) puts offscreen back.
+14. **Bot-message banners while you browse: help or annoy? (3 min, a question for you).** While the bot works, each
+    of its messages in the DM (its status lines, its answer) posts a notification, and while you are outside that DM
+    Android shows it as a heads-up banner over the top of the screen, also over Relay's browser and the page you watch
+    (Telegram's in-app notifications, unchanged). In the emulator campaign they covered the browser's header for a few
+    seconds per post. Send a long task, open a page of your own (or watch the bot's page through the pill) and stay
+    there a minute. **Do the bot-message banners help (you see the bot's progress) or annoy (they cover the page)?**
+    To compare, flip the switch: Settings → Notifications and Sounds → In-app notifications → **Bot banners while
+    browsing** (on by default = today's behaviour), or `adb shell am broadcast -a org.relaychat.DEBUG_AGENT -p
+    org.relaychat.android.debug --es op bot-banners --es on 0` (`--es on 1` puts it back; without `on` it reports the
+    state). Off: a bot's message arrives quietly (in the shade, no banner, no sound) only while a browser is in front of
+    you in Relay; people's messages, and bot messages anywhere else, still show banners. Tell us which you prefer as
+    the default.

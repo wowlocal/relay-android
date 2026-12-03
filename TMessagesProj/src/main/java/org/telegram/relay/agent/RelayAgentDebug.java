@@ -149,12 +149,20 @@ public final class RelayAgentDebug {
                     }
                 }, new JsonObject()));
                 extra.addProperty("agentWatch", RelayAgentWatch.debugState());
+                extra.add("botBanners", RelayBotBanners.debugState(account));
                 extra.add("stage", RelayMain.call(new Callable<JsonObject>() {
                     @Override
                     public JsonObject call() {
                         return RelayAgentStage.debugState();
                     }
                 }, new JsonObject()));
+                return true;
+            }
+            // The owner's switch "Show bot-message banners while browsing" (RelayBotBanners): on=0|1 sets it.
+            case "bot-banners": {
+                String on = intent.getStringExtra("on");
+                if (on != null) RelayBotBanners.setShowWhileBrowsing(!"0".equals(on));
+                extra.add("botBanners", RelayBotBanners.debugState(account));
                 return true;
             }
             // Offscreen O2/O3 (docs/relay/AGENT-OFFSCREEN.md §5, §6).

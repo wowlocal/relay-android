@@ -4490,6 +4490,9 @@ public class NotificationsController extends BaseController implements Notificat
             if (!notifyDisabled && !preferences.getBoolean("sound_enabled_" + getSharedPrefKey(dialog_id, topicId), true)) {
                 notifyDisabled = true;
             }
+            if (!notifyDisabled && org.telegram.relay.RelayConfig.ENABLED && org.telegram.relay.agent.RelayBotBanners.quietWhileBrowsing(currentAccount, lastMessageObject, !ApplicationLoader.mainInterfacePaused)) {
+                notifyDisabled = true; // Relay: no banner for a bot's message while the person is in the browser (the owner's switch, off)
+            }
 
             String defaultPath = Settings.System.DEFAULT_NOTIFICATION_URI.getPath();
 

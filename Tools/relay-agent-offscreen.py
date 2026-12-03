@@ -9,6 +9,7 @@ person; screenshots of what the person sees. Any signed-in account works (no com
     RELAY_BROWSER_MM_TOKEN_FILE=<bot token file> Tools/relay-agent-offscreen.py headless --user <person> --channel <DM>
         --dm <DM> --shots DIR      # O1: every row of §3.6 + review B5 on headless.html, the chat on top
     ... ime-handover (same arguments)  # 1b after a real hand_over Done (review Important 4)
+    ... bot-banners (same arguments)   # the switch "Show bot-message banners while browsing" on and off (a bot test post)
     Tools/relay-agent-offscreen.py selfcheck   # offline: harness flags, test pages, extras.js (no device)
 
 Needs Tools/relay-agent-testpage/serve.py on the page's port and `adb reverse` of that port. Writes o0-results.json and
@@ -469,6 +470,78 @@ def ime_handover(a):
     return failed
 
 
+def bot_banners(a):
+    """The owner's switch "Show bot-message banners while browsing" (RelayBotBanners, Settings › Notifications ›
+    In-app notifications; debug `op=bot-banners on=0|1`) in both states. bob leaves the DM for the chat list and opens
+    a page in his own browser (debug `browse`, as a link tap); the bot posts a labelled test line in his DM (REST as the
+    bot). On (the default): the heads-up banner shows, as before. Off: no banner, the post is still notified quietly
+    (the silent channel). Off with no browser in front (the chat list): the banner shows. The switch is restored."""
+    r = Run(a)
+    d = r.d
+    base, token = os.environ.get("RELAY_BROWSER_MM_URL", "http://127.0.0.1:8065"), smoke.token_from_env()
+
+    def bb(**kw):
+        return (r.remote("bot-banners", **kw).get("extra") or {}).get("botBanners") or {}
+
+    def heads_up():
+        return "headsUpPinned=true" in d.adb("shell", "dumpsys activity service com.android.systemui/.SystemUIService | grep -m1 headsUpPinned=")
+
+    def wait_gone(limit=15):
+        end = time.time() + limit
+        while heads_up() and time.time() < end:
+            time.sleep(0.5)
+
+    def post_and_watch(label, shot_name, caption):
+        wait_gone()
+        before = bb()
+        status, _ = smoke.http(base, token, "POST", "/api/v4/posts", {"channel_id": a.channel,
+                               "message": "(bot-banner test, %s: please ignore)" % label})
+        seen, end = False, time.time() + 6
+        while time.time() < end and not seen:
+            seen = heads_up()
+            if not seen:
+                time.sleep(0.3)
+        if seen:
+            r.shot(shot_name, caption, label)
+        time.sleep(1.5)
+        after = bb()
+        if not seen:
+            r.shot(shot_name, caption, label)
+        notes = d.adb("shell", "dumpsys notification --noredact | grep -A3 'pkg=%s' | grep -c 'silent' || true" % PKG)
+        return {"post": status, "bannerSeen": seen, "before": before, "after": after, "silentLines": notes.strip()}
+
+    start = bb().get("showWhileBrowsing")
+    d.adb("shell", "am broadcast -a org.relaychat.DEBUG_OPEN_CHAT -p %s --es channel %s" % (PKG, a.dm or a.channel))
+    time.sleep(2.5)
+    d.adb("shell", "input keyevent BACK")          # the keyboard, if any
+    time.sleep(0.6)
+    if (r.remote("composer").get("extra") or {}).get("field"):
+        d.adb("shell", "input keyevent BACK")      # the DM -> the chat list (the DM itself never notifies while open)
+        time.sleep(1.2)
+    r.check("default: the switch is on (or was set on before)", bb(on="1").get("showWhileBrowsing") is True)
+    r.remote("browse", url=a.page)
+    time.sleep(3.0)
+    r.check("bob's own browser is in front", bb().get("browserInFront") is True, bb())
+    on = post_and_watch("switch on", "bot-banners-01-on.png", "Switch on (default): the bot's message shows its heads-up banner over bob's browser")
+    r.check("on: a bot's message while bob browses shows the banner (as before)", on["bannerSeen"] and "-> banner" in on["after"].get("last", ""), on)
+    r.check("off: the switch stores off", bb(on="0").get("showWhileBrowsing") is False)
+    off = post_and_watch("switch off", "bot-banners-02-off.png", "Switch off: the bot's message arrives without a banner while bob browses")
+    r.check("off: no banner while bob browses; notified quietly", not off["bannerSeen"] and "-> quiet" in off["after"].get("last", "")
+            and off["after"].get("quiet", 0) == off["before"].get("quiet", 0) + 1, off)
+    r.remote("close-browser")
+    time.sleep(1.5)
+    ctl = post_and_watch("switch off, no browser", "bot-banners-03-off-no-browser.png", "Switch off, no browser in front (the chat list): the banner shows as before")
+    r.check("off, no browser in front: the banner shows (only browsing is quieter)", ctl["bannerSeen"], ctl)
+    bb(on="0" if start is False else "1")
+    r.check("the switch restored", bb().get("showWhileBrowsing") is (start is not False))
+    r.data["botBanners"] = {"on": on, "off": off, "offNoBrowser": ctl}
+    json.dump({"checks": r.checks, "data": r.data}, open(os.path.join(a.shots, "bot-banners-%s.json" % a.serial), "w"), indent=1, ensure_ascii=False)
+    smoke.merge_index(a.shots, r.index)
+    failed = [c for c in r.checks if not c["ok"]]
+    print("\n%d/%d checks passed" % (len(r.checks) - len(failed), len(r.checks)))
+    return failed
+
+
 def selfcheck(a):
     """Offline (no device): the harnesses import, their flags exist, the test pages serve and hold every element and
     text the device modes look for, extras.js still parses."""
@@ -528,7 +601,7 @@ def selfcheck(a):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["o0", "headless", "ime-handover", "selfcheck"])
+    ap.add_argument("mode", choices=["o0", "headless", "ime-handover", "bot-banners", "selfcheck"])
     ap.add_argument("--user")
     ap.add_argument("--channel")
     ap.add_argument("--serial", default="emulator-5554")
@@ -541,7 +614,7 @@ def main():
     a = ap.parse_args()
     if a.mode == "selfcheck":
         sys.exit(1 if selfcheck(a) else 0)
-    failed = {"o0": o0, "headless": headless, "ime-handover": ime_handover}[a.mode](a)
+    failed = {"o0": o0, "headless": headless, "ime-handover": ime_handover, "bot-banners": bot_banners}[a.mode](a)
     sys.exit(1 if failed else 0)
 
 

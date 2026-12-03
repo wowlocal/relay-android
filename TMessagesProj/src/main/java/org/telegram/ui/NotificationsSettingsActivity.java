@@ -130,6 +130,7 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
     private int inchatSoundRow;
     @Keep
     private int inappPriorityRow;
+    private int relayBotBannersRow = -1; // Relay: "Bot banners while browsing" (RelayBotBanners)
     private int callsSection2Row;
     private int callsSectionRow;
     private int callsVibrateRow;
@@ -207,6 +208,7 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
         inappVibrateRow = rowCount++;
         inappPreviewRow = rowCount++;
         inchatSoundRow = rowCount++;
+        relayBotBannersRow = org.telegram.relay.RelayConfig.ENABLED ? rowCount++ : -1; // Relay
         if (Build.VERSION.SDK_INT >= 21) {
             inappPriorityRow = rowCount++;
         } else {
@@ -668,6 +670,9 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
                 enabled = preferences.getBoolean("EnableInAppPreview", true);
                 editor.putBoolean("EnableInAppPreview", !enabled);
                 editor.commit();
+            } else if (position == relayBotBannersRow) {
+                enabled = org.telegram.relay.agent.RelayBotBanners.showWhileBrowsing();
+                org.telegram.relay.agent.RelayBotBanners.setShowWhileBrowsing(!enabled); // Relay
             } else if (position == inchatSoundRow) {
                 SharedPreferences preferences = MessagesController.getNotificationsSettings(currentAccount);
                 SharedPreferences.Editor editor = preferences.edit();
@@ -1029,6 +1034,9 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
                         checkCell.setTextAndCheck(getString(R.string.InAppVibrate), preferences.getBoolean("EnableInAppVibrate", true), true);
                     } else if (position == inappPreviewRow) {
                         checkCell.setTextAndCheck(getString(R.string.InAppPreview), preferences.getBoolean("EnableInAppPreview", true), true);
+                    } else if (position == relayBotBannersRow) {
+                        checkCell.setTextAndValueAndCheck("Bot banners while browsing", "Banners for a bot's messages while you're in Relay's browser",
+                                org.telegram.relay.agent.RelayBotBanners.showWhileBrowsing(), true, true); // Relay
                     } else if (position == inappPriorityRow) {
                         checkCell.setTextAndValueAndCheck(getString(R.string.InAppPopup), getString(R.string.InAppPopupInfo), preferences.getBoolean("EnableInAppPopup", true), true, false);
                     } else if (position == contactJoinedRow) {
@@ -1224,7 +1232,7 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
             } else if (position == inappSoundRow || position == inappVibrateRow || position == notificationsServiceConnectionRow ||
                     position == inappPreviewRow || position == contactJoinedRow || position == pinnedMessageRow ||
                     position == notificationsServiceRow || position == badgeNumberMutedRow || position == badgeNumberMessagesRow ||
-                    position == badgeNumberShowRow || position == inappPriorityRow || position == inchatSoundRow ||
+                    position == badgeNumberShowRow || position == inappPriorityRow || position == inchatSoundRow || position == relayBotBannersRow ||
                     position == androidAutoAlertRow || position == accountsAllRow) {
                 return 1;
             } else if (position == resetNotificationsRow) {
