@@ -64,9 +64,11 @@ def forbidden_hits(texts):
     return hits
 
 
-def check_screen(d, check, name, nodes=None, take_shot=True):
+def check_screen(d, check, name, nodes=None, take_shot=True, user_content=()):
     nodes = nodes if nodes is not None else d.dump()
     texts = d.screen_texts(nodes)
+    # Posts are the users' words, not the app's: a row that shows a server post (the Threads tab's roots) is skipped.
+    texts = [t for t in texts if not any(c and c in t for c in user_content)] if user_content else texts
     if take_shot:
         shot(d, name)
     hits = forbidden_hits(texts)
@@ -195,15 +197,34 @@ def scenario_saved_chat(d, check):
     back(d)
 
 
-def scenario_relay_tabs(d, check):
+def followed_thread_texts(user, password):
+    """The first line of every followed thread's root of the user (the Threads tab's rows are these posts)."""
+    from test_a4_live import Rest
+    rest = Rest(user, password)
+    out = []
+    for team in rest.get("/users/me/teams"):
+        res = rest.get("/users/me/teams/%s/threads?per_page=200" % team["id"]) or {}
+        for t in res.get("threads") or []:
+            line = ((t.get("post") or {}).get("message") or "").strip().splitlines()
+            # As drawn: no markdown marks, no :emoji: shortcodes; the start of the first line is enough.
+            text = re.sub(r":[a-z0-9_+-]+:", "", re.sub(r"[*_~`]", "", line[0])).strip() if line else ""
+            if len(text) >= 12:
+                out.append(text[:40])
+    return out
+
+
+def scenario_relay_tabs(d, check, user, password):
     """The Threads and Mentions tabs (they replaced Telegram's Contacts tab; New Message lists people)."""
     check.ok("no Contacts tab", d.find(text="Contacts") is None)
+    # A user who follows a thread about the Telegram fork (bob: "RFC: Message ID allocation for the Telegram-iOS
+    # fork") has it as a row: user content, not a Telegram-only item.
+    posts = followed_thread_texts(user, password)
     for label, name in (("Threads", "threads-tab"), ("Mentions", "mentions-tab")):
         if tap_text(d, label) is None:
             check.ok("%s tab opens" % label, False)
             continue
         time.sleep(2.5)
-        check_screen(d, check, name)
+        check_screen(d, check, name, user_content=posts)
 
 
 def scenario_settings(d, check, user):
@@ -296,8 +317,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--serial")
     ap.add_argument("--no-install", action="store_true")
-    ap.add_argument("--user", default="carol")
+    ap.add_argument("--user", default="bob")  # was carol: iOS-only now
     args = ap.parse_args()
+    r.forbid_ios_user(args.user)
 
     d = r.Device(args.serial)
     check = r.Check("A6 hygiene")
@@ -320,7 +342,7 @@ def main():
     if wait_chat_list(d, timeout=8) is None:
         d.launch()
         wait_chat_list(d, timeout=20)
-    scenario_relay_tabs(d, check)
+    scenario_relay_tabs(d, check, args.user, password)
     scenario_settings(d, check, args.user)
     scenario_profile(d, check)
 

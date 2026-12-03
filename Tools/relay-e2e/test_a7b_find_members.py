@@ -731,8 +731,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--serial", default=os.environ.get("RELAY_SERIAL", "emulator-5556"))
     ap.add_argument("--no-install", action="store_true")
-    ap.add_argument("--user", default="carol")
+    ap.add_argument("--user", default="bob")  # was carol: iOS-only now
     args = ap.parse_args()
+    r.forbid_ios_user(args.user)
 
     d = r.Device(args.serial)
     check = r.Check("A7b find + members")

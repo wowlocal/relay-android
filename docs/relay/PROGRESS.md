@@ -247,3 +247,31 @@ Phases are defined in [PLAN.md](PLAN.md). Newest entries last.
 
     Test changes: `test_a6_hygiene.py` — `scenario_contacts` → `scenario_relay_tabs`: no Contacts tab, the Threads and Mentions tabs pass the Telegram-only sweep (screens `a6-threads-tab`, `a6-mentions-tab`). `test_a7a_threads_links.py` §4 — the badge is read from the Threads tab ("Threads, N unread") instead of the header button, the team tab is found by its description (`ViewPagerFixed.TabsView` tabs are drawn), screen `a7a-threads-tab`. `test_dm_threads.py` §7 — the Threads tab instead of the header button, team tab by description. `test_a7b_find_members.py` — Settings has Saved Posts and no Recent Mentions; Recent Mentions opens from the Mentions tab. `test_polish2b.py` §7 — "search hides the Threads button" became "the chat-list header has no Threads button, also while searching"; `to_tab` doc. `test_a6b_screens.py` — the Settings footer and About expect the version from `gradle.properties` (`RELAY_VERSION_NAME (RELAY_VERSION_CODE)`), not a hard-coded "1.0.0 (1)": release 1.0.1 (`5a3ccda4`) made both fail before this branch. The 5 A6b tablet-layout failures mentioned at the start did not show: emulator-5554 runs the phone layout (750×1536 override), where A6b passes.
   - Known gaps: followed threads of archived channels are not listed (since A7a; Mattermost's own list keeps them; the e2e compares with the server's threads in open channels); the Threads tab stays with collapsed threads off (as iOS, no dynamic tab list); a tab page made after an account switch starts on the first team unless a team folder is selected (as iOS); the Mentions tab has no badge (as iOS); the Mentions rows are drawn cells without text nodes, so the e2e taps the first row by position; the tablet layout was checked by hand only (the suites run the phone layout).
+
+## 2026-12-03
+
+- **Checkpoint regression** (branch `relay-ab-reg` from `relay-agent-browser` at `89dfaffb8`: Agent Browser phases 1–8 + the campaign merged, before the offscreen agent mode; one fresh build `/Volumes/X5/relay-android/build-ab-reg`; emulator-5554 at 750×1536; local Mattermost, `adb reverse` 8065/7880/7881; each suite installs the APK and clears the app itself; suites in order A2 → Polish 2b, DM threads, tab bar). The Agent Browser suites of the same run: AGENT-BROWSER.md §17.
+  - **Users:** the device signs in only as bob or alice (carol and dave are the iOS runs' users: an Android client of theirs would claim their agent commands). Defaults changed: A6, A6b, A7b → bob (as polish 2a ran them); Polish 2b, A7c, A8 → alice; A2's wrong-password case → alice (`--wrong-password-user`, was dave). `relaye2e.forbid_ios_user` refuses carol/dave. After the last suite the app was cleared and signed in as bob only.
+  - **Results** (checks passed / total, duration):
+
+    | Suite | emulator-5554, `relay-ab-reg` | Duration | Notes |
+    |---|---|---|---|
+    | A2 login | 27/27 | 134 s | alice + bob's debug login |
+    | A3 read | 31/31 | 114 s | |
+    | A4 live | 54/54 | 227 s | |
+    | A5 write | 32/34 → 32/34 (rerun) | 250 / 244 s | edit of the newest message leaves it under the composer; reproduced on the pre-Agent-Browser 1.0.1 build: not caused by the port (below) |
+    | A6 hygiene | 42/43 → 43/43 (test fix) | 154 / 155 s | bob |
+    | A6b screens | 65/65 | 269 s | bob |
+    | A7a threads + links | 46/46 | 307 s | |
+    | A7b find + members | 70/70 | 522 s | bob |
+    | A7c composer/profile | 52/52 | 445 s | alice |
+    | A8 calls | 52/52 | 267 s | alice; `relay-livekit` started for A8 + Polish 2a and stopped again (it was stopped before) |
+    | Polish 1 | 33/33 | 284 s | |
+    | Polish 2a | 48/48 | 305 s | with the calls case |
+    | Polish 2b | 119/119 | 925 s | alice |
+    | DM threads | 43/43 | 266 s | |
+    | Tab bar | 45/45 | 253 s | expects the Apps tab now |
+
+    Test changes: `test_tabs.py` — the bar is Chats · Threads · Mentions · Apps · Settings · Profile (Apps since Agent Browser phase 4; the old label list left "Apps" out, so the check did not see it). `test_a6_hygiene.py` — the Threads tab's rows are the user's followed threads; bob follows "RFC: Message ID allocation for the Telegram-iOS fork", so the sweep skips rows that show a followed thread's root (from REST): user content, not a Telegram-only item. The user defaults and the guard above. No app code changed: no failure came from the Agent Browser work (the in-app browser, the 6-tab bar, RelayLive events + the presence keeper, `RelayWrite.createPost`, the ArticleViewer/BWVC and LaunchActivity hooks).
+  - **A5 "delete reaches Mattermost" + "delete of bob's post" (both runs):** after Edit of alice's newest post in the sandbox, the list leaves the edited bubble under the composer (keyboard up: bubble 845–951 under a composer at 837–917; keyboard down: 1395–1501 under 1387–1467), so the Delete tap hits the composer. Reproduced by hand (send → Edit → Send) on this build and on `~/.relay-build/build-tabs` (1.0.1, before the port): the same. It did not show in earlier regressions most likely because inline replies used to follow the edited post; with collapsed threads it is the newest message. Not fixed here (a pre-existing app issue for the lead: the newest message stays hidden under the composer after an edit until a scroll). Run 1 overlapped another agent's second alice client on emulator-5556 (23:36–~23:38); run 2 came after it and failed the same way.
+  - Consoles, checks and screens (`index.json` per suite): session scratchpad `report-shots/android/regression/base-*`; the suites' screens in `docs/relay/screens` were restored (not committed).

@@ -441,8 +441,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--serial")
     ap.add_argument("--no-install", action="store_true")
-    ap.add_argument("--user", default="carol")
+    ap.add_argument("--user", default="bob")  # was carol: iOS-only now
     args = ap.parse_args()
+    r.forbid_ios_user(args.user)
 
     d = r.Device(args.serial)
     check = r.Check("A6b screens")

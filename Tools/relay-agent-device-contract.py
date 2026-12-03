@@ -7,7 +7,7 @@
   4. a forced WebSocket reconnect (resume) while a wait runs, and a command sent while the socket reconnects
   5. the app killed mid-wait (am force-stop) and launched again: app_restarted with phase executing
   6. the app in the background (HOME): a snapshot is not claimed (client_unavailable after the ack window),
-     page_text is claimed (unknown_page: the browsing context is phase B3)
+     page_text is claimed (unknown_page, or the kept copy of the last page: the browsing context, phase B3)
   7. --one: one command printed as JSON (the smoke script's --one, run as a child process)
 Uses the smoke script's --one as a child process where the iOS durability run does. Writes contract.json to --shots.
 
@@ -121,7 +121,9 @@ def main():
     r = cmd("snapshot", None, 20)
     check("6 background: a page command is not claimed (client_unavailable)", r.get("error") == "client_unavailable", r)
     r = cmd("page_text", None, 20)
-    check("6 background: page_text is claimed and answered", r.get("error") == "unknown_page", r)
+    # Claimed (not client_unavailable): unknown_page when the phone kept nothing, else the kept copy of the last page
+    # (phase 3, §11.3: source "snapshot"); which one depends on what the device browsed before.
+    check("6 background: page_text is claimed and answered", r.get("error") == "unknown_page" or (r.get("ok") and r.get("source") == "snapshot"), r)
     launch()
     st = d.remote("state").get("extra") or {}
     check("6 the device says why it did not claim", any("not claimed (background)" in e for e in st.get("events", [])), st.get("events", [])[-4:])
