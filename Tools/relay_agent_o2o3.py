@@ -215,6 +215,13 @@ def offscreen_o2(r):
     r.check("(5) …and Done there ended it done", (h or {}).get("state") == "done", h)
     d.adb("shell", "input keyevent BACK")
     time.sleep(1.2)
+    for _ in range(2):
+        # A first Back may only hide a keyboard that came up with Relay's return (seen on API 36): a person presses again.
+        if d.state().get("placement") != "watched":
+            break
+        print("  (still watched after Back; keyboard shown: %s): Back again" % ime_shown(d))
+        d.adb("shell", "input keyevent BACK")
+        time.sleep(1.2)
 
     # (5b) I can't. Plugin 0.8.2+: end to end, the plugin records declined. 0.8.1: the DEBUG features override,
     # declined -> 400 -> done once.

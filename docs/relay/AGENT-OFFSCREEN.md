@@ -1128,6 +1128,7 @@ results table, what changed for the person and the bot, and the known gaps are A
 | Renderer recovery ladder (lead's addition) | lib `page/RendererRecovery`, tg `RelayBrowserHost.closePage`, `RelayAppScreen` | below |
 | The person's stopped pages | lib `ui/PageStoppedView`, tg `RelayPageStopped`, one `// Relay` line in BWVC `onRenderProcessGone` | below |
 | `no_browser` names the person's page | core `AgentSession.noBrowserDetail` (§4.1 rule 5, not built in O1) | "no page of yours is open; the person's own browser shows <url> (it is theirs, not yours): open that address in your own page, or read it with page_text" |
+| The hand-over ring (bug) | core `Executor` | `hand_over` with an `index` ringed the element and the command's common end cleared it in the same turn: the person never saw it (O2's harness looked for it with a selector that matched nothing and did not assert). Now kept while the person has the page, cleared at the start of the bot's next command; `HandOverWireTest.messageAndIndexReachTheCardAndTheRing` fails without the fix; `--o2` and `--card-placement` check `#__gep_overlay .__gep_ring` |
 | Permission card | tg `RelayAgentUi.askConsentCard` | its More has the sheet's touch-and-hold hint again ("Touch and hold Allow to always allow this bot."): the card had dropped it |
 | Debug | `RelayAgentDebug`, `RelayAgentUi`, `RelayAgentPresence` | no `barRects` while the bar's page is staged (they were in the 1 px holder: a "real tap" there landed on the chat); `trust` reads the staged page; `composer` finds the tablet's right-pane chat; card `more`; `rendererRecovery`, `pageStopped`, `op=recovery grace= terminate=` (experiments), `op=page-stopped-reload-all` (cleanup) |
 
@@ -1160,8 +1161,8 @@ closed by the session (`page_frozen`). Apps and widgets reload themselves in a n
 phase 4/7), and an app page that freezes gets the same ladder in its own profile.
 
 Measured on emulator-5554 (WebView 124), `--renderer`: **A** (the bot's page alone): `page_frozen`, the ladder
-"stop → close → settle → probe answered in ~290 ms", **no terminate**, the next `open` works. **B** (the person has a
-browser shown and one minimized): probe without an answer for 3 s → terminate; the shown page shows "This page
+"stop → close → settle → probe answered in 265–290 ms" (1.3 s in all), **no terminate**, the next `open` works. **B** (the person has a
+browser shown and one minimized): probe without an answer for 3 s → terminate (the ladder took 4.0 s); the shown page shows "This page
 stopped" at once, the minimized one when opened from the tab strip; a real tap on Reload loads each again (a new load,
 the same address). `--eval`'s stuck page with the person's minimized page kept: the same as B, then Reload.
 

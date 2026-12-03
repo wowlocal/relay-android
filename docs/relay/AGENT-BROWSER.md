@@ -2492,12 +2492,126 @@ person's own minimized browser stays untouched.
 
 ### 18.2 Every suite with offscreen on (emulator-5554)
 
-RESULTS_TABLE
+One APK (`relay-ab-o4` at `a74b08ccf`, built into `/Volumes/X5/relay-android/build-ab-off` with
+`Tools/relay-build.sh`, installed with `Tools/relay-build.sh --no-build --reverse -s emulator-5554 -l`), emulator-5554
+(API 35, WebView 124, 750x1536, bob), mmdev with plugin 0.8.3, Hermes profile `relaybrowser` as it is. Every suite
+below ran on that APK in one pass (the "pass 2" block of `runs.tsv`), offscreen on (the harness turns the switch on
+first; a device may still hold an earlier "off"). Durations are wall clock in seconds.
+
+Common arguments: `SMOKE` = `RELAY_BROWSER_MM_TOKEN_FILE=<bot token file> Tools/relay-agent-browser-smoke.py --user
+b4e4o4h1obfwtkep68bfxehb5w --channel gncnx4cobbfhzmfxaz9qbj46da --shots <dir>` (the same `--user/--channel/--shots` for
+the other scripts); `--context` and `--agent` also `RELAY_PERSON_MM_TOKEN_FILE=<bob's token file>`. "Person's page"
+= the harness kept a browser of bob's own minimized (offscreen.html) through the run and checked it after: untouched
+(same load, still minimized), or, after a last-resort terminate, kept with "This page stopped" and reloaded by a real tap
+on Reload. Modes that relaunch the app (a tab does not survive the process) or open and minimize bob's own browsers
+themselves keep none (`--permissions`, `--durability`, `--widgets`, `--agent`, `--apps`, `--native-helpers`,
+`--popups`, `--context`, `--renderer`, `--card-placement`).
+
+| Suite | Command | Result | s | Notes |
+|---|---|---|---|---|
+| Check script | `Tools/relay-agent-check.sh` | pass: no Telegram references; JVM **228 tests, 0 failed**; library assembles; lint (NewApi fatal) clean ("No issues found") | 3 | Gradle reused the up-to-date test results of the same sources (`--jvm` run of `a74b08ccf`'s code minutes before, 228/0; a full run took 78 s); new: `OffscreenTargetTest.offscreenIsOnByDefaultAndTheSwitchTurnsItOff`, the `no_browser` detail, the ring kept (`HandOverWireTest`) |
+| Smoke default | `SMOKE` | **14/14** + person's page untouched | 27 | staged, chat on top, watch (same load), unwatch |
+| Smoke `--v1` | `SMOKE --v1` | **14/14** + untouched | 27 | |
+| `--one status` | `SMOKE --one status` | pass: `{"ok": true, "outcome": "no browser is open", client_contract_version 2}` | 0 | |
+| Device contract | `Tools/relay-agent-device-contract.py …` | **16/16** | 46 | |
+| Page checks | `Tools/relay-agent-page-checks.py …` | **13/13** | 9 | `trust` now reads the staged page (it read only a shown one: 12/13 in the first O4 run) |
+| `--extras` | `SMOKE --extras` | **34/34** + untouched | 36 | cover hint and Take over on the watched page |
+| `--permissions` | `SMOKE --permissions` | **20/20** | 70 | Stop and Stop and Forget by real taps on the watched page's bar (offscreen: the bar is on the page; the person watches first) |
+| `--eval --all-sites` | `SMOKE --eval --all-sites` | **22/22** + person's page stopped → Reload | 75 | not always allowed at the start (checked); code card → Review… → sheet; the stuck page: `page_frozen` in 10.2 s; the ladder ended in the terminate (bob's minimized page shared the renderer) and that page showed "This page stopped", a real tap on Reload loaded it again |
+| `--durability` | `SMOKE --durability` | **30/30** | 147 | the consent text read from the card's More (with the touch-and-hold hint); hand-over: reason and Done on the request card, none on the bar |
+| `--http-auth --real-site` | `SMOKE --http-auth --real-site` | **13/13** + untouched | 32 | no dialog while staged; shown when watched |
+| `--keyboard` (phone) | `SMOKE --keyboard` | **7/7** + untouched | 28 | the permission and code cards leave the keyboard and the draft; Review… hides it (§4.8) |
+| `--keyboard --tablet` | `adb shell wm size reset`; `SMOKE --keyboard --tablet`; `adb shell wm size 750x1536` | **7/7** + untouched | 27 | tablet layout (the chat in the right pane); size restored (checked: 750x1536) |
+| `--minimized` | `SMOKE --minimized` | **8/8** + untouched | 30 | its offscreen meaning (§18.1) |
+| `--renderer` (new) | `SMOKE --renderer` | **17/17** | 63 | A: the bot's page alone → closed, probe answered in 265 ms, no terminate (`page_frozen` 11.2 s incl. the code card); B: bob's shown + minimized pages → probe silent 3 s → terminate (ladder 4.0 s; `page_frozen` 14.0 s incl. the code card) → both "This page stopped", real taps on Reload load them again; the bot's next open works |
+| `--popups` | `SMOKE --popups` | **72/72** | 83 | the handed-over popup's card docks at the bottom: "Continue as Test User" uncovered (screenshot `popups/agent-handover-off-1-watched.png`) |
+| `--offscreen --o2` | `SMOKE --offscreen --o2` | **27/27** + untouched | 63 | 0.8.3's own `handover_declined`; the ring now checked on the page |
+| `--background` | `SMOKE --background` | **9/9** + untouched | 65 | |
+| `--card-placement` (new) | `SMOKE --card-placement` | **13/13** | 39 | below |
+| `--widgets` | `SMOKE --widgets` | **55/55** | 104 | the apps renderer terminate case (8) as before |
+| `--native-helpers` | `SMOKE --native-helpers` | **44/44** | 78 | the bot's snapshot on bob's Browser-tile page: `no_browser` naming github.com (§4.1 rule 5) |
+| `--apps` | `SMOKE --apps` | **51/51** | 112 | the same on the tile's 127.0.0.1:8893 page |
+| `--agent` (live worker) | `SMOKE --agent --state-db ~/.hermes/profiles/relaybrowser/state.db` | **35/35** | 113 | no `app_worker` toggle; Hermes config untouched |
+| `--context` (real model) | `SMOKE --context` | **37/37** | 280 | |
+| Headless page | `Tools/relay-agent-offscreen.py headless … --dm gncnx4cobbfhzmfxaz9qbj46da` | **47/47** | 53 | |
+| IME after a hand-over | `Tools/relay-agent-offscreen.py ime-handover … --dm …` | **11/11** | 19 | |
+| Presence | `Tools/relay-agent-presence-check.py --user … --channel … --iterations 15` | **0/15 offline, 0/15 refused** | 63 | |
+| `--keep-awake` | `Tools/relay-agent-presence.py keep-awake --serial emulator-5554 --dm … --shots <dir> --sleep-s 120` | **38/40** | 818 | the 2: "Don't keep activities" by `settings put` alone (§18.4); 120 s screen off with the holds: 115/115 fetches, timer 10/s (without: 0.49/s, 0.6/s); another app in front with the holds: 117/117, 10/s (without: 0.06/s) |
+
+`--card-placement` (real taps; screenshots `card-placement/card-0*.png`): no index → docked at the bottom, the card's
+bottom above the bar's top, the WebView's bottom above the card's top (nothing of the page under it); a real tap into
+the e-mail field → the keyboard (here Gboard's floating toolbar, §18.4), card over bar, the field in view; the chevron
+folds it (real tap); a ring in the top half (Search) → bottom; a ring in the bottom half (Sign in) → top; the ring stays
+on the page each time; Done by real taps.
+
+Before the final pass the same suites ran on the earlier O4 builds while the changes above were made; the failures
+they showed and why: `--permissions` 15/18 (the staged bar's rects, Stop not reachable → watch first), `--durability`
+27/30 then 29/30 (the card's More, Done on the card, the missing hint), `--eval` untouched check (→ the stopped-page
+check), `--apps` 50/51 and `--native-helpers` 43/44 (bob's own tile browser is no longer the bot's), `--keyboard
+--tablet` 2/7 (the debug composer did not find the right-pane chat), `--renderer` 16/17 (a probe made at once joined
+the stuck renderer: the settle second), `--background` 7/9 once (the shade tap, see §18.4), `--widgets`/`--apps`
+person's-page check (relaunch / Browser tile: no kept page there). Every run with its exit code and duration:
+`runs.tsv` in the screenshots folder: session scratchpad `report-shots/android/offscreen-o4/` (a folder per suite,
+`index.json` with every screenshot and its caption, `logs/<suite>-<n>.txt` with the command, the output, the exit code
+and the duration).
 
 ### 18.3 One Relay run on API 36
 
-API36_TABLE
+AVD `relay-api36` (API 36, WebView 133.0.6943.137, 1080x2400: 412x783 CSS px at dpr 2.625), the same APK. The debug app
+on emulator-5554 was force-stopped first (no socket, so it cannot claim), the APK installed on relay-api36 and bob signed
+in there with `RELAY_SERIAL=emulator-5556 Tools/relay-agent-device-setup.py --apk <APK>` (DEBUG_LOGIN), plus
+`adb -s emulator-5556 reverse tcp:8896..8899`. After the runs: `pm clear` of the debug app there (bob signed out), the
+emulator killed (booted with `-no-snapshot-save`), the debug app relaunched on emulator-5554 (bob, state answers).
+bob was never live on both.
+
+| Suite | Command (`--serial emulator-5556`) | Result | s | Notes |
+|---|---|---|---|---|
+| Smoke default | `SMOKE --serial emulator-5556` | **14/14** + person's page untouched | 30 | |
+| `--offscreen --o2` | `SMOKE --serial emulator-5556 --offscreen --o2` | run 1: 19 checks passed, then the harness stopped at (5b) with a TypeError (the pill's rect was missing 1.2 s after the hand-over that followed the notification-watched Done and a Back); run 2: **27/27** + untouched | 58, 68 | the harness now presses Back again if the page is still watched after the first (a first Back may only hide a keyboard); in run 2 that guard did not fire. I can't from 0.8.3's own feature, the notification's tap watched the page with the card, the ring on the page |
+| `--keep-awake` | `Tools/relay-agent-presence.py keep-awake --serial emulator-5556 --dm … --shots <dir> --sleep-s 120` | **38/38** | 805 | the FGS started in front on API 36; every end state released (`INVARIANT ok`); Battery Saver held; 120 s screen off with the holds: 115/115 fetches, timer 10/s (without: 0.50/s, 0.6/s); another app in front with the holds: 117/117, 10/s (without: 0.08/s). "Don't keep activities" skipped there (Developer options are off on relay-api36; never turned on) |
 
 ### 18.4 Known gaps and findings
 
-GAPS
+Found and fixed in O4 (besides the planned changes):
+
+- **The hand-over ring was never visible.** `hand_over` with an `index` revealed and ringed the element, then the
+  command's common end cleared every highlight in the same turn, so the person never saw it (O2's harness looked for
+  the ring with a selector that matches nothing and did not assert it). The ring now stays while the person has the
+  page and goes at the start of the bot's next command; `HandOverWireTest.messageAndIndexReachTheCardAndTheRing`
+  fails without the fix; `--card-placement` and `--o2` check `#__gep_overlay .__gep_ring` on the page.
+- **`no_browser` did not name the person's page** (AGENT-OFFSCREEN.md §4.1 rule 5, not built in O1): it does now.
+- **The permission card had lost the touch-and-hold hint** (the sheet had it): back, behind More.
+- **Debug rects of a staged bar**: the debug state reported the agent bar's rects while its page was staged (in the 1
+  px holder), so a harness "real tap" on Stop landed on the chat; no rects while staged now.
+- **The person's page after a renderer terminate** closed (shown: Telegram's close; minimized: the tab removed): now
+  "This page stopped" with Reload, and the terminate is the ladder's last rung (AGENT-OFFSCREEN.md "The shared
+  renderer: the ladder"). Measured while building it: a probe WebView made right after the close joined the stuck
+  renderer and kept it alive (the settle second), and a WebView never attached starts no renderer (the probe is
+  attached on the stage).
+
+Known gaps:
+
+- **Shared renderer** (measured, AGENT-OFFSCREEN.md): when the person has pages of their own open (shown or in the tab
+  strip) and the bot's page spins, the ladder ends in the terminate and their pages need a Reload (their back history
+  is gone). With no page of theirs open nothing of theirs is touched (the renderer ends with the bot's page). Bot apps
+  and widgets have their own renderer (profile) and reload themselves. A separate profile for the agent would isolate
+  it but lose the person's sign-ins (the trade-off there).
+- **Keyboard on the emulator**: emulator-5554 has a hardware keyboard, so Gboard shows its floating toolbar, not the
+  on-screen keyboard; "card and bar above the keyboard" is measured with that toolbar. The real keyboard is step 7 of
+  the real-phone checklist.
+- **`--keep-awake` 38/40 on emulator-5554**: the two failures are the "Don't keep activities" case, which runs there
+  because Developer options are on, driven by `settings put global always_finish_activities 1` alone (the rule: never
+  touch the Developer options toggles); the activity manager does not pick the setting up, so the activity is not
+  destroyed. On relay-api36 (Developer options off) the case is skipped: 38/38. The behaviour (activity destroyed → everything released) was measured
+  once with the Developer options toggle in O2–O3.
+- **`--background`**: the real tap on the notification's Stop in the shade missed once in three runs (the silent
+  notification sits collapsed among others; the harness scrolls and expands it); passed on the rerun, and the same
+  path in the final pass.
+- Not measured on the device: the heads-up when attention starts under a dialog window (D6), "<bot> stopped" after
+  the gap in the background (JVM only), activity recreation (the agent page closes, v1).
+- Everything the emulator cannot tell: the real-phone checklist (AGENT-OFFSCREEN.md, last section), for the owner.
+- Telegram's in-app heads-up for a bot post covers the screen's top for a few seconds, over a top-docked request card
+  too (unchanged Telegram behaviour; the harness waits it out before screenshots).
+- `--keyboard --tablet` with offscreen on checks the cards and the code sheet in the tablet layout (the chat in the
+  right pane); the dialog-hosted watched page was measured in O2–O3 (watch, ⌄, the dialog's Back, Done on the card).
+- Plugin and Hermes: nothing needed from Android. mmdev runs plugin 0.8.3; I can't ends `declined` end to end.
