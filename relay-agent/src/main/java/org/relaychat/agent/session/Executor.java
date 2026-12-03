@@ -819,6 +819,17 @@ public final class Executor {
      */
     private AgentResult closedItself(AgentCommand command, boolean ok, String outcome, JsonObject extra) {
         forgetObservation();
+        String why = host.interruption();
+        if (why != null) {
+            // Not a popup that finished: the person's Stop (or Take over, or the bot's cancel) ended the session's page
+            // while this ran. Measured offscreen: a `wait` stopped from the pill answered "The window closed itself (a
+            // popup that finished)", which sent the bot looking for an opener that was gone too.
+            AgentResult stopped = new AgentResult(ok, outcome + " The page is closed now (" + why + ").", ok ? null : "action_failed");
+            stopped.extra = extra;
+            stopped.extra.addProperty("page_closed", true);
+            host.activity("");
+            return stopped;
+        }
         AgentResult result = new AgentResult(ok, outcome + " The window closed itself (a popup that finished); the page that opened it is on top now.",
                 ok ? null : "action_failed");
         result.extra = extra;

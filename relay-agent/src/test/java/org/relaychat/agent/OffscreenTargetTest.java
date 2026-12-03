@@ -239,4 +239,32 @@ public class OffscreenTargetTest {
         assertTrue(s2.toString(), s2.get("ok").getAsBoolean());
         assertTrue("no wait when settled (" + (System.currentTimeMillis() - t0) + " ms)", System.currentTimeMillis() - t0 < 500);
     }
+
+    /**
+     * A Stop that closes the staged page while a command runs: the result says the person stopped the bot and the page
+     * is closed, not "the window closed itself (a popup that finished)" (measured on the device with a 20 s wait).
+     */
+    @Test
+    public void stopDuringACommandIsNotAPopupClosingItself() {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device a = device(plugin);
+        JsonObject r = run(plugin, "open", "{\"url\":\"https://shop.example/item\"}");
+        assertTrue(r.toString(), r.get("ok").getAsBoolean());
+        ids++;
+        final FakePlugin.Record w = plugin.send(String.format("%08d-off0-4ccc-8ddd-%012d", ids, ids), "wait", Fakes.args("{\"seconds\":3}"), 8_000);
+        try {
+            Thread.sleep(600);
+        } catch (InterruptedException ignore) {
+        }
+        a.session.stopAgent(false);
+        assertTrue("answered", Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return w.result != null;
+            }
+        }, 8_000));
+        String outcome = w.resultJson().toString();
+        assertTrue(outcome, outcome.contains("stopped you"));
+        assertFalse(outcome, outcome.contains("closed itself"));
+    }
 }

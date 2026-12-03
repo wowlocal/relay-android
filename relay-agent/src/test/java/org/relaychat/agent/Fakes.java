@@ -222,7 +222,7 @@ final class Fakes {
             return ((Page) page).alive ? "staged" : "closed";
         }
 
-        @Override public void releaseAgentPage(AgentHost.BrowserPage page) { released.add((Page) page); ((Page) page).alive = false; }
+        @Override public void releaseAgentPage(AgentHost.BrowserPage page) { released.add((Page) page); ((Page) page).alive = false; ((Page) page).runtime.gone = true; }
         /** The agent page is in transit (an unwatch animation) until this time (System.currentTimeMillis). */
         volatile long transitUntil;
         final AtomicInteger transitAsked = new AtomicInteger();
