@@ -91,7 +91,8 @@ def o0(a):
             {k: entry.get(k) for k in ("placement", "webView", "inActivityWindow", "focusable", "agentWebView")} | {"holderIndex": st.get("holderIndex")})
     r.check("the agent's WebView is non-focusable from creation", entry.get("focusable") is False and entry.get("agentWebView"), entry.get("focusable"))
     comp = r.composer()
-    r.check("the person's chat stays on top (its composer is there)", bool(comp.get("field")), comp.get("dialogId"))
+    if not a.skip_ime:
+        r.check("the person's chat stays on top (its composer is there)", bool(comp.get("field")), comp.get("dialogId"))
     r.shot("o0-01-chat-while-staged.png", "O0: the person's chat while the agent page (offscreen.html) is staged: nothing of the page shows", "staged")
 
     staged_vp = r.js("return probeViewport()")
@@ -109,8 +110,14 @@ def o0(a):
     wcounts = r.js("return await probeCount(2000)")
     r.data["watched"] = {"viewport": watched_vp, "counts": wcounts, "stage": r.stage()}
     r.shot("o0-02-watched.png", "O0: watched: the same page (scrolled to 1500) in Relay's browser sheet, no reload", "watch")
-    same = isinstance(staged_vp, dict) and isinstance(watched_vp, dict) and all(staged_vp.get(k) == watched_vp.get(k) for k in ("innerWidth", "innerHeight", "vv", "dpr", "phone"))
-    r.check("viewport staged = watched (innerWidth/Height, visualViewport, dpr, media query)", same, {"staged": staged_vp, "watched": watched_vp})
+    keys = ("innerWidth", "innerHeight", "vv", "dpr", "phone") if a.hosting == "activity" else ("innerWidth", "dpr", "phone")
+    same = isinstance(staged_vp, dict) and isinstance(watched_vp, dict) and all(staged_vp.get(k) == watched_vp.get(k) for k in keys)
+    r.check("viewport staged = watched (%s)" % ", ".join(keys), same, {"staged": staged_vp, "watched": watched_vp})
+    if a.hosting != "activity" and isinstance(staged_vp, dict) and isinstance(watched_vp, dict):
+        r.data["dialogHeightDelta"] = staged_vp.get("innerHeight", 0) - watched_vp.get("innerHeight", 0)
+        print("  note: %s hosting: innerHeight staged %s, watched %s (the dialog window's inset)" % (a.hosting, staged_vp.get("innerHeight"), watched_vp.get("innerHeight")))
+    wentry = (r.data["watched"]["stage"].get("entries") or [{}])[0]
+    r.check("watched in %s hosting" % a.hosting, wentry.get("hosting") == a.hosting, wentry.get("hosting"))
     r.check("watched: no reload, scroll kept", isinstance(watched_vp, dict) and watched_vp.get("loadId") == staged_vp.get("loadId") and abs(watched_vp.get("scrollY", 0) - 1500) <= 2, watched_vp)
     r.check("watched: timers and rAF at full rate", isinstance(wcounts, dict) and wcounts.get("ticks", 0) >= 170 and wcounts.get("frames", 0) >= 100, wcounts)
     r.check("unwatch", r.remote("unwatch").get("ok"))
@@ -138,7 +145,11 @@ def o0(a):
     after = r.js("return await probeCount(2000)")
     r.check("after the round trips: still full rate staged", isinstance(after, dict) and after.get("ticks", 0) >= 170 and after.get("frames", 0) >= 100, after)
 
+    st = r.stage()
+    hosting = (st.get("entries") or [{}])[0].get("hosting")
     # IME / focus (1b): the person's composer has the keyboard; the agent taps and types into the staged page.
+    if a.skip_ime:
+        return finish_o0(r, a, before)
     r.data["ime"] = ime_check(r, "fresh")
     # Take-over round trip (review Important 4): watched, the person gets focus, taps the field and types, gives back.
     r.remote("watch")
@@ -166,6 +177,10 @@ def o0(a):
     if not a.skip_background:
         r.data["background"] = background_check(r)
 
+    return finish_o0(r, a, before)
+
+
+def finish_o0(r, a, before):
     th = r.remote("thumb", n="20").get("extra") or {}
     r.data["thumb"] = th
     r.check("thumbnail draw() cost measured (90 px wide, main thread)", th.get("thumbAvgMs") is not None, th)
@@ -519,6 +534,8 @@ def main():
     ap.add_argument("--page", default="http://127.0.0.1:8899/offscreen.html")
     ap.add_argument("--shots", default=".")
     ap.add_argument("--skip-background", action="store_true")
+    ap.add_argument("--skip-ime", action="store_true", help="o0: no composer checks (a tablet layout has no single chat on top)")
+    ap.add_argument("--hosting", default="activity", choices=["activity", "dialog"], help="o0: the hosting watch is expected to use")
     a = ap.parse_args()
     if a.mode == "selfcheck":
         sys.exit(1 if selfcheck(a) else 0)

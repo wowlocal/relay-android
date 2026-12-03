@@ -45,6 +45,17 @@ public final class RelayAgentWebView extends BotWebViewContainer.MyWebView {
         return forceVisible;
     }
 
+    /**
+     * Measured (O0, dialog hosting): a window leaving touch mode restores its default focus through every descendant,
+     * and WebView.requestFocus lets Chromium focus the page's first field (and scroll to it) even though the view
+     * itself refuses focus. A non-focusable agent page never gets there.
+     */
+    @Override
+    public boolean requestFocus(int direction, android.graphics.Rect previouslyFocusedRect) {
+        if (!personFocus) return false;
+        return super.requestFocus(direction, previouslyFocusedRect);
+    }
+
     @Override
     protected void onWindowVisibilityChanged(int visibility) {
         super.onWindowVisibilityChanged(forceVisible ? View.VISIBLE : visibility);

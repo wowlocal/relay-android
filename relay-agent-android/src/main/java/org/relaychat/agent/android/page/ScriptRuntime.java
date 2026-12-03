@@ -927,9 +927,8 @@ public final class ScriptRuntime implements PageRuntime {
     @Override
     public boolean nativeText(final String text) {
         if (text == null) return false;
-        // Runs of keyable ASCII (KeyEvents) and of anything else (commitText), each in its own main-thread turn: once a
-        // WebView had native focus its InputConnection is the threaded one, which posts the commit to the main thread,
-        // so keys sent in the same turn would overtake it (measured after a take-over: "hé👋llo").
+        // All keyable ASCII: KeyEvents (a trusted keydown per character). Anything else: the whole text in one
+        // commitText (below). The runs are kept apart so either path gets a main-thread turn of its own.
         final java.util.List<String> runs = new java.util.ArrayList<String>();
         final java.util.List<Boolean> keyed = new java.util.ArrayList<Boolean>();
         android.view.KeyCharacterMap map = android.view.KeyCharacterMap.load(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD);
@@ -949,6 +948,15 @@ public final class ScriptRuntime implements PageRuntime {
         if (run.length() > 0) {
             runs.add(run.toString());
             keyed.add(runKeyed);
+        }
+        if (runs.size() > 1) {
+            // Mixed text goes in as one commit, as an IME commits a word: the threaded InputConnection delivers commits
+            // through the IME thread, so keys after a commit can still overtake it a turn later (measured on WebView
+            // 124 after a take-over: "hé👋llo"). Keys only for text that is all keyable.
+            runs.clear();
+            keyed.clear();
+            runs.add(text);
+            keyed.add(Boolean.FALSE);
         }
         final boolean[] ok = {true};
         for (int i = 0; i < runs.size(); i++) {
