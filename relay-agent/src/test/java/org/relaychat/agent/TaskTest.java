@@ -372,6 +372,8 @@ public class TaskTest {
         FakePlugin plugin = new FakePlugin();
         AgentSession.Timing timing = Fakes.fastTiming();
         timing.personHeldUnwatchedMs = 600;
+        // The idle check runs every agentIdleCloseMs / 4 (here 1 s; the idle close itself never applies to a held page).
+        timing.agentIdleCloseMs = 4_000;
         Fakes.Device d = new Fakes.Device("task-held", plugin, new KeyValueStore.Memory(), new KeyValueStore.Memory(), timing, null);
         d.session.setOffscreen(true);
         devices.add(d);
