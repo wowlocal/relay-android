@@ -241,6 +241,8 @@ final class RelayAgentPresence {
             if (!done) doneText = null;
         }
         l.glow().setGlowing(visible && p != null && p.attention());
+        // A card follows the topmost window (watched in a dialog, or the activity again after unwatch).
+        if (shownCard != null) placeCard(shownCard);
         refreshRequest();
     }
 
@@ -392,10 +394,47 @@ final class RelayAgentPresence {
     private static void showNextCard() {
         PresenceLayer l = layer(true);
         if (l == null || QUEUE.isEmpty()) return;
-        if (shownCard != null) l.removeCard(shownCard.view);
+        if (shownCard != null) removeCardView(shownCard);
         shownCard = QUEUE.remove(0);
         AndroidUtilities.removeFromParent(shownCard.view);
-        l.showCard(shownCard.view);
+        placeCard(shownCard);
+    }
+
+    /**
+     * The window a card must be in: the activity's (the presence layer), or, while the selected account's agent page is
+     * watched in its own dialog window (tablets, or a window was on top when it was watched, §8.5), that dialog's
+     * window view, which is above the activity's (measured O2: a code card under it could not be answered).
+     */
+    private static android.view.ViewGroup dialogCardHost() {
+        RelayAgentStage.Entry top = RelayAgentStage.top(UserConfig.selectedAccount);
+        if (top == null || top.placement != RelayAgentStage.Placement.WATCHED || top.viewer.sheet == null || top.viewer.sheet.dialog == null) return null;
+        return top.viewer.sheet.windowView;
+    }
+
+    private static void placeCard(Card c) {
+        android.view.ViewGroup host = dialogCardHost();
+        if (host == null) {
+            PresenceLayer l = layer(true);
+            if (l != null && l.card() != c.view) {
+                AndroidUtilities.removeFromParent(c.view);
+                l.showCard(c.view);
+            }
+            return;
+        }
+        if (c.view.getParent() == host) return;
+        AndroidUtilities.removeFromParent(c.view);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        lp.leftMargin = lp.rightMargin = AndroidUtilities.dp(6);
+        lp.topMargin = AndroidUtilities.statusBarHeight + AndroidUtilities.dp(6);
+        host.addView(c.view, lp);
+        c.view.bringToFront();
+        c.view.appeared();
+    }
+
+    private static void removeCardView(Card c) {
+        PresenceLayer l = layer;
+        if (l != null) l.removeCard(c.view);
+        AndroidUtilities.removeFromParent(c.view);
     }
 
     /** The card was answered (a button, the deadline, a cancel): it goes; the next one shows. */
@@ -405,7 +444,7 @@ final class RelayAgentPresence {
         PUT_AWAY.remove(c);
         PresenceLayer l = layer;
         if (shownCard == c) {
-            if (l != null) l.removeCard(c.view);
+            removeCardView(c);
             shownCard = null;
             showNextCard();
         }
@@ -419,7 +458,7 @@ final class RelayAgentPresence {
     static void putAway(Card c) {
         PresenceLayer l = layer;
         if (l == null || shownCard != c || l.pill().getVisibility() != View.VISIBLE) return;
-        l.removeCard(c.view);
+        removeCardView(c);
         shownCard = null;
         PUT_AWAY.add(c);
         showNextCard();
@@ -430,7 +469,7 @@ final class RelayAgentPresence {
     static void hide(Card c) {
         PresenceLayer l = layer;
         if (l != null && shownCard == c) {
-            l.removeCard(c.view);
+            removeCardView(c);
             shownCard = null;
             showNextCard();
         }
@@ -548,7 +587,7 @@ final class RelayAgentPresence {
         Rect pr = pill.getVisibility() == View.VISIBLE ? pill.screenRect() : null;
         if (pr != null) o.add("pillRect", RelayAgentUi.rect(pr));
         o.addProperty("glow", l.glow().isGlowing());
-        PromptCard card = l.card();
+        PromptCard card = shownCard != null ? shownCard.view : l.card();
         if (card != null) {
             JsonObject c = new JsonObject();
             c.addProperty("kind", card.kind());
@@ -563,6 +602,7 @@ final class RelayAgentPresence {
             c.add("rects", rects);
             Rect cr = HoldMenu.screenRect(card);
             if (cr != null) c.add("rect", RelayAgentUi.rect(cr));
+            c.addProperty("window", dialogCardHost() != null && card.getParent() == dialogCardHost() ? "dialog" : "activity");
             o.add("card", c);
         }
         o.addProperty("cardsQueued", QUEUE.size());

@@ -199,18 +199,28 @@ def offscreen_o2(r):
     r.check("(4) the code card asked", card.get("kind") == "code", card.get("text"))
     time.sleep(0.9)
     if card.get("rects"):
-        tap(r, card["rects"]["review"])
-        time.sleep(1.8)
-        ui = d.remote("ui").get("extra") or {}
-        once = (ui.get("sheetRects") or {}).get("once")
+        once = None
+        for attempt in range(2):
+            card = pv(d).get("card") or card
+            if not card.get("rects"):
+                break
+            tap(r, card["rects"]["review"])
+            time.sleep(1.8)
+            ui = d.remote("ui").get("extra") or {}
+            once = (ui.get("sheetRects") or {}).get("once")
+            if once:
+                break
+            print("  note: Review… did not open the sheet (card %s); again" % json.dumps(pv(d).get("card"))[:300])
+            r.shot("o2b-07x-review-miss.png", "(4) Review… tapped but the code sheet did not open (diagnostic)", "cards")
         r.check("(4) Review… opened the code sheet", once is not None)
         r.shot("o2b-07-code-sheet.png", "(4) Review… on the code card opened the code sheet", "cards")
         if once:
             tap(r, once)
     res = pending.join(120)
     r.check("(4) eval ran once after Run Once (real taps)", res and res.get("ok") and res.get("approval") == "once", res)
-    tap(r, pv(d).get("pillRect"))
-    time.sleep(1.5)
+    if d.state().get("placement") != "watched":
+        tap(r, pv(d).get("pillRect"))
+        time.sleep(1.5)
     xr = (d.remote("screen-rect").get("extra") or {})
     if xr.get("y") is not None:
         d.tap(50, max(60, xr["y"] - 50))  # the browser's ✕ (top left of its action bar)
