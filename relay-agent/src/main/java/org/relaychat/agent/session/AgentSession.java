@@ -235,6 +235,8 @@ public final class AgentSession implements PluginEvents.Listener {
      */
     private long rendererGoneAt = -1;
     static final long RENDERER_GONE_WINDOW_MS = 15_000;
+    /** Review p9: how long a page that needs an over-cap page waits for that page's running command. */
+    static final long OVER_CAP_WAIT_MS = 5_000;
 
     /**
      * The shared web renderer died or is being terminated (a frozen page's recovery, a crash, a kill): every task page
@@ -255,6 +257,8 @@ public final class AgentSession implements PluginEvents.Listener {
     /** Session thread: {@code t}'s page closed by itself; with the renderer's death, it is remembered as crashed. */
     private void pageLostByItself(Task t) {
         if (rendererGoneAt < 0 || clock.elapsedMs() - rendererGoneAt > RENDERER_GONE_WINDOW_MS) return;
+        // Only a page that was there when the renderer died (one made after it closed for another reason).
+        if (t.createdAt < 0 || t.createdAt > rendererGoneAt) return;
         Evicted known = evicted.get(t.key);
         if (known != null && "crashed".equals(known.reason) && known.at >= rendererGoneAt) return;
         String url = t.pageUrlCached;
@@ -546,6 +550,16 @@ public final class AgentSession implements PluginEvents.Listener {
      * the person has not allowed yet never closes another task's page before the person's Allow (independent review 2).
      */
     private AgentResult reserveSlot(Task t, boolean mayEvict) {
+        return reserveSlot(t, mayEvict, false);
+    }
+
+    /** {@link #reserveSlot}: the over-cap page is mid-command; the caller waits (at most 5 s) and asks again. */
+    static final AgentResult OVER_CAP_WAIT = AgentResult.failure("over_cap_wait", "");
+
+    /**
+     * {@code evenBusy}: the 5 s wait for an over-cap page's command is over: it is evicted now (review p9).
+     */
+    private AgentResult reserveSlot(Task t, boolean mayEvict, boolean evenBusy) {
         if (t.hasLivePage() || t.reserved) return null;
         int n = maxLivePages();
         for (int round = 0; round < n + 1; round++) {
@@ -558,6 +572,23 @@ public final class AgentSession implements PluginEvents.Listener {
                 return null;
             }
             Task victim = pickEvictable(t, botCapped);
+            if (victim == null && !botCapped) {
+                // Review p9: a bot holding more than N − 1 pages gives its least recently used page beyond N − 1 to
+                // another bot at once (no idle rule), unless that page is the person's, watched, moving or asking.
+                Task over = pickOverCap(t);
+                if (over != null) {
+                    if (!mayEvict) return null;
+                    if (over.running != null || over.executing) {
+                        if (!evenBusy) {
+                            // Mid-command: evicted when that command ends (Task.finish), or after 5 s.
+                            over.evictWhenDone = true;
+                            return OVER_CAP_WAIT;
+                        }
+                        note("over cap: " + over.key + " still busy after 5 s: evicted anyway");
+                    }
+                    victim = over;
+                }
+            }
             if (victim == null) {
                 String reason = botCapped ? "bot_limit" : "device_full";
                 t.busyReason = reason;
@@ -605,6 +636,29 @@ public final class AgentSession implements PluginEvents.Listener {
                 best = c;
                 bestHeld = held;
                 bestOwn = own;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Review p9: when another bot needs a page, a bot holding more than N − 1 live pages: its least recently used page
+     * beyond N − 1 (by its last activity), never one the person holds or watches, one in transit, or one with a question
+     * up (a consent or code card, a hand-over). The bot holding the most first. Null when none qualifies.
+     */
+    private Task pickOverCap(Task requester) {
+        int n = maxLivePages();
+        Task best = null;
+        int bestHeld = -1;
+        for (Task c : tasks.values()) {
+            if (c == requester || c.botKey.equals(requester.botKey) || !c.hasLivePage()) continue;
+            int held = liveCount(c.botKey);
+            if (held <= n - 1) continue;
+            if (c.waitingConsent || evalTask == c || c.handOverId != null || c.takenOverSince >= 0) continue;
+            if (screens.inTransit(c.browser) || !"staged".equals(screens.placement(c.browser))) continue;
+            if (best == null || held > bestHeld || (held == bestHeld && c.lastActivity() < best.lastActivity())) {
+                best = c;
+                bestHeld = held;
             }
         }
         return best;
@@ -2431,6 +2485,8 @@ public final class AgentSession implements PluginEvents.Listener {
         volatile boolean closedAll;
         /** The page could not be made: the cap was reached meanwhile (the command answers busy). */
         boolean capBusy;
+        /** Review p9: this over-cap page is evicted as soon as its running command ends (another bot waits for it). */
+        boolean evictWhenDone;
         /** Why the cap answered busy (bot_limit or device_full). */
         String busyReason;
         /** A slot of the cap is held for this task's page (between the cap check and the page). */
@@ -2594,6 +2650,14 @@ public final class AgentSession implements PluginEvents.Listener {
                 if (!awake.endIfBot(awakeAccount, key, command.botUserId, "denied")) awake.commandEnded(awakeAccount, key, agentHost);
             } else {
                 awake.commandEnded(awakeAccount, key, agentHost);
+            }
+            if (evictWhenDone) {
+                evictWhenDone = false;
+                if (hasLivePage() && handOverId == null && takenOverSince < 0 && liveCount(botKey) > maxLivePages() - 1
+                        && liveCount(null) >= maxLivePages()) {
+                    note("over cap: " + key + " evicted after its command (another bot needs a page)");
+                    evict(this);
+                }
             }
             updatePresence();
             runNext();
@@ -3224,13 +3288,21 @@ public final class AgentSession implements PluginEvents.Listener {
             if (!open) {
                 return null;
             }
-            // The cap again where the page is made (another task may have taken the last slot meanwhile).
-            AgentResult capped = onSession(new Callable<AgentResult>() {
-                @Override
-                public AgentResult call() {
-                    return reserveSlot(Task.this);
-                }
-            });
+            // The cap again where the page is made (another task may have taken the last slot meanwhile). An over-cap
+            // page that is mid-command is evicted when its command ends: waited for here, at most 5 s (review p9).
+            final long overCapDeadline = clock.elapsedMs() + OVER_CAP_WAIT_MS;
+            AgentResult capped = null;
+            for (;;) {
+                final boolean last = clock.elapsedMs() >= overCapDeadline;
+                capped = onSession(new Callable<AgentResult>() {
+                    @Override
+                    public AgentResult call() {
+                        return reserveSlot(Task.this, true, last);
+                    }
+                });
+                if (capped != OVER_CAP_WAIT) break;
+                sleep(50);
+            }
             if (capped != null) {
                 onSessionRun(new Runnable() {
                     @Override

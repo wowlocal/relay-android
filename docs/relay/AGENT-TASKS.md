@@ -36,7 +36,7 @@ Branch `relay-agent-tasks` (worktree `relay-android-wt/tasks`), on `relay-agent-
 | Code cards queued | A fair semaphore: one code card or sheet at a time; the others wait with their own deadlines. |
 | Permission per bot | `allowedBots` lasts while the bot has a live page or a command (`releaseBotIfIdle`); an eviction keeps it for 5 min (`evictionGraceMs`). Per-task Stop adds the bot to `askAgain`: any new page asks, eval is not trusted (`effectivePermissions`), persisted as `askNextTime` with its last live task. |
 | Person-waits carry the task | `CommandStore.PersonWait.task`; Done / I can't / Give back / Stop end only that task's waits (`takePersonWaits(task)`). Relaunch: all `app_lost` as before. |
-| The cap | `AgentSession.MAX_LIVE_PAGES = 3` (measured below); per bot N − 1 (= 2) only while another bot has a live page (a bot alone may use all N); `do=max-pages n=` overrides. At its own cap a bot's own oldest evictable page goes; a full device evicts from the bot holding the most (own on a tie, oldest first); else `busy` with `reason` `bot_limit` or `device_full` (`retry_after_s` 30, `tasks_running`). Before the consent card only checked (nothing is evicted before the person's Allow); the eviction happens where the page is made. |
+| The cap | `AgentSession.MAX_LIVE_PAGES = 3` (measured below); per bot N − 1 (= 2) only while another bot has a live page (a bot alone may use all N, and gives its page beyond N − 1 to another bot at once, see "The independent review"); `do=max-pages n=` overrides. At its own cap a bot's own oldest evictable page goes; a full device evicts from the bot holding the most (own on a tie, oldest first); else `busy` with `reason` `bot_limit` or `device_full` (`retry_after_s` 30, `tasks_running`). Before the consent card only checked (nothing is evicted before the person's Allow); the eviction happens where the page is made. |
 | Evictable | a live page, nothing running or queued, no question up, not person-held, not watched or in transit, 90 s since its last command (`evictableAfterMs`; `do=evictable-after s=`). |
 | Evicted memory | 10 min: `no_browser` with `task_closed: "evicted"`, `last_url`, and the reopen hint; `status`/`close` there answer ok with `task_closed`. |
 | Memory warning | `onTrimMemory` `RUNNING_LOW`, `RUNNING_CRITICAL`, `MODERATE`, `COMPLETE`: every evictable page closes; the cap is one lower for 10 min (`do=memory-warning`). |
@@ -210,6 +210,16 @@ here on :8909); an A5 run killed mid-way left a probe post its later runs matche
   it acts. **Claims** (E): no 500 ms claim delay for `page_text` and `status`. **Scenario 18** (F): the overlap is a pair
   of commands, one per task, that ran at the same time.
 - **Nits:** the eviction notice is a small toast by the pill, clear of the chat header; "1 agent task is browsing".
+- **A lone bot never locks out other bots** (re-review p9): when another bot needs a page and some bot holds more than
+  N − 1 pages, that bot's least recently used page beyond N − 1 is evicted at once, without the 90 s idle rule (the bot
+  holding the most first); never one the person holds or watches, one in transit, or one with a question up. A page in
+  the middle of a command is evicted when that command ends (`Task.evictWhenDone`), the other bot's open waiting at
+  most 5 s (`OVER_CAP_WAIT_MS`), then evicted anyway. Its next command answers `no_browser` with `task_closed: evicted`
+  and `last_url`. Nothing qualifies: `busy` `device_full` as before. Before the other bot's consent card this is only
+  checked; the eviction happens where its page is made, after Allow.
+- **Re-review nits:** a kept copy is the person's by its full address (a bot's visit of another address with the same
+  key never drops it); a page counts as crashed only if it was there when the renderer died; `--tasks` case 10 waits for
+  the earlier cases' runs to release before it starts and polls for the release.
 
 ### Known gaps
 

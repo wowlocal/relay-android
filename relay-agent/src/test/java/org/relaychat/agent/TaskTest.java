@@ -500,7 +500,11 @@ public class TaskTest {
         assertEquals("the stopped bot asked again after the relaunch", 1, again.ui.asked.get());
     }
 
-    /** Review A: a bot alone may use all N pages; with another bot live, its cap is N − 1 (busy reason bot_limit). */
+    /**
+     * Review A and p9: a bot alone may use all N pages; another bot then gets the lone bot's least recently used page
+     * beyond N − 1 (no idle rule) unless none qualifies (all the person's: busy device_full); with another bot live, a
+     * bot's cap is N − 1 (busy bot_limit).
+     */
     @Test
     public void aBotAloneUsesAllPagesAndBusySaysWhy() throws Exception {
         FakePlugin plugin = new FakePlugin();
@@ -510,21 +514,77 @@ public class TaskTest {
         assertTrue(run(plugin, FakePlugin.BOT, "a", "open", "{\"url\":\"https://shop.example/a\"}").get("ok").getAsBoolean());
         JsonObject b = run(plugin, FakePlugin.BOT, "b", "open", "{\"url\":\"https://shop.example/b\"}");
         assertTrue("alone, the bot takes both pages: " + b, b.get("ok").getAsBoolean());
+        // Both pages the person's: nothing qualifies.
+        assertTrue(d.session.takeOver(FakePlugin.BOT + "/a"));
+        assertTrue(d.session.takeOver(FakePlugin.BOT + "/b"));
         JsonObject full = run(plugin, BOT2, "x", "open", "{\"url\":\"https://shop.example/x\"}");
         assertEquals(full.toString(), "busy", full.get("error").getAsString());
         assertEquals("device_full", full.get("reason").getAsString());
-        // The other bot needs a page and BOT holds both (evictable now): one of BOT's pages makes room.
-        d.session.debugEvictableAfterMs(200);
-        Thread.sleep(400);
+        d.session.giveBackPage(FakePlugin.BOT + "/a");
+        d.session.giveBackPage(FakePlugin.BOT + "/b");
+        Thread.sleep(200);
+        // Given back: the lone bot's page beyond N − 1 goes at once (not idle for 60 s).
         JsonObject x = run(plugin, BOT2, "x", "open", "{\"url\":\"https://shop.example/x\"}");
         assertTrue(x.toString(), x.get("ok").getAsBoolean());
         assertEquals(1, d.session.debugState().get("evictions").getAsInt());
-        // Now another bot is live: BOT's cap is N − 1 = 1 (it holds 1): a second page of its own, nothing of its own
-        // evictable -> bot_limit.
-        d.session.debugEvictableAfterMs(60_000);
+        // Now another bot is live: BOT's cap is N − 1 = 1 (it holds 1), nothing of its own evictable -> bot_limit.
         JsonObject c = run(plugin, FakePlugin.BOT, "c", "open", "{\"url\":\"https://shop.example/c\"}");
         assertEquals(c.toString(), "busy", c.get("error").getAsString());
         assertEquals("bot_limit", c.get("reason").getAsString());
+    }
+
+    /** Review p9: a lone bot whose N pages all work: another bot's open waits for the least recently used one's command. */
+    @Test
+    public void aLoneBotsBusyPagesGiveOneToAnotherBotAfterTheCommand() throws Exception {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device d = device(plugin);
+        d.session.debugEvictableAfterMs(60_000);
+        int n = AgentSession.MAX_LIVE_PAGES;
+        for (int i = 0; i < n; i++) {
+            assertTrue(run(plugin, FakePlugin.BOT, "p" + i, "open", "{\"url\":\"https://shop.example/p" + i + "\"}").get("ok").getAsBoolean());
+        }
+        List<FakePlugin.Record> waits = new ArrayList<FakePlugin.Record>();
+        for (int i = 0; i < n; i++) waits.add(send(plugin, FakePlugin.BOT, "p" + i, "wait", "{\"seconds\":2}"));
+        Thread.sleep(300);
+        long started = System.currentTimeMillis();
+        JsonObject x = run(plugin, BOT2, "x", "open", "{\"url\":\"https://shop.example/x\"}");
+        long took = System.currentTimeMillis() - started;
+        assertTrue(x.toString(), x.get("ok").getAsBoolean());
+        assertTrue("waited for the command (" + took + " ms)", took >= 1_000 && took < 5_000);
+        for (FakePlugin.Record w : waits) assertTrue("each wait finished: " + w.resultJson(), result(w, 6_000).get("ok").getAsBoolean());
+        assertEquals("the lone bot keeps N − 1, the other bot has one", n, d.session.debugState().get("livePages").getAsInt());
+        int gone = 0;
+        for (int i = 0; i < n; i++) {
+            JsonObject r = run(plugin, FakePlugin.BOT, "p" + i, "snapshot", null);
+            if (!r.get("ok").getAsBoolean()) {
+                gone++;
+                assertEquals(r.toString(), "no_browser", r.get("error").getAsString());
+                assertEquals("evicted", r.get("task_closed").getAsString());
+                assertEquals("https://shop.example/p" + i, r.get("last_url").getAsString());
+            }
+        }
+        assertEquals("one page of the lone bot made room", 1, gone);
+    }
+
+    /** Review p9: the over-cap page's command still runs after 5 s: it is evicted anyway and the other bot's open goes on. */
+    @Test
+    public void anOverCapPageStillBusyAfterFiveSecondsIsEvictedAnyway() throws Exception {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device d = device(plugin);
+        d.session.debugEvictableAfterMs(60_000);
+        int n = AgentSession.MAX_LIVE_PAGES;
+        for (int i = 0; i < n; i++) {
+            assertTrue(run(plugin, FakePlugin.BOT, "q" + i, "open", "{\"url\":\"https://shop.example/q" + i + "\"}").get("ok").getAsBoolean());
+        }
+        for (int i = 0; i < n; i++) send(plugin, FakePlugin.BOT, "q" + i, "wait", "{\"seconds\":12}");
+        Thread.sleep(300);
+        long started = System.currentTimeMillis();
+        FakePlugin.Record x = send(plugin, BOT2, "x", "open", "{\"url\":\"https://shop.example/x\"}");
+        JsonObject r = result(x, 12_000);
+        long took = System.currentTimeMillis() - started;
+        assertTrue(r.toString(), r.get("ok").getAsBoolean());
+        assertTrue("about 5 s (" + took + " ms)", took >= 4_500 && took < 9_000);
+        assertEquals(1, d.session.debugState().get("evictions").getAsInt());
     }
 
     /** Review D: a Stop while a command waits for the shared page lock stops it there; it never acts afterwards. */

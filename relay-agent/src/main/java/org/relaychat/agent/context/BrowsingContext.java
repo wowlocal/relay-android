@@ -420,7 +420,7 @@ public final class BrowsingContext {
     public void addSnapshot(Snapshot snapshot) {
         // A bot's page is not the person's browsing: its text is never kept (page_text with its address would hand
         // one bot's task page to another after it closed; AGENT-TASKS.md "The browsing context", iOS c843eaf9b8).
-        if (botPage(snapshot.key)) return;
+        if (botPage(snapshot.key, snapshot.url)) return;
         synchronized (this) {
             for (int i = snapshots.size() - 1; i >= 0; i--) {
                 if (snapshots.get(i).key.equals(snapshot.key)) snapshots.remove(i);
@@ -469,6 +469,20 @@ public final class BrowsingContext {
     public synchronized boolean botPage(String key) {
         Visit v = visit(key);
         return v != null && "bot".equals(v.driver);
+    }
+
+    /**
+     * Whether the page at {@code url} is a bot's: the newest visit of exactly that address decides (a bot's visit of
+     * another address with the same key never drops the person's copy); without one, the newest visit of the key.
+     */
+    public synchronized boolean botPage(String key, String url) {
+        if (url != null) {
+            for (int i = visits.size() - 1; i >= 0; i--) {
+                Visit v = visits.get(i);
+                if (url.equals(v.url)) return "bot".equals(v.driver);
+            }
+        }
+        return botPage(key);
     }
 
     /**
@@ -716,7 +730,7 @@ public final class BrowsingContext {
         }
         Snapshot s = snapshot(wantedKey);
         // Served only for a page the person visited (a bot's page, or one whose visit is gone, never).
-        if (s != null && (visit(s.key) == null || botPage(s.key))) s = null;
+        if (s != null && (visit(s.key) == null || botPage(s.key, s.url))) s = null;
         if (s != null) {
             long age = Math.round((clock.wallMs() - s.at) / 1000.0);
             String when = "minimize".equals(s.reason) ? "minimized the browser" : "background".equals(s.reason) ? "left the app"

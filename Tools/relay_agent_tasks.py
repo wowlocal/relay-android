@@ -403,6 +403,10 @@ def case9(t):
 def case10(t):
     """Keep-awake counting: A and B working: holds 2; Stop A: still held; B's gap passes: released."""
     r = t.r
+    # Isolated from the cases before it: their runs released first (a previous case's late run kept a hold once).
+    end = time.time() + 30
+    while time.time() < end and ((t.state().get("keepAwake") or {}).get("holdCount") or 0) > 0:
+        time.sleep(1.0)
     t.d.remote("keep-awake-gap", s="6")
     t.open("a", SHOP)
     t.open("b", SECOND)
@@ -414,8 +418,12 @@ def case10(t):
     time.sleep(1.0)
     ka = t.state().get("keepAwake") or {}
     r.check("(10) Stop A: B still holds", ka.get("holdCount") == 1 and ka.get("state") == "WORKING", {k: ka.get(k) for k in ("holdCount", "state")})
-    time.sleep(9.0)
+    # B's gap (6 s) and the tick: released within 20 s (polled, not one fixed sleep).
+    end = time.time() + 20
     ka = t.state().get("keepAwake") or {}
+    while time.time() < end and not (ka.get("holdCount") == 0 and ka.get("state") == "IDLE"):
+        time.sleep(1.0)
+        ka = t.state().get("keepAwake") or {}
     r.check("(10) B's gap passed: released", ka.get("holdCount") == 0 and ka.get("state") == "IDLE", {k: ka.get(k) for k in ("holdCount", "state")})
 
 
@@ -893,7 +901,7 @@ def case26(t):
 
 
 def case27(t):
-    """Review A: a bot alone may use all N pages; another bot then gets busy device_full, or with an evictable page the biggest holder's page makes room; the first bot then is at its own cap (bot_limit)."""
+    """Review A and p9: a lone bot may use all N pages; with them all the person's, another bot gets busy device_full; while the lone bot keeps its N tasks busy, another bot's open gets a page within seconds (its least recently used page beyond N - 1 goes); the lone bot keeps N - 1, its evicted task answers task_closed evicted; then it is at its own cap (bot_limit)."""
     r = t.r
     token2, dm2, bot2 = _second_bot(t)
     if not token2:
@@ -901,18 +909,53 @@ def case27(t):
         return
     t.d.remote("evictable-after", s="600")
     n = t.state().get("maxLivePages") or 3
-    oks = [t.open("p%d" % i, SHOP + "?p=%d" % i)[0].get("ok") for i in range(n)]
+    names = ["p%d" % i for i in range(n)]
+    oks = [t.open(nm, SHOP + "?" + nm + "=27")[0].get("ok") for nm in names]
     r.check("(27) the smoke bot alone opened all %d pages" % n, all(oks), oks)
+    # All the person's (taken over): nothing qualifies.
+    for nm in names:
+        t.d.remote("takeover", task=t.key(nm))
+        time.sleep(0.8)
     full = t.cmd("x", "open", {"url": SECOND + "&x=27"}, token=token2, channel=dm2)
-    r.check("(27) the second bot: busy, reason device_full", full.get("error") == "busy" and full.get("reason") == "device_full",
+    r.check("(27) every page the person's: the second bot gets busy, reason device_full", full.get("error") == "busy" and full.get("reason") == "device_full",
             {k: full.get(k) for k in ("error", "reason")})
-    t.d.remote("evictable-after", s="1")
-    time.sleep(2.5)
-    res, _ = t.open("x", SECOND + "&x=27", token=token2, channel=dm2)
+    for nm in names:
+        t.d.remote("giveback", task=t.key(nm))
+    t.d.remote("unwatch")
+    open_dm(r)
+    time.sleep(1.5)
+    # The lone bot keeps all N busy with short commands in a loop.
+    stop = {"v": False}
+    seen = {nm: [] for nm in names}
+
+    def loop(nm):
+        while not stop["v"]:
+            res = t.cmd(nm, "snapshot", quiet=True)
+            seen[nm].append({k: res.get(k) for k in ("ok", "error", "task_closed", "last_url")})
+            if res.get("task_closed") == "evicted":
+                return
+    threads = [threading.Thread(target=loop, args=(nm,), daemon=True) for nm in names]
+    for th in threads:
+        th.start()
+    time.sleep(2.0)
+    started = time.time()
+    res, asked = t.open("x", SECOND + "&x=27b", token=token2, channel=dm2)
+    took = time.time() - started
+    time.sleep(1.5)
+    stop["v"] = True
+    for th in threads:
+        th.join(30)
     st = t.state()
-    gone = [e.get("key") for e in st.get("evicted") or [] if (e.get("key") or "").startswith(t.bot)]
-    r.check("(27) the second bot's page opened; the smoke bot (holding the most) gave a page", res.get("ok") and gone, {"x": res.get("error"), "evicted": gone})
-    t.d.remote("evictable-after", s="600")
+    mine = [x for x in st.get("tasks") or [] if x.get("bot") == t.bot and x.get("live")]
+    r.check("(27) while the lone bot's %d tasks work, the second bot's open got a page within a few seconds" % n, res.get("ok") and took < 10,
+            {"x": res.get("error"), "seconds": round(took, 1), "asked": asked})
+    r.check("(27) the lone bot keeps %d live pages" % (n - 1), len(mine) == n - 1, [x.get("key") for x in mine])
+    evicted = [nm for nm in names if any(e.get("task_closed") == "evicted" for e in seen[nm])]
+    gone = next(iter(evicted), None)
+    after = t.cmd(gone, "snapshot") if gone else {}
+    r.check("(27) its evicted task's next command: no_browser with task_closed evicted and last_url",
+            gone is not None and after.get("error") == "no_browser" and after.get("task_closed") == "evicted" and "=27" in (after.get("last_url") or ""),
+            {"evicted": evicted, "after": {k: after.get(k) for k in ("error", "task_closed", "last_url")}})
     over = t.cmd("q", "open", {"url": SHOP + "?q=27"})
     r.check("(27) now the smoke bot is at its own cap while another bot is live: busy, reason bot_limit",
             over.get("error") == "busy" and over.get("reason") == "bot_limit", {k: over.get(k) for k in ("error", "reason")})

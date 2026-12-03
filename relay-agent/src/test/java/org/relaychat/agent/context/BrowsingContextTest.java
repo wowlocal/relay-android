@@ -426,4 +426,18 @@ public class BrowsingContextTest {
         c.addSnapshot(BrowsingContext.Snapshot.capture("https://news.test/", "News", "v", "t", null, "close", clock.wallMs()));
         assertEquals("snapshot", c.pageText("https://news.test/", null, "dm2").extra.get("source").getAsString());
     }
+
+    /** A bot's visit of another address with the same key never drops the person's kept copy (re-review nit 1). */
+    @Test
+    public void aBotVisitOfTheSameKeyKeepsThePersonsCopy() {
+        BrowsingContext c = context();
+        Object page = new Object();
+        c.recordVisit("https://docs.test/p?a=1", "Doc", "web", "person", null, page);
+        c.addSnapshot(BrowsingContext.Snapshot.capture("https://docs.test/p?a=1", "Doc", "v", "MINE", null, "close", clock.wallMs()));
+        clock.advance(1_000);
+        c.recordVisit("https://docs.test/p?b=2", "Doc", "web", "bot", "Bot One", "t", "dm1", new Object());
+        org.relaychat.agent.wire.AgentResult r = c.pageText("https://docs.test/p?a=1", null, "dm2");
+        assertEquals("snapshot", r.extra.get("source").getAsString());
+        assertTrue(r.extra.get("text").getAsString().contains("MINE"));
+    }
 }
