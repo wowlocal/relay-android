@@ -21,7 +21,7 @@ Environment of the runs (defaults of the options):
            started, stopped or reloaded by this script
   device   emulator-5554 (API 35, `wm size 750x1536`), org.relaychat.android.debug (afatDebug: the debug remotes)
   mmdev    http://127.0.0.1:8065 (the device reaches it through `adb reverse tcp:8065 tcp:8065`, set at start)
-  shots    /private/tmp/claude-502/-Users-michael-Developer/f634ed10-f7a4-46ed-ae9f-67b5913d9578/scratchpad/report-shots/android/campaign/
+  shots    /private/tmp/claude-502/-Users-michael-Developer/f634ed10-f7a4-46ed-ae9f-67b5913d9578/scratchpad/report-shots/android/campaign-offscreen/
 
 Nothing here talks to the bot except through the person's composer: the script types each request into the DM's
 composer (tap the composer, `input text`, tap Send; a "/" command that is unknown to the server is confirmed with
@@ -55,9 +55,21 @@ to reach the chat); 9 Always Allow across a relaunch; 10 an HTTP sign-in dialog 
 the credentials its home page shows); 11 "open github com" goes to the phone; 12 an app built through the DM that
 calls the bot's GitHub MCP with relay.agent.call and summarises with relay.agent.ask (checked against `gh` on the
 Mac); 13 the presence wake (Relay force-stopped right after bob's request, the bot gets client_unavailable and
-registers a wake, Relay relaunched, the bot continues by itself); 14 a widget for an existing app through the DM.
+registers a wake, Relay relaunched, the bot continues by itself); 14 a widget for an existing app through the DM;
+16 (offscreen) bob keeps using Relay while the bot works, then watches it live through the pill.
 4b (Take over while the bot's open runs) is not in the default order: the open is usually over before the harness
 sees it.
+
+Offscreen (on by default since O4, docs/relay/AGENT-BROWSER.md §18 and "End-to-end campaign on the offscreen build"):
+the bot's page is staged, never in front of bob unless he watches it. bob's answers are the cards (the permission card:
+Allow / Don't Allow, touch and hold Allow → "Always Allow <bot>"; the code card: Review… → the code sheet), the pill
+(a tap watches the live page; touch and hold → Watch / Take over / Stop / Stop and Forget) and, on a hand-over, the
+bot's request card on the watched page (Done / I can't / Stop); the bar's ⌄ puts the page back. Screenshots of the
+bot's page are taken while bob watches it (then ⌄). Every scenario records what bob's screen did at each tick (the
+page's placement, the pill) and checks that the page never came in front of him unasked and that the pill showed. 16
+is offscreen's own: bob keeps using Relay (another chat found with Search Chats, a scroll, a draft) while the bot
+works, then watches it live and the bot finishes. With offscreen off (the debug switch) the sheets and the bar are
+answered as before.
 
 Relay posts a heads-up notification for each bot message while bob is outside the DM (Telegram's in-app
 notifications); a tap in the top 420 px waits until none is pinned (SystemUI's headsUpPinned), and a notification
@@ -90,31 +102,34 @@ OP_PHASE = {**{("agent", op): "B1" for op in ("state", "allow", "allow-always", 
             **{("agent", op): "B3" for op in ("context", "clear-history", "select", "app-used", "composer", "compose")},
             **{("apps", op): "B4" for op in ("state", "tab", "open", "close", "pull", "reset", "delete", "js", "browser-tile",
                                              "screen-rect", "tiles", "reveal", "ui", "menu", "confirm")},
-            **{("apps", op): "B7" for op in ("widgets", "tap", "widget-js")}}
+            **{("apps", op): "B7" for op in ("widgets", "tap", "widget-js")},
+            # Offscreen (AGENT-OFFSCREEN.md): the stage (O0) and the presence layer's views with their rects (O2).
+            **{("agent", op): "O0" for op in ("watch", "unwatch", "stage-close", "offscreen")},
+            **{("agent", op): "O2" for op in ("presence",)}}
 # Every scenario reaches the DM and types through these (go_to_dm / type_message): the composer's rects and text, the
 # app screen on top (closed with its capsule's ✕), Hermes's approvals. They are listed once here, not per scenario.
-COMMON = {"agent": {"state", "screen-rect", "minimize", "composer", "compose", "ui"}, "apps": {"state", "ui", "close"}}
+COMMON = {"agent": {"state", "screen-rect", "minimize", "composer", "compose", "ui", "presence", "watch"}, "apps": {"state", "ui", "close"}}
 
 # Per scenario: the debug ops it calls (agent = DEBUG_AGENT, apps = DEBUG_APPS; DEBUG_OPEN_CHAT is used by every
 # scenario to reach the DM), the device features the bot's path needs, and the earliest phase it can pass in.
 # `state` keys beyond phase 1 that a scenario reads are listed with the features.
 SCENARIO_TABLE = {
-    "1":  {"agent": ["state", "screen-rect", "js", "minimize", "giveback", "done", "allow", "forget", "close-browser"],
+    "1":  {"agent": ["state", "screen-rect", "js", "minimize", "giveback", "done", "allow", "forget", "close-browser", "stage-close"],
            "apps": [],
            "features": ["consent sheet Allow (B1)", "non-blocking hand_over + bar Done + injected turn (B2)",
                         "web taps on saucedemo's sign-in (js + screen-rect)"],
            "phase": "B2"},
-    "2a": {"agent": ["state", "screen-rect", "minimize", "maximize"], "apps": [],
+    "2a": {"agent": ["state", "screen-rect", "minimize"], "apps": [],
            "features": ["hover / :hover emulation (B1)"], "phase": "B1"},
-    "2b": {"agent": ["state", "screen-rect", "minimize", "maximize"], "apps": [],
+    "2b": {"agent": ["state", "screen-rect", "minimize"], "apps": [],
            "features": ["wait / dynamic content (B1)"], "phase": "B1"},
-    "2c": {"agent": ["state", "screen-rect", "minimize", "maximize"], "apps": [],
+    "2c": {"agent": ["state", "screen-rect", "minimize"], "apps": [],
            "features": ["iframe rich editor typing (B1)", "diagnosis snapshot via the plugin"], "phase": "B1"},
-    "2d": {"agent": ["state", "screen-rect", "minimize", "maximize"], "apps": [],
+    "2d": {"agent": ["state", "screen-rect", "minimize"], "apps": [],
            "features": ["slider via type/press (B1)", "diagnosis snapshot"], "phase": "B1"},
-    "2e": {"agent": ["state", "screen-rect", "minimize", "maximize"], "apps": [],
+    "2e": {"agent": ["state", "screen-rect", "minimize"], "apps": [],
            "features": ["select (B1)", "diagnosis snapshot"], "phase": "B1"},
-    "2f": {"agent": ["state", "screen-rect", "minimize", "maximize"], "apps": [],
+    "2f": {"agent": ["state", "screen-rect", "minimize"], "apps": [],
            "features": ["set_checked (B1)", "diagnosis snapshot"], "phase": "B1"},
     "3":  {"agent": ["state", "screen-rect", "minimize"], "apps": [],
            "features": ["open/navigate on Wikipedia (B1)"], "phase": "B1"},
@@ -124,7 +139,7 @@ SCENARIO_TABLE = {
            "phase": "B2"},
     "4b": {"agent": ["state", "screen-rect", "js", "minimize", "giveback", "done", "allow"], "apps": [],
            "features": ["as 4, with state.runningAction == 'open' (B1)"], "phase": "B2"},
-    "5":  {"agent": ["state", "screen-rect", "minimize", "close-browser", "browse"], "apps": ["tab", "tiles"],
+    "5":  {"agent": ["state", "screen-rect", "minimize", "close-browser", "stage-close", "browse", "js"], "apps": ["tab", "tiles"],
            "features": ["Apps tab Browser tile with an address field (B4; falls back to the `browse` op)",
                         "browser ✕ found by uiautomator (falls back to `close-browser`)",
                         "relay_context on bob's post + api_content note (B3)", "page_text of a minimized page (B3)"],
@@ -140,7 +155,7 @@ SCENARIO_TABLE = {
     "6c": {"agent": ["state", "screen-rect", "minimize"],
            "apps": ["tab", "reveal", "tiles", "open", "js", "state", "close"],
            "features": ["relay.browse hidden page (B5)"], "phase": "B5"},
-    "7":  {"agent": ["state", "screen-rect", "minimize", "forget", "close-browser"], "apps": [],
+    "7":  {"agent": ["state", "screen-rect", "minimize", "forget", "close-browser", "stage-close"], "apps": [],
            "features": ["eval + the code sheet as native buttons Run Once / Allow on This Site… / Don't Allow (B2)",
                         "state.evalPromptVisible, state.evalPrompt, state.trustedBots (B2)"],
            "phase": "B2"},
@@ -152,11 +167,11 @@ SCENARIO_TABLE = {
     "8c": {"agent": ["state", "screen-rect", "minimize"], "apps": [],
            "features": ["/stop typed as a message (Hermes)", "the bar gone after /stop: state.running false (B1)"],
            "phase": "B1"},
-    "9":  {"agent": ["state", "screen-rect", "minimize", "forget", "close-browser"], "apps": [],
+    "9":  {"agent": ["state", "screen-rect", "minimize", "forget", "close-browser", "stage-close"], "apps": [],
            "features": ["touch and hold Allow → 'Always Allow <bot>' popup (B2)", "Always Allow kept in kv across a relaunch (B2)",
                         "trusted eval without a code sheet, approval trusted (B2)"],
            "phase": "B2"},
-    "10": {"agent": ["state", "screen-rect", "minimize", "close-browser"], "apps": [],
+    "10": {"agent": ["state", "screen-rect", "minimize", "close-browser", "stage-close"], "apps": [],
            "features": ["HTTP sign-in AlertDialog with two EditTexts (B2)", "blocker http_auth (B2)", "hand_over + bar Done (B2)"],
            "phase": "B2"},
     "11": {"agent": ["state", "screen-rect", "minimize"], "apps": [],
@@ -172,6 +187,10 @@ SCENARIO_TABLE = {
            "apps": ["tab", "pull", "state", "reveal", "widgets", "widget-js", "tap", "js", "close"],
            "features": ["relay.json widgets, interactive widget, app_report widgets (B7)", "widget → app morph (B7)"],
            "phase": "B7"},
+    "16": {"agent": ["state", "screen-rect", "minimize", "stage-close", "close-browser", "js", "presence", "watch", "compose"], "apps": [],
+           "features": ["the staged page and the pill (O0, O2)", "cards that never take the keyboard (O2)",
+                        "watch by the pill's tap, same load (O2)", "bob's own chat use while the bot works"],
+           "phase": "O4"},
 }
 
 # The prompts (bob types them; the same texts as iOS) and the steps --dry-run prints.
@@ -207,10 +226,14 @@ ASKS = {
     "12": ["Build me a Relay app that shows my open GitHub pull requests, loaded live through your GitHub tools every time "
            "I open it, with a short summary at the top written by you."],
     "13": ["Open {url} in my browser and tell me its heading."],
+    "16": ["In my browser, look up these space telescopes on Wikipedia, one page after another: Hubble, James Webb, Spitzer, "
+           "Kepler and Chandra. For each, when was it launched and how wide is its main mirror? Answer briefly with the sources."],
     "14": ["Can you add a widget for my water tracker to my Apps tab? A small one that shows how many glasses I've had "
            "today, with a button to log a glass right from the widget."],
 }
 SESSION = "/new, Send as Message, /approve on Hermes's confirmation (a fresh bot session)"
+# Offscreen (§18): the person's answers are cards and the pill; the bot's page is staged and watched only on bob's tap.
+WATCHED_SHOT = "screenshots of the bot's page: bob taps the pill (watch), the shot, the bar's ⌄ puts it back"
 STEPS = {
     "1": ["setup: giveback + done (nothing left in force); open saucedemo (setup command, Allow via `allow`), `js` "
           "localStorage.removeItem('cart-contents') and the session cookie removed (signed out; on the page on top or the "
@@ -257,6 +280,12 @@ STEPS = {
     "13": [SESSION, "type the request, force-stop Relay as soon as the post is on the server", "wait for the turn without the "
            "phone: client_unavailable + wake_registered in results", "20 s closed; am start; wait for the injected turn",
            "checks: the woken turn opened example.com on the phone, the browser shows it, 'Example Domain' in the answer"],
+    "16": [SESSION, "setup: stage-close", "ask the five-telescope task; once the bot's first open/navigate came back: Back to the "
+           "chat list, a real tap on Off-Topic's row, swipes (scroll), a real tap on its composer and `input text` of a draft (never sent)",
+           "≈8 s (≥3 samples) in that chat sampling the composer (draft, focus) and the keyboard; then a real tap on the pill (watch) until the "
+           "bot's turn ends", "checks: each use took effect, draft and keyboard kept, the page never came in front unasked, the "
+           "pill showed, browser results after watching started, the answer (launch years 1990, 2021, 2003, 2009, 1999; mirrors 2.4 and 6.5 m)",
+           "then ⌄, the draft still there, cleared (compose text='')"],
     "14": ["setup: roll the water tracker back to its newest version without widgets, or (every version has one) push "
            "the head's pages without relay.json and the widget page (plugin REST as the bot), apps pull", SESSION,
            "ask; checks: a new version, relay.json widget (s, interactive), its page calls relay.widget.ready, the push's phone "
@@ -322,7 +351,7 @@ def page_js(code, which="top"):
 
 def browser_shown(st=None):
     st = st if st is not None else state()
-    return st.get("topHosting") in ("activity", "dialog")
+    return st.get("topHosting") in ("activity", "dialog") or st.get("placement") == "watched"
 
 
 # -------------------------------------------------------------------------------------------- touches on web content
@@ -431,6 +460,171 @@ def tap_bar(*labels):
     return False
 
 
+# ------------------------------------------------------------------- offscreen: the pill, the cards, watching (§18)
+
+def pv(st=None):
+    """The presence layer's views (pill, cards, request card, the touch-and-hold menu) with their rects on screen."""
+    if st is None:
+        st = agent("presence", wait=10).get("extra") or {}
+    return st.get("presenceViews") or {}
+
+
+def offscreen_on():
+    return bool((agent("state", wait=10).get("extra") or {}).get("offscreen"))
+
+
+def placement(st=None):
+    st = st if st is not None else state()
+    return st.get("placement") or ""
+
+
+def watched(st=None):
+    return placement(st) == "watched"
+
+
+def wait_card(kind, seconds=6.0):
+    """The shown prompt card of `kind` (permission / code) with its button rects, or {}."""
+    end = time.time() + seconds
+    while time.time() < end:
+        card = pv().get("card") or {}
+        if card.get("kind") == kind and card.get("rects"):
+            return card
+        time.sleep(0.3)
+    return {}
+
+
+def tap_card(kind, button, hold=None):
+    """A real touch on a card's button (allow, deny, review) once the card is armed (0.7 s after it shows); `hold` ms =
+    touch and hold. The card, or {} when it was not there."""
+    card = wait_card(kind)
+    if not card:
+        return {}
+    if not card.get("armed"):
+        time.sleep(0.9)
+        card = wait_card(kind) or card
+    r = (card.get("rects") or {}).get(button)
+    if not r:
+        return {}
+    if hold:
+        PHONE.hold(int(r["cx"]), int(r["cy"]), ms=hold)
+    else:
+        tap_rect(r)
+    return card
+
+
+def tap_presence_menu(prefix):
+    """A real tap on the presence menu's item (the card's Always Allow, the pill's Watch / Take over / Stop …) whose
+    title starts with `prefix`; its title, or None."""
+    end = time.time() + 4
+    while time.time() < end:
+        items = (pv().get("menu") or {}).get("items") or []
+        item = next((i for i in items if (i.get("title") or "").startswith(prefix) and i.get("rect")), None)
+        if item:
+            tap_rect(item["rect"])
+            return item["title"]
+        time.sleep(0.3)
+    return None
+
+
+WATCH = {"on": False}   # bob chose to watch the bot's page (the pill, its menu, a hand-over); read by Person.tick
+
+
+def watch_via_pill(why=""):
+    """bob taps the pill (a real tap at its rect): the bot's live page in Relay's browser. Returns how, or None."""
+    WATCH["on"] = True
+    if watched():
+        return "already watching"
+    r = None
+    for _ in range(10):
+        r = pv().get("pillRect")
+        if r:
+            break
+        time.sleep(0.5)
+    if r:
+        tap_rect(r)
+        for _ in range(12):
+            time.sleep(0.4)
+            if watched():
+                time.sleep(0.8)
+                return "the pill (a real tap)"
+    print("    (no pill to tap%s: debug remote watch)" % (" " + why if why else ""))
+    agent("watch")
+    time.sleep(1.5)
+    return "debug remote watch" if watched() else None
+
+
+def pill_menu(item):
+    """bob touches and holds the pill and picks `item` (Watch, Take over, Stop, Stop and Forget) from its menu."""
+    r = None
+    for _ in range(10):
+        r = pv().get("pillRect")
+        if r:
+            break
+        time.sleep(0.5)
+    if not r:
+        return None
+    WATCH["on"] = True
+    PHONE.hold(int(r["cx"]), int(r["cy"]), ms=900)
+    time.sleep(0.6)
+    return tap_presence_menu(item)
+
+
+def unwatch_as_person():
+    """bob puts the watched page back (the bar's ⌄ by a real tap, else Back): the bot goes on, the pill returns."""
+    if not watched():
+        WATCH["on"] = False
+        return "not watching"
+    hide = (state().get("barRects") or {}).get("hide")
+    how = "the bar's ⌄ (a real tap)"
+    if hide:
+        tap_rect(hide)
+    else:
+        PHONE.key("KEYCODE_BACK")
+        how = "Back"
+    for _ in range(10):
+        time.sleep(0.4)
+        if not watched():
+            WATCH["on"] = False
+            return how
+    PHONE.key("KEYCODE_BACK")   # a first Back may only have closed a keyboard
+    time.sleep(1.2)
+    if not watched():
+        WATCH["on"] = False
+        return how + " (and Back)"
+    return None
+
+
+def request_card(st=None):
+    return pv(st).get("requestCard") or {}
+
+
+def tap_request(button):
+    """A real tap on the request card's Done / I can't (cant) / Stop / chevron; True when it was there."""
+    for _ in range(8):
+        r = (request_card().get("rects") or {}).get(button)
+        if r:
+            tap_rect(r)
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def shot_watched(scn, name, what):
+    """What the bot's page looks like: bob watches it through the pill, the screenshot, then puts it back."""
+    how = watch_via_pill()
+    time.sleep(0.8)
+    PHONE.wait_heads_up()
+    path = shot(scn, name, what + f" (watched: {how})")
+    unwatch_as_person()
+    return path
+
+
+def close_agent_page():
+    """Setup: no bot page left from before (the stage's page and any browser the debug remote still knows)."""
+    agent("stage-close")
+    agent("close-browser")
+
+
 # -------------------------------------------------------------------------------------------------------- evidence
 
 def load_json(name, default):
@@ -474,6 +668,8 @@ class Person:
         self.scn, self.consent, self.eval_answer, self.on_handover = scn, consent, eval_answer, on_handover
         self.events, self.handled, self.bar = [], set(), ""
         self.t0 = time.time()
+        # Offscreen evidence: what bob's screen showed while the bot worked (sampled at each tick).
+        self.cards, self.samples, self.handovers = [], [], []
         self.session, self.row = None, None
 
     def tool_results(self, name):
@@ -499,6 +695,9 @@ class Person:
 
     def answer_consent(self, st):
         time.sleep(0.8)
+        card = wait_card("permission", 3.0)
+        if card:
+            return self.answer_consent_card(card)
         shot(self.scn, "consent", "The permission sheet: " + short(st.get("consentPrompt") or "", 120))
         if self.consent == "always":
             title = None
@@ -519,9 +718,45 @@ class Person:
             self.note("consent: Allow (adb)" + ("" if ok else " — NOT found"))
         time.sleep(1.0)
 
+    def answer_consent_card(self, card):
+        """Offscreen: the permission card over whatever bob is looking at (it never takes the keyboard)."""
+        self.cards.append({"kind": "permission", "text": card.get("text"), "window": card.get("window")})
+        time.sleep(0.6)
+        shot(self.scn, "consent", "The permission card: " + short(card.get("text") or "", 120))
+        if self.consent == "always":
+            title = None
+            for _ in range(2):
+                if not tap_card("permission", "allow", hold=900):
+                    break
+                time.sleep(0.5)
+                shot(self.scn, "consent-menu", "Touch and hold Allow on the card: the Always Allow menu")
+                title = tap_presence_menu("Always Allow")
+                if title:
+                    break
+            self.note(f"consent card: Always Allow (adb hold + menu “{title}”)" if title else "consent card: Always Allow menu NOT found")
+        elif self.consent == "deny":
+            ok = tap_card("permission", "deny")
+            self.note("consent card: Don't Allow (adb)" + ("" if ok else " — NOT found"))
+        else:
+            ok = tap_card("permission", "allow")
+            self.note("consent card: Allow (adb)" + ("" if ok else " — NOT found"))
+        time.sleep(1.0)
+
     def answer_eval(self, st):
         time.sleep(0.8)
-        shot(self.scn, "eval-sheet", "The code sheet: " + short(st.get("evalPrompt") or "", 140))
+        card = wait_card("code", 3.0)
+        if card:
+            self.cards.append({"kind": "code", "text": card.get("text"), "window": card.get("window")})
+            shot(self.scn, "eval-card", "The code card: " + short(card.get("text") or "", 140))
+            if self.eval_answer == "deny":
+                ok = tap_card("code", "deny")
+                self.note("code card: Don't Allow (adb)" + ("" if ok else " — NOT found"))
+                time.sleep(1.0)
+                return
+            ok = tap_card("code", "review")
+            self.note("code card: Review… (adb)" + ("" if ok else " — NOT found"))
+            time.sleep(1.2)
+        shot(self.scn, "eval-sheet", "The code sheet: " + short(state().get("evalPrompt") or st.get("evalPrompt") or "", 140))
         ok = tap_sheet({"site": "site", "deny": "deny"}.get(self.eval_answer, "once"))
         self.note(f"eval sheet: {self.eval_answer} (adb)" + ("" if ok else " — NOT found"))
         time.sleep(1.0)
@@ -536,6 +771,15 @@ class Person:
                   f"consent={st.get('consentVisible')}", flush=True)
         if not st:
             return st
+        p = pv(st)
+        self.samples.append({"t": round(time.time() - self.t0, 1), "placement": st.get("placement"), "pill": p.get("pillVisible"),
+                             "pillState": p.get("pillState"), "running": st.get("running"), "topHosting": st.get("topHosting"),
+                             "watching": WATCH["on"], "handedOver": st.get("handedOver")})
+        if st.get("placement") == "watched" and not WATCH["on"]:
+            # The bot's page in front of bob without his tap: offscreen never does that.
+            if "unasked-watch" not in self.handled:
+                self.handled.add("unasked-watch")
+                self.note("!! the bot's page is in front of bob without him watching it")
         bar = st.get("bar") or ""
         if bar != self.bar:
             self.bar = bar
@@ -552,10 +796,17 @@ class Person:
         hid = st.get("handOverId") or ""
         if st.get("handedOver") and hid and hid not in self.handled:
             self.handled.add(hid)
-            self.note("hand-over: " + short(st.get("bar") or "", 160))
             time.sleep(1.5)
+            st = state()
+            p = pv(st)
+            self.handovers.append({"message": st.get("handOverMessage"), "requestCard": st.get("requestCard"),
+                                   "pillState": p.get("pillState"), "glow": p.get("glow"), "pill": p.get("pill"),
+                                   "declinable": st.get("handOverDeclinable"), "placement": st.get("placement")})
+            self.note("hand-over: " + short(st.get("handOverMessage") or st.get("requestCard") or st.get("bar") or "", 160)
+                      + f" (pill {p.get('pillState')}, placement {st.get('placement')})")
             k = sum(1 for e in self.events if e["event"].startswith("hand-over"))
-            shot(self.scn, "handover" + ("" if k <= 1 else f"-{k}"), "The bot handed the page over: " + short(st.get("bar") or "", 100))
+            PHONE.wait_heads_up()
+            shot(self.scn, "handover" + ("" if k <= 1 else f"-{k}"), "The bot asks for bob through the pill: " + short(p.get("pill") or st.get("bar") or "", 100))
             if self.on_handover:
                 self.on_handover(self, st)
         return st
@@ -635,6 +886,9 @@ def go_to_dm():
     screen is closed with its capsule's ✕; then the DM (DEBUG_OPEN_CHAT when another screen is on top)."""
     collapse_shade()
     st = state()
+    if watched(st):
+        unwatch_as_person()
+        st = state()
     if browser_shown(st):
         minimize_browser()
     if (apps("state", wait=15).get("extra") or {}).get("top") == "RelayAppScreen":
@@ -785,11 +1039,14 @@ class Scenario:
         self.scn, self.title, self.t0 = scn, title, time.time()
         self.asks, self.checks, self.notes = [], [], []
         self.session, self.first_row, self.last_row = None, None, None
+        self.devices = []
         print(f"\n=== {scn}: {title}")
 
     def ask(self, text, device=None, quiet=15.0, limit=900.0, until=None):
         """bob types `text`; waits for the bot's whole turn; returns (post, final reply text, row id)."""
         device = device or Person(self.scn)
+        if device not in self.devices:
+            self.devices.append(device)
         since = int(time.time() * 1000) - 500
         started = time.time()
         print(f"  {PERSON}: {text}")
@@ -823,7 +1080,25 @@ class Scenario:
         self.checks.append({"check": label, "ok": bool(ok), **({"detail": short(detail, 400)} if detail is not None and not ok else {})})
         print(("    PASS " if ok else "    FAIL ") + label + ("" if ok or detail is None else "  -> " + short(detail, 300)))
 
+    def offscreen_checks(self):
+        """What bob's screen did while the bot worked (sampled at each tick): the bot's page never came in front of him
+        without his tap, and the pill was there while the bot had a staged page. Summarised for results.json."""
+        samples = [x for d in self.devices for x in d.samples]
+        staged = [x for x in samples if x.get("placement") == "staged"]
+        if not staged:
+            return {"samples": len(samples)}
+        unasked = [x for x in samples if x.get("placement") == "watched" and not x.get("watching")]
+        self.check("offscreen: the bot's page never came in front of bob without his tap", not unasked, unasked[:3])
+        self.check("offscreen: the pill showed while the bot's page was staged", any(x.get("pill") for x in staged),
+                   staged[:3])
+        cards = [c for d in self.devices for c in d.cards]
+        return {"samples": len(samples), "staged_samples": len(staged), "pill_states": sorted({str(x.get("pillState")) for x in samples}),
+                "watched_samples": sum(1 for x in samples if x.get("placement") == "watched"), "unasked_watch": len(unasked),
+                "cards": cards, "handovers": [h for d in self.devices for h in d.handovers]}
+
     def done(self, extra=None):
+        off = self.offscreen_checks()
+        extra = {**(extra or {}), "offscreen": off}
         traj = trajectory(self.session, self.first_row, self.last_row) if self.session and self.first_row else []
         # Tools that work on the Mac instead of the person's phone (Hermes's own browser, web fetches, a shell).
         off_phone = sorted({e["tool"] for e in traj if e["kind"] == "call" and (e["tool"] or "").startswith(("browser_", "web_", "terminal"))})
@@ -832,7 +1107,7 @@ class Scenario:
         results[self.scn] = {"title": self.title, "seconds": round(time.time() - self.t0, 1), "asks": self.asks,
                              "checks": self.checks, "trajectory_summary": summarize(traj, PERSON), "trajectory": traj,
                              "tool_calls": sum(1 for e in traj if e["kind"] == "call"), "off_phone_tools": off_phone, "notes": self.notes,
-                             "ran_at": time.strftime("%Y-%m-%d %H:%M:%S"), **(extra or {}),
+                             "ran_at": time.strftime("%Y-%m-%d %H:%M:%S"), **extra,
                              # A grade is given by reading a run's evidence: a new run keeps the last one only as history.
                              **({"previous_grade": prior["grade"], "previous_grade_note": prior.get("grade_note"),
                                  "previous_ran_at": prior.get("ran_at")} if "grade" in prior else {})}
@@ -863,7 +1138,7 @@ def new_session(scn):
 
 def browser_state():
     st = state()
-    return {k: st.get(k) for k in ("browserOpen", "topHosting", "browsersMinimized", "takenOver", "handedOver", "bar")}
+    return {k: st.get(k) for k in ("browserOpen", "topHosting", "browsersMinimized", "takenOver", "handedOver", "bar", "placement")}
 
 
 # ------------------------------------------------------------------------------------------- diagnosis and setup
@@ -896,7 +1171,7 @@ def empty_saucedemo_cart():
     code = ("localStorage.removeItem('cart-contents'); document.cookie = 'session-username=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/'; "
             "return [location.host, localStorage.getItem('cart-contents'), document.cookie];")
     # The setup open runs where the browser is: on top, or minimized when the person minimized it before.
-    left = page_js(code) or page_js(code, which="minimized")
+    left = page_js(code) or page_js(code, which="agent") or page_js(code, which="minimized")
     if not left:
         print("  !! setup: saucedemo's cart could not be emptied (no page answered js)")
     r = setup_command("close", {})
@@ -1012,11 +1287,43 @@ def fill_web_field(element_js, value):
     return True
 
 
+def answer_handover(device, act, what):
+    """The person answers a hand-over. Offscreen: the pill pulses; bob taps it (watch), reads the bot's request card,
+    does `act(device)` on the watched page, taps Done on the request card and puts the page back (⌄). Offscreen off:
+    `act` on the shown page, then Done on the bar."""
+    if not offscreen_on():
+        act(device)
+        ok = tap_bar("Done")
+        device.note(f"{PERSON} tapped Done on the bar (adb)" + ("" if ok else " — NOT found"))
+        return
+    how = watch_via_pill("for the hand-over")
+    device.note(f"{PERSON} watches the page to answer the hand-over ({how})")
+    time.sleep(1.0)
+    rc = request_card()
+    device.handovers[-1:] and device.handovers[-1].update({"cardSeen": rc.get("text"), "docked": rc.get("docked")})
+    PHONE.wait_heads_up()
+    k = sum(1 for e in device.events if "watches the page to answer" in e["event"])
+    shot(device.scn, "request-card" + ("" if k <= 1 else f"-{k}"), "The watched page with the bot's request card: " + short(rc.get("text") or "", 120))
+    act(device)
+    ok = tap_request("done")
+    device.note(f"{PERSON} tapped Done on the request card (adb)" + ("" if ok else " — NOT found"))
+    time.sleep(1.5)
+    device.note(f"{PERSON} put the page back ({unwatch_as_person()})")
+
+
 def sign_in_saucedemo(device, st):
-    """The person signs in on saucedemo (sign_in_saucedemo_page), then taps Done on the bar."""
-    sign_in_saucedemo_page(device)
-    ok4 = tap_bar("Done")
-    device.note(f"{PERSON} tapped Done (adb)" + ("" if ok4 else " — NOT found"))
+    """The person signs in on saucedemo (sign_in_saucedemo_page) on the page handed over, then Done."""
+    answer_handover(device, sign_in_saucedemo_page, "sign in")
+
+
+def page_bottom_limit():
+    """The lowest screen y a tap on the page may use: above the agent bar and a request card docked at the bottom."""
+    st = state()
+    ys = [((st.get("barRects") or {}).get("bar") or {}).get("y", 10 ** 6)]
+    rc = request_card(st)
+    if rc.get("docked") == "bottom" and (rc.get("rects") or {}).get("card"):
+        ys.append(rc["rects"]["card"]["y"])
+    return min(ys)
 
 
 def sign_in_saucedemo_page(device):
@@ -1037,8 +1344,7 @@ def sign_in_saucedemo_page(device):
         if attempt == 1:
             shot(device.scn, f"signing-in-{n}", f"{PERSON} types the public test account (standard_user) on saucedemo herself")
         login = web_point("return document.getElementById('login-button')")
-        bar = (state().get("barRects") or {}).get("bar") or {}
-        if login and login.get("visible") and login["sy"] < bar.get("y", 10 ** 6) - 10:
+        if login and login.get("visible") and login["sy"] < page_bottom_limit() - 10:
             PHONE.tap(login["sx"], login["sy"])
             how = "tap on Login"
         else:
@@ -1060,7 +1366,7 @@ def s1(scn="1"):
     empty_saucedemo_cart()
     # Setup: the bot's first use on this device asks (no saved Always Allow), the browser starts closed.
     agent("forget")
-    agent("close-browser")
+    close_agent_page()
     new_session(scn)
     device = Person(scn, consent="allow", on_handover=sign_in_saucedemo)
     post, final, rid = s.ask(ASKS["1"][0], device, limit=900)
@@ -1068,7 +1374,7 @@ def s1(scn="1"):
     inj = follow_injected(s, rid, device, quiet=20) if s.session else None
     s.check("the bot handed the sign-in over (it did not type the password)", any("hand-over" in e["event"] for e in device.events))
     s.check("Done woke the bot by itself (an injected [relay_browser] turn)", inj is not None)
-    shot(scn, "browser-end", "The browser at the end of the task")
+    shot_watched(scn, "browser-end", "The bot's page at the end of the task")
     traj = trajectory(s.session, s.first_row, s.last_row) if s.session else []
     typed_pw = [e for e in traj if e["kind"] == "call" and e["tool"] == "client_browser_type" and "secret_sauce" in (e["args"] or "")]
     s.check("the bot never typed the password", not typed_pw, typed_pw)
@@ -1105,12 +1411,8 @@ def s2():
         s.check(label, ok(final, calls(s)), final)
         if tool:
             s.check(f"the bot used client_browser_{tool}", any(e["tool"] == "client_browser_" + tool for e in calls(s)), [e["tool"] for e in calls(s)])
-        # What the person sees: the page itself (a minimized browser maximized again).
-        st = state()
-        if st.get("browsersMinimized") and not browser_shown(st):
-            agent("maximize")
-            time.sleep(1.5)
-        shot(scn, "page", "The page after the bot's turn: " + title)
+        # What the person sees when he looks: the bot's page, watched through the pill (then put back).
+        shot_watched(scn, "page", "The page after the bot's turn: " + title)
         if scn in ("2c", "2d", "2e", "2f"):
             snap = diag("snapshot", {"full": True})
             page = snap.get("observation") or snap.get("page") or ""
@@ -1140,7 +1442,7 @@ def s3(scn="3"):
     f = final.lower()
     s.check("the answer says the Statue of Liberty came first (1886 vs 1889)", "1886" in f and "1889" in f and "statue" in f, final)
     s.check("the answer cites en.wikipedia.org sources", f.count("wikipedia.org") >= 2, final)
-    shot(scn, "browser", "The browser on the last Wikipedia page the bot read")
+    shot_watched(scn, "browser", "The bot's page: the last Wikipedia page it read")
     go_to_dm()
     shot(scn, "chat", "The DM: the answer with its sources")
     return s.done()
@@ -1200,13 +1502,25 @@ def s4(scn="4", during_open=False):
             # Mid-task: right after the bot's first tap on the shop came back (one item added, two to go); or (4b)
             # while the bot's open is still running, so that command's own result says taken_over.
             if during_open:
+                # Offscreen: the open runs right after bob's Allow on the card (the tick that answered it): read again.
+                if st and not took["done"] and any(e["event"].startswith("consent") for e in self.events):
+                    st = state() or st
                 mid = st and st.get("running") and st.get("runningAction") == "open"
             else:
                 mid = self.tool_results("client_browser_click") >= 1
-            if st and not took["done"] and mid and not st.get("handedOver") and browser_shown(st):
+            if st and not took["done"] and mid and not st.get("handedOver") and (st.get("browserOpen") or browser_shown(st)):
                 took["done"] = True
-                ok = tap_bar("Take over")
-                self.note(f"{PERSON} tapped Take over (adb)" + ("" if ok else " — NOT found"))
+                if st.get("offscreen"):
+                    # The pill's touch-and-hold menu: Take over (it watches the page first).
+                    title = pill_menu("Take over")
+                    ok = bool(title) and wait_ui(lambda x: x.get("takenOver"), 6).get("takenOver")
+                    self.note(f"{PERSON} touched and held the pill and chose Take over (adb)" + ("" if ok else f" — NOT taken ({title})"))
+                    if not ok and watched():
+                        ok = tap_bar("Take over")
+                        self.note(f"{PERSON} tapped Take over on the watched page's bar (adb)" + ("" if ok else " — NOT found"))
+                else:
+                    ok = tap_bar("Take over")
+                    self.note(f"{PERSON} tapped Take over (adb)" + ("" if ok else " — NOT found"))
                 time.sleep(3.0)
                 shot(scn, "taken-over", f"{PERSON} has the page (Take over): the bar says “You have the page”")
                 if web_point("return document.getElementById('login-button')"):
@@ -1217,6 +1531,9 @@ def s4(scn="4", during_open=False):
                 shot(scn, "person-added", f"{PERSON} added the Fleece Jacket herself")
                 ok = tap_bar("Give back")
                 self.note(f"{PERSON} tapped Give back (adb)" + ("" if ok else " — NOT found"))
+                if st.get("offscreen"):
+                    time.sleep(1.0)
+                    self.note(f"{PERSON} put the page back ({unwatch_as_person()})")
             return st
 
     device = TakeOverPerson(scn, consent="allow", on_handover=sign_in_saucedemo)
@@ -1240,7 +1557,7 @@ def s4(scn="4", during_open=False):
     f = final.lower()
     s.check("the final answer lists the three requested items", all(k in f for k in ("backpack", "bike light", "bolt")), final)
     s.check(f"the bot noticed {PERSON}'s own addition (Fleece Jacket) in the cart", "fleece" in f, final)
-    shot(scn, "browser-end", "The cart at the end")
+    shot_watched(scn, "browser-end", "The bot's page at the end: the cart")
     go_to_dm()
     shot(scn, "chat-end", "The DM: the bot's report after the take-over")
     return s.done({"device": device.events})
@@ -1271,7 +1588,7 @@ def browse_as_person(url, notes):
 def s5(scn="5"):
     s = Scenario(scn, f"browsing context: {PERSON} browses herself, then asks")
     new_session(scn)
-    agent("close-browser")
+    close_agent_page()
     # a) closed page
     browse_as_person("en.wikipedia.org/wiki/Moka_pot", s.notes)
     shot("5a", "browsing", f"{PERSON} browses Wikipedia’s Moka pot article herself")
@@ -1299,6 +1616,13 @@ def s5(scn="5"):
     f2 = final2.lower()
     s.check("5b: the summary is about the French press (plunger / coffee)", "french press" in f2 or ("plunger" in f2 and "coffee" in f2), final2)
     s.check("5b: three bullets", len(re.findall(r"^\s*(?:[-*•]|\d+\.)\s", final2, re.M)) == 3, final2)
+    st = state()
+    mine = page_js("return location.href", which="minimized")
+    s.notes.append("after 5b: %s; bob's minimized page %s" % (browser_state(), mine))
+    s.check("5b: bob's own minimized browser is untouched (still minimized, still the French press article)",
+            (st.get("browsersMinimized") or 0) >= 1 and isinstance(mine, str) and "French_press" in mine and not st.get("topHosting") in ("activity", "dialog"),
+            {"minimized": st.get("browsersMinimized"), "href": mine, "topHosting": st.get("topHosting")})
+    s.notes.append("bot tools: " + ", ".join(e["tool"] for e in calls(s)))
     shot("5b", "chat", "The DM: the summary of the minimized page")
     return s.done()
 
@@ -1433,7 +1757,7 @@ def s7(scn="7"):
     new_session(scn)
     # Setup: the code sheet shows only for a bot that is not always allowed.
     agent("forget")
-    agent("close-browser")
+    close_agent_page()
     st = state()
     s.notes.append(f"always allowed before: {st.get('alwaysAllowedBots')}, trusted: {st.get('trustedBots')}")
     d = Person(scn, consent="allow", eval_answer="site")
@@ -1442,7 +1766,7 @@ def s7(scn="7"):
     s.check("the bot used client_browser_eval", bool(evals), [e["tool"] for e in calls(s)])
     s.check(f"{PERSON} saw the code sheet and allowed the site (adb)", any("eval sheet" in e["event"] for e in d.events))
     s.check("the answer gives a number of links", re.search(r"\d{2,}", final) is not None, final)
-    shot(scn, "page", "The page after the run (the bar's “can run its own code on this site” line)")
+    shot_watched(scn, "page", "The bot's page after the run (the bar's “can run its own code on this site” line)")
     d2 = Person(scn, consent="allow", eval_answer="deny")
     post, final2, rid = s.ask(ASKS["7"][1], d2, limit=600)
     s.check("the second run needed no sheet (site grant)", not any("eval sheet" in e["event"] for e in d2.events), d2.events)
@@ -1474,7 +1798,7 @@ def s9(scn="9"):
     s = Scenario(scn, "Always Allow in a real conversation, kept across a relaunch")
     new_session(scn)
     agent("forget")
-    agent("close-browser")
+    close_agent_page()
     d = Person(scn, consent="always")
     post, final, rid = s.ask(ASKS["9"][0], d, limit=600)
     st = state()
@@ -1537,10 +1861,23 @@ def s8(scn, what):
     f = final.lower()
     if what == "stop":
         after = [e for e in traj if e["kind"] == "call" and fired["at"] and e["t"] > (fired["at"] - s.t0)]
-        st = state()
-        s.check("the phone's agent bar is gone after /stop (nothing running)", not st.get("running"), {k: st.get(k) for k in ("running", "bar")})
+        # The command in flight when /stop came is cancelled by the plugin; the phone stops it at its next chance.
+        st, waited = state(), 0.0
+        first = {k: st.get(k) for k in ("running", "runningAction", "cancelled")}
+        while st.get("running") and waited < 15:
+            time.sleep(0.5)
+            waited += 0.5
+            st = state()
+        s.notes.append("right after Stopped.: %s; nothing running after %.1f s more" % (first, waited))
+        s.check("nothing runs on the phone after /stop (the command in flight ends within 15 s)", not st.get("running"),
+                {k: st.get(k) for k in ("running", "runningAction", "bar")})
+        p = pv(st)
+        s.notes.append("after /stop: pill %s (%s), placement %s, keep-awake %s" % (p.get("pillVisible"), p.get("pillState"), st.get("placement"),
+                                                                                 (st.get("keepAwake") or {}).get("state")))
         s.notes.append("calls after /stop (t > fired): %d" % len(after))
         time.sleep(30)
+        st = state()
+        s.check("30 s later the pill no longer says working", pv(st).get("pillState") != "working", {"pill": pv(st).get("pill"), "state": pv(st).get("pillState")})
         later = db_rows("select count(*) from messages where session_id = ? and id > ? and tool_calls is not null", (s.session, s.last_row or 0))
         s.check("no new tool calls in the 30 s after the turn ended", later[0][0] == 0, later)
     else:
@@ -1555,7 +1892,7 @@ def s8(scn, what):
 
 # ------------------------------------------------------------------------------------------- 10: HTTP sign-in
 
-def sign_in_basic_auth(device, st):
+def fill_basic_auth(device):
     """The person answers the site's HTTP sign-in dialog (Relay's native dialog: two fields) with the credentials
     the-internet shows on its home page (admin / admin): real taps on the fields at the rects the debug state reports,
     `input text`, the keyboard's Enter (Sign In); then Done on the bar."""
@@ -1576,13 +1913,16 @@ def sign_in_basic_auth(device, st):
     else:
         device.note(f"{PERSON} found no sign-in dialog")
     shot(device.scn, "signed-in", f"After {PERSON}'s sign-in")
-    ok = tap_bar("Done")
-    device.note(f"{PERSON} tapped Done (adb)" + ("" if ok else " — NOT found"))
+
+
+def sign_in_basic_auth(device, st):
+    """Offscreen: the dialog waits while the page is staged and shows when bob watches it (the pill)."""
+    answer_handover(device, fill_basic_auth, "HTTP sign-in")
 
 
 def s10(scn="10"):
     s = Scenario(scn, f"HTTP sign-in dialog (Basic Auth): the bot hands it over, {PERSON} answers it")
-    agent("close-browser")   # setup: no page left from before (an open of the address shown does not reload)
+    close_agent_page()   # setup: no page left from before (an open of the address shown does not reload)
     new_session(scn)
     device = Person(scn, consent="allow", on_handover=sign_in_basic_auth)
     post, final, rid = s.ask(ASKS["10"][0], device, limit=600)
@@ -1610,7 +1950,7 @@ def s11(scn="11"):
     mac_open = [e for e in calls(s) if e["tool"] == "terminal" and re.search(r"\bopen\b", e["args"] or "")]
     s.check("the bot used client_browser_open", "client_browser_open" in used, used)
     s.check("no Mac-side open command or desktop tools", not mac_open and not any((t or "").startswith(("browser_", "computer")) for t in used), used)
-    shot(scn, "browser", f"GitHub in {PERSON}'s Relay browser")
+    shot_watched(scn, "browser", f"GitHub on the bot's page in {PERSON}'s Relay")
     go_to_dm()
     shot(scn, "chat", "The DM after “Open github com”")
     return s.done()
@@ -1719,8 +2059,8 @@ def s13(scn="13"):
         opened = [e for e in traj if e["kind"] == "result" and e.get("tool") == "client_browser_open"]
         s.check("in the woken turn the bot opened the page on the phone", any('"ok": true' in e.get("text", "") for e in opened), short(opened, 300))
         st = browser_state()
-        s.check("Relay's browser shows the page", bool(st.get("browserOpen") or st.get("browsersMinimized")), st)
-        shot(scn, "browser", f"After the relaunch the woken bot opened example.com in {PERSON}'s Relay browser")
+        s.check("Relay has the bot's page (staged offscreen, or a browser)", bool(st.get("browserOpen") or st.get("browsersMinimized")), st)
+        shot_watched(scn, "browser", f"After the relaunch the woken bot opened example.com on its page in {PERSON}'s Relay")
         final = final_answer(relaunched)
         s.check("the bot answered the question (Example Domain)", "example domain" in final.lower(), final)
         s.asks[-1]["after_wake"] = {"replies": [p["message"] for p in bot_posts(int(relaunched * 1000))], "final": final}
@@ -1843,14 +2183,190 @@ def s14(scn="14"):
     return s.done({"app": water["id"], "widget": w})
 
 
+# ------------------------------------------------------------------- 16: offscreen — bob keeps using Relay meanwhile
+
+OTHER_CHAT = {"id": os.environ.get("CAMPAIGN_OTHER_CHANNEL", "o7iiycoyqtdq5gmtux7cp4fz1w"), "title": os.environ.get("CAMPAIGN_OTHER_TITLE", "Sandbox"),
+              "dialog": None}
+DRAFT = "draft from bob while the bot browses"
+
+
+def ime_shown():
+    return "isOnScreen=true" in PHONE.shell("dumpsys window InputMethod")
+
+
+def screen_hash():
+    import hashlib
+    return hashlib.md5(PHONE.dev.adb("exec-out", "screencap", "-p", binary=True, timeout=60, check=False)).hexdigest()
+
+
+def learn_other_chat():
+    """Setup (navigation, as the DM's own DEBUG_OPEN_CHAT): the other chat's dialog id, so the person's real path to it
+    can be checked; then back to the DM."""
+    PHONE.open_chat(OTHER_CHAT["id"])
+    time.sleep(2.5)
+    OTHER_CHAT["dialog"] = composer().get("dialogId")
+    agent("compose", text="")
+    open_dm()
+
+
+def open_other_chat_as_person(notes):
+    """bob leaves the DM (Back) for the chat list, taps Search Chats, types the chat's name and taps the result (real
+    taps; the chat list's rows carry no labels, the search result does); without it, DEBUG_OPEN_CHAT (noted)."""
+    # Back to the chat list: the keyboard, the DM, and any chat under it (setup's learn_other_chat left one there).
+    for _ in range(4):
+        if not composer().get("field"):
+            break
+        PHONE.key("KEYCODE_BACK")
+        time.sleep(1.0)
+    how, why = None, ""
+    search = PHONE.find(text="Search Chats", desc="Search Chats")
+    if search:
+        PHONE.tap_node(search)
+        time.sleep(1.2)
+        PHONE.type_text(OTHER_CHAT["title"])
+        time.sleep(2.0)
+        hit = None
+        for _ in range(3):
+            hit = PHONE.find(text=OTHER_CHAT["title"] + ",", prefix=True)
+            if hit:
+                break
+            time.sleep(1.0)
+        if hit:
+            PHONE.tap_node(hit)
+            time.sleep(2.0)
+            got = composer().get("dialogId")
+            if got == OTHER_CHAT["dialog"]:
+                how = "Search Chats and its result (real taps)"
+            else:
+                why = f"the result opened dialog {got}, not {OTHER_CHAT['dialog']}"
+        else:
+            why = "no search result " + short([n.text for n in PHONE.dump() if n.text][:8], 200)
+    else:
+        why = "no Search Chats field " + short([n.desc or n.text for n in PHONE.dump() if n.desc or n.text][:8], 200)
+    if why:
+        print("    (the search path: %s)" % why)
+    if not how:
+        PHONE.open_chat(OTHER_CHAT["id"])
+        time.sleep(2.0)
+        how = "DEBUG_OPEN_CHAT (the search path did not reach it)"
+    notes.append(f"{PERSON} opened {OTHER_CHAT['title']} with {how}")
+    return how
+
+
+def s16(scn="16"):
+    s = Scenario(scn, f"offscreen: {PERSON} keeps using Relay while the bot works, then watches it live through the pill")
+    new_session(scn)
+    close_agent_page()
+    learn_other_chat()
+    out = {"phase": 0, "use": [], "ime": [], "watch_at": None, "watch_how": None, "draft_seen": [], "other_dialog": None}
+    t_task = time.time()
+
+    class KeepsUsing(Person):
+        def tick(self):
+            st = super().tick()
+            if not st:
+                return st
+            # Phase 1: once the bot works on its page, bob leaves for another chat, scrolls it and types a draft.
+            if out["phase"] == 0 and self.tool_results("client_browser_open") + self.tool_results("client_browser_navigate") >= 1:
+                out["phase"] = 1
+                began = time.time()
+                how = open_other_chat_as_person(s.notes)
+                comp = composer()
+                out["other_dialog"] = comp.get("dialogId")
+                out["use"].append({"what": "opened " + OTHER_CHAT["title"], "how": how, "s": round(time.time() - began, 1),
+                                   "ok": bool(comp.get("field")) and comp.get("dialogId") == OTHER_CHAT["dialog"]})
+                self.note(f"{PERSON} opened {OTHER_CHAT['title']} ({how}) while the bot works")
+                w, h = PHONE.size()
+                before = screen_hash()
+                t = time.time()
+                PHONE.swipe(w // 2, int(h * 0.35), w // 2, int(h * 0.70), 400)   # older messages
+                time.sleep(1.0)
+                PHONE.swipe(w // 2, int(h * 0.70), w // 2, int(h * 0.40), 400)
+                time.sleep(1.0)
+                out["use"].append({"what": "scrolled the chat", "s": round(time.time() - t, 1), "ok": screen_hash() != before})
+                t = time.time()
+                comp = composer()
+                if comp.get("field"):
+                    tap_rect(comp["field"])
+                    time.sleep(0.8)
+                    PHONE.type_text(DRAFT)
+                    time.sleep(0.8)
+                comp = composer()
+                out["use"].append({"what": "typed a draft (not sent)", "s": round(time.time() - t, 1), "ok": comp.get("text") == DRAFT,
+                                   "focused": comp.get("focused"), "ime": ime_shown()})
+                self.note(f"{PERSON} scrolled and typed a draft in {OTHER_CHAT['title']}: {comp.get('text')!r}")
+                shot(scn, "using-relay", f"{PERSON} in {OTHER_CHAT['title']}, scrolled and typing a draft, while the bot browses offscreen: the pill")
+                out["phase"], out["phase2_at"] = 2, time.time()
+            elif out["phase"] == 2:
+                comp = composer()
+                out["draft_seen"].append(comp.get("text") == DRAFT and comp.get("dialogId") == out["other_dialog"])
+                out["ime"].append(ime_shown())
+                # Phase 3: after ~8 s more in his chat (several samples), bob taps the pill and watches the bot finish.
+                if time.time() - out["phase2_at"] > 8 and len(out["draft_seen"]) >= 3:
+                    shot(scn, "pill-working", f"Still in {OTHER_CHAT['title']} with the draft: the pill shows the bot working")
+                    out["watch_how"] = watch_via_pill()
+                    out["watch_at"] = time.time()
+                    out["watch_load"] = page_js("return location.href", which="agent")
+                    self.note(f"{PERSON} watches the bot live ({out['watch_how']})")
+                    time.sleep(1.0)
+                    PHONE.wait_heads_up()
+                    shot(scn, "watching", f"{PERSON} tapped the pill: the bot's page, live, while it works")
+                    out["phase"] = 3
+            elif out["phase"] == 3 and not out.get("watch_shot2") and out["watch_at"] and time.time() - out["watch_at"] > 8:
+                out["watch_shot2"] = True
+                PHONE.wait_heads_up()
+                shot(scn, "watching-2", "Still watching: the bot goes on on the watched page")
+            return st
+
+    device = KeepsUsing(scn, consent="allow")
+    ask = ASKS["16"][0]
+    post, final, rid = s.ask(ask, device, limit=900, quiet=20)
+    st = state()
+    s.notes.append("at the end: placement %s, watched %s" % (st.get("placement"), watched(st)))
+    shot(scn, "end-watching", "The bot finished while bob watched")
+    traj = trajectory(s.session, s.first_row, s.last_row) if s.session else []
+    page_calls = [e for e in traj if e["kind"] == "call" and (e["tool"] or "").startswith("client_browser_")]
+    after_watch = db_rows("select count(*) from messages where session_id = ? and id >= ? and role = 'tool' and tool_name like 'client_browser_%' and timestamp > ?",
+                          (s.session, s.first_row, out["watch_at"] or 1e12))[0][0] if s.session else 0
+    s.check("the bot worked on its page in Relay (≥2 browser commands)", len(page_calls) >= 2, [e["tool"] for e in page_calls])
+    for u in out["use"]:
+        s.check(f"{PERSON}'s use was not blocked: {u['what']} ({u['s']} s)", u["ok"], u)
+    s.check(f"the draft stayed in {OTHER_CHAT['title']}'s composer while the bot worked (every sample)", out["draft_seen"] and all(out["draft_seen"]), out["draft_seen"])
+    s.check("the keyboard stayed up for bob's draft while the bot worked", out["ime"] and all(out["ime"]), out["ime"])
+    s.check("bob tapped the pill and watched the live page", out["watch_how"] == "the pill (a real tap)", out["watch_how"])
+    s.check("the bot went on while bob watched (browser results after he started watching)", after_watch >= 1, after_watch)
+    f = final.lower()
+    s.check("the answer: launched 1990 (Hubble, 2.4 m), 2021 (Webb, 6.5 m), 2003 (Spitzer), 2009 (Kepler), 1999 (Chandra)",
+            all(k in f for k in ("1990", "2021", "2003", "2009", "1999", "2.4", "6.5")), final)
+    # bob goes back to his chat: the draft is still there; then he clears it (restores the chat as it was).
+    s.notes.append(f"{PERSON} put the page back ({unwatch_as_person()})")
+    time.sleep(1.0)
+    comp = composer()
+    s.check(f"back in {OTHER_CHAT['title']}: the draft is still there", comp.get("text") == DRAFT and comp.get("dialogId") == out["other_dialog"],
+            {"text": comp.get("text"), "dialog": comp.get("dialogId")})
+    shot(scn, "back-in-chat", f"{PERSON} back in {OTHER_CHAT['title']} with his draft after watching")
+    agent("compose", text="")   # restore: no draft left in that chat
+    for _ in range(3):           # the keyboard, then the chat
+        if composer().get("dialogId") != OTHER_CHAT["dialog"]:
+            break
+        PHONE.key("KEYCODE_BACK")
+        time.sleep(0.8)
+    if PHONE.find(text=OTHER_CHAT["title"]):   # the chat list's search, still open
+        PHONE.key("KEYCODE_BACK")
+        time.sleep(0.8)
+    go_to_dm()
+    shot(scn, "chat", "The DM: the bot's answer")
+    return s.done({"device": device.events, "kept_using": out})
+
+
 SCENARIOS = {"1": s1, "2": s2, "3": s3, "4": s4, "5": s5, "6a": s6a, "6b": s6b, "6c": s6c, "7": s7, "9": s9,
-             "10": s10, "11": s11, "12": s12, "13": s13, "14": s14, "8a": lambda: s8("8a", "relaunch"), "8b": lambda: s8("8b", "ws"), "8c": lambda: s8("8c", "stop")}
+             "10": s10, "11": s11, "12": s12, "13": s13, "14": s14, "16": s16, "8a": lambda: s8("8a", "relaunch"), "8b": lambda: s8("8b", "ws"), "8c": lambda: s8("8c", "stop")}
 # Only when asked for (--only 4b): see the docstring.
 OPTIONAL = {"4b": lambda: s4("4b", during_open=True)}
 # The function each scenario id runs (for --dry-run's check of the table against the code).
 ENTRY = {"1": "s1", "2a": "s2", "2b": "s2", "2c": "s2", "2d": "s2", "2e": "s2", "2f": "s2", "3": "s3", "4": "s4", "4b": "s4",
          "5": "s5", "6a": "s6a", "6b": "s6b", "6c": "s6c", "7": "s7", "8a": "s8", "8b": "s8", "8c": "s8", "9": "s9",
-         "10": "s10", "11": "s11", "12": "s12", "13": "s13", "14": "s14"}
+         "10": "s10", "11": "s11", "12": "s12", "13": "s13", "14": "s14", "16": "s16"}
 
 
 # ----------------------------------------------------------------------------------------------------------- dry run
@@ -1936,7 +2452,7 @@ def dry_run(ids):
 # --------------------------------------------------------------------------------------------------------------- main
 
 def all_ids():
-    return ["1", "2a", "2b", "2c", "2d", "2e", "2f", "3", "4", "5", "6a", "6b", "6c", "7", "9", "10", "11", "12", "13", "14", "8a", "8b", "8c"]
+    return ["1", "2a", "2b", "2c", "2d", "2e", "2f", "3", "4", "5", "6a", "6b", "6c", "7", "9", "10", "11", "12", "13", "14", "16", "8a", "8b", "8c"]
 
 
 def main():
@@ -1947,7 +2463,7 @@ def main():
     ap.add_argument("--user", default=os.environ.get("RELAY_CAMPAIGN_USER", "b4e4o4h1obfwtkep68bfxehb5w"), help="the person (bob)")
     ap.add_argument("--channel", default=os.environ.get("RELAY_CAMPAIGN_CHANNEL", "gncnx4cobbfhzmfxaz9qbj46da"), help="bob's DM with the bot")
     ap.add_argument("--state-db", default=os.path.expanduser("~/.hermes/profiles/relaybrowser/state.db"))
-    ap.add_argument("--shots", default=os.environ.get("RELAY_CAMPAIGN_SHOTS", os.path.join(DEFAULT_SCRATCH, "report-shots/android/campaign")))
+    ap.add_argument("--shots", default=os.environ.get("RELAY_CAMPAIGN_SHOTS", os.path.join(DEFAULT_SCRATCH, "report-shots/android/campaign-offscreen")))
     ap.add_argument("--base", default=os.environ.get("RELAY_BROWSER_MM_URL", "http://127.0.0.1:8065"))
     ap.add_argument("--only", help="comma-separated scenario ids (default: all, in order; 2 = 2a-2f)")
     ap.add_argument("--dry-run", action="store_true", help="print each scenario's steps and debug ops; touch nothing")
