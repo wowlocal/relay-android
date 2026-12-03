@@ -10,8 +10,12 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.webkit.WebView;
 import android.widget.FrameLayout;
+
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -547,19 +551,77 @@ final class RelayAgentPresence {
                 });
         requestView.setTag(key);
         requestViewer = viewer;
-        boolean bottom = Boolean.TRUE.equals(card.ringTop);
+        // O4 (the lead's decision): docked at the bottom of the watched page unless a ringed element is in the bottom
+        // half; then at the top, away from it. No ring (no index, or not in the observation) → the bottom, so the card
+        // never covers the page's top content (it covered "Continue as Test User" when it sat at the top).
+        boolean bottom = !Boolean.FALSE.equals(card.ringTop);
+        requestView.setDockedBottom(bottom);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 bottom ? Gravity.BOTTOM : Gravity.TOP);
         lp.leftMargin = lp.rightMargin = AndroidUtilities.dp(10);
         if (bottom) {
-            // Above the bar (64 dp over the navigation bar, about 76 dp tall).
+            // Above the bar (64 dp over the navigation bar, about 76 dp tall) until the first frame places it exactly.
             lp.bottomMargin = AndroidUtilities.dp(64 + 84) + AndroidUtilities.navigationBarHeight;
         } else {
             // Under the browser's action bar.
             lp.topMargin = AndroidUtilities.statusBarHeight + AndroidUtilities.dp(64);
         }
         viewer.sheet.windowView.addView(requestView, lp);
+        if (bottom) dockAtBottom(viewer.sheet.windowView, requestView);
         requestView.bringToFront();
+    }
+
+    /**
+     * Keeps a bottom-docked request card right above the agent bar on the same page (8 dp gap), else above the
+     * navigation bar and the keyboard; checked before every frame, the layout changes only when the place does. While
+     * it is docked there the bar's placement ends the page's WebView above the card ({@link #dockedCardTop}), so the
+     * card covers none of the page.
+     */
+    private static void dockAtBottom(final ViewGroup parent, final RequestCard card) {
+        card.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                if (card.getParent() != parent || requestView != card) {
+                    card.getViewTreeObserver().removeOnPreDrawListener(this);
+                    return true;
+                }
+                int[] loc = new int[2];
+                parent.getLocationInWindow(loc);
+                int parentBottom = loc[1] + parent.getHeight();
+                int limit;
+                View bar = RelayAgentUi.currentBar();
+                if (bar != null && bar.getParent() == parent && bar.isShown() && bar.getHeight() > 0) {
+                    int[] bl = new int[2];
+                    bar.getLocationInWindow(bl);
+                    limit = bl[1] - AndroidUtilities.dp(8);
+                } else {
+                    WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(parent);
+                    int ime = insets != null && insets.isVisible(WindowInsetsCompat.Type.ime()) ? insets.getInsets(WindowInsetsCompat.Type.ime()).bottom : 0;
+                    int nav = insets != null ? insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom : AndroidUtilities.navigationBarHeight;
+                    limit = parent.getRootView().getHeight() - Math.max(nav, ime) - AndroidUtilities.dp(8);
+                }
+                int margin = Math.max(0, parentBottom - limit);
+                ViewGroup.LayoutParams lp = card.getLayoutParams();
+                if (lp instanceof FrameLayout.LayoutParams && ((FrameLayout.LayoutParams) lp).bottomMargin != margin) {
+                    ((FrameLayout.LayoutParams) lp).bottomMargin = margin;
+                    card.setLayoutParams(lp);
+                    return false;
+                }
+                return true;
+            }
+        });
+    }
+
+    /**
+     * The window y of the top of a request card docked at the bottom of {@code parent} (the page's window view), or -1:
+     * the agent bar's placement ends the page above it.
+     */
+    static int dockedCardTop(ViewGroup parent) {
+        RequestCard c = requestView;
+        if (c == null || c.getParent() != parent || !c.dockedBottom() || !c.isShown() || c.getHeight() <= 0) return -1;
+        int[] loc = new int[2];
+        c.getLocationInWindow(loc);
+        return loc[1];
     }
 
     // MARK: Debug
@@ -592,6 +654,7 @@ final class RelayAgentPresence {
             JsonObject c = new JsonObject();
             c.addProperty("kind", card.kind());
             c.addProperty("text", card.debugText());
+            c.addProperty("more", card.moreText());
             c.addProperty("armed", card.armed());
             c.addProperty("earlyTaps", card.earlyTaps());
             JsonObject rects = new JsonObject();
@@ -614,6 +677,8 @@ final class RelayAgentPresence {
         if (rq != null && rq.getParent() != null) {
             JsonObject r = new JsonObject();
             r.addProperty("text", rq.debugText());
+            r.addProperty("docked", rq.dockedBottom() ? "bottom" : "top");
+            r.addProperty("collapsed", rq.collapsed());
             JsonObject rects = new JsonObject();
             for (String id : new String[]{"done", "cant", "stop", "chevron", "card"}) {
                 Rect rr = rq.rectOf(id);

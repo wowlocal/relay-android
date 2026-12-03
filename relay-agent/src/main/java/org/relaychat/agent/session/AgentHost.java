@@ -338,7 +338,8 @@ public final class AgentHost {
     /**
      * The request card on a watched, handed-over page (§5.5): the bot, the page's real host, its cleaned message (else
      * its reason, else a default), Done / I can't (only with the plugin's {@code handover_declined}) / Stop; where the
-     * ringed element is ({@code ringTop}: in the top half, so the card goes to the bottom; null: no ring).
+     * ringed element is ({@code ringTop}: true in the top half, false in the bottom half, null no ring). The host docks
+     * the card at the bottom of the page unless {@code ringTop} is false (then at the top, away from the ring; O4).
      */
     public static final class RequestCard {
         public final String botName;

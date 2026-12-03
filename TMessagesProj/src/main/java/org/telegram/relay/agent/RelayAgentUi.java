@@ -386,7 +386,8 @@ final class RelayAgentUi implements AgentHost.Ui {
                 // Never over the person's screen as a sheet, never taking the keyboard (§5.5).
                 org.relaychat.agent.android.ui.PromptCard view = new org.relaychat.agent.android.ui.PromptCard(activity, theme(), "permission",
                         botName + " wants to use your browser", host != null && !host.isEmpty() ? "It wants to open " + host : "It wants to open pages for you",
-                        detail, null, new String[]{"deny", "allow"}, new String[]{"Don't Allow", "Allow"});
+                        // Behind More: the sheet's text with its touch-and-hold hint (Always Allow is still a touch and hold).
+                        detail + "\n\n" + org.relaychat.agent.android.ui.ConsentCard.HINT, null, new String[]{"deny", "allow"}, new String[]{"Don't Allow", "Allow"});
                 final RelayAgentPresence.Card card = new RelayAgentPresence.Card(account, view, "permission", botName, host);
                 prompt.card = card;
                 view.setListener(new org.relaychat.agent.android.ui.PromptCard.Listener() {
@@ -643,7 +644,12 @@ final class RelayAgentUi implements AgentHost.Ui {
                 // While the keyboard is up the bar sits on the page right above it: the page's visible area ends above
                 // the bar, so the field the person types into is scrolled into view above it, not under it.
                 int barTop = parentBottom - margin - b.getHeight();
-                return !insetWebView(ime > 0 && b.isShown() && b.getHeight() > 0 ? barTop - AndroidUtilities.dp(8) : -1);
+                int limit = ime > 0 && b.isShown() && b.getHeight() > 0 ? barTop - AndroidUtilities.dp(8) : -1;
+                // O4: a request card docked at the bottom sits above the bar; the page ends above the card (keyboard
+                // up or not), so the card covers none of it and the field the person types into stays in view.
+                int cardTop = RelayAgentPresence.dockedCardTop(parent);
+                if (cardTop >= 0) limit = limit < 0 ? cardTop - AndroidUtilities.dp(8) : Math.min(limit, cardTop - AndroidUtilities.dp(8));
+                return !insetWebView(limit);
             }
         };
         b.getViewTreeObserver().addOnPreDrawListener(barPlacement);
@@ -800,7 +806,11 @@ final class RelayAgentUi implements AgentHost.Ui {
         // A bar left on a closed browser's (detached) window view is not on screen: not reported.
         boolean barUp = b != null && b.getParent() != null && b.isAttachedToWindow();
         out.addProperty("barView", barUp ? b.debugText() : "");
-        if (barUp) {
+        // Offscreen: a bar on a staged page is in the 1 px holder, not on screen: no rects to tap (O4).
+        RelayAgentStage.Entry barEntry = barUp ? RelayAgentStage.entryOf(barViewer.get()) : null;
+        boolean barStaged = barEntry != null && barEntry.placement == RelayAgentStage.Placement.STAGED;
+        out.addProperty("barStaged", barStaged);
+        if (barUp && !barStaged) {
             JsonObject rects = new JsonObject();
             for (String name : new String[]{"take-over", "give-back", "done", "stop", "hide", "bar"}) {
                 Rect r = b.rectOf(name);

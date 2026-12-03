@@ -356,8 +356,8 @@ public final class Executor {
                     if (e != null) {
                         page.reveal(index);
                         page.highlight(index);
-                        // The card goes to the bottom when the ring is in the top half (an element revealed from out of
-                        // view lands in the middle: the card stays on top).
+                        // The card docks at the bottom unless the ring is in the bottom half (then at the top, away from
+                        // it); an element revealed from out of view lands in the middle: the card goes to the top.
                         ringTop = e.inView && before != null && before.viewportHeight > 0 && e.y + e.h / 2 < before.viewportHeight / 2;
                         ringNote = " " + label(index) + " is ringed for them.";
                     } else {

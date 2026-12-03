@@ -264,6 +264,12 @@ public final class PromptCard extends LinearLayout {
     }
 
     /** The card as the person reads it (debug state). */
+    /** The text behind "More" (the old sheet's detail), for the debug state. */
+    public String moreText() {
+        CharSequence t = detail != null ? detail.getText() : null;
+        return t != null ? t.toString() : "";
+    }
+
     public String debugText() {
         StringBuilder b = new StringBuilder(titleText);
         if (detailText != null && !detailText.isEmpty()) b.append(" | ").append(detailText);

@@ -14,8 +14,9 @@ import android.widget.TextView;
 /**
  * The bot's request over a handed-over page (docs/relay/AGENT-OFFSCREEN.md §5.5, iOS {@code AgentRequestCard}): the
  * bot's initial and name, "on &lt;host&gt;" (the page's real host), its message, and Done, I can't (only when the plugin
- * carries {@code declined}) and Stop. A chevron collapses it to one line. The host puts it at the top of the page, or
- * at the bottom when the ringed element is in the top half. Nothing here is focusable: the person types into the page.
+ * carries {@code declined}) and Stop. A chevron collapses it to one line. The host docks it at the bottom of the page
+ * (above the bar, the navigation bar and the keyboard), or at the top when the ringed element is in the bottom half.
+ * Nothing here is focusable: the person types into the page.
  */
 public final class RequestCard extends LinearLayout {
     public interface Listener {
@@ -34,6 +35,7 @@ public final class RequestCard extends LinearLayout {
     private final TextView stop;
     private final String text;
     private boolean collapsed;
+    private boolean dockedBottom;
 
     public RequestCard(Context context, SheetTheme theme, String botName, String host, String messageText, boolean declinable, final Listener listener) {
         super(context);
@@ -157,7 +159,22 @@ public final class RequestCard extends LinearLayout {
         collapsed = c;
         message.setMaxLines(c ? 1 : 8);
         buttons.setVisibility(c ? GONE : VISIBLE);
-        chevron.setText(c ? "⌄" : "⌃");
+        updateChevron();
+    }
+
+    /** Docked at the bottom edge: the chevron points down to fold the card towards that edge, up to unfold it. */
+    public void setDockedBottom(boolean bottom) {
+        dockedBottom = bottom;
+        updateChevron();
+    }
+
+    public boolean dockedBottom() {
+        return dockedBottom;
+    }
+
+    private void updateChevron() {
+        boolean pointsUp = dockedBottom ? collapsed : !collapsed;
+        chevron.setText(pointsUp ? "⌃" : "⌄");
     }
 
     public boolean collapsed() {
