@@ -418,6 +418,9 @@ public final class BrowsingContext {
     }
 
     public void addSnapshot(Snapshot snapshot) {
+        // A bot's page is not the person's browsing: its text is never kept (page_text with its address would hand
+        // one bot's task page to another after it closed; AGENT-TASKS.md "The browsing context", iOS c843eaf9b8).
+        if (botPage(snapshot.key)) return;
         synchronized (this) {
             for (int i = snapshots.size() - 1; i >= 0; i--) {
                 if (snapshots.get(i).key.equals(snapshot.key)) snapshots.remove(i);
@@ -460,6 +463,29 @@ public final class BrowsingContext {
             if (key == null || snapshots.get(i).key.equals(key)) return snapshots.get(i);
         }
         return null;
+    }
+
+    /** Whether the newest visit of {@code key} is a bot's (its text is never kept or served). */
+    public synchronized boolean botPage(String key) {
+        Visit v = visit(key);
+        return v != null && "bot".equals(v.driver);
+    }
+
+    /**
+     * Whether {@code v} may be told to the bot whose commands come from {@code askingChannel}: the person's visits,
+     * and that bot's own (its task channel); never another bot's.
+     */
+    static boolean visibleTo(Visit v, String askingChannel) {
+        return !"bot".equals(v.driver) || (askingChannel != null && !askingChannel.isEmpty() && askingChannel.equals(v.channel));
+    }
+
+    /** A bot's address as the context tells it: no query or fragment (tokens and ids stay out of the post). */
+    static String withoutQuery(String url) {
+        if (url == null) return "";
+        int q = url.indexOf('?');
+        int h = url.indexOf('#');
+        int cut = q < 0 ? h : h < 0 ? q : Math.min(q, h);
+        return cut < 0 ? url : url.substring(0, cut);
     }
 
     public synchronized Visit visit(String key) {
@@ -506,10 +532,15 @@ public final class BrowsingContext {
         return build("", false);
     }
 
+    /** The descriptor a post in {@code channelId} would carry now (debug: what another bot's DM would be told). */
+    public Prepared peek(String channelId) {
+        return build(channelId != null ? channelId : "", false);
+    }
+
     /** A recent entry: a bot's visit keeps its driver and bot, and its task title only in that task's own DM. */
     private static JsonObject recentEntry(Visit v, String channelId) {
         JsonObject r = new JsonObject();
-        r.addProperty("url", Util.prefix(v.url, 300));
+        r.addProperty("url", Util.prefix("bot".equals(v.driver) ? withoutQuery(v.url) : v.url, 300));
         r.addProperty("title", oneLine(v.title, 60));
         r.addProperty("at", v.lastAt);
         if ("bot".equals(v.driver)) {
@@ -562,6 +593,8 @@ public final class BrowsingContext {
             Set<String> seenBot = new HashSet<String>();
             for (int i = recentVisits.size() - 1; i >= 0 && recent.size() < 4; i--) {
                 Visit v = recentVisits.get(i);
+                // Another bot's page never goes into this DM's context (only the person's and this DM's bot's).
+                if (!visibleTo(v, channelOnly)) continue;
                 if (!seenBot.add(v.key + "|" + v.bot + "|" + v.task)) continue;
                 recent.add(recentEntry(v, channelOnly));
                 signature.add("recent:" + v.key + "|" + v.bot + "|" + v.task);
@@ -600,6 +633,7 @@ public final class BrowsingContext {
             for (int i = recentVisits.size() - 1; i >= 0 && recent.size() < 4; i--) {
                 Visit v = recentVisits.get(i);
                 if (v == current) continue;
+                if (!visibleTo(v, channelOnly)) continue;
                 if (!seen.add(v.key + "|" + v.bot + "|" + v.task)) continue;
                 recent.add(recentEntry(v, channelOnly));
                 signature.add("recent:" + v.key + ("bot".equals(v.driver) ? "|" + v.bot + "|" + v.task : ""));
@@ -650,6 +684,14 @@ public final class BrowsingContext {
      * addresses otherwise. Blocks while {@code live.read()} does.
      */
     public AgentResult pageText(String wantedUrl, LivePage live) {
+        return pageText(wantedUrl, live, null);
+    }
+
+    /**
+     * {@code askingChannel}: the channel of the asking bot's commands (its DM). Only the person's pages and that bot's
+     * own visits are told; another bot's page, its text or its address never (AGENT-TASKS.md "The browsing context").
+     */
+    public AgentResult pageText(String wantedUrl, LivePage live, String askingChannel) {
         String wanted = wantedUrl != null && !wantedUrl.isEmpty() ? wantedUrl : null;
         String wantedKey = wanted != null ? key(wanted) : null;
         String current = live != null ? live.url() : null;
@@ -673,6 +715,8 @@ public final class BrowsingContext {
             }
         }
         Snapshot s = snapshot(wantedKey);
+        // Served only for a page the person visited (a bot's page, or one whose visit is gone, never).
+        if (s != null && (visit(s.key) == null || botPage(s.key))) s = null;
         if (s != null) {
             long age = Math.round((clock.wallMs() - s.at) / 1000.0);
             String when = "minimize".equals(s.reason) ? "minimized the browser" : "background".equals(s.reason) ? "left the app"
@@ -689,7 +733,13 @@ public final class BrowsingContext {
             return result;
         }
         if (wantedKey != null) {
-            Visit v = visit(wantedKey);
+            Visit v = null;
+            synchronized (this) {
+                for (int i = visits.size() - 1; i >= 0 && v == null; i--) {
+                    Visit c = visits.get(i);
+                    if (c.key.equals(wantedKey) && visibleTo(c, askingChannel)) v = c;
+                }
+            }
             if (v != null) {
                 AgentResult result = AgentResult.failure("no_text", KIND_WEB.equals(v.kind)
                         ? "the person visited this page but their phone kept no text of it (only the last few pages are kept)"
@@ -704,7 +754,9 @@ public final class BrowsingContext {
                 : "the person's phone has no page with that address in its recent browsing");
         JsonArray recent = new JsonArray();
         List<Visit> all = visits();
-        for (int i = all.size() - 1; i >= 0 && i >= all.size() - 5; i--) recent.add(all.get(i).url);
+        for (int i = all.size() - 1; i >= 0 && recent.size() < 5; i--) {
+            if (visibleTo(all.get(i), askingChannel)) recent.add(all.get(i).url);
+        }
         result.extra.add("recent", recent);
         return result;
     }

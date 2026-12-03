@@ -97,7 +97,7 @@ def tasks(r):
     t.reset()
     open_dm(r)
     cases = [case1, case2, case3, case4, case5, case6, case7, case8, case9, case10, case11, case12, case13, case14, case15,
-             case16, case17, case18, case19, case20, case21]
+             case16, case17, case18, case19, case20, case21, case22, case23, case24, case25, case26, case27, case28, case29]
     only = os.environ.get("RELAY_TASKS_CASES")
     if only:
         wanted = {int(x) for x in only.split(",")}
@@ -329,7 +329,8 @@ def case7(t):
     sa, va = r.handover(ida)
     sb, vb = r.handover(idb)
     r.check("(7) Done on A ended A's hand-over done", (va or {}).get("state") == "done", va)
-    r.check("(7) B's hand-over is still active", (vb or {}).get("state") in ("active", "waiting", "open", "pending") or (vb or {}).get("state") not in ("done", "stopped"), vb)
+    r.check("(7) B's hand-over is still active (its record exists and has not ended)", bool(vb) and bool((vb or {}).get("state"))
+            and (vb or {}).get("state") not in ("done", "stopped", "declined", "app_lost", "browser_closed", "timeout", "expired"), vb)
     r.check("(7) A's hand-over record has its task title", (va or {}).get("task_title") == "flights", (va or {}).get("task_title"))
     t.d.remote("unwatch")
     time.sleep(1.0)
@@ -360,15 +361,21 @@ def case8(t):
 
 
 def case9(t):
-    """Cap and eviction: the bot's own cap (N - 1 = 2): A busy, B evictable, C opens -> B evicted (task_closed, last_url), A untouched, no new card; A and C busy: D answers busy."""
+    """Cap and eviction (N = 2 here; a bot alone may use all N): A busy, B evictable, C opens -> B evicted (task_closed, last_url), A untouched, no new card, the notice by the pill; A and C busy: D answers busy."""
     r = t.r
+    t.d.remote("max-pages", n="2")
     t.open("a", SHOP)
     t.open("b", SECOND)
     t.d.remote("evictable-after", s="2")
     wait = bg(lambda: t.cmd("a", "wait", {"seconds": 15}, timeout=60))
     time.sleep(3.0)
     rc, asked = t.open("c", THIRD)
+    p9 = pv(t.d) or {}
     r.check("(9) C opened by evicting the bot's own evictable B", rc.get("ok"), rc.get("error"))
+    nr, pr = p9.get("noticeRect") or {}, p9.get("pillRect") or {}
+    near = bool(nr and pr) and nr.get("y", 0) >= 200 and (abs((nr.get("y", 0) + nr.get("h", 0)) - pr.get("y", 0)) < 3 * pr.get("h", 1)
+                                                           or abs(nr.get("y", 0) - (pr.get("y", 0) + pr.get("h", 0))) < 3 * pr.get("h", 1))
+    r.check("(9) the eviction notice shows by the pill, clear of the chat header", near, {"notice": p9.get("notice"), "noticeRect": nr, "pillRect": pr})
     r.check("(9) no consent card for C (the bot is allowed)", not asked)
     rbs = t.cmd("b", "snapshot")
     r.check("(9) B answers no_browser with task_closed evicted", rbs.get("error") == "no_browser" and rbs.get("task_closed") == "evicted", {k: rbs.get(k) for k in ("error", "task_closed")})
@@ -382,8 +389,11 @@ def case9(t):
     time.sleep(1.0)
     rd = t.cmd("d", "open", {"url": SECOND})
     r.check("(9) A and C busy: D's open answers busy", rd.get("error") == "busy", rd.get("error"))
-    r.check("(9) busy carries retry_after_s and tasks_running, no other bot's name", rd.get("retry_after_s") == 30 and rd.get("tasks_running") == 2
-            and "agent-browser" not in json.dumps(rd).lower().replace("agent-browser", "") , {k: rd.get(k) for k in ("retry_after_s", "tasks_running")})
+    body = json.dumps(rd).lower()
+    named = [n for n in ("agent browser", "agent-browser", "tgw", "widget smoke", t.bot.lower()) if n in body]
+    r.check("(9) busy carries retry_after_s, tasks_running and its reason, and names no bot", rd.get("retry_after_s") == 30 and rd.get("tasks_running") == 2
+            and rd.get("reason") in ("bot_limit", "device_full") and not named, {"retry_after_s": rd.get("retry_after_s"), "tasks_running": rd.get("tasks_running"),
+                                                                              "reason": rd.get("reason"), "named": named})
     wait.join(60)
     wait2.join(60)
     t.d.remote("max-pages", n="default")
@@ -467,7 +477,10 @@ def case13(t):
     _, asked1 = t.open("a", SHOP)
     res2, asked2 = t.open("x", SECOND, token=token2, channel=dm2)
     r.check("(13) the second bot's task opened its own page", res2.get("ok"), res2.get("error"))
-    r.check("(13) each bot was asked once", asked2, {"bot1": asked1, "bot2": asked2})
+    _, again1 = t.open("a2", THIRD)
+    r.check("(13) each bot was asked once (the first page of each asked; the smoke bot's second task did not)", asked1 and asked2 and not again1,
+            {"bot1": asked1, "bot2": asked2, "bot1 second task": again1})
+    t.cmd("a2", "close")
     s1 = t.cmd("a", "status")
     s2 = t.cmd("x", "status", token=token2, channel=dm2)
     n1 = [x.get("task") for x in s1.get("tasks") or []]
@@ -476,7 +489,10 @@ def case13(t):
     r.check("(13) the second bot's status lists only its own", t.tid("a") not in n2 and t.tid("x") in n2, n2)
     t.d.remote("max-pages", n="2")
     rb = t.cmd("y", "open", {"url": THIRD}, token=token2, channel=dm2)
-    r.check("(13) the second bot at its own cap: busy, naming no other bot", rb.get("error") == "busy" and "agent" not in (rb.get("detail") or rb.get("outcome") or "").lower(), rb.get("error"))
+    body = json.dumps(rb).lower()
+    named = [n for n in ("agent browser", "agent-browser", t.bot.lower(), t.tid("a").lower()) if n in body]
+    r.check("(13) the second bot at its own cap: busy (bot_limit), naming no other bot or its task", rb.get("error") == "busy"
+            and rb.get("reason") == "bot_limit" and not named, {"error": rb.get("error"), "reason": rb.get("reason"), "named": named})
     t.cmd("x", "close", {"all": True}, token=token2, channel=dm2)
 
 
@@ -684,3 +700,254 @@ def case21(t):
     r.check("(21) the notification's tap watched B", (t.task_row("b", st) or {}).get("watched"), {"b": t.task_row("b", st), "nodes": bool(target)})
     r.shot("tasks-21-watched-b.png", "--tasks (21): after the tap: B watched with its request card", "notification")
     t.d.remote("unwatch")
+
+
+# ------------------------------------------------------------------- the independent review's cases (Android, 22-29)
+
+THIRD_BOT_TOKEN = "mmdev-tasks-two.token"
+
+
+def _bot_by_token(t, name):
+    path = os.path.join(os.path.dirname(os.environ.get("RELAY_BROWSER_MM_TOKEN_FILE", "")), name)
+    if not os.path.exists(path):
+        return None, None, None
+    token = open(path).read().strip()
+    _, me = t.r.smoke.http(t.r.base, token, "GET", "/api/v4/users/me")
+    _, dm = t.r.smoke.http(t.r.base, token, "POST", "/api/v4/channels/direct", [me.get("id"), t.a.user])
+    return token, (dm or {}).get("id"), me.get("id")
+
+
+def case22(t):
+    """Review 1: another bot never reads or learns a bot's page: no text kept after close, page_text {url} and unknown_page's recent, the relay_context of another bot's DM."""
+    r = t.r
+    token2, dm2, bot2 = _second_bot(t)
+    if not token2:
+        r.check("(22) a second bot", False, "missing")
+        return
+    secret = "SECRET-22-" + t.run_id
+    url1 = SECOND + "&r22=" + t.run_id
+    res, _ = t.open("sec", url1)
+    r.check("(22) the smoke bot's task opened", res.get("ok"), res.get("error"))
+    t.d.remote("js", task=t.key("sec"), code="document.body.insertAdjacentHTML('beforeend','<p>%s</p>'); return 1" % secret)
+    own = t.cmd("sec", "page_text", {"url": url1})
+    r.check("(22) the bot reading its own live page gets it, and no copy is kept", secret in json.dumps(own), own.get("error"))
+    t.cmd("sec", "close")
+    time.sleep(3.0)
+    other = t.cmd(None, "page_text", {"url": url1}, token=token2, channel=dm2)
+    r.check("(22) after the close, the second bot's page_text {url} gets none of its text", secret not in json.dumps(other),
+            {"error": other.get("error"), "source": other.get("source")})
+    unk = t.cmd(None, "page_text", {"url": "http://127.0.0.1:8893/nope-%s.html" % t.run_id}, token=token2, channel=dm2)
+    r.check("(22) unknown_page's recent lists none of the smoke bot's pages", not any("r22=" in u or "8893/index.html" in u for u in unk.get("recent") or []),
+            unk.get("recent"))
+    ctx = (t.d.remote("context", channel=dm2).get("extra") or {})
+    kept = [x.get("url") for x in (ctx.get("browsing") or {}).get("snapshots") or [] if "r22=" in (x.get("url") or "")]
+    r.check("(22) no kept text of the task page", not kept, kept)
+    desc = json.dumps(ctx.get("descriptorFor") or {})
+    r.check("(22) the relay_context of the second bot's DM lists none of the smoke bot's pages", "r22=" not in desc and "offscreen.html" not in desc, desc[:300])
+    own_desc = json.dumps((t.d.remote("context", channel=t.a.channel).get("extra") or {}).get("descriptorFor") or {})
+    r.check("(22) the smoke bot's own DM lists its page without the query string", "offscreen.html" in own_desc and "r22=" not in own_desc, own_desc[:300])
+
+
+def case23(t):
+    """Review 2: a bot never allowed, denied, evicts nothing; allowed, one page makes room when its page is made."""
+    r = t.r
+    token2, dm2, bot2 = _second_bot(t)
+    token3, dm3, bot3 = _bot_by_token(t, THIRD_BOT_TOKEN)
+    if not token2 or not token3:
+        r.check("(23) a second and a third bot", False, "missing")
+        return
+    t.d.remote("max-pages", n="2")
+    t.d.remote("evictable-after", s="1")
+    t.open("a", SHOP)
+    t.open("x", SECOND + "&x=23", token=token2, channel=dm2)
+    time.sleep(2.5)
+    ev0 = t.state().get("evictions") or 0
+    pending = bg(lambda: t.cmd("z", "open", {"url": SHOP + "?z=23"}, token=token3, channel=dm3))
+    asked, live_during = False, None
+    end = time.time() + 20
+    while time.time() < end and pending.alive():
+        st = t.state()
+        if st.get("consentVisible"):
+            asked = True
+            live_during = st.get("livePages")
+            t.d.remote("deny")
+            break
+        time.sleep(0.3)
+    z = pending.join(60)
+    st = t.state()
+    r.check("(23) the third bot was asked and denied", asked and z.get("error") == "denied", {"asked": asked, "error": z.get("error")})
+    r.check("(23) nothing was evicted before or after the Deny", live_during == 2 and (st.get("evictions") or 0) == ev0,
+            {"live while asked": live_during, "evictions": [ev0, st.get("evictions")]})
+    ra = t.cmd("a", "snapshot")
+    r.check("(23) the smoke bot's page still works", ra.get("ok"), ra.get("error"))
+    res, _ = t.open("z", SHOP + "?z=23b", token=token3, channel=dm3)
+    st = t.state()
+    r.check("(23) allowed: its page opened and one page made room", res.get("ok") and (st.get("evictions") or 0) == ev0 + 1, {"z": res.get("error"), "evictions": st.get("evictions")})
+    t.cmd("x", "close", {"all": True}, token=token2, channel=dm2)
+    t.cmd("z", "close", {"all": True}, token=token3, channel=dm3)
+
+
+def case24(t):
+    """Review 3: the pill's touch-and-hold menu acts on the task it showed when it opened, even when another comes to the front."""
+    import re
+    r = t.r
+    token2, dm2, bot2 = _second_bot(t)
+    if not token2:
+        r.check("(24) a second bot", False, "missing")
+        return
+    t.open("a", SHOP, title="one")
+    t.open("x", SECOND + "&x=24", token=token2, channel=dm2, title="two")
+    t.cmd("x", "snapshot", token=token2, channel=dm2, title="two")
+    time.sleep(0.5)
+    t.cmd("a", "snapshot", title="one")
+    open_dm(r)
+    time.sleep(1.5)
+    st = t.state()
+    r.check("(24) the front task is the smoke bot's", st.get("frontTask") == t.key("a"), st.get("frontTask"))
+    rect = (pv(t.d) or {}).get("pillRect") or {}
+    if not rect:
+        r.check("(24) the pill is on screen", False, pv(t.d))
+        return
+    t.d.long_press(rect["cx"], rect["cy"], 900)
+    time.sleep(1.2)
+    r.shot("tasks-24-hold-menu.png", "--tasks (24): the pill's hold menu, opened on the smoke bot's task", "menu")
+    nodes = _nodes(t.d)
+    take = next((b for txt, b in nodes if txt == "Take over"), None)
+    # The second bot works now: its task comes to the front while the menu is up.
+    t.cmd("x", "scroll", {"direction": "down"}, token=token2, channel=dm2, title="two")
+    front_at_pick = t.state().get("frontTask")
+    if take:
+        t.d.tap((take[0] + take[2]) // 2, (take[1] + take[3]) // 2)
+    time.sleep(2.5)
+    st = t.state()
+    ra, rx = t.task_row("a", st) or {}, t.task_row("x", st, bot2) or {}
+    r.check("(24) Take over took the smoke bot's task (the one the menu showed), not the second bot's",
+            bool(take) and ra.get("takenOver") and not rx.get("takenOver"),
+            {"menu": bool(take), "front at pick": front_at_pick, "a": ra.get("takenOver"), "x": rx.get("takenOver")})
+    t.d.remote("giveback", task=t.key("a"))
+    t.d.remote("giveback", task=t.key("x", bot2))
+    t.d.remote("unwatch")
+    t.cmd("x", "close", {"all": True}, token=token2, channel=dm2)
+
+
+def case25(t):
+    """Review 4: A's page freezes (the renderer is terminated): B's next command answers page_crashed, then no_browser with task_closed crashed and last_url."""
+    r = t.r
+    t.open("a", SHOP)
+    t.open("b", SECOND + "&r25=1")
+    t.cmd("b", "snapshot")
+    pe = bg(lambda: t.cmd("a", "eval", {"purpose": "spin", "code": "while (true) {}", "timeout_ms": 2000}, timeout=120))
+    end = time.time() + 30
+    while time.time() < end and pe.alive():
+        if t.state().get("evalPromptVisible"):
+            t.d.remote("eval-once")
+            break
+        time.sleep(0.3)
+    ra = pe.join(120)
+    r.check("(25) A answered page_frozen", ra.get("error") == "page_frozen", ra.get("error"))
+    time.sleep(4.0)
+    b1 = t.cmd("b", "snapshot")
+    b2 = t.cmd("b", "snapshot")
+    r.check("(25) B's next command: page_crashed with task_closed crashed and last_url", b1.get("error") == "page_crashed"
+            and b1.get("task_closed") == "crashed" and "r25=1" in (b1.get("last_url") or ""), {k: b1.get(k) for k in ("error", "task_closed", "last_url")})
+    r.check("(25) then no_browser with task_closed crashed and last_url", b2.get("error") == "no_browser" and b2.get("task_closed") == "crashed"
+            and "r25=1" in (b2.get("last_url") or ""), {k: b2.get(k) for k in ("error", "task_closed", "last_url")})
+    open_dm(r)
+    rb, asked = t.open("b", SECOND + "&r25=2")
+    r.check("(25) B reopens without a new card", rb.get("ok") and not asked, {"b": rb.get("error"), "asked": asked})
+
+
+def case26(t):
+    """Review 5 and B: a per-task Stop persists ask-next-time at once: a new page asks while another task runs, after a process death too; Allow clears it."""
+    r = t.r
+    t.d.remote("forget")
+    pa = bg(lambda: t.cmd("a", "open", {"url": SHOP}))
+    end = time.time() + 20
+    while time.time() < end and pa.alive():
+        if t.state().get("consentVisible"):
+            t.d.remote("allow-always")
+            break
+        time.sleep(0.4)
+    pa.join(60)
+    _, asked_b = t.open("b", SECOND)
+    r.check("(26) always allowed: b did not ask", not asked_b)
+    t.d.remote("stop", task=t.key("a"))
+    time.sleep(1.0)
+    rb = t.cmd("b", "snapshot")
+    r.check("(26) B runs on after the Stop of A", rb.get("ok"), rb.get("error"))
+    pid = t.d.adb("shell", "pidof org.relaychat.android.debug").strip()
+    t.d.adb("shell", "run-as org.relaychat.android.debug kill -9 %s" % pid)
+    time.sleep(2.0)
+    t.d.launch()
+    time.sleep(10.0)
+    open_dm(r)
+    _, asked_c = t.open("c", SHOP + "?c=26")
+    r.check("(26) after a process death (B was still live at the Stop): the bot's new page asks", asked_c)
+    _, asked_d = t.open("d", SHOP + "?d=26")
+    r.check("(26) the Allow cleared it: the next new page does not ask (always allowed)", not asked_d)
+    t.d.remote("forget")
+
+
+def case27(t):
+    """Review A: a bot alone may use all N pages; another bot then gets busy device_full, or with an evictable page the biggest holder's page makes room; the first bot then is at its own cap (bot_limit)."""
+    r = t.r
+    token2, dm2, bot2 = _second_bot(t)
+    if not token2:
+        r.check("(27) a second bot", False, "missing")
+        return
+    t.d.remote("evictable-after", s="600")
+    n = t.state().get("maxLivePages") or 3
+    oks = [t.open("p%d" % i, SHOP + "?p=%d" % i)[0].get("ok") for i in range(n)]
+    r.check("(27) the smoke bot alone opened all %d pages" % n, all(oks), oks)
+    full = t.cmd("x", "open", {"url": SECOND + "&x=27"}, token=token2, channel=dm2)
+    r.check("(27) the second bot: busy, reason device_full", full.get("error") == "busy" and full.get("reason") == "device_full",
+            {k: full.get(k) for k in ("error", "reason")})
+    t.d.remote("evictable-after", s="1")
+    time.sleep(2.5)
+    res, _ = t.open("x", SECOND + "&x=27", token=token2, channel=dm2)
+    st = t.state()
+    gone = [e.get("key") for e in st.get("evicted") or [] if (e.get("key") or "").startswith(t.bot)]
+    r.check("(27) the second bot's page opened; the smoke bot (holding the most) gave a page", res.get("ok") and gone, {"x": res.get("error"), "evicted": gone})
+    t.d.remote("evictable-after", s="600")
+    over = t.cmd("q", "open", {"url": SHOP + "?q=27"})
+    r.check("(27) now the smoke bot is at its own cap while another bot is live: busy, reason bot_limit",
+            over.get("error") == "busy" and over.get("reason") == "bot_limit", {k: over.get(k) for k in ("error", "reason")})
+    t.cmd("x", "close", {"all": True}, token=token2, channel=dm2)
+
+
+def case28(t):
+    """Review D: offscreen off, two bots share the visible browser: a Stop of one bot's task while its command waits for the page stops it there."""
+    r = t.r
+    token2, dm2, bot2 = _second_bot(t)
+    if not token2:
+        r.check("(28) a second bot", False, "missing")
+        return
+    t.d.remote("offscreen", on="0")
+    try:
+        t.open(None, SHOP)
+        _, _ = t.open(None, SHOP, token=token2, channel=dm2)
+        w = bg(lambda: t.cmd(None, "wait", {"seconds": 6}))
+        time.sleep(1.0)
+        y0 = (t.d.remote("js", code="return String(window.scrollY)").get("extra") or {}).get("result") or {}
+        waiting = bg(lambda: t.cmd(None, "scroll", {"direction": "down"}, token=token2, channel=dm2))
+        time.sleep(1.0)
+        t.d.remote("stop", task=bot2 + "/")
+        res = waiting.join(30)
+        w.join(30)
+        y1 = (t.d.remote("js", code="return String(window.scrollY)").get("extra") or {}).get("result") or {}
+        r.check("(28) the waiting command answered stopped and did not scroll", res.get("error") == "stopped" and y0.get("value") == y1.get("value"),
+                {"error": res.get("error"), "scrollY": [y0.get("value"), y1.get("value")]})
+    finally:
+        t.d.remote("close-browser")
+        t.d.remote("offscreen", on="1")
+
+
+def case29(t):
+    """Review E: page_text and status of a task this device does not hold claim at once (no 500 ms wait); a snapshot there still waits."""
+    r = t.r
+    st = t.cmd("none29", "status")
+    pt = t.cmd("none29", "page_text")
+    sn = t.cmd("none29", "snapshot")
+    r.check("(29) status and page_text of an unheld task answered under 0.45 s; a snapshot there took 0.5 s or more",
+            (st.get("_seconds") or 9) < 0.45 and (pt.get("_seconds") or 9) < 0.45 and (sn.get("_seconds") or 0) >= 0.5,
+            {"status": st.get("_seconds"), "page_text": pt.get("_seconds"), "snapshot": sn.get("_seconds")})

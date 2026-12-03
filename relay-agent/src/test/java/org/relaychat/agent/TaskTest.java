@@ -425,4 +425,129 @@ public class TaskTest {
         assertEquals("example.com", org.relaychat.agent.session.Executor.siteLabel("http://example.com:80/"));
         assertNull(org.relaychat.agent.session.Executor.siteLabel("about:blank"));
     }
+
+    /** Independent review 2: a bot the person has not allowed never evicts another task's page before its Allow. */
+    @Test
+    public void aDeniedOpenEvictsNothingAndAnAllowedOneEvictsWhenItsPageIsMade() throws Exception {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device d = device(plugin);
+        d.session.setMaxLivePages(2);
+        d.session.debugEvictableAfterMs(300);
+        run(plugin, FakePlugin.BOT, "a", "open", "{\"url\":\"https://shop.example/a\"}");
+        run(plugin, BOT2, "b", "open", "{\"url\":\"https://shop.example/b\"}");
+        Thread.sleep(500);
+        String bot3 = "bot3bot3bot3bot3bot3bot3bo";
+        d.ui.answer = AgentHost.ConsentAnswer.DENY;
+        JsonObject denied = run(plugin, bot3, "c", "open", "{\"url\":\"https://shop.example/c\"}");
+        assertEquals(denied.toString(), "denied", denied.get("error").getAsString());
+        assertTrue("A untouched by a denied open", d.screens.taskPages.get(FakePlugin.BOT + "/a").alive);
+        assertTrue("B untouched by a denied open", d.screens.taskPages.get(BOT2 + "/b").alive);
+        assertEquals(0, d.session.debugState().get("evictions").getAsInt());
+        d.ui.answer = AgentHost.ConsentAnswer.ALLOW;
+        JsonObject allowed = run(plugin, bot3, "c", "open", "{\"url\":\"https://shop.example/c\"}");
+        assertTrue(allowed.toString(), allowed.get("ok").getAsBoolean());
+        assertEquals("one page made room after the Allow", 1, d.session.debugState().get("evictions").getAsInt());
+    }
+
+    /** Independent review 4: the shared renderer's death tells each task once (page_crashed), then no_browser. */
+    @Test
+    public void aRendererDeathTellsEachTaskPageCrashedThenNoBrowser() throws Exception {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device d = device(plugin);
+        run(plugin, FakePlugin.BOT, "a", "open", "{\"url\":\"https://shop.example/a\"}");
+        run(plugin, FakePlugin.BOT, "b", "open", "{\"url\":\"https://shop.example/b\"}");
+        d.session.rendererGone("test");
+        Thread.sleep(200);
+        for (String t : new String[]{"a", "b"}) {
+            Fakes.Page p = d.screens.taskPages.get(FakePlugin.BOT + "/" + t);
+            p.alive = false;
+            p.runtime.gone = true;
+        }
+        for (String t : new String[]{"a", "b"}) {
+            JsonObject first = run(plugin, FakePlugin.BOT, t, "snapshot", null);
+            assertEquals(first.toString() + d.session.debugState().get("events"), "page_crashed", first.get("error").getAsString());
+            assertEquals("crashed", first.get("task_closed").getAsString());
+            assertEquals("https://shop.example/" + t, first.get("last_url").getAsString());
+            JsonObject next = run(plugin, FakePlugin.BOT, t, "snapshot", null);
+            assertEquals(next.toString(), "no_browser", next.get("error").getAsString());
+            assertEquals("crashed", next.get("task_closed").getAsString());
+        }
+    }
+
+    /** Independent review 5: a per-task Stop of an always-allowed bot survives a process death. */
+    @Test
+    public void aPerTaskStopStillAsksAfterARelaunch() throws Exception {
+        FakePlugin plugin = new FakePlugin();
+        KeyValueStore accountKv = new KeyValueStore.Memory();
+        KeyValueStore appKv = new KeyValueStore.Memory();
+        Fakes.Device d = new Fakes.Device("stop-relaunch", plugin, accountKv, appKv, Fakes.fastTiming(), null);
+        d.session.setOffscreen(true);
+        devices.add(d);
+        d.ui.answer = AgentHost.ConsentAnswer.ALWAYS;
+        run(plugin, FakePlugin.BOT, "a", "open", "{\"url\":\"https://shop.example/a\"}");
+        run(plugin, FakePlugin.BOT, "b", "open", "{\"url\":\"https://shop.example/b\"}");
+        assertEquals(1, d.ui.asked.get());
+        d.session.stopTask(FakePlugin.BOT + "/a", false);
+        Thread.sleep(300);
+        d.session.stop();
+        devices.remove(d);
+        // The process dies with B still live; a relaunch: the bot's next page still asks.
+        Fakes.Device again = new Fakes.Device("stop-relaunch-2", plugin, accountKv, appKv, Fakes.fastTiming(), null);
+        again.session.setOffscreen(true);
+        devices.add(again);
+        JsonObject c = run(plugin, FakePlugin.BOT, "c", "open", "{\"url\":\"https://shop.example/c\"}");
+        assertTrue(c.toString(), c.get("ok").getAsBoolean());
+        assertEquals("the stopped bot asked again after the relaunch", 1, again.ui.asked.get());
+    }
+
+    /** Review A: a bot alone may use all N pages; with another bot live, its cap is N − 1 (busy reason bot_limit). */
+    @Test
+    public void aBotAloneUsesAllPagesAndBusySaysWhy() throws Exception {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device d = device(plugin);
+        d.session.setMaxLivePages(2);
+        d.session.debugEvictableAfterMs(60_000);
+        assertTrue(run(plugin, FakePlugin.BOT, "a", "open", "{\"url\":\"https://shop.example/a\"}").get("ok").getAsBoolean());
+        JsonObject b = run(plugin, FakePlugin.BOT, "b", "open", "{\"url\":\"https://shop.example/b\"}");
+        assertTrue("alone, the bot takes both pages: " + b, b.get("ok").getAsBoolean());
+        JsonObject full = run(plugin, BOT2, "x", "open", "{\"url\":\"https://shop.example/x\"}");
+        assertEquals(full.toString(), "busy", full.get("error").getAsString());
+        assertEquals("device_full", full.get("reason").getAsString());
+        // The other bot needs a page and BOT holds both (evictable now): one of BOT's pages makes room.
+        d.session.debugEvictableAfterMs(200);
+        Thread.sleep(400);
+        JsonObject x = run(plugin, BOT2, "x", "open", "{\"url\":\"https://shop.example/x\"}");
+        assertTrue(x.toString(), x.get("ok").getAsBoolean());
+        assertEquals(1, d.session.debugState().get("evictions").getAsInt());
+        // Now another bot is live: BOT's cap is N − 1 = 1 (it holds 1): a second page of its own, nothing of its own
+        // evictable -> bot_limit.
+        d.session.debugEvictableAfterMs(60_000);
+        JsonObject c = run(plugin, FakePlugin.BOT, "c", "open", "{\"url\":\"https://shop.example/c\"}");
+        assertEquals(c.toString(), "busy", c.get("error").getAsString());
+        assertEquals("bot_limit", c.get("reason").getAsString());
+    }
+
+    /** Review D: a Stop while a command waits for the shared page lock stops it there; it never acts afterwards. */
+    @Test
+    public void aStopWhileWaitingForThePageLockStopsTheCommand() throws Exception {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device d = new Fakes.Device("task-lock", plugin);
+        devices.add(d);
+        d.openPage();
+        assertTrue(run(plugin, FakePlugin.BOT, null, "snapshot", null).get("ok").getAsBoolean());
+        assertTrue(run(plugin, BOT2, null, "snapshot", null).get("ok").getAsBoolean());
+        FakePlugin.Record wait = send(plugin, FakePlugin.BOT, null, "wait", "{\"seconds\":2}");
+        Thread.sleep(300);
+        int before = d.screens.page.runtime.calls.size();
+        FakePlugin.Record waiting = send(plugin, BOT2, null, "scroll", "{\"direction\":\"down\"}");
+        Thread.sleep(300);
+        d.session.stopTask(BOT2 + "/", false);
+        JsonObject r = result(waiting, 6_000);
+        assertEquals(r.toString(), "stopped", r.get("error").getAsString());
+        result(wait, 6_000);
+        Thread.sleep(200);
+        for (String call : new ArrayList<String>(d.screens.page.runtime.calls.subList(before, d.screens.page.runtime.calls.size()))) {
+            assertFalse("the stopped command never scrolled: " + call, call.startsWith("scroll"));
+        }
+    }
 }

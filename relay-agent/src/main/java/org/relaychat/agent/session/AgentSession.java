@@ -212,12 +212,57 @@ public final class AgentSession implements PluginEvents.Listener {
         final String url;
         final String bot;
         final long at;
+        /** evicted (closed to make room), or crashed (the shared renderer died under it). */
+        final String reason;
+        /** A crashed page's page_crashed was told (its next commands answer no_browser with task_closed). */
+        boolean told;
 
         Evicted(String url, String bot, long at) {
+            this(url, bot, at, "evicted");
+        }
+
+        Evicted(String url, String bot, long at, String reason) {
             this.url = url != null ? url : "";
             this.bot = bot;
             this.at = at;
+            this.reason = reason;
         }
+    }
+
+    /**
+     * When the shared renderer last died ({@link #rendererGone}): a task page that closes by itself within
+     * {@link #RENDERER_GONE_WINDOW_MS} died with it (Android: every WebView shares one renderer process).
+     */
+    private long rendererGoneAt = -1;
+    static final long RENDERER_GONE_WINDOW_MS = 15_000;
+
+    /**
+     * The shared web renderer died or is being terminated (a frozen page's recovery, a crash, a kill): every task page
+     * that closes by itself now is remembered as crashed: its next command answers {@code page_crashed}, then
+     * {@code no_browser} with {@code task_closed: crashed} and {@code last_url} (AGENT-TASKS.md, independent review 4).
+     * Any thread.
+     */
+    public void rendererGone(final String why) {
+        post(new Runnable() {
+            @Override
+            public void run() {
+                rendererGoneAt = clock.elapsedMs();
+                note("renderer gone: " + why);
+            }
+        });
+    }
+
+    /** Session thread: {@code t}'s page closed by itself; with the renderer's death, it is remembered as crashed. */
+    private void pageLostByItself(Task t) {
+        if (rendererGoneAt < 0 || clock.elapsedMs() - rendererGoneAt > RENDERER_GONE_WINDOW_MS) return;
+        Evicted known = evicted.get(t.key);
+        if (known != null && "crashed".equals(known.reason) && known.at >= rendererGoneAt) return;
+        String url = t.pageUrlCached;
+        if (url.isEmpty()) url = t.pageUrl();
+        evicted.put(t.key, new Evicted(url, t.botKey, clock.elapsedMs(), "crashed"));
+        // As after an eviction, the bot reopens without a new card for a while.
+        evictionGrace.put(t.botKey, clock.elapsedMs() + timing.evictionGraceMs);
+        note("crashed: " + t.key + " (" + url + ")");
     }
 
     /** One consent card of a bot and the commands waiting on it (docs relay-agent-tasks.md "Prompts"). */
@@ -492,41 +537,77 @@ public final class AgentSession implements PluginEvents.Listener {
      * own first; none evictable: busy.
      */
     private AgentResult reserveSlot(Task t) {
+        return reserveSlot(t, true);
+    }
+
+    /**
+     * {@code mayEvict} false (before the permission card): a free slot is reserved, but nothing is evicted; when the
+     * page would need another task's page closed, the answer is only whether one could be (null) or not (busy). A bot
+     * the person has not allowed yet never closes another task's page before the person's Allow (independent review 2).
+     */
+    private AgentResult reserveSlot(Task t, boolean mayEvict) {
         if (t.hasLivePage() || t.reserved) return null;
         int n = maxLivePages();
         for (int round = 0; round < n + 1; round++) {
             int live = liveCount(null);
-            boolean botCapped = n > 1 && liveCount(t.botKey) >= n - 1;
+            int mine = liveCount(t.botKey);
+            // The bot's own cap (N − 1) holds only while another bot has a live page: a bot alone may use all N.
+            boolean botCapped = n > 1 && live - mine > 0 && mine >= n - 1;
             if (live < n && !botCapped) {
                 t.reserved = true;
                 return null;
             }
             Task victim = pickEvictable(t, botCapped);
-            if (victim == null) break;
+            if (victim == null) {
+                String reason = botCapped ? "bot_limit" : "device_full";
+                t.busyReason = reason;
+                note("busy (" + reason + "): " + t.key + " (" + live + " of " + n + " pages live, " + mine + " its bot's; none evictable)");
+                return busyResult(reason);
+            }
+            // Before the person's Allow nothing is closed: only whether a page could make room (review 2).
+            if (!mayEvict) return null;
             evict(victim);
         }
-        note("busy: " + t.key + " (" + liveCount(null) + " of " + n + " pages live, none evictable)");
-        return busyResult();
+        t.busyReason = "device_full";
+        return busyResult("device_full");
     }
 
-    AgentResult busyResult() {
+    AgentResult busyResult(String reason) {
         int n = maxLivePages();
-        AgentResult r = AgentResult.failure("busy", "the person's phone is running as many browser tasks as it allows (" + n + "); try again in a minute");
+        AgentResult r = AgentResult.failure("busy", "bot_limit".equals(reason)
+                ? "you already have as many browser tasks open on the person's phone as one bot may while others work (" + (n - 1) + "); close or finish one, or try again in a minute"
+                : "the person's phone is running as many browser tasks as it allows (" + n + "); try again in a minute");
+        r.extra.addProperty("reason", reason);
         r.extra.addProperty("retry_after_s", timing.busyRetryAfterS);
         r.extra.addProperty("tasks_running", liveCount(null));
         return r;
     }
 
-    /** The oldest evictable task (by its last activity), the requester's own bot first; {@code ownOnly}: only those. */
+    /**
+     * The page to close: {@code ownOnly} (the bot at its own cap): its own oldest evictable page. Otherwise (the device
+     * full): an evictable page of the bot holding the most live pages, the requester's own on a tie, the oldest of them.
+     */
     private Task pickEvictable(Task requester, boolean ownOnly) {
-        Task own = null;
-        Task any = null;
+        Task best = null;
+        int bestHeld = -1;
+        boolean bestOwn = false;
         for (Task c : tasks.values()) {
             if (c == requester || !c.evictable()) continue;
-            if (c.botKey.equals(requester.botKey) && (own == null || c.lastActivity() < own.lastActivity())) own = c;
-            if (any == null || c.lastActivity() < any.lastActivity()) any = c;
+            boolean own = c.botKey.equals(requester.botKey);
+            if (ownOnly && !own) continue;
+            int held = liveCount(c.botKey);
+            boolean better;
+            if (best == null) better = true;
+            else if (held != bestHeld) better = held > bestHeld;
+            else if (own != bestOwn) better = own;
+            else better = c.lastActivity() < best.lastActivity();
+            if (better) {
+                best = c;
+                bestHeld = held;
+                bestOwn = own;
+            }
         }
-        return own != null ? own : ownOnly ? null : any;
+        return best;
     }
 
     /** Closes an evictable task's pages to make room: remembered with its address; the bot keeps its permission a while. */
@@ -643,12 +724,24 @@ public final class AgentSession implements PluginEvents.Listener {
             result.extra.addProperty("channel_pages", n);
         }
         Evicted gone = evictedOf(key);
-        if (gone != null && ("no_browser".equals(result.error)
+        boolean crashed = gone != null && "crashed".equals(gone.reason);
+        if (crashed && !gone.told && "no_browser".equals(result.error)) {
+            // The task's first command after its page died with the renderer: page_crashed, once.
+            gone.told = true;
+            result.error = "page_crashed";
+            result.outcome = "your page for this task crashed (the phone's web renderer ended) and is gone; what you did there may be lost. "
+                    + "Open it again (it was at " + PageSnapshot.prefix(gone.url, 300) + ")";
+            result.extra.addProperty("task_closed", "crashed");
+            result.extra.addProperty("last_url", gone.url);
+        } else if (gone != null && ("no_browser".equals(result.error)
                 || (result.ok && (command.action.equals("status") || command.action.equals("close")) && "no browser is open".equals(result.outcome)))) {
-            result.extra.addProperty("task_closed", "evicted");
+            if (crashed) gone.told = true;
+            result.extra.addProperty("task_closed", gone.reason);
             result.extra.addProperty("last_url", gone.url);
             if ("no_browser".equals(result.error)) {
-                result.outcome = "your page for this task was closed to make room for another task; open it again (it was at " + PageSnapshot.prefix(gone.url, 300) + ")";
+                result.outcome = crashed
+                        ? "your page for this task crashed (the phone's web renderer ended); open it again (it was at " + PageSnapshot.prefix(gone.url, 300) + ")"
+                        : "your page for this task was closed to make room for another task; open it again (it was at " + PageSnapshot.prefix(gone.url, 300) + ")";
             }
         }
         return result;
@@ -763,9 +856,11 @@ public final class AgentSession implements PluginEvents.Listener {
             awake.noteClaim(awakeAccount, command.botUserId);
             note("claimed in the background (the run's service is up): " + command);
         }
-        // A command of a task this device does not hold (and not an open) waits a little before claiming, so the device
+        // A command of a task this device does not hold (not an open, page_text or status) waits before claiming, so the device
         // that holds the task's page wins it (several devices of one person).
+        // Never for page_text and status (they need no task page: the person's browser, the task list).
         final boolean defer = !command.task.isEmpty() && !command.action.equals("open") && !command.action.equals("navigate")
+                && !command.action.equals("page_text") && !command.action.equals("status")
                 && !holdsPage(command.taskKey());
         claimsInFlight++;
         try {
@@ -1356,6 +1451,13 @@ public final class AgentSession implements PluginEvents.Listener {
                     note("stopped all tasks of " + prefix(bot, 8) + " and forgot its permission");
                 } else {
                     askAgain.add(bot);
+                    // Persisted at once (not only with the bot's last task): a process death while its other tasks run
+                    // would lose askAgain, and an always-allowed bot would open again without a card (review 5).
+                    if (!permissions.askNextTime.contains(bot)) {
+                        Permissions updated = permissions.copy();
+                        updated.askNextTime.add(bot);
+                        savePermissions(updated);
+                    }
                     t.stopHere("stop");
                     note("stopped " + t.key + "; its bot asks before any new page");
                     releaseBotIfIdle(bot, null);
@@ -2209,6 +2311,8 @@ public final class AgentSession implements PluginEvents.Listener {
                     o.addProperty("key", e.getKey());
                     o.addProperty("url", e.getValue().url);
                     o.addProperty("ageS", (clock.elapsedMs() - e.getValue().at) / 1000);
+                    o.addProperty("reason", e.getValue().reason);
+                    o.addProperty("told", e.getValue().told);
                     ev.add(o);
                 }
                 s.add("evicted", ev);
@@ -2327,6 +2431,8 @@ public final class AgentSession implements PluginEvents.Listener {
         volatile boolean closedAll;
         /** The page could not be made: the cap was reached meanwhile (the command answers busy). */
         boolean capBusy;
+        /** Why the cap answered busy (bot_limit or device_full). */
+        String busyReason;
         /** A slot of the cap is held for this task's page (between the cap check and the page). */
         boolean reserved;
         long epoch;
@@ -2460,7 +2566,7 @@ public final class AgentSession implements PluginEvents.Listener {
                 // The person stopped this task while it ran: the bot hears stopped, its other tasks run on.
                 result = AgentResult.failure("stopped", "the person stopped this task while it ran" + (result.ok ? " (" + result.outcome + ")" : ""));
             } else if (capBusy && "no_browser".equals(result.error)) {
-                result = busyResult();
+                result = busyResult(busyReason != null ? busyReason : "device_full");
             }
             result = decorate(command, result);
             logCommand(command, "end", result);
@@ -2475,6 +2581,9 @@ public final class AgentSession implements PluginEvents.Listener {
             closedAll = false;
             capBusy = false;
             lastCommandEndAt = clock.elapsedMs();
+            // The page's address as of its last result: told as last_url when the page is lost (evicted, crashed).
+            if (result.url != null && !result.url.isEmpty() && browser != null) pageUrlCached = result.url;
+            else if (browser != null) pageUrl();
             // Keep-awake (§6.1): the gap counts from the last result; the page's own end releases at once.
             if ("page_frozen".equals(result.error) || "page_crashed".equals(result.error)) {
                 awake.end(awakeAccount, key, result.error);
@@ -2508,7 +2617,7 @@ public final class AgentSession implements PluginEvents.Listener {
             }
             if (command.action.startsWith("app_")) {
                 // A bot's own app is one page for every task of the bot: they take turns on it (one command per page).
-                return withPageLock(SHARED_LOCK, new Callable<AgentResult>() {
+                return lockedForTask(new Callable<AgentResult>() {
                     @Override
                     public AgentResult call() {
                         return runAppCommand(command);
@@ -2547,7 +2656,7 @@ public final class AgentSession implements PluginEvents.Listener {
                     });
                     return AgentResult.failure("not_supported", "the page is the person's app: they can use it already; ask them in the chat instead of handing it over");
                 }
-                return withPageLock(SHARED_LOCK, new Callable<AgentResult>() {
+                return lockedForTask(new Callable<AgentResult>() {
                     @Override
                     public AgentResult call() {
                         return execute(command);
@@ -2558,9 +2667,11 @@ public final class AgentSession implements PluginEvents.Listener {
                 @Override
                 public Boolean call() {
                     // A sign-in popup that closed hands the browser back to its opener (§4.9): the same permission.
+                    boolean had = browser != null;
                     liveBrowser();
                     if (browser == null) {
                         // The browser the person allowed was closed: ask again (unless the bot is always allowed).
+                        if (had) pageLostByItself(Task.this);
                         pageGone();
                         removeBar();
                         removeCover();
@@ -2577,12 +2688,12 @@ public final class AgentSession implements PluginEvents.Listener {
             }
             final boolean opens = command.action.equals("open") || command.action.equals("navigate");
             if (offscreen && opens && noPage) {
-                // The cap, before the consent card (docs relay-agent-tasks.md "The cap and eviction"): an evictable page closes
-                // to make room, else busy at once.
+                // The cap, before the consent card (docs relay-agent-tasks.md "The cap and eviction"): busy at once when no
+                // page could make room; an evictable page closes only where the page is made, after the person's Allow.
                 AgentResult capped = onSession(new Callable<AgentResult>() {
                     @Override
                     public AgentResult call() {
-                        return reserveSlot(Task.this);
+                        return reserveSlot(Task.this, false);
                     }
                 });
                 if (capped != null) {
@@ -2593,7 +2704,8 @@ public final class AgentSession implements PluginEvents.Listener {
                 @Override
                 public Boolean call() {
                     // A bot stopped on one of its tasks asks again before any new page (a new task name included).
-                    return allowedBots.contains(command.botUserId) && !(askAgain.contains(command.botUserId) && noPage && opens);
+                    return allowedBots.contains(command.botUserId) && !((askAgain.contains(command.botUserId)
+                            || permissions.askNextTime.contains(command.botUserId)) && noPage && opens);
                 }
             });
             if (!allowed) {
@@ -2658,7 +2770,7 @@ public final class AgentSession implements PluginEvents.Listener {
                 });
             }
             // Offscreen off: every task's target is the one visible browser, so tasks take turns there (one command per page).
-            return offscreen ? execute(command) : withPageLock(SHARED_LOCK, new Callable<AgentResult>() {
+            return offscreen ? execute(command) : lockedForTask(new Callable<AgentResult>() {
                 @Override
                 public AgentResult call() {
                     return execute(command);
@@ -3698,6 +3810,8 @@ public final class AgentSession implements PluginEvents.Listener {
             }
             AgentHost.BrowserPage opener = screens.openerOf(browser);
             if (opener == null) {
+                // The page died by itself: with the shared renderer's death, the task is told page_crashed once.
+                pageLostByItself(this);
                 browser = null;
                 return null;
             }
@@ -3802,12 +3916,35 @@ public final class AgentSession implements PluginEvents.Listener {
             return "staged".equals(placement);
         }
 
+        /**
+         * The shared page lock for this task's command: the epoch is taken before the wait, so a Stop (or close {all})
+         * while the command waits for the lock stops it there; it never acts on the page after the person's Stop
+         * (as iOS: review D).
+         */
+        private AgentResult lockedForTask(final Callable<AgentResult> body) {
+            final long mine = epoch;
+            return withPageLock(SHARED_LOCK, new Callable<AgentResult>() {
+                @Override
+                public AgentResult call() throws Exception {
+                    boolean gone = onSession(new Callable<Boolean>() {
+                        @Override
+                        public Boolean call() {
+                            return stopRequested || closedAll || epoch != mine;
+                        }
+                    });
+                    if (gone) return AgentResult.failure("stopped", "the person stopped this task while it waited for the page");
+                    return body.call();
+                }
+            });
+        }
+
         /** Session thread: the task's keep-awake gap and its page closing by itself between commands. */
         void awakeTick() {
             if (offscreen && browser != null && browser.appId() == null && running == null && !browser.isAlive()) {
                 // The agent's page closed by itself (✕, the activity's rebuild, a crash) between commands: the run ends
                 // now, not at the gap (§6.1 "the page closing"); a popup's opener takes over as before.
                 if (liveBrowser() == null) {
+                    pageLostByItself(this);
                     awake.end(awakeAccount, key, "page_closed");
                     removeBar();
                     removeCover();

@@ -599,6 +599,9 @@ final class RelayAgentPresence {
         if (s == null || s.presence == null) return;
         final AgentHost.PresenceActions a = s.actions;
         AgentHost.Presence p = s.presence;
+        // Every item acts on the task the pill showed when the menu opened, not the one in front when it is picked
+        // (another task may come to the front meanwhile: independent review 3).
+        final String frontKey = p.key;
         java.util.List<String> titles = new ArrayList<String>();
         java.util.List<Boolean> red = new ArrayList<Boolean>();
         java.util.List<Runnable> picks = new ArrayList<Runnable>();
@@ -610,7 +613,8 @@ final class RelayAgentPresence {
                 off("watch", new Runnable() {
                     @Override
                     public void run() {
-                        a.watch();
+                        if (frontKey.isEmpty()) a.watch();
+                        else a.watch(frontKey);
                     }
                 });
             }
@@ -623,12 +627,12 @@ final class RelayAgentPresence {
                 off("takeover", new Runnable() {
                     @Override
                     public void run() {
-                        a.takeOver();
+                        if (frontKey.isEmpty()) a.takeOver();
+                        else a.takeOver(frontKey);
                     }
                 });
             }
         });
-        final String frontKey = p.key;
         titles.add("Stop " + p.who());
         red.add(true);
         picks.add(new Runnable() {
@@ -667,7 +671,8 @@ final class RelayAgentPresence {
                     off("forget", new Runnable() {
                         @Override
                         public void run() {
-                            a.stop(true);
+                            if (frontKey.isEmpty()) a.stop(true);
+                            else a.stop(frontKey, true);
                         }
                     });
                 }
@@ -967,6 +972,8 @@ final class RelayAgentPresence {
         Rect mr = l.moreRect();
         if (mr != null) o.add("moreRect", RelayAgentUi.rect(mr));
         o.addProperty("notice", l.noticeText());
+        Rect nr = l.noticeRect();
+        if (nr != null) o.add("noticeRect", RelayAgentUi.rect(nr));
         org.relaychat.agent.android.ui.TaskList tl = l.list();
         o.addProperty("taskListOpen", tl != null);
         if (tl != null) {

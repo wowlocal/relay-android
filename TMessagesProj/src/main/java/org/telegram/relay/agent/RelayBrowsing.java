@@ -335,7 +335,8 @@ final class RelayBrowsing {
     private void capture(final ArticleViewer v, final String reason, final Runnable then) {
         final String[] p = page(v);
         final WebView w = RelayBrowserHost.webView(v);
-        if (p == null || w == null || !BrowsingContext.KIND_WEB.equals(p[2])) {
+        // An agent page (a bot's task page, staged or watched) is never kept: it is not the person's browsing.
+        if (p == null || w == null || !BrowsingContext.KIND_WEB.equals(p[2]) || RelayAgentStage.entryOf(v) != null) {
             if (then != null) then.run();
             return;
         }
@@ -456,7 +457,7 @@ final class RelayBrowsing {
                 };
             }
         }
-        return context.pageText(wanted, live);
+        return context.pageText(wanted, live, command.channelId);
     }
 
     // MARK: Posts

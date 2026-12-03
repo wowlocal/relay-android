@@ -2438,12 +2438,23 @@ def analyze_s18(entries, since, port_a, port_b):
     task_b = next((k for k in started if b_host in site_of.get(k, []) and k != task_a), None)
     if not (task_a and task_b):
         problems.append(f"no task per site: {site_of}")
-    overlap = bool(not problems and spans[task_a][0] < spans[task_b][1] and spans[task_b][0] < spans[task_a][1])
+    # Overlap is proven by two commands, one of each task, that ran at the same time: one started before the other
+    # ended and the other started before the first ended (the start and end entries of each command, by its id).
+    intervals = {}
+    for e in entries:
+        if e.get("task") in (task_a, task_b) and e.get("id"):
+            iv = intervals.setdefault(e["id"], {"task": e.get("task"), "action": e.get("action")})
+            iv[e.get("phase")] = e.get("t")
+    done = [dict(iv, id=i) for i, iv in intervals.items() if iv.get("start") is not None and iv.get("end") is not None]
+    pairs = [(x, y) for x in done if x["task"] == task_a for y in done if y["task"] == task_b
+             if x["start"] < y["end"] and y["start"] < x["end"]]
+    overlap = bool(not problems and pairs)
     cross_talk = bool(not problems and (set(site_of[task_a]) - {a_host} or set(site_of[task_b]) - {b_host}))
     errors = [e for e in entries if e.get("phase") == "end" and e.get("task") in started
               and e.get("error") in ("person_in_control", "stopped", "busy")]
     return {"task_a": task_a, "task_b": task_b, "tasks": started, "spans": spans, "sites_by_task": site_of,
-            "overlap": overlap, "cross_talk": cross_talk, "errors": errors, "problems": problems, "entries": entries}
+            "overlap": overlap, "overlapping_commands": [[{"id": x["id"], "action": x["action"], "start": x["start"], "end": x["end"]},
+                                                         {"id": y["id"], "action": y["action"], "start": y["start"], "end": y["end"]}] for x, y in pairs[:3]], "cross_talk": cross_talk, "errors": errors, "problems": problems, "entries": entries}
 
 
 def reanalyze_s18(path):
@@ -2454,6 +2465,7 @@ def reanalyze_s18(path):
     nonces = run.get("nonces") or {}
     r = analyze_s18(run.get("command_log") or [], since, nonces["site_a"]["port"], nonces["site_b"]["port"])
     verdict = {"since": since, "tasks": r["tasks"], "task_a": r["task_a"], "task_b": r["task_b"], "spans": r["spans"],
+               "overlapping_commands": r["overlapping_commands"],
                "sites_by_task": r["sites_by_task"], "overlap": r["overlap"], "cross_talk": r["cross_talk"],
                "errors": r["errors"], "problems": r["problems"],
                "pass": not r["problems"] and r["overlap"] and not r["cross_talk"] and not r["errors"]}

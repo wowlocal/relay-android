@@ -640,7 +640,7 @@ public final class KeepAwake {
         boolean paused = working && !fgsUp && !foreground;
         String title = "";
         if (runs.size() > 1) {
-            title = waitingFgs ? (waiting.bot != null ? waiting.bot : "Agent") + " needs you" : holdingRuns + " agent tasks are browsing";
+            title = waitingFgs ? (waiting.bot != null ? waiting.bot : "Agent") + " needs you" : (holdingRuns == 1 ? "1 agent task is browsing" : holdingRuns + " agent tasks are browsing");
         }
         Holds out = new Holds(working, working, wakeLockMs, fgs, fv, notification, shown != null ? shown.account : -1,
                 shown != null ? shown.bot : "", shown != null ? shown.host : "", shown != null ? shown.message : "",

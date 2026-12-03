@@ -116,7 +116,7 @@ public class BrowsingContextTest {
         c.addSnapshot(BrowsingContext.Snapshot.capture("https://kettle.test/review", "K", "v", "t", "boils in 90 s", "minimize", clock.wallMs()));
         // A bot task's visit (parallel tasks): never the page; in recent with its driver and bot, its title only in its DM.
         clock.advance(1_000);
-        c.recordVisit("https://flights.test/search", "Flights", "web", "bot", "Agent Browser", "flights", "dm1", new Object());
+        c.recordVisit("https://flights.test/search?token=abc", "Flights", "web", "bot", "Agent Browser", "flights", "dm1", new Object());
         c.recordApp("water", "Hydration", "Water Bot", true);
         BrowsingContext.Prepared p = c.prepare("dm1");
         assertNotNull(p);
@@ -138,11 +138,14 @@ public class BrowsingContextTest {
         JsonObject bot = recent.get(0).getAsJsonObject();
         assertEquals("[at, bot, driver, task, title, url]", new ArrayList<String>(bot.keySet()).toString());
         assertEquals("flights", bot.get("task").getAsString());
+        // A bot's address without its query (independent review 1).
+        assertEquals("https://flights.test/search", bot.get("url").getAsString());
         assertEquals("[at, title, url]", new ArrayList<String>(recent.get(1).getAsJsonObject().keySet()).toString());
-        // Another DM (another bot's) gets no title of this bot's task.
-        JsonObject other = c.prepare("dm2").json.getAsJsonArray("recent").get(0).getAsJsonObject();
-        assertFalse(other.has("task"));
-        assertEquals("bot", other.get("driver").getAsString());
+        // Another DM (another bot's) never gets this bot's page, not even its address (independent review 1).
+        JsonArray otherRecent = c.prepare("dm2").json.getAsJsonArray("recent");
+        for (int i = 0; otherRecent != null && i < otherRecent.size(); i++) {
+            assertFalse(otherRecent.get(i).getAsJsonObject().get("url").getAsString().contains("flights.test"));
+        }
         JsonObject app = o.getAsJsonObject("app");
         assertEquals("[at, bot, id, name, open]", new ArrayList<String>(app.keySet()).toString());
         assertTrue(app.get("open").getAsBoolean());
@@ -298,7 +301,7 @@ public class BrowsingContextTest {
     @Test
     public void persistsPerAccountFile() {
         BrowsingContext c = context();
-        c.recordVisit("https://a.test/", "A", "web", "bot", "B", screen);
+        c.recordVisit("https://a.test/", "A", "web", "person", null, screen);
         c.addSnapshot(BrowsingContext.Snapshot.capture("https://a.test/", "A", "v", "t", "sel", "close", clock.wallMs()));
         c.recordApp("water", "Water", "Bot", false);
         BrowsingContext.Prepared p = c.prepare("dm");
@@ -306,7 +309,7 @@ public class BrowsingContextTest {
         assertTrue(files.paths().contains("relay-browsing/u1.json"));
         BrowsingContext again = context();
         assertEquals(1, again.visits().size());
-        assertEquals("B", again.visits().get(0).bot);
+        assertEquals("person", again.visits().get(0).driver);
         assertEquals("sel", again.snapshot(null).selection);
         assertEquals("water", again.app().id);
         assertNull("what the DM was told survives a relaunch", again.prepare("dm"));
@@ -399,5 +402,28 @@ public class BrowsingContextTest {
         assertEquals("document", page.get("kind").getAsString());
         assertTrue(o.getAsJsonArray("recent").get(0).getAsJsonObject().get("at").getAsJsonPrimitive().isNumber());
         assertTrue(o.getAsJsonObject("app").get("open").getAsJsonPrimitive().isBoolean());
+    }
+
+    /** Independent review 1: a bot's page is never kept, served or listed for another bot. */
+    @Test
+    public void anotherBotsPageNeverReachesABot() {
+        BrowsingContext c = context();
+        Object page = new Object();
+        c.recordVisit("https://bank.test/a?acct=7", "Bank", "web", "bot", "Bot One", "pay", "dm1", page);
+        c.addSnapshot(BrowsingContext.Snapshot.capture("https://bank.test/a?acct=7", "Bank", "SECRET", "SECRET", null, "close", clock.wallMs()));
+        assertNull("a bot page's text is never kept", c.snapshot(BrowsingContext.key("https://bank.test/a?acct=7")));
+        // Bot two (its DM dm2) asks for it: unknown, and the recent list names none of bot one's pages.
+        org.relaychat.agent.wire.AgentResult r = c.pageText("https://bank.test/a?acct=7", null, "dm2");
+        assertEquals("unknown_page", r.error);
+        assertFalse(r.extra.toString().contains("bank.test"));
+        org.relaychat.agent.wire.AgentResult r2 = c.pageText("https://nowhere.test/", null, "dm2");
+        assertFalse(r2.extra.toString().contains("bank.test"));
+        // Bot one itself learns its own visit (no text kept: no_text).
+        assertEquals("no_text", c.pageText("https://bank.test/a?acct=7", null, "dm1").error);
+        // The person's own page is kept and served as before.
+        clock.advance(1_000);
+        c.recordVisit("https://news.test/", "News", "web", "person", null, page);
+        c.addSnapshot(BrowsingContext.Snapshot.capture("https://news.test/", "News", "v", "t", null, "close", clock.wallMs()));
+        assertEquals("snapshot", c.pageText("https://news.test/", null, "dm2").extra.get("source").getAsString());
     }
 }

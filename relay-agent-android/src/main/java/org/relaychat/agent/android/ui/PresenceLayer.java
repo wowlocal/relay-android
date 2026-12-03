@@ -120,6 +120,11 @@ public final class PresenceLayer extends FrameLayout {
         return moreShown() ? HoldMenu.screenRect(more) : null;
     }
 
+    /** The eviction notice on screen (px), null when hidden. */
+    public android.graphics.Rect noticeRect() {
+        return notice.getVisibility() == VISIBLE ? HoldMenu.screenRect(notice) : null;
+    }
+
     /** A one-shot line for a few seconds (the eviction notice); null hides it. Announced to a screen reader. */
     public void setNotice(String text) {
         if (text == null || text.isEmpty()) {
@@ -293,9 +298,12 @@ public final class PresenceLayer extends FrameLayout {
             more.layout((r - l) - m - mw, mt, (r - l) - m, mt + mh);
         }
         if (notice.getVisibility() == VISIBLE) {
-            int nw = notice.getMeasuredWidth(), nh = notice.getMeasuredHeight();
-            int nt = in[0] + SheetTheme.dp(getContext(), 8);
-            int nl = ((r - l) - nw) / 2;
+            // A small toast by the pill (above it, else under it), on the pill's side: never over the chat's header
+            // (independent review nit: centred under the status bar it covered the header for 4 s).
+            int nw = Math.min(notice.getMeasuredWidth(), (r - l) - 2 * m), nh = notice.getMeasuredHeight();
+            int nt = top - m - nh;
+            if (nt < freeTop) nt = top + h + m;
+            int nl = pillLeading ? m : (r - l) - m - nw;
             notice.layout(nl, nt, nl + nw, nt + nh);
         }
     }

@@ -139,7 +139,7 @@ final class RelayAgentNotifications {
             // Parallel tasks: one line per task ("Vitalik · flights — github.com — working"); Stop is Stop all.
             NotificationCompat.InboxStyle inbox = new NotificationCompat.InboxStyle();
             for (String line : h.lines) inbox.addLine(cleanText(line));
-            String title = !h.title.isEmpty() ? cleanText(h.title) : h.lines.size() + " agent tasks are browsing";
+            String title = !h.title.isEmpty() ? cleanText(h.title) : h.lines.size() + " agent tasks are browsing"; // lines.size() > 1 here
             inbox.setBigContentTitle(title);
             b.setContentTitle(title)
                     .setContentText(needs ? (!cleanText(h.message).isEmpty() ? cleanText(h.message) : "Tap to see the tasks") : "Tap to watch")

@@ -500,6 +500,12 @@ public final class RelayAgentDebug {
                 // Visits, kept pages, app, what each DM was told, the next descriptor (not counted as told).
                 extra.add("browsing", c.browsing.debugState());
                 extra.addProperty("telegramHistory", org.telegram.ui.web.BrowserHistory.getHistory().size());
+                String forChannel = intent.getStringExtra("channel");
+                if (forChannel != null && !forChannel.isEmpty()) {
+                    // channel=<DM>: the relay_context a post of the person's in that DM would carry now.
+                    org.relaychat.agent.context.BrowsingContext.Prepared p = c.browsing.context.peek(forChannel);
+                    extra.add("descriptorFor", p != null ? p.json : new com.google.gson.JsonObject());
+                }
                 return true;
             }
             case "clear-history":

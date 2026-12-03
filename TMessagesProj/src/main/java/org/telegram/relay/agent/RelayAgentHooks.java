@@ -96,6 +96,11 @@ public final class RelayAgentHooks {
     /** The agent is about to terminate a frozen page's renderer: the deaths that follow are expected. */
     static void agentTerminating() {
         agentTerminateUntil = SystemClock.elapsedRealtime() + 5_000;
+        try {
+            RelayAgentCoordinator.rendererGone("a frozen page's renderer is terminated");
+        } catch (Throwable t) {
+            Log.e(TAG, "renderer gone", t);
+        }
     }
 
     /** Whether a renderer death now is the agent's own terminate (BWVC then closes quietly, no alert). */
@@ -127,6 +132,14 @@ public final class RelayAgentHooks {
     /** BWVC's handler noted a death too (it closes its page itself). */
     public static void noteRenderGone(String where) {
         renderGoneCount++;
+        if (!isAgentTerminate()) {
+            try {
+                // Every WebView shares one renderer: the agent's task pages died with it too.
+                RelayAgentCoordinator.rendererGone("renderer gone in " + where);
+            } catch (Throwable t) {
+                Log.e(TAG, "renderer gone", t);
+            }
+        }
         lastRenderGone = where + (isAgentTerminate() ? " (agent terminate)" : "");
         Log.w(TAG, "renderer gone in " + lastRenderGone);
     }
@@ -692,6 +705,13 @@ public final class RelayAgentHooks {
     public static boolean headlessRenderGone(WebView webView) {
         if (!everAgent(webView)) return false;
         agentCrashes++;
+        if (!isAgentTerminate()) {
+            try {
+                RelayAgentCoordinator.rendererGone("an agent page's renderer died");
+            } catch (Throwable t) {
+                Log.e(TAG, "renderer gone", t);
+            }
+        }
         noteDialog(webView, "the page crashed (its renderer is gone) and closed; it is not reloaded: open it again if you need it");
         return true;
     }

@@ -391,6 +391,17 @@ public final class RelayAgentCoordinator {
     }
 
     /** The activity went (§8.4): every account's browsers are gone. */
+    /** The shared web renderer died or is being terminated: every account's session learns it (crashed task pages). */
+    static void rendererGone(String why) {
+        RelayAgentCoordinator[] all;
+        synchronized (instances) {
+            all = instances.clone();
+        }
+        for (RelayAgentCoordinator c : all) {
+            if (c != null) c.session.rendererGone(why);
+        }
+    }
+
     static void browsersGone(String why) {
         RelayAgentCoordinator[] all;
         synchronized (instances) {
