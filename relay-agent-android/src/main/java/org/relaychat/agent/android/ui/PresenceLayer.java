@@ -41,6 +41,8 @@ public final class PresenceLayer extends FrameLayout {
         cards = new FrameLayout(context);
         cards.setClickable(false);
         cards.setClipChildren(false);
+        // A card is above the pill (both are lifted; siblings draw by elevation).
+        cards.setElevation(SheetTheme.dp(context, 14));
         addView(cards, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP));
     }
 
@@ -139,6 +141,10 @@ public final class PresenceLayer extends FrameLayout {
         // The pill: its edge, its height share of the free band between the status bar and what the bottom takes.
         int m = SheetTheme.dp(getContext(), 8);
         int freeTop = in[0] + m;
+        if (cards.getChildCount() > 0 && cards.getHeight() > 0) {
+            // The pill stays clear of a card shown under the status bar.
+            freeTop = Math.max(freeTop, cards.getBottom() + m);
+        }
         int freeBottom = (b - t) - Math.max(in[1], bottomTaken) - m;
         int h = pill.getMeasuredHeight(), w = pill.getMeasuredWidth();
         int cy = freeTop + Math.round((freeBottom - freeTop) * pillShare);

@@ -86,9 +86,12 @@ final class RelayAgentNotifications {
     static Notification service(Context c, KeepAwake.Holds h) {
         channels(c);
         boolean needs = "needs_you".equals(h.notification);
+        // In front the pill and the glow already ask (§5.3): the needs-you notification alerts (high channel, heads-up)
+        // only while Relay is in the background; going there re-posts it on the high channel.
+        boolean alert = needs && ApplicationLoader.mainInterfacePaused;
         String bot = h.bot != null && !h.bot.isEmpty() ? h.bot : "Agent";
         String host = h.host != null && !h.host.isEmpty() ? h.host : "a page";
-        NotificationCompat.Builder b = new NotificationCompat.Builder(c, needs ? CH_NEEDS_YOU : CH_BROWSING)
+        NotificationCompat.Builder b = new NotificationCompat.Builder(c, alert ? CH_NEEDS_YOU : CH_BROWSING)
                 .setSmallIcon(R.drawable.notification)
                 .setOngoing(true)
                 .setShowWhen(false)
@@ -101,7 +104,8 @@ final class RelayAgentNotifications {
                     .setContentText(message)
                     .setStyle(new NotificationCompat.BigTextStyle().bigText(message))
                     .setCategory(NotificationCompat.CATEGORY_REMINDER)
-                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setPriority(alert ? NotificationCompat.PRIORITY_HIGH : NotificationCompat.PRIORITY_LOW)
+                    .setOnlyAlertOnce(!alert)
                     .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                     .setPublicVersion(new NotificationCompat.Builder(c, CH_NEEDS_YOU).setSmallIcon(R.drawable.notification)
                             .setContentTitle("An agent needs you").build());

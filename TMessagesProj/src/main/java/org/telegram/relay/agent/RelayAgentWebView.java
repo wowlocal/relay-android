@@ -75,6 +75,7 @@ public final class RelayAgentWebView extends BotWebViewContainer.MyWebView {
         if (personFocus == on) return;
         personFocus = on;
         if (on) {
+            focusedWhilePerson = false;
             setFocusable(true);
             setFocusableInTouchMode(true);
             botDrives(false);
@@ -92,8 +93,22 @@ public final class RelayAgentWebView extends BotWebViewContainer.MyWebView {
             // (document.hasFocus() false) and drops commitText; a fresh non-focusable WebView is "focused" for Chromium.
             // Tell Chromium so again; Android focus stays where it is (this view is not focusable, so the IME does not
             // move: checked by the 1b run after a take-over).
-            onFocusChanged(true, View.FOCUS_DOWN, null);
+            // Only after the person's own native focus (a take-over, a hand-over's typing): replayed on a view that
+            // never had it (a hand-over Done while staged or not typed into), View.onFocusChanged(true) broke the
+            // window's Back with the composer's keyboard up: one Back hid the keyboard and closed the chat (O2,
+            // measured on emulator-5554, WebView 124).
+            if (focusedWhilePerson) onFocusChanged(true, View.FOCUS_DOWN, null);
+            focusedWhilePerson = false;
         }
+    }
+
+    /** The view had native focus while the person had the page (Chromium blurs the page when it loses it). */
+    private boolean focusedWhilePerson;
+
+    @Override
+    protected void onFocusChanged(boolean gainFocus, int direction, android.graphics.Rect previouslyFocusedRect) {
+        if (gainFocus && personFocus) focusedWhilePerson = true;
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
     }
 
     public boolean hasPersonFocus() {

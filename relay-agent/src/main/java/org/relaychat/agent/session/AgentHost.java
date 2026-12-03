@@ -196,7 +196,8 @@ public final class AgentHost {
         /** The bar's second line (the activity, the request, or who waits), "" for none. */
         public String detail() {
             if ("hand_over".equals(mode)) {
-                return handOverDetail(reason);
+                // Offscreen: the request card above says what the bot wants and carries Done (§5.5).
+                return cardCarriesDone ? "" : handOverDetail(reason);
             }
             if ("person_has_page".equals(mode)) {
                 String requests = refused == 0 ? "" : " · it asked " + refused + " time" + (refused == 1 ? "" : "s");
