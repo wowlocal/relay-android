@@ -48,6 +48,12 @@ public final class AgentCommand {
      * (docs/relay/AGENT-OFFSCREEN.md §9). Kept with the hand-over: I can't is tapped after the command ended.
      */
     public final Set<String> features;
+    /**
+     * Parallel tasks (plugin 0.9.0, docs relay-agent-tasks.md): the bot's task id ({@code [A-Za-z0-9._:-]{1,64}}), ""
+     * for the bot's default task, and its cleaned title ("" when none). The task's key is {@link #taskKey()}.
+     */
+    public final String task;
+    public final String taskTitle;
 
     public AgentCommand(String id, String action, JsonObject args, String botUserId, String botUsername, String botDisplayName,
                         String channelId, long deadlineMs, int contractVersion, List<String> evalAllowedSites) {
@@ -56,6 +62,14 @@ public final class AgentCommand {
 
     public AgentCommand(String id, String action, JsonObject args, String botUserId, String botUsername, String botDisplayName,
                         String channelId, long deadlineMs, int contractVersion, List<String> evalAllowedSites, Set<String> features) {
+        this(id, action, args, botUserId, botUsername, botDisplayName, channelId, deadlineMs, contractVersion, evalAllowedSites, features, null, null);
+    }
+
+    public AgentCommand(String id, String action, JsonObject args, String botUserId, String botUsername, String botDisplayName,
+                        String channelId, long deadlineMs, int contractVersion, List<String> evalAllowedSites, Set<String> features,
+                        String task, String taskTitle) {
+        this.task = validTask(task);
+        this.taskTitle = cleanTitle(taskTitle);
         this.id = id;
         this.action = action;
         this.args = args != null ? args : new JsonObject();
@@ -71,14 +85,61 @@ public final class AgentCommand {
 
     /** The same command with another deadline (the device's own clock), every field kept (review Important 8). */
     public AgentCommand withDeadline(long deadline) {
-        return new AgentCommand(id, action, args, botUserId, botUsername, botDisplayName, channelId, deadline, contractVersion, evalAllowedSites, features);
+        return new AgentCommand(id, action, args, botUserId, botUsername, botDisplayName, channelId, deadline, contractVersion, evalAllowedSites, features, task, taskTitle);
+    }
+
+    /** The same command in task {@code task} with {@code title} (tests, the debug remote). */
+    public AgentCommand withTask(String task, String title) {
+        return new AgentCommand(id, action, args, botUserId, botUsername, botDisplayName, channelId, deadlineMs, contractVersion, evalAllowedSites, features, task, title);
+    }
+
+    /** The task's key: {@code <bot user id>/<task id>} (the default task: {@code <bot>/}). */
+    public String taskKey() {
+        return botUserId + "/" + task;
+    }
+
+    /** A task id as the plugin allows it ({@code [A-Za-z0-9._:-]{1,64}}); anything else is the default task (""). */
+    public static String validTask(String task) {
+        if (task == null || task.isEmpty() || task.length() > 64) return "";
+        for (int i = 0; i < task.length(); i++) {
+            char c = task.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':' || c == '-';
+            if (!ok) return "";
+        }
+        return task;
+    }
+
+    /** The title as the person may see it: one line, control and format characters removed, at most 40 characters. */
+    public static String cleanTitle(String title) {
+        if (title == null) return "";
+        StringBuilder b = new StringBuilder();
+        boolean space = false;
+        for (int i = 0; i < title.length(); ) {
+            int cp = title.codePointAt(i);
+            i += Character.charCount(cp);
+            int type = Character.getType(cp);
+            if (Character.isWhitespace(cp) || Character.isSpaceChar(cp)) {
+                space = b.length() > 0;
+                continue;
+            }
+            if (type == Character.CONTROL || type == Character.FORMAT || type == Character.SURROGATE || type == Character.PRIVATE_USE
+                    || type == Character.UNASSIGNED) {
+                continue;
+            }
+            if (space) b.append(' ');
+            space = false;
+            b.appendCodePoint(cp);
+        }
+        String out = b.toString();
+        if (out.codePointCount(0, out.length()) > 40) out = out.substring(0, out.offsetByCodePoints(0, 40)).trim();
+        return out;
     }
 
     /** The same command with {@code feature} added (the debug remote's {@code features add=}). */
     public AgentCommand withFeature(String feature) {
         Set<String> f = new LinkedHashSet<String>(features);
         f.add(feature);
-        return new AgentCommand(id, action, args, botUserId, botUsername, botDisplayName, channelId, deadlineMs, contractVersion, evalAllowedSites, f);
+        return new AgentCommand(id, action, args, botUserId, botUsername, botDisplayName, channelId, deadlineMs, contractVersion, evalAllowedSites, f, task, taskTitle);
     }
 
     /** The plugin knows the hand-over end state {@code declined} (I can't). */
@@ -147,7 +208,8 @@ public final class AgentCommand {
         if (display == null) {
             display = username != null ? username : "Agent";
         }
-        return new AgentCommand(id, action, args, bot, username, display, channel, deadline, version, sites, features);
+        return new AgentCommand(id, action, args, bot, username, display, channel, deadline, version, sites, features,
+                string(data, "task"), string(data, "task_title"));
     }
 
     /** {@code browser_resolved} and {@code browser_cancel}: the command's id. */
@@ -246,6 +308,6 @@ public final class AgentCommand {
 
     @Override
     public String toString() {
-        return action + " " + id.substring(0, Math.min(8, id.length()));
+        return action + " " + id.substring(0, Math.min(8, id.length())) + (task.isEmpty() ? "" : " [" + task + "]");
     }
 }

@@ -83,6 +83,27 @@ public final class FakePlugin {
     /** The bot that sends the next commands (another bot of the same person: §7's "other bots"). */
     public volatile String bot = BOT;
 
+    /** Parallel tasks (plugin 0.9.0): the next commands' {@code task} and {@code task_title} (null: none). */
+    public volatile String task;
+    public volatile String taskTitle;
+    /** Every ack body the devices sent (their {@code features}). */
+    public final List<String> ackBodies = Collections.synchronizedList(new ArrayList<String>());
+
+    /** One command of {@code bot}'s task {@code task} (null: the default task). */
+    public synchronized Record sendTask(String id, String bot, String task, String title, String action, JsonObject args, long timeoutMs) {
+        String b = this.bot, t = this.task, tt = this.taskTitle;
+        this.bot = bot;
+        this.task = task;
+        this.taskTitle = title;
+        try {
+            return send(id, action, args, timeoutMs);
+        } finally {
+            this.bot = b;
+            this.task = t;
+            this.taskTitle = tt;
+        }
+    }
+
     public Record send(String id, String action, JsonObject args, long timeoutMs, long ackWindowMs, int contractVersion) {
         Record r = new Record(id);
         r.deadline = now() + timeoutMs;
@@ -102,6 +123,8 @@ public final class FakePlugin {
         if (contractVersion >= 2) {
             data.addProperty("contract_version", contractVersion);
         }
+        if (task != null) data.addProperty("task", task);
+        if (taskTitle != null) data.addProperty("task_title", taskTitle);
         if (v082) {
             com.google.gson.JsonArray features = new com.google.gson.JsonArray();
             features.add("handover_declined");
@@ -226,6 +249,7 @@ public final class FakePlugin {
         }
         if (op.equals("ack")) {
             JsonObject b = JsonParser.parseString(new String(body, StandardCharsets.UTF_8)).getAsJsonObject();
+            ackBodies.add(b.toString());
             if (!b.has("device_id")) {
                 return json(400, "{\"error\":\"bad_args\"}");
             }

@@ -64,8 +64,15 @@ public final class CommandStore {
         public final String botUsername;
         public final String channel;
         public final int contractVersion;
+        /** The command's task id ("" for the default task). */
+        public final String task;
 
         Pending(String id, Phase phase, long deadlineWallMs, String action, String bot, String botUsername, String channel, int contractVersion) {
+            this(id, phase, deadlineWallMs, action, bot, botUsername, channel, contractVersion, "");
+        }
+
+        Pending(String id, Phase phase, long deadlineWallMs, String action, String bot, String botUsername, String channel, int contractVersion, String task) {
+            this.task = task != null ? task : "";
             this.id = id;
             this.phase = phase;
             this.deadlineWallMs = deadlineWallMs;
@@ -86,19 +93,20 @@ public final class CommandStore {
             o.addProperty("botUsername", botUsername);
             o.addProperty("channel", channel);
             o.addProperty("contractVersion", contractVersion);
+            if (!task.isEmpty()) o.addProperty("task", task);
             return o;
         }
 
         static Pending fromJson(JsonObject o) {
             return new Pending(str(o, "id"), Phase.of(str(o, "phase")), o.has("deadline") ? o.get("deadline").getAsLong() : 0L,
                     str(o, "action"), str(o, "bot"), str(o, "botUsername"), str(o, "channel"),
-                    o.has("contractVersion") ? o.get("contractVersion").getAsInt() : 2);
+                    o.has("contractVersion") ? o.get("contractVersion").getAsInt() : 2, str(o, "task"));
         }
 
         /** The command as far as the relaunch report needs it, with its deadline on `clock`'s monotonic time. */
         public AgentCommand command(Clock clock) {
             long deadline = clock.elapsedMs() + (deadlineWallMs - clock.wallMs());
-            return new AgentCommand(id, action, null, bot, botUsername, botUsername, channel, deadline, contractVersion, null);
+            return new AgentCommand(id, action, null, bot, botUsername, botUsername, channel, deadline, contractVersion, null, null, task, null);
         }
     }
 
@@ -113,12 +121,19 @@ public final class CommandStore {
          * (review Important 8: kept with the hand-over, since I can't is tapped after the command ended).
          */
         public final boolean declinable;
+        /** The task key ({@code <bot>/<task>}) whose person-control this is: Done, I can't, Give back, Stop end only its own. */
+        public final String task;
 
         public PersonWait(String id, String kind, String bot, String channel) {
             this(id, kind, bot, channel, false);
         }
 
         public PersonWait(String id, String kind, String bot, String channel, boolean declinable) {
+            this(id, kind, bot, channel, declinable, null);
+        }
+
+        public PersonWait(String id, String kind, String bot, String channel, boolean declinable, String task) {
+            this.task = task != null ? task : (bot != null ? bot + "/" : "/");
             this.id = id;
             this.kind = kind;
             this.bot = bot;
@@ -133,12 +148,13 @@ public final class CommandStore {
             o.addProperty("bot", bot);
             o.addProperty("channel", channel);
             if (declinable) o.addProperty("declinable", true);
+            o.addProperty("task", task);
             return o;
         }
 
         static PersonWait fromJson(JsonObject o) {
             return new PersonWait(str(o, "id"), str(o, "kind"), str(o, "bot"), str(o, "channel"),
-                    o.has("declinable") && o.get("declinable").getAsBoolean());
+                    o.has("declinable") && o.get("declinable").getAsBoolean(), str(o, "task"));
         }
     }
 
@@ -200,7 +216,7 @@ public final class CommandStore {
 
     public void setPhase(Phase phase, AgentCommand command) {
         long wall = clock.wallMs() + (command.deadlineMs() - clock.elapsedMs());
-        pending.put(command.id, new Pending(command.id, phase, wall, command.action, command.botUserId, command.botUsername, command.channelId, command.contractVersion));
+        pending.put(command.id, new Pending(command.id, phase, wall, command.action, command.botUserId, command.botUsername, command.channelId, command.contractVersion, command.task));
         savePending();
     }
 
@@ -245,6 +261,19 @@ public final class CommandStore {
         waits.clear();
         saveWaits();
         return all;
+    }
+
+    /** The waits of one task ({@code <bot>/<task>}), removed from the store (the others stay). */
+    public List<PersonWait> takePersonWaits(String task) {
+        List<PersonWait> out = new ArrayList<PersonWait>();
+        for (PersonWait w : new ArrayList<PersonWait>(waits.values())) {
+            if (w.task.equals(task)) {
+                out.add(w);
+                waits.remove(w.id);
+            }
+        }
+        if (!out.isEmpty()) saveWaits();
+        return out;
     }
 
     public Map<String, String> personWaits() {

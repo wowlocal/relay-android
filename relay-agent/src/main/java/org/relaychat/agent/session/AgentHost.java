@@ -85,6 +85,31 @@ public final class AgentHost {
             return null;
         }
 
+        /**
+         * Parallel tasks: the task's agent page ({@code task}: {@code <bot>/<task id>}; the top of its popup stack), or
+         * null. Hosts without tasks have one page per account.
+         */
+        default BrowserPage agentPage(String task) {
+            return agentPage();
+        }
+
+        /** Parallel tasks: makes the task's agent page on the stage at {@code url}; null when none can be made now. */
+        default BrowserPage openAgentPage(String task, String url) {
+            return openAgentPage(url);
+        }
+
+        /**
+         * An evictable task page with no command for a while is throttled ({@code on}: {@code WebView.onPause()},
+         * forceVisible off, its media paused) and resumed before its next command (docs relay-agent-tasks.md, Android).
+         */
+        default void throttle(BrowserPage page, boolean on) {
+        }
+
+        /** The memory class the host reports (debug); the session's memory rule is called by the host itself. */
+        default String memoryNote() {
+            return "";
+        }
+
         /** {@code staged}, {@code watched} or {@code closed} for an agent page; null for any other page. */
         default String placement(BrowserPage page) {
             return null;
@@ -138,6 +163,13 @@ public final class AgentHost {
 
         /** The prompt's text (debug state). */
         String debugText();
+
+        /**
+         * Parallel tasks: another task of the same bot waits on this card for {@code host}; the card names every site
+         * waiting ("It wants to open github.com and en.wikipedia.org"). Hosts that cannot update a card ignore it.
+         */
+        default void addHost(String host) {
+        }
     }
 
     /** The person's answer to the code sheet (eval). */
@@ -290,6 +322,16 @@ public final class AgentHost {
         public final boolean forgettable;
         /** The page the pill is for (the UI hides the pill while it is watched). */
         public final BrowserPage page;
+        /** Parallel tasks: this task's key ({@code <bot>/<task>}) and title ("" when none). */
+        public String key = "";
+        public String title = "";
+        /**
+         * Parallel tasks: every live task of the account, the front one ({@code this}) first (the oldest request, else the
+         * one working most recently). One entry: today's pill. Set by the session on the front presence only.
+         */
+        public java.util.List<Presence> tasks = new java.util.ArrayList<Presence>();
+        /** A one-shot line the pill shows for 4 s ("Closed Vitalik · flights to make room"), or null. */
+        public String notice;
 
         public Presence(String state, String botName, String host, String activity, String attention, boolean awake,
                         boolean personHasPage, boolean forgettable, BrowserPage page) {
@@ -308,10 +350,30 @@ public final class AgentHost {
             return "attention".equals(state);
         }
 
+        /** "Vitalik · flights" (or "Vitalik"): the first line of a task's row and card. */
+        public String who() {
+            return botName + (title == null || title.isEmpty() ? "" : " · " + title);
+        }
+
+        /** The list as compared (each row without its own list, so the front entry never compares itself). */
+        String tasksSignature() {
+            StringBuilder b = new StringBuilder();
+            for (Presence p : tasks) {
+                b.append(p.key).append('|').append(p.state).append('|').append(p.who()).append('|').append(p.host).append('|').append(p.activity)
+                        .append('|').append(p.attention).append('|').append(p.awake).append('|').append(p.personHasPage).append('\n');
+            }
+            return b.toString();
+        }
+
+        /** How many tasks the pill stands for (1 with no list). */
+        public int count() {
+            return Math.max(1, tasks.size());
+        }
+
         /** One line for the debug state and the pill's content description (iOS {@code text}). */
         public String text() {
-            if ("done".equals(state)) return "✓ " + botName + " finished";
-            StringBuilder b = new StringBuilder(botName);
+            if ("done".equals(state)) return "✓ " + who() + " finished";
+            StringBuilder b = new StringBuilder(who());
             if (!host.isEmpty()) b.append(personHasPage ? " · you have " : " is browsing ").append(host);
             if (attention != null) b.append(" · Needs you: ").append(attention);
             else if (!activity.isEmpty()) b.append(" · ").append(activity);
@@ -326,7 +388,9 @@ public final class AgentHost {
             return state.equals(p.state) && botName.equals(p.botName) && host.equals(p.host) && activity.equals(p.activity)
                     && (attention == null ? p.attention == null : attention.equals(p.attention)) && awake == p.awake
                     && personHasPage == p.personHasPage && forgettable == p.forgettable
-                    && (page == null ? p.page == null : page.equals(p.page));
+                    && (page == null ? p.page == null : page.equals(p.page))
+                    && key.equals(p.key) && title.equals(p.title)
+                    && (notice == null ? p.notice == null : notice.equals(p.notice)) && tasksSignature().equals(p.tasksSignature());
         }
 
         @Override
@@ -343,6 +407,25 @@ public final class AgentHost {
         void takeOver();
 
         void stop(boolean forget);
+
+        /** Parallel tasks: a row of the task list ({@code key}: {@code <bot>/<task>}). */
+        default void watch(String key) {
+            watch();
+        }
+
+        default void takeOver(String key) {
+            takeOver();
+        }
+
+        /** Stop one task; {@code forget}: "Stop all of <bot>'s tasks and forget" (an always-allowed bot). */
+        default void stop(String key, boolean forget) {
+            stop(forget);
+        }
+
+        /** The list's footer and the notification's Stop: every task and bot. */
+        default void stopAll() {
+            stop(false);
+        }
     }
 
     /**
@@ -418,6 +501,15 @@ public final class AgentHost {
         void showBar(BrowserPage page, BarState state, BarActions actions);
 
         void removeBar();
+
+        /** Parallel tasks: the bar of {@code page} only (each task page has its own; one is watched at a time). */
+        default void removeBar(BrowserPage page) {
+            removeBar();
+        }
+
+        /** Parallel tasks: the task list is shown ({@code on}) or closed (the debug remote's {@code task-list}). */
+        default void taskList(boolean on) {
+        }
 
         /**
          * The cover over {@code page}'s web content while a command acts ({@code up}), or none: it swallows the person's
