@@ -217,6 +217,9 @@ here on :8909); an A5 run killed mid-way left a probe post its later runs matche
   most 5 s (`OVER_CAP_WAIT_MS`), then evicted anyway. Its next command answers `no_browser` with `task_closed: evicted`
   and `last_url`. Nothing qualifies: `busy` `device_full` as before. Before the other bot's consent card this is only
   checked; the eviction happens where its page is made, after Allow.
+- **A handed-over page stays its task's** (review, iOS too): what the person browses on a task page, also while it is
+  handed over or taken over, is that task's visit (driver bot, its bot and title): told only in that bot's own DM, never
+  in another bot's relay_context or `page_text` (`--tasks` case 30).
 - **Re-review nits:** a kept copy is the person's by its full address (a bot's visit of another address with the same
   key never drops it); a page counts as crashed only if it was there when the renderer died; `--tasks` case 10 waits for
   the earlier cases' runs to release before it starts and polls for the release.

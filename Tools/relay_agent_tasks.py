@@ -97,7 +97,7 @@ def tasks(r):
     t.reset()
     open_dm(r)
     cases = [case1, case2, case3, case4, case5, case6, case7, case8, case9, case10, case11, case12, case13, case14, case15,
-             case16, case17, case18, case19, case20, case21, case22, case23, case24, case25, case26, case27, case28, case29]
+             case16, case17, case18, case19, case20, case21, case22, case23, case24, case25, case26, case27, case28, case29, case30]
     only = os.environ.get("RELAY_TASKS_CASES")
     if only:
         wanted = {int(x) for x in only.split(",")}
@@ -998,3 +998,35 @@ def case29(t):
     r.check("(29) status and page_text of an unheld task answered under 0.45 s; a snapshot there took 0.5 s or more",
             (st.get("_seconds") or 9) < 0.45 and (pt.get("_seconds") or 9) < 0.45 and (sn.get("_seconds") or 0) >= 0.5,
             {"status": st.get("_seconds"), "page_text": pt.get("_seconds"), "snapshot": sn.get("_seconds")})
+
+
+def case30(t):
+    """Review: what the person browses on a handed-over task page stays that task's: never another bot's relay_context or unknown_page."""
+    r = t.r
+    token2, dm2, bot2 = _second_bot(t)
+    if not token2:
+        r.check("(30) a second bot", False, "missing")
+        return
+    code = "code-%s" % t.run_id
+    t.open("h", SHOP)
+    hv = t.cmd("h", "hand_over", {"reason": "sign in", "message": "Please sign in (30)"})
+    r.check("(30) the hand-over started", hv.get("ok"), hv.get("error"))
+    t.d.remote("watch", task=t.key("h"))
+    time.sleep(1.5)
+    # The person browses on the handed-over page to an address with a secret in its query.
+    t.d.remote("js", task=t.key("h"), code="location.href = 'http://127.0.0.1:8899/offscreen.html?secret=%s'; return 1" % code)
+    time.sleep(3.0)
+    ctx = t.d.remote("context", channel=dm2).get("extra") or {}
+    desc = json.dumps(ctx.get("descriptorFor") or {})
+    r.check("(30) the second bot's relay_context has none of it", code not in desc and "offscreen.html" not in desc, desc[:300])
+    unk = t.cmd(None, "page_text", {"url": "http://127.0.0.1:8893/nope-30-%s.html" % t.run_id}, token=token2, channel=dm2)
+    r.check("(30) the second bot's unknown_page lists none of it", not any(code in u or "offscreen.html?secret" in u for u in unk.get("recent") or []), unk.get("recent"))
+    pt = t.cmd(None, "page_text", {"url": "http://127.0.0.1:8899/offscreen.html?secret=%s" % code}, token=token2, channel=dm2)
+    r.check("(30) the second bot's page_text of that address learns nothing", code not in json.dumps({k: v for k, v in pt.items() if k != "_id"}) or pt.get("error") == "unknown_page",
+            {k: pt.get(k) for k in ("error", "url", "source")})
+    visits = (ctx.get("browsing") or {}).get("visits") or []
+    v = next((x for x in reversed(visits) if code in (x.get("url") or "")), {})
+    r.check("(30) the visit is the task's (driver bot)", v.get("driver") == "bot", {k: v.get(k) for k in ("driver", "bot", "task")})
+    t.d.remote("unwatch")
+    t.d.remote("done", task=t.key("h"))
+    time.sleep(1.0)

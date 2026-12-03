@@ -139,15 +139,13 @@ final class RelayBrowsing {
         // Parallel tasks: the bot and task of the page's own task (never "the active bot").
         RelayAgentStage.Entry entry = RelayAgentStage.entryOf(v);
         String[] labels = null;
-        if (!owned && entry != null) {
-            // An agent's task page loads before the session holds it (its first load races the session thread): it is
-            // still the task's, never the person's, unless the person holds that task's page (a hand-over, Take over).
-            boolean personHolds = false;
-            for (RelayAgentStage.Entry x : RelayAgentStage.stackOf(RelayAgentStage.rootOf(entry))) {
-                if (owner.session.personHasPageNow(owner.screens.new Page(x.viewer))) personHolds = true;
-            }
+        if (entry != null) {
+            // An agent's task page is the task's, always: before the session holds it (its first load races the session
+            // thread), and while the person holds it (a hand-over, Take over). What the person browses there is told
+            // only in that bot's own DM, never to another bot (independent review: a handed-over page's address with
+            // its query reached every bot's relay_context as the person's page).
             labels = owner.session.taskLabels(entry.task);
-            owned = !personHolds;
+            owned = true;
         }
         final boolean bot = owned;
         RelayBrowserHost.Page rootPage = entry != null ? owner.screens.new Page(RelayAgentStage.rootOf(entry).viewer) : owner.screens.new Page(v);
