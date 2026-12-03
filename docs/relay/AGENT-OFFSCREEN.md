@@ -846,3 +846,32 @@ Not built in O0–O1 (later phases): the pill, cards, attention, request card, n
 | 1b after a take-over round trip (Important 4) | first run: Chromium kept the page blurred after `clearFocus` (`document.hasFocus()` false) and dropped `commitText`; fixed by `onFocusChanged(true)` after making the view non-focusable; then the threaded InputConnection's commits overtook same-turn keys ("hé👋llo"); fixed by one main-thread turn per run; now passes like the fresh case |
 | thumbnail `draw()` (90 px wide, main thread, 20×) | avg 0.57 ms, max 3.3 ms; full-size staged `draw()` 15 ms |
 | probe app FGS start matrix (API 36) | front: FGS; background (HOME 15 s): `ForegroundServiceStartNotAllowedException`; with a keep-alive FGS running: FGS; battery optimisation off: FGS (as API 35) |
+
+### Measured: O0 on emulator-5554 (API 35, WebView 124.0.6367.219, bob, no bot commands)
+
+`Tools/relay-agent-offscreen.py o0 --serial emulator-5554 --dm gncnx4cobbfhzmfxaz9qbj46da --shots …` (activity
+hosting at 750x1536): **30/30**; `… --hosting dialog --skip-ime --skip-background` after `wm size reset`
+(2560x1600, tablet layout, dialog hosting): **17/17**, then `wm size 750x1536` restored.
+
+| Check | Activity hosting (750x1536) | Dialog hosting (2560x1600) |
+|---|---|---|
+| staged, 10 ms timers / rAF per 2 s | 200 / 120, `visible` | 201 / 120 |
+| watched | 201 / 120 | 200 / 111 |
+| viewport staged → watched | 375×688 → 375×688 (equal) | 1280×720 → 1280×696: the dialog window is 24 CSS px shorter, one relayout on watch; width, dpr and media queries equal |
+| watch (reparent) / 10 round trips | 2–3 ms; same `__loadId`, scroll 1500 kept each time | 5–7 ms; same, scroll kept |
+| forceVisible toggled while hidden (HOME) | off 5 ticks / 0 frames `hidden` → on 201 / 22 `visible` → off 4 / 0 `hidden` | — |
+| 1b fresh and after a take-over round trip | pass (keys + commit, composer keeps focus and keyboard) | — (no single chat on top in the tablet layout) |
+| thumbnail `draw()` 90 px wide (20×), full-size staged `draw()` | avg 0.49 ms, max 2.4 ms; 6.9 ms | avg 0.94 ms, max 2.9 ms; 19 ms |
+
+Bugs found by these runs and fixed:
+
+1. **Dialog watch focused the page's first field and scrolled to it** (scroll 1500 → 0, `activeElement` = the first
+   input). The dialog window leaving touch mode runs `restoreDefaultFocus` through every descendant; `WebView.requestFocus`
+   then lets Chromium set the initial focus inside the page although the view itself refuses focus (stack in the
+   commit message). `RelayAgentWebView.requestFocus` now returns false unless the person has the page.
+2. **Commit order after a take-over** (WebView 133 and 124): once the WebView had native focus its InputConnection is
+   the threaded one, and keys sent after a commit overtook it ("hé👋llo"; on 124 even across main-thread turns).
+   `nativeText` now sends keys only for text that is all keyable ASCII and commits any other text as one
+   `commitText` (as an IME commits a word). Also after a take-over Chromium kept the page blurred
+   (`document.hasFocus()` false) and dropped commits until `onFocusChanged(true)` is replayed when the view becomes
+   non-focusable again.
