@@ -108,12 +108,22 @@ public final class CommandStore {
         public final String kind;
         public final String bot;
         public final String channel;
+        /**
+         * The hand-over command carried the plugin's {@code handover_declined}: I can't may end it {@code declined}
+         * (review Important 8: kept with the hand-over, since I can't is tapped after the command ended).
+         */
+        public final boolean declinable;
 
         public PersonWait(String id, String kind, String bot, String channel) {
+            this(id, kind, bot, channel, false);
+        }
+
+        public PersonWait(String id, String kind, String bot, String channel, boolean declinable) {
             this.id = id;
             this.kind = kind;
             this.bot = bot;
             this.channel = channel;
+            this.declinable = declinable;
         }
 
         JsonObject toJson() {
@@ -122,11 +132,13 @@ public final class CommandStore {
             o.addProperty("kind", kind);
             o.addProperty("bot", bot);
             o.addProperty("channel", channel);
+            if (declinable) o.addProperty("declinable", true);
             return o;
         }
 
         static PersonWait fromJson(JsonObject o) {
-            return new PersonWait(str(o, "id"), str(o, "kind"), str(o, "bot"), str(o, "channel"));
+            return new PersonWait(str(o, "id"), str(o, "kind"), str(o, "bot"), str(o, "channel"),
+                    o.has("declinable") && o.get("declinable").getAsBoolean());
         }
     }
 

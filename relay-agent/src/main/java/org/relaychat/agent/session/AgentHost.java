@@ -163,12 +163,19 @@ public final class AgentHost {
         /** "</> Always allowed to run code on <site>" / "</> Can run its own code on <site> without asking", or null. */
         public final String codeLine;
         public final boolean forgettable;
+        /** Offscreen: the request card carries Done during a hand-over, so the bar has none (§5.5). */
+        public final boolean cardCarriesDone;
 
         public BarState(String botName, String mode, String activity, String reason, int refused) {
             this(botName, mode, activity, reason, refused, null, false);
         }
 
         public BarState(String botName, String mode, String activity, String reason, int refused, String codeLine, boolean forgettable) {
+            this(botName, mode, activity, reason, refused, codeLine, forgettable, false);
+        }
+
+        public BarState(String botName, String mode, String activity, String reason, int refused, String codeLine, boolean forgettable,
+                        boolean cardCarriesDone) {
             this.botName = botName;
             this.mode = mode;
             this.activity = activity != null ? activity : "";
@@ -176,6 +183,7 @@ public final class AgentHost {
             this.refused = refused;
             this.codeLine = codeLine;
             this.forgettable = forgettable;
+            this.cardCarriesDone = cardCarriesDone;
         }
 
         /** The bar's title line. */
@@ -223,7 +231,7 @@ public final class AgentHost {
         }
 
         public boolean showsDone() {
-            return "hand_over".equals(mode);
+            return "hand_over".equals(mode) && !cardCarriesDone;
         }
 
         /** The bar as the person reads it, iOS's {@code debugText}: "title | code | detail | [buttons] | [Stop]". */
@@ -251,8 +259,139 @@ public final class AgentHost {
         void giveBack();
     }
 
+    /**
+     * What the pill shows while the agent's page is offscreen (docs/relay/AGENT-OFFSCREEN.md §5.2, iOS
+     * {@code AgentPresenceState}): who browses where, what it does, the keep-awake, and whether it needs the person.
+     */
+    public static final class Presence {
+        /** {@code working} (a command runs or ran in the last 20 s), {@code idle}, {@code attention}, {@code done}. */
+        public final String state;
+        public final String botName;
+        public final String host;
+        public final String activity;
+        /** The bot's cleaned message during a hand-over (attention), else null. */
+        public final String attention;
+        /** The phone is kept awake for this run (the "Awake" glyph). */
+        public final boolean awake;
+        /** The person has the page (Take over). */
+        public final boolean personHasPage;
+        /** Stop's touch and hold offers Stop and Forget Permission (an always-allowed bot). */
+        public final boolean forgettable;
+        /** The page the pill is for (the UI hides the pill while it is watched). */
+        public final BrowserPage page;
+
+        public Presence(String state, String botName, String host, String activity, String attention, boolean awake,
+                        boolean personHasPage, boolean forgettable, BrowserPage page) {
+            this.state = state;
+            this.botName = botName != null ? botName : "Agent";
+            this.host = host != null ? host : "";
+            this.activity = activity != null ? activity : "";
+            this.attention = attention;
+            this.awake = awake;
+            this.personHasPage = personHasPage;
+            this.forgettable = forgettable;
+            this.page = page;
+        }
+
+        public boolean attention() {
+            return "attention".equals(state);
+        }
+
+        /** One line for the debug state and the pill's content description (iOS {@code text}). */
+        public String text() {
+            if ("done".equals(state)) return "✓ " + botName + " finished";
+            StringBuilder b = new StringBuilder(botName);
+            if (!host.isEmpty()) b.append(personHasPage ? " · you have " : " is browsing ").append(host);
+            if (attention != null) b.append(" · Needs you: ").append(attention);
+            else if (!activity.isEmpty()) b.append(" · ").append(activity);
+            if (awake) b.append(" · keeping awake");
+            return b.toString();
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (!(o instanceof Presence)) return false;
+            Presence p = (Presence) o;
+            return state.equals(p.state) && botName.equals(p.botName) && host.equals(p.host) && activity.equals(p.activity)
+                    && (attention == null ? p.attention == null : attention.equals(p.attention)) && awake == p.awake
+                    && personHasPage == p.personHasPage && forgettable == p.forgettable
+                    && (page == null ? p.page == null : page.equals(p.page));
+        }
+
+        @Override
+        public int hashCode() {
+            return text().hashCode();
+        }
+    }
+
+    /** The pill's tap and touch-and-hold menu (§5.2). Called off the main thread by the host. */
+    public interface PresenceActions {
+        void watch();
+
+        /** Watches first, then takes the page over (iOS review #8). */
+        void takeOver();
+
+        void stop(boolean forget);
+    }
+
+    /**
+     * The request card on a watched, handed-over page (§5.5): the bot, the page's real host, its cleaned message (else
+     * its reason, else a default), Done / I can't (only with the plugin's {@code handover_declined}) / Stop; where the
+     * ringed element is ({@code ringTop}: in the top half, so the card goes to the bottom; null: no ring).
+     */
+    public static final class RequestCard {
+        public final String botName;
+        public final String host;
+        public final String message;
+        public final boolean declinable;
+        public final Boolean ringTop;
+
+        public RequestCard(String botName, String host, String message, boolean declinable, Boolean ringTop) {
+            this.botName = botName;
+            this.host = host != null ? host : "";
+            this.message = message;
+            this.declinable = declinable;
+            this.ringTop = ringTop;
+        }
+
+        /** The card as the person reads it (debug state). */
+        public String text() {
+            return botName + (host.isEmpty() ? "" : " on " + host) + " | " + message + " | [Done]" + (declinable ? " [I can't]" : "") + " [Stop]";
+        }
+    }
+
+    public interface RequestActions {
+        void done();
+
+        /** I can't (only offered with {@code handover_declined}). */
+        void cantDo();
+
+        void stop();
+    }
+
     /** The session's views: the permission and code sheets, the agent bar and the cover (iOS {@code AgentSessionPresenting}). */
     public interface Ui {
+        /**
+         * Offscreen (§5.5): the permission as a non-blocking card ({@code host}: the address the bot wants to open, or
+         * ""). Hosts without cards show the sheet.
+         */
+        default ConsentPrompt askConsentCard(String botName, String host, String detail, ConsentListener listener) {
+            return askConsent(botName, detail, listener);
+        }
+
+        /** Offscreen (§5.5): the code question as a card whose Review… opens the code sheet. */
+        default EvalPrompt askEvalCard(String botName, String origin, String purpose, String code, String world, EvalListener listener) {
+            return askEval(botName, origin, purpose, code, world, listener);
+        }
+
+        /** The pill (null: none). Called on every change; the host shows it only while the page is staged. */
+        default void presence(Presence presence, PresenceActions actions) {
+        }
+
+        /** The request card for a handed-over page (null: none); shown while the page is watched. */
+        default void requestCard(BrowserPage page, RequestCard card, RequestActions actions) {
+        }
+
         /** Shows the prompt ("Let <bot> use your browser?"); null when nothing can be presented now (counts as no). */
         ConsentPrompt askConsent(String botName, String detail, ConsentListener listener);
 

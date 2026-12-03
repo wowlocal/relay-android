@@ -143,7 +143,10 @@ final class Fakes {
         @Override public String appId() { return null; }
         @Override public String appBotUserId() { return null; }
         @Override public boolean isAlive() { return alive; }
-        @Override public void close(boolean frozen) { alive = false; closed++; }
+        /** Whether the last close asked for the renderer to be terminated (a frozen page in front). */
+        volatile Boolean closedFrozen;
+
+        @Override public void close(boolean frozen) { alive = false; closed++; closedFrozen = frozen; }
     }
 
     static final class Screens implements AgentHost.Screens {
@@ -306,6 +309,33 @@ final class Fakes {
         volatile AgentHost.BrowserPage coverPage;
 
         @Override public void showBar(AgentHost.BrowserPage page, AgentHost.BarState state, AgentHost.BarActions actions) { lastBar = state.text(); barPage = page; this.actions = actions; }
+
+        // Offscreen O2: the pill and the request card as pushed (the cards use the sheets' fakes through the defaults).
+        volatile AgentHost.Presence presence;
+        final List<String> presences = Collections.synchronizedList(new ArrayList<String>());
+        volatile AgentHost.PresenceActions presenceActions;
+        volatile AgentHost.RequestCard card;
+        volatile AgentHost.RequestActions requestActions;
+        final AtomicInteger cardsAsked = new AtomicInteger();
+
+        @Override
+        public void presence(AgentHost.Presence p, AgentHost.PresenceActions actions) {
+            presence = p;
+            presenceActions = actions;
+            presences.add(p == null ? "none" : p.state + ": " + p.text());
+        }
+
+        @Override
+        public void requestCard(AgentHost.BrowserPage page, AgentHost.RequestCard c, AgentHost.RequestActions actions) {
+            card = c;
+            requestActions = actions;
+        }
+
+        @Override
+        public AgentHost.ConsentPrompt askConsentCard(String botName, String host, String detail, AgentHost.ConsentListener listener) {
+            cardsAsked.incrementAndGet();
+            return askConsent(botName, detail, listener);
+        }
         @Override public void removeBar() { lastBar = ""; barPage = null; }
         @Override public void setCover(AgentHost.BrowserPage page, boolean up, String botName) { cover = up; coverPage = page; coverChanges.incrementAndGet(); }
     }
@@ -381,6 +411,12 @@ final class Fakes {
         }
 
         Device(String name, FakePlugin plugin, KeyValueStore accountKv, KeyValueStore appKv, AgentSession.Timing timing) {
+            this(name, plugin, accountKv, appKv, timing, null);
+        }
+
+        /** With the process's keep-awake (offscreen O3), set before the session starts. */
+        Device(String name, FakePlugin plugin, KeyValueStore accountKv, KeyValueStore appKv, AgentSession.Timing timing,
+               org.relaychat.agent.session.KeepAwake awake) {
             this.name = name;
             this.accountKv = accountKv;
             this.appKv = appKv;
@@ -395,6 +431,7 @@ final class Fakes {
             final FakePlugin p = plugin;
             final AgentSession s = session;
             holder[0] = new FlakyOver(transport, p.transport(s.deviceId()));
+            if (awake != null) session.setKeepAwake(awake, 0);
             plugin.subscribe(session);
             session.start();
         }

@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import org.relaychat.agent.page.PageRuntime;
+import org.relaychat.agent.policy.AgentText;
 import org.relaychat.agent.policy.EvalGrants;
 import org.relaychat.agent.policy.Permissions;
 import org.relaychat.agent.store.CommandStore;
@@ -125,6 +126,11 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     private volatile boolean personControl;
     /** What a staged page presented and the host answered (§3.6); one-shot, in the next result's {@code dialogs}. */
     private final List<String> pageDialogs = new ArrayList<String>();
+    /** Offscreen O3: the process's keep-awake (docs/relay/AGENT-OFFSCREEN.md §6) and this session's account in it. */
+    private volatile KeepAwake awake = KeepAwake.none();
+    private volatile int awakeAccount;
+    /** The debug remote's {@code features add=}: added to every command event (O2's I can't against plugin 0.8.1). */
+    private final Set<String> debugFeatures = java.util.Collections.synchronizedSet(new HashSet<String>());
 
     // Session-thread state.
     private final ArrayDeque<AgentCommand> queue = new ArrayDeque<AgentCommand>();
@@ -156,6 +162,16 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     private String handOverId;
     private String handOverBot;
     private long handOverSince;
+    /** Offscreen (§5.5, §9): the hand-over's cleaned message, whether I can't may end it, where its ring is. */
+    private String handOverMessage;
+    private boolean handOverDeclinable;
+    private Boolean handOverRingTop;
+    /** Background claims in flight on the ack lane (the gap holds while one is, review Important 5). */
+    private int claimsInFlight;
+    /** The pill as last shown (null: none); the agent page's host for it. */
+    private AgentHost.Presence presence;
+    private String agentHost = "";
+    private AgentHost.RequestCard requestCard;
     private long lastDriveAt = -1;
     /** When the last command finished (offscreen idle close). */
     private long lastCommandEndAt = -1;
@@ -224,7 +240,8 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 reportWhatTheLastLaunchLeft();
             }
         });
-        long period = Math.max(50, Math.min(30_000, timing.agentIdleCloseMs / 4));
+        // The idle close, the keep-awake gap (§6.1) and the pill's idle state (20 s) are checked on the session thread.
+        long period = Math.max(50, Math.min(Math.min(5_000, timing.agentIdleCloseMs / 4), awake.timing.gapMs / 8));
         try {
             handoverLane.scheduleAtFixedRate(new Runnable() {
                 @Override
@@ -248,6 +265,8 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
      * The bot's next command reopens it ({@code open}) or answers no_browser.
      */
     private void idleCheck() {
+        awakeTick();
+        updatePresence();
         AgentHost.BrowserPage p = browser;
         if (!offscreen || p == null || p.appId() != null || running != null || executing || !queue.isEmpty()
                 || handOverId != null || takenOverSince >= 0 || consentPrompt != null || evalPrompt != null) {
@@ -267,13 +286,29 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         evalGrants.clearAll();
         codeLine = null;
         refreshDriving();
+        awake.end(awakeAccount, "idle_close");
         note("offscreen: the agent page closed after " + (timing.agentIdleCloseMs / 1000) + " s without a command");
         p.close(false);
+        updatePresence();
+    }
+
+    /**
+     * Session thread: the keep-awake's gap and deadline checks for this account (§6.1), on the thread that also decides
+     * background claims, so a claim and the gap never race (review Important 5).
+     */
+    private void awakeTick() {
+        boolean busy = running != null || executing || !queue.isEmpty() || claimsInFlight > 0;
+        String ended = awake.tick(awakeAccount, busy);
+        if (ended != null) {
+            note("keep-awake released: " + ended);
+            updatePresence();
+        }
     }
 
     /** Logged out or the account's live path stopped: nothing more is claimed or posted. */
     public void stop() {
         stopped = true;
+        awake.end(awakeAccount, "session_stopped");
         session.shutdownNow();
         runner.shutdownNow();
         ackLane.shutdownNow();
@@ -289,6 +324,16 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     /** The account's bot apps (B4): {@code app_open}, {@code app_report} and the agent on an app. */
     public void setApps(AgentHost.Apps apps) {
         this.apps = apps;
+    }
+
+    /** Offscreen O3: the process's keep-awake (§6) and this session's account in it. Before {@link #start()}. */
+    public void setKeepAwake(KeepAwake keepAwake, int account) {
+        this.awake = keepAwake != null ? keepAwake : KeepAwake.none();
+        this.awakeAccount = account;
+    }
+
+    public KeepAwake keepAwake() {
+        return awake;
     }
 
     void post(Runnable r) {
@@ -400,20 +445,62 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             note("replay of " + shortId(wire.id) + " ignored");
             return;
         }
-        // The server's deadline on our monotonic clock (v1 keeps it; v2 replaces it with remaining_ms).
-        final AgentCommand command = new AgentCommand(wire.id, wire.action, wire.args, wire.botUserId, wire.botUsername, wire.botDisplayName,
-                wire.channelId, clock.elapsedMs() + (wire.deadlineMs() - clock.wallMs()), wire.contractVersion, wire.evalAllowedSites);
-        if (!app.isSelectedAccount() || (!app.isForeground() && !BACKGROUND.contains(command.action))) {
-            // The bot gets client_unavailable after the ack window; Relay's presence on resume wakes it (§4.10).
-            note("not claimed (" + (app.isSelectedAccount() ? "background" : "another account shown") + "): " + command);
+        // The server's deadline on our monotonic clock (v1 keeps it; v2 replaces it with remaining_ms). Every field,
+        // features included, is kept (review Important 8).
+        AgentCommand c = wire.withDeadline(clock.elapsedMs() + (wire.deadlineMs() - clock.wallMs()));
+        for (String f : debugFeaturesCopy()) c = c.withFeature(f);
+        final AgentCommand command = c;
+        if (!app.isSelectedAccount()) {
+            note("not claimed (another account shown): " + command);
             return;
         }
-        ackLane.execute(new Runnable() {
-            @Override
-            public void run() {
-                claimAndQueue(command);
+        if (!app.isForeground() && !BACKGROUND.contains(command.action)) {
+            if (!claimsInBackground(command)) {
+                // The bot gets client_unavailable after the ack window; Relay's presence on resume wakes it (§4.10, §7).
+                note("not claimed (background): " + command);
+                return;
             }
-        });
+            // §7: a run's bot while its foreground service holds the page: claimed, and the gap starts over (atomic with
+            // the gap check, both on this thread, review Important 5).
+            awake.noteClaim(awakeAccount);
+            note("claimed in the background (the run's service is up): " + command);
+        }
+        claimsInFlight++;
+        try {
+            ackLane.execute(new Runnable() {
+                @Override
+                public void run() {
+                    claimAndQueue(command);
+                }
+            });
+        } catch (RuntimeException e) {
+            claimsInFlight--;
+        }
+    }
+
+    /** §7's table, offscreen only: the run's bot with its service up (WORKING, or WAITING_PERSON before the cap). */
+    private boolean claimsInBackground(AgentCommand command) {
+        return offscreen && awake.claimsInBackground(awakeAccount, command.botUserId);
+    }
+
+    /**
+     * Offscreen, Relay in the background, and no run's service holds the page for this bot (the fallback, or the run
+     * ended): a claimed or queued page command fails fast instead of waiting for its deadline (review Important 5). It
+     * answers client_unavailable as the plugin does when nobody claims, so the bot's side registers its one wake.
+     */
+    private boolean failsInBackground(AgentCommand command) {
+        return offscreen && !app.isForeground() && !BACKGROUND.contains(command.action) && !command.action.startsWith("app_")
+                && !awake.claimsInBackground(awakeAccount, command.botUserId);
+    }
+
+    private static AgentResult backgroundResult() {
+        return AgentResult.failure("client_unavailable", "Relay went to the background on the person's phone before this ran, so the task is paused; it can go on when they open Relay again");
+    }
+
+    private List<String> debugFeaturesCopy() {
+        synchronized (debugFeatures) {
+            return new ArrayList<String>(debugFeatures);
+        }
     }
 
     /** Ack lane: claims the command, then queues it on the session thread. */
@@ -426,6 +513,12 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         if (command.contractVersion >= 2) {
             Long remaining = claim(command, cancelRequested);
             if (remaining == null) {
+                post(new Runnable() {
+                    @Override
+                    public void run() {
+                        claimsInFlight = Math.max(0, claimsInFlight - 1);
+                    }
+                });
                 return;
             }
             command.setDeadlineMs(clock.elapsedMs() + remaining);
@@ -524,6 +617,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     }
 
     private void queueClaimed(AgentCommand command, boolean cancelRequested) {
+        claimsInFlight = Math.max(0, claimsInFlight - 1);
         if (cancelRequested) {
             cancelledIds.add(command.id);
         }
@@ -571,6 +665,11 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         }
         if (personHasPage()) {
             refuseWhilePersonHasPage(command);
+            return;
+        }
+        if (failsInBackground(command)) {
+            note("background: " + command + " answered client_unavailable (no service holds the page)");
+            deliver(backgroundResult(), command);
             return;
         }
         queue.addLast(command);
@@ -648,6 +747,14 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         if (running != null || queue.isEmpty() || personHasPage()) {
             return;
         }
+        while (!queue.isEmpty() && failsInBackground(queue.peekFirst())) {
+            AgentCommand waiting = queue.removeFirst();
+            note("background: queued " + waiting + " answered client_unavailable (no service holds the page)");
+            deliver(backgroundResult(), waiting);
+        }
+        if (queue.isEmpty()) {
+            return;
+        }
         final AgentCommand command = queue.removeFirst();
         running = command;
         cancelStoppedRun = false;
@@ -698,6 +805,17 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         }
         running = null;
         lastCommandEndAt = clock.elapsedMs();
+        // Keep-awake (§6.1): the gap counts from the last result; the page's own end releases at once.
+        if ("page_frozen".equals(result.error) || "page_crashed".equals(result.error)) {
+            awake.end(awakeAccount, result.error);
+        } else if ("no_browser".equals(result.error) && browser == null) {
+            awake.end(awakeAccount, "page_closed");
+        } else if ("denied".equals(result.error) && !allowedBots.contains(command.botUserId)) {
+            awake.end(awakeAccount, "denied");
+        } else {
+            awake.commandEnded(awakeAccount, agentHost);
+        }
+        updatePresence();
         runNext();
     }
 
@@ -792,7 +910,8 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                         store.setPhase(CommandStore.Phase.CONSENT, command);
                     }
                 });
-                final AgentHost.ConsentAnswer answer = askConsent(command);
+                final boolean[] unanswered = {false};
+                final AgentHost.ConsentAnswer answer = askConsent(command, unanswered);
                 String after = onSession(new Callable<String>() {
                     @Override
                     public String call() {
@@ -808,6 +927,10 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                     return AgentResult.failure("timeout", "the bot stopped waiting");
                 }
                 if (answer == AgentHost.ConsentAnswer.DENY) {
+                    if (unanswered[0]) {
+                        return AgentResult.failure("denied", "nobody answered the permission card on the person's phone before the command's deadline, so "
+                                + command.botName() + " may not use their browser");
+                    }
                     return AgentResult.failure("denied", "the person did not allow " + command.botName() + " to use their browser");
                 }
                 onSessionRun(new Runnable() {
@@ -961,26 +1084,34 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         return org.relaychat.agent.apps.WidgetReports.describe(widgets);
     }
 
-    /** Asks the person (blocking the runner) until they answer, the bot cancels, or the deadline. */
-    private AgentHost.ConsentAnswer askConsent(final AgentCommand command) {
+    /**
+     * Asks the person (blocking the runner) until they answer, the bot cancels, or the deadline ({@code unanswered[0]}:
+     * nobody answered). Offscreen: a card, never a sheet over the person's screen (§5.5).
+     */
+    private AgentHost.ConsentAnswer askConsent(final AgentCommand command, boolean[] unanswered) {
         String detail = CONSENT_DETAIL;
         String url = command.string("url");
+        String wantedHost = "";
         if (url != null) {
             String host = Executor.uriHost(url);
             if (host == null) host = Executor.uriHost("https://" + url);
             if (host != null) {
                 detail = "It wants to open " + host + ".\n\n" + detail;
+                wantedHost = host;
             }
         }
         final CountDownLatch latch = new CountDownLatch(1);
         final AgentHost.ConsentAnswer[] answer = {AgentHost.ConsentAnswer.DENY};
-        final AgentHost.ConsentPrompt prompt = ui.askConsent(command.botName(), detail, new AgentHost.ConsentListener() {
+        AgentHost.ConsentListener listener = new AgentHost.ConsentListener() {
             @Override
             public void onAnswer(AgentHost.ConsentAnswer a) {
                 answer[0] = a;
                 latch.countDown();
             }
-        });
+        };
+        final AgentHost.ConsentPrompt prompt = offscreen
+                ? ui.askConsentCard(AgentText.clean(command.botName(), 60), wantedHost, CONSENT_DETAIL, listener)
+                : ui.askConsent(command.botName(), detail, listener);
         if (prompt == null) {
             return AgentHost.ConsentAnswer.DENY;
         }
@@ -995,6 +1126,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             long wait = Math.max(1_000, command.deadlineMs() - clock.elapsedMs());
             if (!latch.await(wait, TimeUnit.MILLISECONDS)) {
                 // The bot stops waiting at its deadline: unanswered counts as Don't Allow.
+                unanswered[0] = true;
                 prompt.answer(AgentHost.ConsentAnswer.DENY);
             }
         } catch (InterruptedException e) {
@@ -1013,9 +1145,18 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
 
     /** Runs an allowed command on the page (the executor), with the bar's state kept. */
     private AgentResult execute(final AgentCommand command) {
+        // Keep-awake (§6.1): a run starts with the first command executed on the agent's page after consent. The host
+        // for the notification: the address the command opens, else the page's (read here, off the session thread).
+        String opens = command.string("url");
+        String wantedHost = opens != null ? Executor.uriHost(opens.contains("://") ? opens : "https://" + opens) : null;
+        final String startHost = wantedHost != null ? wantedHost : agentHostNow();
         onSessionRun(new Runnable() {
             @Override
             public void run() {
+                if (offscreen && !runningOnOwnApp && handOverId == null) {
+                    if (startHost != null && !startHost.isEmpty()) agentHost = startHost;
+                    awake.commandStarted(awakeAccount, command.botUserId, command.botName(), agentHost, command.deadlineMs());
+                }
                 store.setPhase(CommandStore.Phase.EXECUTING, command);
                 activeBot = command;
                 // Keeping the page minimized is for the task in progress (iOS personMinimized).
@@ -1027,6 +1168,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 takenOverDuringRun = false;
                 updateBar();
                 updateCover();
+                updatePresence();
             }
         });
         AgentResult result;
@@ -1128,8 +1270,26 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 codeLine = activeBot != null && url != null
                         ? evalGrants.barLine(activeBot.botUserId, url, allowedBots, permissions) : null;
                 updateBar();
+                String h = url != null ? Executor.uriHost(url) : null;
+                if (h != null && page != null && page.appId() == null) {
+                    agentHost = h;
+                    awake.hostChanged(awakeAccount, h);
+                }
             }
         });
+    }
+
+    /** Runner thread: the agent page's host now (the page's address), or null. */
+    private String agentHostNow() {
+        AgentHost.BrowserPage page = onSession(new Callable<AgentHost.BrowserPage>() {
+            @Override
+            public AgentHost.BrowserPage call() {
+                return browser;
+            }
+        });
+        PageRuntime runtime = page != null && page.appId() == null && page.isAlive() ? page.runtime() : null;
+        String url = runtime != null && !runtime.isFrozen() ? runtime.url() : null;
+        return url != null ? Executor.uriHost(url) : null;
     }
 
     /** The plugin's take-over record id: {@code pc-} + 36 + {@code -} + 8 (its ids are at most 64, §8.9). */
@@ -1321,34 +1481,63 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     }
 
     @Override
-    public boolean handOver(final AgentCommand command, final String reason) {
+    public boolean handOver(final AgentCommand command, final String reason, final String message, final Boolean ringTop) {
         return onSession(new Callable<Boolean>() {
             @Override
             public Boolean call() {
                 if (browser == null) {
                     return false;
                 }
-                handOverId = command.id;
-                handOverBot = command.botUserId;
-                handOverSince = clock.elapsedMs();
-                refusedWhilePersonHasPage = 0;
-                store.addPersonWait(new CommandStore.PersonWait(command.id, "hand_over", command.botUserId, command.channelId));
-                barMode = "hand_over";
-                barReason = reason;
-                showBar();
-                startPersonTimer();
-                updateCover();
-                if (offscreen && browser != null && browser.appId() == null) screens.personFocus(browser, true);
+                startHandOver(command.id, command.botUserId, command.botName(), reason, command.string("reason"), message, command.handOverDeclinable(), ringTop);
+                store.addPersonWait(new CommandStore.PersonWait(command.id, "hand_over", command.botUserId, command.channelId, command.handOverDeclinable()));
                 return true;
             }
         });
     }
 
     @Override
+    public boolean offscreen() {
+        return offscreen;
+    }
+
+    /**
+     * Session thread: the person has the page for the bot. Offscreen (§5.3, §5.5, §6.1): the pill's attention, the
+     * request card (shown when they watch), the keep-awake's WAITING_PERSON ("needs you" notification).
+     */
+    private void startHandOver(String id, String botUserId, String botName, String reason, String cardReason, String message, boolean declinable, Boolean ringTop) {
+        handOverId = id;
+        handOverBot = botUserId;
+        handOverSince = clock.elapsedMs();
+        refusedWhilePersonHasPage = 0;
+        String cleanMessage = message != null ? AgentText.clean(message) : "";
+        String cleanReason = cardReason != null ? AgentText.clean(cardReason) : "";
+        handOverMessage = !cleanMessage.isEmpty() ? cleanMessage : !cleanReason.isEmpty() ? cleanReason
+                : AgentText.clean(botName, 60) + " needs you to finish something on this page. Tap Done when you're finished.";
+        handOverDeclinable = declinable;
+        handOverRingTop = ringTop;
+        barMode = "hand_over";
+        barReason = reason;
+        showBar();
+        startPersonTimer();
+        updateCover();
+        if (offscreen && browser != null && browser.appId() == null) {
+            screens.personFocus(browser, true);
+            awake.handOver(awakeAccount, handOverMessage, declinable);
+            requestCard = new AgentHost.RequestCard(AgentText.clean(botName, 60), agentHost, handOverMessage, declinable, ringTop);
+            ui.requestCard(browser, requestCard, requestActions);
+        }
+        updatePresence();
+    }
+
+    @Override
     public void closeBrowser(final boolean frozen) {
+        // Review Important 5: in the background (a forceVisible regression makes a working page look frozen there) the
+        // shared renderer is never terminated, which would kill the person's tabs: the page closes, the holds go.
+        final boolean terminate = frozen && app.isForeground();
         AgentHost.BrowserPage page = onSession(new Callable<AgentHost.BrowserPage>() {
             @Override
             public AgentHost.BrowserPage call() {
+                awake.end(awakeAccount, frozen ? (terminate ? "page_frozen" : "page_frozen_background") : "close");
                 AgentHost.BrowserPage p = browser;
                 evalGrants.clearAll();
                 if (p == null && runningOnOwnApp) {
@@ -1362,12 +1551,13 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                     endPersonControl("browser_closed");
                 }
                 refreshDriving();
-                note(frozen ? "browser closed: page_frozen" : "browser closed by the bot");
+                note(frozen ? "browser closed: page_frozen" + (terminate ? "" : " (in the background: no renderer terminate)") : "browser closed by the bot");
+                updatePresence();
                 return p;
             }
         });
         if (page != null) {
-            page.close(frozen);
+            page.close(terminate);
         }
     }
 
@@ -1432,13 +1622,18 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         }
         final CountDownLatch latch = new CountDownLatch(1);
         final AgentHost.EvalAnswer[] answer = {AgentHost.EvalAnswer.DENY};
-        final AgentHost.EvalPrompt prompt = ui.askEval(command.botName(), origin, purpose, code, world, new AgentHost.EvalListener() {
+        AgentHost.EvalListener listener = new AgentHost.EvalListener() {
             @Override
             public void onAnswer(AgentHost.EvalAnswer a) {
                 answer[0] = a;
                 latch.countDown();
             }
-        });
+        };
+        // Offscreen: a card whose Review… opens the code sheet at the person's tap (§5.5).
+        final AgentHost.EvalPrompt prompt = offscreen
+                ? ui.askEvalCard(AgentText.clean(command.botName(), 60), origin, purpose, code, world, listener)
+                : ui.askEval(command.botName(), origin, purpose, code, world, listener);
+        final boolean[] unanswered = {false};
         if (prompt == null) {
             return "denied";
         }
@@ -1453,6 +1648,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             long wait = Math.max(1_000, command.deadlineMs() - clock.elapsedMs());
             if (!latch.await(wait, TimeUnit.MILLISECONDS)) {
                 // The bot stops waiting at its deadline: unanswered counts as Don't Allow.
+                unanswered[0] = true;
                 prompt.answer(AgentHost.EvalAnswer.DENY);
             }
         } catch (InterruptedException e) {
@@ -1463,8 +1659,9 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             @Override
             public String call() {
                 if (evalPrompt == prompt) evalPrompt = null;
-                note("code sheet " + answer[0].name().toLowerCase() + " for " + command.botUsername);
+                note("code sheet " + (unanswered[0] ? "unanswered" : answer[0].name().toLowerCase()) + " for " + command.botUsername);
                 if (resolvedIds.contains(command.id) || cancelledIds.contains(command.id)) return "denied";
+                if (unanswered[0] && offscreen) return "unanswered";
                 switch (answer[0]) {
                     case ONCE:
                         return "once";
@@ -1523,7 +1720,8 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
     private AgentHost.BarState barState() {
         String name = activeBot != null ? activeBot.botName() : "Agent";
         boolean forgettable = activeBot != null && permissions != null && permissions.alwaysAllowed.contains(activeBot.botUserId);
-        return new AgentHost.BarState(name, barMode, barActivity, barReason, refusedWhilePersonHasPage, codeLine, forgettable);
+        return new AgentHost.BarState(name, barMode, barActivity, barReason, refusedWhilePersonHasPage, codeLine, forgettable,
+                offscreen && handOverId != null && browser != null && browser.appId() == null);
     }
 
     // MARK: The cover (session thread)
@@ -1635,6 +1833,10 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 startPersonTimer();
                 updateCover();
                 if (offscreen && browser.appId() == null) screens.personFocus(browser, true);
+                // Keep-awake: the person has the page in front now (iOS: released at once on Take over); the bot's
+                // next command after Give back starts a new run.
+                awake.end(awakeAccount, "take_over");
+                updatePresence();
                 return true;
             }
         });
@@ -1655,6 +1857,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 barMode = "driving";
                 updateBar();
                 updateCover();
+                updatePresence();
                 runNext();
                 return true;
             }
@@ -1670,12 +1873,42 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                     return false;
                 }
                 int seconds = (int) Math.round((clock.elapsedMs() - handOverSince) / 1000.0);
+                // Keep-awake: back to WORKING (the gap starts now), before the hand-over's state is cleared.
+                awake.handOverDone(awakeAccount);
                 endPersonControl("done");
                 giveBackNote = "The person had the page for " + seconds + "s and tapped Done; the page may have changed.";
                 giveBackSeconds = seconds;
                 barMode = "driving";
                 updateBar();
                 updateCover();
+                updatePresence();
+                runNext();
+                return true;
+            }
+        });
+    }
+
+    /**
+     * I can't on the request card or the notification (§5.5, §9): only for a hand-over whose command carried
+     * {@code handover_declined}. Ends it {@code declined} (plugin 0.8.2; a 400 falls back to {@code done} once); the
+     * next result begins "The person tapped I can't after Ns."; the keep-awake releases.
+     */
+    public boolean declineHandOver() {
+        return onSession(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                if (handOverId == null || !handOverDeclinable) {
+                    return false;
+                }
+                int seconds = (int) Math.round((clock.elapsedMs() - handOverSince) / 1000.0);
+                awake.end(awakeAccount, "declined");
+                endPersonControl("declined");
+                giveBackNote = "The person tapped I can't after " + seconds + "s; ask them in the chat what went wrong, and do not retry the same thing.";
+                giveBackSeconds = seconds;
+                barMode = "driving";
+                updateBar();
+                updateCover();
+                updatePresence();
                 runNext();
                 return true;
             }
@@ -1688,8 +1921,19 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             // The person gave the page back (or it ended): the agent page is non-focusable again (§8 rule 4).
             screens.personFocus(browser, false);
         }
+        if (handOverId != null && !"done".equals(state)) {
+            // stopped, browser_closed, declined, app_lost: the run ends (§6.1).
+            awake.end(awakeAccount, "handover_" + state);
+        }
+        if (requestCard != null) {
+            requestCard = null;
+            ui.requestCard(browser, null, requestActions);
+        }
         handOverId = null;
         handOverBot = null;
+        handOverMessage = null;
+        handOverDeclinable = false;
+        handOverRingTop = null;
         takenOverSince = -1;
         takeOverId = null;
         refusedWhilePersonHasPage = 0;
@@ -1699,12 +1943,17 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         }
         barMode = "driving";
         for (CommandStore.PersonWait wait : store.takePersonWaits()) {
-            endPersonWait(wait, state);
+            // declined only where the hand-over command said the plugin knows it; a take-over record is ended done.
+            endPersonWait(wait, "declined".equals(state) && !(wait.declinable && "hand_over".equals(wait.kind)) ? "done" : state);
         }
     }
 
-    /** {@code POST /v2/handovers/{id}/end}, again while the network fails (for up to ten minutes). */
-    private void endPersonWait(final CommandStore.PersonWait wait, String state) {
+    /**
+     * {@code POST /v2/handovers/{id}/end}, again while the network fails (for up to ten minutes). {@code declined} that
+     * a plugin before 0.8.2 refuses (400 bad_request) is posted again once as {@code done} (review Important 8: only a
+     * 400; a 401, 403 or 404 never becomes done).
+     */
+    private void endPersonWait(final CommandStore.PersonWait wait, final String state) {
         JsonObject body = new JsonObject();
         body.addProperty("state", state);
         body.addProperty("kind", wait.kind);
@@ -1719,6 +1968,20 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             @Override
             public void run() {
                 PluginTransport.Response response = transport.request("POST", "v2/handovers/" + wait.id + "/end", bytes, 20_000);
+                if (response != null && response.status == 400 && "declined".equals(state)) {
+                    JsonObject o = response.json();
+                    String error = o.has("error") && o.get("error").isJsonPrimitive() ? o.get("error").getAsString() : "";
+                    if (error.isEmpty() || "bad_request".equals(error)) {
+                        post(new Runnable() {
+                            @Override
+                            public void run() {
+                                note("hand-over " + prefix(wait.id, 12) + ": declined refused (400, plugin before 0.8.2): ended done instead");
+                                endPersonWait(wait, "done");
+                            }
+                        });
+                        return;
+                    }
+                }
                 if (response != null && response.status < 500) {
                     return;
                 }
@@ -1781,6 +2044,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                     deliver(AgentResult.failure("stopped", "the person stopped the agent"), c);
                 }
                 endPersonControl("stopped");
+                awake.end(awakeAccount, "stop");
                 giveBackNote = null;
                 removeBar();
                 removeCover();
@@ -1790,6 +2054,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                     browser = null;
                 }
                 refreshDriving();
+                updatePresence();
                 note("stopped by the person" + (forget ? " (forget)" : ""));
             }
         });
@@ -1821,7 +2086,10 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 if (consentPrompt != null) {
                     consentPrompt.answer(AgentHost.ConsentAnswer.DENY);
                 }
+                awake.end(awakeAccount, "activity_destroyed");
+                requestCard = null;
                 refreshDriving();
+                updatePresence();
                 note("browsers gone: " + why);
             }
         });
@@ -1850,6 +2118,272 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
         return offscreen;
     }
 
+    // MARK: Presence: the pill, the request card (§5, O2)
+
+    /** How long after its last command a run's pill reads idle (D10). */
+    static final long PILL_IDLE_MS = 20_000;
+
+    /**
+     * Session thread: what the pill shows now, pushed to the host when it changed. A page the session drops shows
+     * "✓ <bot> finished" once (the host takes it away after 2.5 s).
+     */
+    private void updatePresence() {
+        AgentHost.Presence next = null;
+        if (offscreen && browser != null && browser.appId() == null && activeBot != null) {
+            String state;
+            if (handOverId != null) state = "attention";
+            else if (executing || (lastDriveAt >= 0 && clock.elapsedMs() - lastDriveAt < PILL_IDLE_MS)) state = "working";
+            else state = "idle";
+            boolean forgettable = permissions != null && permissions.alwaysAllowed.contains(activeBot.botUserId);
+            String activity = handOverId != null ? "" : executing ? barActivity : "";
+            next = new AgentHost.Presence(state, AgentText.clean(activeBot.botName(), 60), agentHost, activity,
+                    handOverId != null ? handOverMessage : null, awake.state(awakeAccount) == KeepAwake.State.WORKING, takenOverSince >= 0, forgettable, browser);
+        } else if (presence != null && !"done".equals(presence.state)) {
+            next = new AgentHost.Presence("done", presence.botName, presence.host, "", null, false, false, false, presence.page);
+        }
+        if (next == null ? presence == null : next.equals(presence)) {
+            return;
+        }
+        presence = next;
+        ui.presence(next, presenceActions);
+        if (next != null && "done".equals(next.state)) {
+            // The host shows "finished" for 2.5 s by itself; the session forgets it.
+            presence = null;
+        }
+    }
+
+    private final AgentHost.PresenceActions presenceActions = new AgentHost.PresenceActions() {
+        @Override
+        public void watch() {
+            watchAgentPage();
+        }
+
+        @Override
+        public void takeOver() {
+            // iOS review #8: Take over from the pill watches first (the bar is on the watched page).
+            if (watchAgentPage()) AgentSession.this.takeOver();
+        }
+
+        @Override
+        public void stop(boolean forget) {
+            stopAgent(forget);
+        }
+    };
+
+    private final AgentHost.RequestActions requestActions = new AgentHost.RequestActions() {
+        @Override
+        public void done() {
+            finishHandOver();
+        }
+
+        @Override
+        public void cantDo() {
+            declineHandOver();
+        }
+
+        @Override
+        public void stop() {
+            stopAgent(false);
+        }
+    };
+
+    /** The pill's tap and the notification's tap: the agent's page is shown (no reload). Not on the main thread. */
+    public boolean watchAgentPage() {
+        final AgentHost.BrowserPage page = onSession(new Callable<AgentHost.BrowserPage>() {
+            @Override
+            public AgentHost.BrowserPage call() {
+                return offscreen && browser != null && browser.appId() == null ? browser : null;
+            }
+        });
+        if (page == null) return false;
+        if (!"watched".equals(screens.placement(page))) screens.watch(page);
+        boolean watched = "watched".equals(screens.placement(page));
+        noteFromOutside(watched ? "offscreen: watched" : "offscreen: watch failed (" + screens.placement(page) + ")");
+        return watched;
+    }
+
+    /** The request card's (or the notification's) Done, I can't, Stop; the bar's ⌄ is the host's. Not on the main thread. */
+    public AgentHost.RequestActions requestActions() {
+        return requestActions;
+    }
+
+    public AgentHost.PresenceActions presenceActions() {
+        return presenceActions;
+    }
+
+    /** The pill as last pushed (debug state). */
+    public AgentHost.Presence presenceNow() {
+        return onSession(new Callable<AgentHost.Presence>() {
+            @Override
+            public AgentHost.Presence call() {
+                return presence;
+            }
+        });
+    }
+
+    /** Relay came to the front or left it (keep-awake's paused notice, §6.2). Any thread. */
+    public void appForeground(boolean front) {
+        awake.setForeground(front);
+    }
+
+    /** The debug remote's {@code features add=|remove=}: what every command event carries on top (O2 tests). */
+    public JsonArray debugFeatures(String add, String remove) {
+        if (add != null && !add.isEmpty()) debugFeatures.add(add);
+        if (remove != null && !remove.isEmpty()) debugFeatures.remove(remove);
+        return array(debugFeaturesCopy());
+    }
+
+    /**
+     * The debug remote's {@code sim}: drives the presence and the keep-awake without a bot (no plugin request is made):
+     * {@code run} (the agent page at {@code url} becomes a bot's run, a command starts), {@code command} (another
+     * command starts), {@code result} (the command's result), {@code hand-over} ({@code message}, {@code declinable},
+     * {@code ringTop}), {@code consent-card} and {@code eval-card} (the cards, answered by the person's taps; the
+     * answer is in the events). Done / I can't / Stop go through the normal paths. Not on the main thread.
+     */
+    public String debugSimulate(final String what, final String botName, final String url, final String message, final boolean declinable, final Boolean ringTop) {
+        if ("consent-card".equals(what) || "eval-card".equals(what)) {
+            final String bot = botName != null ? botName : "Gepetto";
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    final CountDownLatch latch = new CountDownLatch(1);
+                    final String[] answer = {"none"};
+                    if ("consent-card".equals(what)) {
+                        AgentHost.ConsentPrompt p = ui.askConsentCard(bot, url != null ? Executor.uriHost(url) : "shop.example", CONSENT_DETAIL, new AgentHost.ConsentListener() {
+                            @Override
+                            public void onAnswer(AgentHost.ConsentAnswer a) {
+                                answer[0] = a.name().toLowerCase();
+                                latch.countDown();
+                            }
+                        });
+                        if (p == null) answer[0] = "not shown";
+                        else consentPromptSim(p, latch);
+                    } else {
+                        AgentHost.EvalPrompt p = ui.askEvalCard(bot, url != null ? url : "https://shop.example", message != null ? message : "Read the cart total",
+                                "const total = document.querySelector('#total');\nreturn total ? total.textContent : null;\n// line 3\n// line 4", "page",
+                                new AgentHost.EvalListener() {
+                                    @Override
+                                    public void onAnswer(AgentHost.EvalAnswer a) {
+                                        answer[0] = a.name().toLowerCase();
+                                        latch.countDown();
+                                    }
+                                });
+                        if (p == null) answer[0] = "not shown";
+                        else evalPromptSim(p, latch);
+                    }
+                    noteFromOutside("sim " + what + " answered: " + answer[0]);
+                }
+            }, "agent-sim-card");
+            t.setDaemon(true);
+            t.start();
+            return "asked";
+        }
+        if ("run".equals(what)) {
+            AgentHost.BrowserPage page = screens.agentPage();
+            if (page == null) page = screens.openAgentPage(url != null ? url : "https://duckduckgo.com/");
+            if (page == null) return "no agent page";
+            final AgentHost.BrowserPage p = page;
+            final String h = url != null ? Executor.uriHost(url) : null;
+            return onSession(new Callable<String>() {
+                @Override
+                public String call() {
+                    AgentCommand sim = new AgentCommand("sim-" + UUID.randomUUID(), "open", new JsonObject(), "sim-bot", "sim-bot",
+                            botName != null ? botName : "Gepetto", "sim-channel", clock.elapsedMs() + 120_000, 2, null);
+                    if (browser != null && !p.equals(browser)) removeBar();
+                    browser = p;
+                    activeBot = sim;
+                    allowedBots.add(sim.botUserId);
+                    if (h != null) agentHost = h;
+                    lastDriveAt = clock.elapsedMs();
+                    awake.commandStarted(awakeAccount, sim.botUserId, sim.botName(), agentHost, sim.deadlineMs());
+                    executing = true;
+                    barActivity = "Simulated command";
+                    showBar();
+                    refreshDriving();
+                    updatePresence();
+                    note("sim run: " + sim.botName() + " on " + agentHost);
+                    return "working";
+                }
+            });
+        }
+        return onSession(new Callable<String>() {
+            @Override
+            public String call() {
+                if (activeBot == null || browser == null) return "no run (sim run first)";
+                switch (what) {
+                    case "command":
+                        lastDriveAt = clock.elapsedMs();
+                        executing = true;
+                        barActivity = "Simulated command";
+                        awake.commandStarted(awakeAccount, activeBot.botUserId, activeBot.botName(), agentHost, clock.elapsedMs() + 120_000);
+                        break;
+                    case "result":
+                        executing = false;
+                        barActivity = "";
+                        lastCommandEndAt = clock.elapsedMs();
+                        awake.commandEnded(awakeAccount, agentHost);
+                        break;
+                    case "hand-over":
+                        executing = false;
+                        awake.commandEnded(awakeAccount, agentHost);
+                        // No person wait is stored: nothing is posted to the plugin for a simulated hand-over.
+                        startHandOver("sim-" + UUID.randomUUID(), activeBot.botUserId, activeBot.botName(), "Simulated hand-over", null, message, declinable, ringTop);
+                        break;
+                    default:
+                        return "unknown sim " + what;
+                }
+                updateBar();
+                updatePresence();
+                note("sim " + what);
+                return awake.state(awakeAccount).name();
+            }
+        });
+    }
+
+    private void consentPromptSim(final AgentHost.ConsentPrompt p, CountDownLatch latch) {
+        onSessionRun(new Runnable() {
+            @Override
+            public void run() {
+                consentPrompt = p;
+            }
+        });
+        try {
+            if (!latch.await(120, TimeUnit.SECONDS)) {
+                p.answer(AgentHost.ConsentAnswer.DENY);
+            }
+        } catch (InterruptedException ignore) {
+            p.answer(AgentHost.ConsentAnswer.DENY);
+        }
+        onSessionRun(new Runnable() {
+            @Override
+            public void run() {
+                if (consentPrompt == p) consentPrompt = null;
+            }
+        });
+    }
+
+    private void evalPromptSim(final AgentHost.EvalPrompt p, CountDownLatch latch) {
+        onSessionRun(new Runnable() {
+            @Override
+            public void run() {
+                evalPrompt = p;
+            }
+        });
+        try {
+            if (!latch.await(120, TimeUnit.SECONDS)) {
+                p.answer(AgentHost.EvalAnswer.DENY);
+            }
+        } catch (InterruptedException ignore) {
+            p.answer(AgentHost.EvalAnswer.DENY);
+        }
+        onSessionRun(new Runnable() {
+            @Override
+            public void run() {
+                if (evalPrompt == p) evalPrompt = null;
+            }
+        });
+    }
+
     /** Turns offscreen on or off (the debug switch until O4). Off releases the agent page the session holds. */
     public void setOffscreen(final boolean on) {
         offscreen = on;
@@ -1858,6 +2392,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
             @Override
             public void run() {
                 note("offscreen " + (on ? "on" : "off"));
+                if (!on) awake.end(awakeAccount, "offscreen_off");
                 AgentHost.BrowserPage p = browser;
                 if (!on && p != null && p.appId() == null && screens.placement(p) != null) {
                     removeBar();
@@ -1866,6 +2401,7 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                     screens.releaseAgentPage(p);
                 }
                 refreshDriving();
+                updatePresence();
             }
         });
     }
@@ -2111,6 +2647,14 @@ public final class AgentSession implements PluginEvents.Listener, ExecutorHost {
                 s.addProperty("hosting", hosting);
                 s.addProperty("browserIsPopup", onPopup);
                 s.addProperty("offscreen", offscreen);
+                s.add("keepAwake", awake.debugState(awakeAccount));
+                s.addProperty("presence", presence != null ? presence.text() : "");
+                s.addProperty("presenceState", presence != null ? presence.state : "");
+                s.addProperty("requestCard", requestCard != null ? requestCard.text() : "");
+                s.addProperty("handOverMessage", handOverMessage != null ? handOverMessage : "");
+                s.addProperty("handOverDeclinable", handOverDeclinable);
+                s.addProperty("claimsInFlight", claimsInFlight);
+                s.add("debugFeatures", array(debugFeaturesCopy()));
                 s.addProperty("placement", placement != null ? placement : "");
                 s.addProperty("ownedByBot", ownedPage != null);
                 s.add("pendingDialogs", array(pageDialogs));

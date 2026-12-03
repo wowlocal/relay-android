@@ -11,8 +11,17 @@ public interface ExecutorHost {
      */
     PageRuntime agentPage(boolean open, String url);
 
-    /** Gives the page to the person (the bar shows the reason and Done) and returns at once; false when no browser. */
-    boolean handOver(AgentCommand command, String reason);
+    /**
+     * Gives the page to the person (the bar shows the reason and Done; offscreen: the request card with {@code message},
+     * else the reason, and the element ringed, {@code ringTop} saying where it is) and returns at once; false when no
+     * browser.
+     */
+    boolean handOver(AgentCommand command, String reason, String message, Boolean ringTop);
+
+    /** The agent's page is offscreen (docs/relay/AGENT-OFFSCREEN.md): what the person sees on a hand-over. */
+    default boolean offscreen() {
+        return false;
+    }
 
     /** Closes the browser: the bot's {@code close}, or a page that stopped responding. */
     void closeBrowser(boolean frozen);

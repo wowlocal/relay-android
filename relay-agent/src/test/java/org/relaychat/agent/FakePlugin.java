@@ -53,6 +53,17 @@ public final class FakePlugin {
     /** The server's EvalAllowedSites (parsed). */
     public volatile List<String> evalAllowedSites = new ArrayList<String>(java.util.Arrays.asList("shop.example"));
     public final Map<String, String> handoverEnds = Collections.synchronizedMap(new HashMap<String, String>());
+    /** Every hand-over end posted, in order: "id state status" (the declined fallback's two posts). */
+    public final List<String> handoverPosts = Collections.synchronizedList(new ArrayList<String>());
+    /**
+     * Plugin 0.8.2 (the iOS worktree's infra/relay-browser/server: commands.go {@code pluginFeatures}, handover.go
+     * {@code handOverEnds}): every command event carries {@code features: ["handover_declined"]} and the hand-over end
+     * state {@code declined} is known. False is 0.8.1 (mmdev): no {@code features}, and {@code declined} answers 400
+     * bad_request ("state is one of …").
+     */
+    public volatile boolean v082;
+    /** The hand-over end answers this status instead (a 401/403/404 must never become done). */
+    public volatile int handoverEndStatus;
 
     public void subscribe(PluginEvents.Listener device) {
         devices.add(device);
@@ -67,6 +78,9 @@ public final class FakePlugin {
     }
 
     /** The bot's {@code POST /v2/commands}: the record and the {@code command} event to every device of the person. */
+    /** The bot that sends the next commands (another bot of the same person: §7's "other bots"). */
+    public volatile String bot = BOT;
+
     public Record send(String id, String action, JsonObject args, long timeoutMs, long ackWindowMs, int contractVersion) {
         Record r = new Record(id);
         r.deadline = now() + timeoutMs;
@@ -77,7 +91,7 @@ public final class FakePlugin {
         data.addProperty("id", id);
         data.addProperty("action", action);
         data.addProperty("args", (args != null ? args : new JsonObject()).toString());
-        data.addProperty("bot_user_id", BOT);
+        data.addProperty("bot_user_id", bot);
         data.addProperty("bot_username", "agent-browser");
         data.addProperty("bot_display_name", "Agent Browser");
         data.addProperty("channel_id", CHANNEL);
@@ -85,6 +99,11 @@ public final class FakePlugin {
         data.addProperty("ack_by", r.ackBy);
         if (contractVersion >= 2) {
             data.addProperty("contract_version", contractVersion);
+        }
+        if (v082) {
+            com.google.gson.JsonArray features = new com.google.gson.JsonArray();
+            features.add("handover_declined");
+            data.add("features", features);
         }
         if (action.equals("eval")) {
             // The server's EvalAllowedSites, sent with eval commands only.
@@ -151,8 +170,20 @@ public final class FakePlugin {
         List<String> p = Arrays.asList(parts);
         if (p.size() >= 4 && p.get(1).equals("handovers") && p.get(3).equals("end")) {
             JsonObject b = JsonParser.parseString(new String(body, StandardCharsets.UTF_8)).getAsJsonObject();
-            handoverEnds.put(p.get(2), b.get("state").getAsString());
-            return json(200, "{\"state\":\"" + b.get("state").getAsString() + "\"}");
+            String state = b.get("state").getAsString();
+            if (handoverEndStatus != 0) {
+                handoverPosts.add(p.get(2) + " " + state + " " + handoverEndStatus);
+                return json(handoverEndStatus, "{\"error\":\"not_found\"}");
+            }
+            java.util.Set<String> known = new java.util.HashSet<String>(Arrays.asList("done", "stopped", "browser_closed", "app_lost"));
+            if (v082) known.add("declined");
+            if (!known.contains(state)) {
+                handoverPosts.add(p.get(2) + " " + state + " 400");
+                return json(400, "{\"error\":\"bad_request\",\"detail\":\"state is one of done, declined, stopped, browser_closed, app_lost\"}");
+            }
+            handoverPosts.add(p.get(2) + " " + state + " 200");
+            handoverEnds.put(p.get(2), state);
+            return json(200, "{\"state\":\"" + state + "\"}");
         }
         if (p.size() < 4 || !p.get(1).equals("commands")) {
             return json(404, "{}");

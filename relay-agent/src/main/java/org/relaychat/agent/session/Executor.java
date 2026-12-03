@@ -341,11 +341,36 @@ public final class Executor {
             }
             case "hand_over": {
                 String reason = command.string("reason") != null ? command.string("reason") : "The agent needs you to do something on this page.";
+                // Offscreen (docs/relay/AGENT-OFFSCREEN.md §9): an optional message for the person's card and notification,
+                // and an element of the latest observation to ring on the page.
+                String message = command.string("message");
+                Integer index = command.integer("index");
                 page.clearHighlight();
-                if (!host.handOver(command, reason)) {
+                Boolean ringTop = null;
+                String ringNote = "";
+                if (index != null) {
+                    PageSnapshot.Element e = shownElements.get(index);
+                    if (e == null && before != null) {
+                        for (PageSnapshot.Element b : before.elements) if (b.index == index) e = b;
+                    }
+                    if (e != null) {
+                        page.reveal(index);
+                        page.highlight(index);
+                        // The card goes to the bottom when the ring is in the top half (an element revealed from out of
+                        // view lands in the middle: the card stays on top).
+                        ringTop = e.inView && before != null && before.viewportHeight > 0 && e.y + e.h / 2 < before.viewportHeight / 2;
+                        ringNote = " " + label(index) + " is ringed for them.";
+                    } else {
+                        ringNote = " (index " + index + " is not in your latest observation: nothing is ringed.)";
+                    }
+                }
+                if (!host.handOver(command, reason, message, ringTop)) {
                     return AgentResult.failure("no_browser", "no browser is open on the person's device; call open (with a url) first");
                 }
-                outcome = "handed the page to the person; they see your reason and a Done button. Until they finish, your commands answer person_in_control. When they tap Done (or stop you, or close the browser) a message comes in this chat: end your turn now and wait for it.";
+                outcome = host.offscreen()
+                        ? "handed the page to the person; they see your message on a card over the page with Done" + (command.handOverDeclinable() ? " and I can't" : "")
+                        + " (and a notification if Relay is not in front)." + ringNote + " Until they finish, your commands answer person_in_control. When they tap Done (or stop you, or close the page) a message comes in this chat: end your turn now and wait for it."
+                        : "handed the page to the person; they see your reason and a Done button. Until they finish, your commands answer person_in_control. When they tap Done (or stop you, or close the browser) a message comes in this chat: end your turn now and wait for it.";
                 extra.addProperty("handover_id", command.id);
                 extra.addProperty("handover_kind", "hand_over");
                 includeObservation = false;
@@ -578,6 +603,11 @@ public final class Executor {
             } else if (!origin.equals(approvedOrigin)) {
                 host.activity("Asking to run code on " + EvalSites.displayOrigin(origin));
                 approval = host.approveEval(command, url, origin, purpose, code, "page");
+                if ("unanswered".equals(approval)) {
+                    // Offscreen: the card was there and nobody answered it before the deadline (§5.5).
+                    AgentResult result = AgentResult.failure("denied", "nobody answered the code card on the person's phone before the command's deadline, so the code did not run on " + origin);
+                    return finishEval(result, runtime, origin, "denied", lines, requestedWorld);
+                }
                 if ("denied".equals(approval)) {
                     AgentResult result = AgentResult.failure("denied", "the person did not allow the code to run on " + origin);
                     return finishEval(result, runtime, origin, "denied", lines, requestedWorld);
