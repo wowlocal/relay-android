@@ -892,7 +892,7 @@ Bugs found by these runs and fixed:
 | Important 8 | deferred to O2 |
 | Minor: API 36 and two WebView versions | done for forceVisible, commitText, the FGS start matrix (probe); WebView 124 and 133 |
 
-### O1 device runs: pending (no bot token at the time of writing)
+### O1 device runs (run on the O2–O3 build: see "Bot runs and O1's pending runs" in the O2–O3 section)
 
 Script: `scratchpad/ab-off-device-run.sh <step>` (emulator-5554, bob; steps `setup selfcheck o0 o0-dialog` done). The
 rest, in this order: `ime-handover smoke-off extras-off http-off headless pointer-off popups-off eval-off context-off`
@@ -901,7 +901,9 @@ rest, in this order: `ime-handover smoke-off extras-off http-off headless pointe
 ## Offscreen O2–O3 as built (2026-12-03, branch `relay-ab-o23`)
 
 Built on `relay-ab-off` at `02e3166f0`. Offscreen stays **off by default** (O4 turns it on); everything below is what
-happens with it on. No server or Hermes change: against mmdev's plugin 0.8.1 the device simply never sees `features`.
+happens with it on. No server or Hermes change from Android. mmdev ran plugin 0.8.1 (no `features`) for the no-bot
+passes and the first bot runs, and **0.8.3** (`declined`, `features: ["handover_declined"]`) from 2026-12-03 ~05:40 on:
+the last o2-bot run (below) is the feature path end to end.
 
 ### What was built
 
@@ -943,6 +945,18 @@ back starts a new run.
    background.
 3. The pill sat over a card when the keyboard shrank the free band: the pill keeps clear of a shown card, and the
    cards are above it.
+4. **A code card under a dialog-hosted watched page could not be answered** (bot run `--o2`, `511fdaf37`): when the
+   page is watched in its own dialog window (§8.5: a window was on top, or a tablet), the card stayed in the activity's
+   presence layer, under that window; Review… did nothing and the eval timed out after 90 s. Cards now follow the
+   topmost window (`RelayAgentPresence.placeCard`: the watched page's `sheet.windowView`, back to the layer after
+   unwatch); `presenceViews.card.window` says which. Measured in the tablet layout: Review… opened the sheet, Run Once
+   ran it.
+5. **No Done after a handed-over popup closed** (`popups --offscreen`, `061a7b92c`): the hand-over on a staged popup
+   went on when the popup closed and the session moved back to the opener, but the request card stayed with the
+   closed popup, so the watched opener had no card and no Done anywhere (O2's bar has none during a hand-over).
+   `AgentSession.moveTo` now re-sends the card to the session's new page (without the ring placement, which was the
+   other page's). `HandOverWireTest.theRequestCardFollowsAPopupAndBackToItsOpener` (fails without the fix); on the
+   device the case is 72/72.
 
 ### Measured (emulator-5554, API 35, WebView 124, bob; no bot commands: the run is the debug remote's `sim`)
 
@@ -1046,10 +1060,39 @@ only through `settings put global always_finish_activities 1/0`.
 - **Android 14+ dismiss** (API 35 emulator): swiping "Gepetto is browsing 127.0.0.1" away → the service posted it again
   (`serviceDismissals 1`, still running, Stop reachable).
 
+### Bot runs and O1's pending runs (emulator-5554, bob, the Android-only bot token, 2026-12-03)
+
+Script `scratchpad/ab-o23-device-run.sh bot` and `… o1-pending` (O1's `ab-off-device-run.sh` with this worktree, its
+own shots folder and the token path substituted). Final results on the last build (`061a7b92c` + harness):
+
+| Run | Result | Notes |
+|---|---|---|
+| `--offscreen --o2` (1–5b with real taps) | **26/26** | plugin 0.8.3: the card offers I can't from the plugin's own `features`; a real tap on it ends the hand-over **`declined`** in the plugin's record, no fallback, and the next result begins "The person tapped I can't". On 0.8.1 earlier the same run passed the no-feature path (no I can't; with the DEBUG override, `declined` → 400 → `done` once) |
+| `--offscreen --background` | **9/9** | the run's bot claimed and answered in the background with the service (snapshot, click at full rate); no presence POST from the background; Stop from the notification (a real tap in the shade) → `client_unavailable`; no service → `client_unavailable`; one presence POST at most in front again |
+| `--offscreen --keyboard` | **7/7** (twice) | |
+| `ime-handover` (Important 4 after a real hand-over Done) | **11/11** ×4 | failed 3 checks once in the first pass (the composer's tap did not bring the keyboard up); not reproduced in 4 runs since, also after `--keyboard` and with a minimized browser present |
+| smoke `--offscreen` | 14/14 | |
+| `--extras --offscreen` | 34/34 | "Picked: Teapots" was outside the click's visible text 2/2 (the URL changed): the harness now reads the line on the page |
+| `--http-auth --offscreen` | 11/11 | |
+| `headless` | **47/47** | the first pass's 7 failures were the harness clicking stale indexes (each click's result re-numbers the elements in view) |
+| pointer-probe offscreen | passed | |
+| `--popups --offscreen` | **72/72** | after bug 5 above; the harness folds the request card (its chevron) when it covers the element the person must tap (it sits at the top when no `index` is ringed: it covered "Continue as Test User") |
+| `--eval --offscreen` | **22/22** | through the code card's Review…; the strict-CSP case needed the missing `adb reverse tcp:8895` (the page had not loaded: an error page, so "origin changed" and a second sheet) |
+| `--context --offscreen` | 35/37 | §4 semantics checked (the person's page is never the bot's: `wait` → `no_browser`, `open` stages its own page, the person's minimized page stays minimized; their leftover page closed before `page_text` → `unknown_page`). The 2 left are Hermes's side: the device's post carried `relay_context.app` (Tea Timer), but the turn's note did not name it and the bot did not say it, in the suite's third run against the same Hermes session (Hermes tells a thing once per session, as the suite already allows for the selection). The first run of this pass had both |
+| smoke (offscreen off) | 13/13 | |
+| `--extras` (offscreen off) | 33/33 | the cover check now waits for both views (session `coverVisible`, UI `coverUp`); it failed 2/2 reading only the UI's |
+| `--popups` (offscreen off) | 76/76 | the first case failed once (the person's real tap opened no popup), 76/76 on the rerun |
+
+Measured, not fixed (known risk 4, §9.5): after `--eval`'s stuck page, `page_frozen` terminates the shared renderer
+and the person's own minimized page goes with it (`onRenderProcessGone` on their WebView; "untouched" fails). The
+keep-awake let go at `page_frozen` (INVARIANT ok).
+
+Finding for the design: with no `index`, the request card sits at the top of the watched page and can cover what the
+person has to tap; they fold it. iOS's card is collapsible and draggable; whether the card should go to the bottom
+when nothing is ringed is open.
+
 ### Not run yet
 
-- With the bot (token missing): `--offscreen --o2`, `--background`, `--keyboard` with offscreen, and O1's pending runs
-  on this build: `scratchpad/ab-o23-device-run.sh bot` and `… o1-pending`.
 - A Relay run on API 36 (needs an account signed in there other than bob); the heads-up under a dialog (D6);
   "<bot> stopped" after a gap in the background on the device.
 
@@ -1062,7 +1105,7 @@ only through `settings put global always_finish_activities 1/0`.
 | Important 5 | done: gap and claim gate on the session thread (a claim restarts the gap; claims in flight hold), fail-fast `client_unavailable` in the fallback, no terminate in the background (`BackgroundClaimTest`) |
 | Important 6 | done: holds released at the account switch (JVM; on the device through the hook) |
 | Important 7 | done: `START_NOT_STICKY` (process kill: not restarted, measured), `onTaskRemoved` (measured), dead-man tied to the gap, `setReferenceCounted(false)`, `getForegroundService`, API 34+ dismiss → posted again (measured on API 35) |
-| Important 8 | done: `features` kept on the copy and with the hand-over, `declined` → `done` only on 400 (`HandOverWireTest`) |
+| Important 8 | done: `features` kept on the copy and with the hand-over, `declined` → `done` only on 400 (`HandOverWireTest`); end to end against plugin 0.8.3: I can't → `declined` recorded by the plugin (o2-bot 26/26); the 400 fallback measured against 0.8.1 |
 | D2 | done: no run cap (JVM: 2 h of commands keeps WORKING), "<bot> is browsing <host>" + Stop, hold durations in `state.keepAwake.holds` and logcat |
 | D3 | done: 10 min → plain "needs you" (measured with 8 s) |
 | D6 | heads-up when attention starts under a dialog: built, not measured |

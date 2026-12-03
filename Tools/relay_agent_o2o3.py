@@ -167,7 +167,15 @@ def offscreen_o2(r):
     time.sleep(1.8)
     rc = pv(d).get("requestCard") or {}
     r.check("(5) the pill's tap shows the request card with the bot's message", msg in rc.get("text", ""), rc.get("text"))
-    r.check("(5) no I can't against plugin 0.8.1 (no features)", "I can't" not in rc.get("text", ""), rc.get("text"))
+    # The server plugin decides: 0.8.2+ sends features ["handover_declined"] with the hand_over (mmdev: 0.8.3 since
+    # 2026-12-03), 0.8.1 none. The device's own reading of the command is the oracle here.
+    native = bool(d.state().get("handOverDeclinable"))
+    r.native_declined = native
+    print("  plugin sends handover_declined:", native)
+    if native:
+        r.check("(5) the plugin sent handover_declined (0.8.2+): the card offers I can't", "I can't" in rc.get("text", ""), rc.get("text"))
+    else:
+        r.check("(5) no I can't against plugin 0.8.1 (no features)", "I can't" not in rc.get("text", ""), rc.get("text"))
     ring = d.js("return !!document.querySelector('[data-relay-highlight], .relay-highlight, [id*=highlight]')", which="agent")
     r.data_ring = ring
     r.shot("o2b-04-request-card.png", "(5) the watched page with the request card (the bot's message) and the ringed element", "request-card")
@@ -207,9 +215,14 @@ def offscreen_o2(r):
     d.adb("shell", "input keyevent BACK")
     time.sleep(1.2)
 
-    # (5b) I can't with the DEBUG features override against 0.8.1: declined -> 400 -> done once.
-    d.remote("features", add="handover_declined")
-    ho = r.step("hand_over", {"reason": "captcha", "message": "Please solve the captcha."})
+    # (5b) I can't. Plugin 0.8.2+: end to end, the plugin records declined. 0.8.1: the DEBUG features override,
+    # declined -> 400 -> done once.
+    native = getattr(r, "native_declined", False)
+    if not native:
+        d.remote("features", add="handover_declined")
+    snap = r.step("snapshot")
+    m = re.search(r"\[(\d+)\]", snap.get("observation") or "")
+    ho = r.step("hand_over", {"reason": "captcha", "message": "Please solve the captcha.", "index": int(m.group(1)) if m else 0})
     hid = ho.get("handover_id")
     time.sleep(1.2)
     tap(r, pv(d).get("pillRect"))
@@ -221,12 +234,17 @@ def offscreen_o2(r):
         tap(r, rc["rects"]["cant"])
         time.sleep(3)
     status, h = r.handover(hid)
-    r.check("(5b) plugin 0.8.1 refused declined (400): the device ended it done once", (h or {}).get("state") == "done", h)
     ev = d.state().get("events") or []
-    r.check("(5b) the fallback is in the events", any("declined refused (400" in e for e in ev), ev[-6:])
+    if native:
+        r.check("(5b) end to end (plugin 0.8.2+): I can't (real tap) ended the hand-over declined; the plugin records it", (h or {}).get("state") == "declined", h)
+        r.check("(5b) no fallback: the plugin took declined", not any("declined refused (400" in e for e in ev), ev[-6:])
+    else:
+        r.check("(5b) plugin 0.8.1 refused declined (400): the device ended it done once", (h or {}).get("state") == "done", h)
+        r.check("(5b) the fallback is in the events", any("declined refused (400" in e for e in ev), ev[-6:])
     nxt = r.step("snapshot")
     r.check("(5b) the next result begins 'The person tapped I can't'", (nxt.get("outcome") or "").startswith("The person tapped I can't"), nxt.get("outcome"))
-    d.remote("features", remove="handover_declined")
+    if not native:
+        d.remote("features", remove="handover_declined")
 
     # (3) ✕ closes the page: the next command is no_browser. The code card (4).
     pending = bg(lambda: r.step("eval", {"code": "return document.title", "purpose": "Read the page title"}, timeout=90))
