@@ -18,30 +18,35 @@ public final class PostActionLayout {
     private PostActionLayout() {
     }
 
-    /** Looks up the answer already sent for a prompt (only asked when the post is a prompt). */
-    public interface AnswerLookup {
-        AgentApprovalChoice answered();
+    /** At most this many rows under one post (Mattermost sets no limit; a runaway integration shouldn't bury the chat). */
+    public static final int MAX_ROWS = 12;
+
+    /** Looks up what this device knows of a prompt (only asked when the post is a prompt). */
+    public interface StateLookup {
+        AgentApprovalState state();
     }
 
     /**
-     * The buttons of a post: its attachments' actions when it has any; otherwise, for a bot's post without any message
-     * attachment, the buttons of the typed approval prompt in its message (answered: one disabled button); otherwise
-     * none. (A resolved Hermes card keeps an attachment and its "`/approve` / `/deny`" text: no typed buttons.)
+     * The buttons of a post: its attachments' actions when it has any; otherwise, for a post whose author may get typed
+     * approval buttons and which has no message attachment at all, the buttons of the typed approval prompt in its
+     * message (sent or closed: one disabled button); otherwise none. (A resolved Hermes card keeps an attachment and its
+     * "`/approve` / `/deny`" text: no typed buttons.)
      *
-     * @param fromBot the post's author is a bot ({@code is_bot}) or the post says {@code from_bot}
+     * @param typedAllowed the author is a bot ({@code is_bot}, never {@code props.from_bot}) the person has a direct
+     *                     message channel with (the DM partner, or one of their own agents in a channel or group)
      */
-    public static List<List<PostActionButton>> buttons(String message, JsonElement attachments, boolean fromBot, AnswerLookup answers) {
+    public static List<List<PostActionButton>> buttons(String message, JsonElement attachments, boolean typedAllowed, StateLookup states) {
         if (hasActions(attachments)) {
             return rows(attachments);
         }
-        if (!fromBot) {
+        if (!typedAllowed) {
             return Collections.emptyList();
         }
         AgentApprovalPrompt prompt = AgentApprovalPrompt.parse(message, attachments);
         if (prompt == null) {
             return Collections.emptyList();
         }
-        return prompt.rows(answers != null ? answers.answered() : null);
+        return prompt.rows(states != null ? states.state() : AgentApprovalState.OPEN);
     }
 
     /** {@code attachments}: the {@code props.attachments} value. */
@@ -56,7 +61,7 @@ public final class PostActionLayout {
             }
             rows.addAll(rowsOfActions(attachment.getAsJsonObject().get("actions")));
         }
-        return rows;
+        return rows.size() > MAX_ROWS ? new ArrayList<List<PostActionButton>>(rows.subList(0, MAX_ROWS)) : rows;
     }
 
     /** Whether any attachment carries an action (button or menu), shown or not. */

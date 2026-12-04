@@ -24,12 +24,12 @@ export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
 # The build root: RELAY_BUILD_ROOT, else relay.buildRoot from this checkout's local.properties
-# (worktrees set their own there), else the shared X5 build dir.
+# (worktrees set their own there), else ~/relay-builds/relay-android/build (X5 keeps only the Gradle home).
 LOCAL_BUILD_ROOT="$(sed -n 's/^relay\.buildRoot=//p' "$ROOT/local.properties" 2>/dev/null | tail -1 | tr -d '[:space:]')"
 if [[ -d "$X5" ]]; then
   export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$X5/gradle-home}"
-  BUILD_ROOT="${RELAY_BUILD_ROOT:-${LOCAL_BUILD_ROOT:-$X5/build}}"
-  LOG_DIR="$X5/logs"
+  BUILD_ROOT="${RELAY_BUILD_ROOT:-${LOCAL_BUILD_ROOT:-$HOME/relay-builds/relay-android/build}}"
+  LOG_DIR="$HOME/relay-builds/relay-android/logs"
 else
   BUILD_ROOT="${RELAY_BUILD_ROOT:-$LOCAL_BUILD_ROOT}"
   LOG_DIR="$ROOT/build/relay-logs"

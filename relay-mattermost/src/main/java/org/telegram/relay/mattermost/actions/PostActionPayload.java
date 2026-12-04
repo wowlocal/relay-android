@@ -15,8 +15,10 @@ import java.util.List;
  * <ul>
  *   <li>{@code {"kind":"mm-action","actionId":…,"name":…,"isSelect":…,"options":[{"text","value"}],"dataSource":…,"cookie":…}}:
  *       {@code POST /posts/{post}/actions/{actionId}};</li>
- *   <li>{@code {"kind":"mm-reply","command":"/approve","choice":"once","rootId":…}}: posts the command as the user's
- *       message in the prompt's channel and thread.</li>
+ *   <li>{@code {"kind":"mm-reply","choice":"once","fingerprint":…,"rootId":…}}: posts the prompt's command for the
+ *       choice as the user's message in the prompt's channel and thread, if the prompt still has the text it had when
+ *       the button was made ({@link AgentApprovalPrompt#fingerprint}). The command comes from the prompt as the server
+ *       has it then, not from the button.</li>
  * </ul>
  * Answered and disabled buttons carry no payload (Telegram's disabled button type).
  */
@@ -29,16 +31,17 @@ public final class PostActionPayload {
     /** {@link #KIND_ACTION} only. */
     public final PostActionButton.Integration integration;
     /** {@link #KIND_REPLY} only. */
-    public final String command;
     public final AgentApprovalChoice choice;
+    /** {@link #KIND_REPLY} only: {@link AgentApprovalPrompt#fingerprint} of the prompt's message at render time. */
+    public final String fingerprint;
     /** The prompt's thread root ({@code ""} for a top-level prompt); informative, the bridge uses the post's own. */
     public final String rootId;
 
-    private PostActionPayload(String kind, PostActionButton.Integration integration, String command, AgentApprovalChoice choice, String rootId) {
+    private PostActionPayload(String kind, PostActionButton.Integration integration, AgentApprovalChoice choice, String fingerprint, String rootId) {
         this.kind = kind;
         this.integration = integration;
-        this.command = command;
         this.choice = choice;
+        this.fingerprint = fingerprint != null ? fingerprint : "";
         this.rootId = rootId != null ? rootId : "";
     }
 
@@ -46,12 +49,16 @@ public final class PostActionPayload {
         return new PostActionPayload(KIND_ACTION, integration, null, null, null);
     }
 
-    public static PostActionPayload reply(String command, AgentApprovalChoice choice, String rootId) {
-        return new PostActionPayload(KIND_REPLY, null, command, choice, rootId);
+    public static PostActionPayload reply(AgentApprovalChoice choice, String fingerprint, String rootId) {
+        return new PostActionPayload(KIND_REPLY, null, choice, fingerprint, rootId);
     }
 
-    /** The payload of a button, or null for one that does nothing (disabled, answered). */
-    public static PostActionPayload of(PostActionButton button, String rootId) {
+    /**
+     * The payload of a button, or null for one that does nothing (disabled, answered).
+     *
+     * @param message the post's message (its fingerprint goes into a reply's payload)
+     */
+    public static PostActionPayload of(PostActionButton button, String rootId, String message) {
         if (button.isDisabled) {
             return null;
         }
@@ -59,7 +66,7 @@ public final class PostActionPayload {
             case INTEGRATION:
                 return action(button.kind.integration);
             case REPLY:
-                return reply(button.kind.command, button.kind.choice, rootId);
+                return reply(button.kind.choice, AgentApprovalPrompt.fingerprint(message), rootId);
             default:
                 return null;
         }
@@ -91,8 +98,8 @@ public final class PostActionPayload {
             o.addProperty("dataSource", integration.dataSource);
             o.addProperty("cookie", integration.cookie);
         } else {
-            o.addProperty("command", command);
             o.addProperty("choice", choice != null ? choice.rawValue : "");
+            o.addProperty("fingerprint", fingerprint);
             o.addProperty("rootId", rootId);
         }
         return o.toString().getBytes(UTF8);
@@ -128,12 +135,12 @@ public final class PostActionPayload {
                 return action(new PostActionButton.Integration(id, string(o, "name"), isSelect, options, string(o, "dataSource"), string(o, "cookie")));
             }
             if (KIND_REPLY.equals(kind)) {
-                String command = string(o, "command");
                 AgentApprovalChoice choice = AgentApprovalChoice.of(string(o, "choice"));
-                if (command.isEmpty() || choice == null) {
+                String fingerprint = string(o, "fingerprint");
+                if (choice == null || fingerprint.isEmpty()) {
                     return null;
                 }
-                return reply(command, choice, string(o, "rootId"));
+                return reply(choice, fingerprint, string(o, "rootId"));
             }
         } catch (RuntimeException ignore) {
         }

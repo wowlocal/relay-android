@@ -97,7 +97,7 @@ final class RelayDirectory {
     }
 
     /** The last snapshot, whatever its age, or a fresh one. */
-    /** The snapshot already fetched, or null (never fetches; post actions' menus read it from the UI thread). */
+    /** The last snapshot, or null; never fetches. */
     Snapshot cachedSnapshot() {
         return snapshot;
     }

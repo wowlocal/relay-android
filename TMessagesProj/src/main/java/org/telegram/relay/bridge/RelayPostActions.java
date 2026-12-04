@@ -5,14 +5,18 @@ import org.telegram.messenger.R;
 import org.telegram.relay.RelayConfig;
 import org.telegram.relay.account.RelayAccount;
 import org.telegram.relay.mattermost.MattermostException;
-import org.telegram.relay.mattermost.actions.AgentApprovalChoice;
-import org.telegram.relay.mattermost.actions.PostActionAnswers;
+import org.telegram.relay.mattermost.PostsQuery;
+import org.telegram.relay.mattermost.actions.AgentApprovalAnswers;
+import org.telegram.relay.mattermost.actions.AgentApprovalPending;
+import org.telegram.relay.mattermost.actions.AgentApprovalPrompt;
+import org.telegram.relay.mattermost.actions.AgentApprovalState;
 import org.telegram.relay.mattermost.actions.PostActionButton;
 import org.telegram.relay.mattermost.actions.PostActionLayout;
 import org.telegram.relay.mattermost.actions.PostActionPayload;
 import org.telegram.relay.mattermost.model.Channel;
 import org.telegram.relay.mattermost.model.Post;
 import org.telegram.relay.mattermost.model.PostDraft;
+import org.telegram.relay.mattermost.model.PostList;
 import org.telegram.relay.mattermost.model.User;
 import org.telegram.relay.mattermost.text.MarkdownToEntities;
 import org.telegram.tgnet.TLObject;
@@ -24,6 +28,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -46,9 +51,12 @@ import java.util.concurrent.atomic.AtomicReference;
  *             (Telegram's in-chat alert from the bot), a later one goes into the chat as usual
  *             ({@code RelayComposer.onEphemeral}). The integration's update arrives as {@code post_edited}.</li>
  *         <li>{@code mm-reply}: the approval command posted as the user's own post in the prompt's channel and thread
- *             ({@code POST /posts}, never {@code /commands/execute}); the answer is remembered
- *             ({@link PostActionAnswers}, the account's kv table) and the prompt re-emitted with one disabled
- *             "✓ &lt;choice&gt;" button.</li>
+ *             ({@code POST /posts}, never {@code /commands/execute}; {@code @agent} first outside DMs), only after the
+ *             guards (docs/relay-post-actions.md, "Guards"): one tap per prompt at a time, nothing sent or closed
+ *             before, the author an allowed bot ({@code is_bot} from the server, never {@code props.from_bot}), the
+ *             prompt's text unchanged since render ({@link AgentApprovalPrompt#fingerprint}) and the prompt still the
+ *             agent's oldest open request ({@link AgentApprovalPending}). The state ({@link AgentApprovalAnswers},
+ *             the account's kv table) becomes "✓ Sent: &lt;choice&gt;", or "No longer pending" on a refusal.</li>
  *       </ul>
  *       Failures answer with an alert carrying the server's message; tapping again retries.</li>
  * </ul>
@@ -64,9 +72,9 @@ public final class RelayPostActions {
     // MARK: - Conversion
 
     /** Sets the post's buttons on its (text) message, if it has any. */
-    static void apply(RelayAccount account, Post post, TLRPC.TL_message m) {
+    static void apply(RelayAccount account, Post post, boolean directMessage, TLRPC.TL_message m) {
         try {
-            List<List<PostActionButton>> rows = buttons(account, post);
+            List<List<PostActionButton>> rows = buttons(account, post, directMessage);
             if (rows.isEmpty()) {
                 return;
             }
@@ -74,7 +82,7 @@ public final class RelayPostActions {
             for (List<PostActionButton> row : rows) {
                 TL_keyboard.TL_keyboardInlineButtonRow tlRow = new TL_keyboard.TL_keyboardInlineButtonRow();
                 for (PostActionButton button : row) {
-                    tlRow.buttons.add(tlButton(button, post.rootId));
+                    tlRow.buttons.add(tlButton(button, post.rootId, post.message));
                 }
                 markup.rows.add(tlRow);
             }
@@ -85,27 +93,34 @@ public final class RelayPostActions {
         }
     }
 
-    static List<List<PostActionButton>> buttons(RelayAccount account, Post post) {
+    static List<List<PostActionButton>> buttons(RelayAccount account, Post post, boolean directMessage) {
         com.google.gson.JsonElement attachments = post.props != null ? post.props.get("attachments") : null;
-        return PostActionLayout.buttons(post.message, attachments, isFromBot(account, post), () -> answers(account).answered(post.id));
+        User author = post.userId != null ? account.cachedUser(post.userId) : null;
+        return PostActionLayout.buttons(post.message, attachments, typedAgent(account, author, directMessage), () -> approvalState(account, post.id));
     }
 
-    /** A bot's post: {@code props.from_bot} or an {@code is_bot} author. */
-    static boolean isFromBot(RelayAccount account, Post post) {
-        if (post.isFromBot()) {
-            return true;
-        }
-        if (post.userId == null || post.userId.isEmpty() || post.userId.equals(account.session.userId)) {
+    /**
+     * Whether a post of {@code author} may get typed approval buttons: a bot account ({@code is_bot}; never
+     * {@code props.from_bot}, which any poster can set) that is the DM partner, or, in channels and groups, one the
+     * person has a direct-message channel with (their own agents). (iOS's rule; Android's agent allowlists are about
+     * browser and widget bots, not about who may ask for approvals.)
+     */
+    static boolean typedAgent(RelayAccount account, User author, boolean directMessage) {
+        if (author == null || !author.isBot || author.id == null || author.id.equals(account.session.userId)
+                || author.id.startsWith(RelayAccount.OVERRIDE_PREFIX)) {
             return false;
         }
-        User user = account.cachedUser(post.userId);
-        return user != null && user.isBot;
+        if (directMessage) {
+            return true;
+        }
+        RelayDirectory.Snapshot snapshot = RelayReadPath.of(account).directory.cachedSnapshot();
+        return snapshot != null && snapshot.dmByUser.containsKey(author.id);
     }
 
-    private static TL_keyboard.TL_keyboardInlineButton tlButton(PostActionButton button, String rootId) {
+    private static TL_keyboard.TL_keyboardInlineButton tlButton(PostActionButton button, String rootId, String message) {
         TL_keyboard.TL_keyboardInlineButton tl = new TL_keyboard.TL_keyboardInlineButton();
         tl.text = button.title;
-        PostActionPayload payload = PostActionPayload.of(button, rootId);
+        PostActionPayload payload = PostActionPayload.of(button, rootId, message);
         if (payload == null) {
             tl.type = new TL_keyboard.TL_inlineButtonTypeDisabled();
         } else {
@@ -123,18 +138,22 @@ public final class RelayPostActions {
         return tl;
     }
 
-    static PostActionAnswers answers(RelayAccount account) {
-        return new PostActionAnswers(new PostActionAnswers.Store() {
-            @Override
-            public String get(String key) {
-                return account.db().kv(key);
-            }
+    // MARK: - Answers (one JSON value in the account's kv table)
 
-            @Override
-            public void put(String key, String value) {
-                account.db().putKv(key, value);
-            }
-        });
+    private static final Object answersLock = new Object();
+
+    static AgentApprovalState approvalState(RelayAccount account, String postId) {
+        synchronized (answersLock) {
+            return AgentApprovalAnswers.fromCursor(account.db().kv(AgentApprovalAnswers.CURSOR_KEY)).state(postId);
+        }
+    }
+
+    static void setApprovalState(RelayAccount account, String postId, AgentApprovalState state) {
+        synchronized (answersLock) {
+            AgentApprovalAnswers answers = AgentApprovalAnswers.fromCursor(account.db().kv(AgentApprovalAnswers.CURSOR_KEY));
+            answers.set(postId, state, System.currentTimeMillis() / 1000);
+            account.db().putKv(AgentApprovalAnswers.CURSOR_KEY, answers.cursor());
+        }
     }
 
     // MARK: - Taps
@@ -175,7 +194,7 @@ public final class RelayPostActions {
     }
 
     private static TLObject performAction(RelayAccount account, Post post, PostActionPayload payload, String selected) throws MattermostException {
-        Waiter waiter = new Waiter(account, post.channelId);
+        Waiter waiter = new Waiter(account, post);
         waiters.add(waiter);
         try {
             com.google.gson.JsonObject response = account.client.performPostAction(post.id, payload.integration.id, selected, payload.integration.cookie);
@@ -194,26 +213,100 @@ public final class RelayPostActions {
         }
     }
 
+    /** Prompts with a tap in flight (account:post): a second tap while one runs is dropped. */
+    private static final Set<String> repliesInFlight = java.util.Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+
     private static TLObject sendReply(RelayBridge bridge, RelayAccount account, Post prompt, PostActionPayload payload) throws MattermostException {
-        // Only the exact commands a prompt can name, and only under a bot's prompt that still names this one: the
-        // post as the server has it now (iOS sendApprovalReply).
-        Post fresh = account.client.post(prompt.id);
-        com.google.gson.JsonElement attachments = fresh != null && fresh.props != null ? fresh.props.get("attachments") : null;
-        if (fresh == null || fresh.isDeleted() || !isFromBot(account, fresh)
-                || !org.telegram.relay.mattermost.actions.AgentApprovalPrompt.stillAsks(fresh.message, attachments, payload.command, payload.choice)) {
-            return answer(LocaleController.getString(R.string.RelayPostActionChanged), true);
+        String key = account.account + ":" + prompt.id;
+        if (!repliesInFlight.add(key)) {
+            RelayConfig.log(TAG, "approval: tap on " + prompt.id + " dropped, one is in flight");
+            return answer(null, false);
         }
-        prompt = fresh;
-        RelayReadPath.of(account).history.rememberPost(fresh);
+        try {
+            return sendReplyGuarded(bridge, account, prompt, payload);
+        } finally {
+            repliesInFlight.remove(key);
+        }
+    }
+
+    private static TLObject sendReplyGuarded(RelayBridge bridge, RelayAccount account, Post shown, PostActionPayload payload) throws MattermostException {
+        if (!approvalState(account, shown.id).isOpen()) {
+            // Sent or closed already (another tap, another button): keep what is known, send nothing.
+            reemit(bridge, account, shown.channelId, shown.id);
+            return answer(AgentApprovalState.CLOSED_MESSAGE, true);
+        }
+        // The prompt as the server has it now.
+        Post prompt;
+        try {
+            prompt = account.client.post(shown.id);
+        } catch (MattermostException e) {
+            if (e.isNotFound()) {
+                return refuse(bridge, account, shown, "deleted");
+            }
+            throw e;
+        }
+        if (prompt == null || prompt.isDeleted()) {
+            return refuse(bridge, account, shown, "deleted");
+        }
+        RelayReadPath path = RelayReadPath.of(account);
+        path.history.rememberPost(prompt);
+        // The author must be an allowed bot by the server's own account record.
+        User author = account.cachedUser(prompt.userId);
+        if (author == null) {
+            author = account.client.user(prompt.userId);
+            if (author != null) {
+                account.rememberUser(author);
+            }
+        }
+        Channel channel = path.directory.channel(prompt.channelId);
+        boolean dm = channel != null && channel.isDirect();
+        if (channel == null || !typedAgent(account, author, dm)) {
+            return refuse(bridge, account, prompt, "not an allowed agent");
+        }
+        com.google.gson.JsonElement attachments = prompt.props != null ? prompt.props.get("attachments") : null;
+        AgentApprovalPrompt parsed = AgentApprovalPrompt.parse(prompt.message, attachments);
+        if (parsed == null || !AgentApprovalPrompt.fingerprint(prompt.message).equals(payload.fingerprint) || !parsed.choices.contains(payload.choice)) {
+            return refuse(bridge, account, prompt, "changed");
+        }
+        // Hermes answers the session's oldest open request: only the agent's only open prompt there may send.
+        AgentApprovalPending.Item item = item(prompt);
+        PostList recent = account.client.posts(prompt.channelId, PostsQuery.since(AgentApprovalPending.windowStart(item, parsed.deadlineSeconds)));
+        List<AgentApprovalPending.Item> items = new ArrayList<>();
+        for (Post post : recent.posts.values()) {
+            items.add(item(post));
+        }
+        AgentApprovalPending.Verdict verdict = AgentApprovalPending.verdict(item, items, System.currentTimeMillis());
+        if (verdict != AgentApprovalPending.Verdict.PENDING) {
+            return refuse(bridge, account, prompt, verdict.name().toLowerCase(java.util.Locale.ROOT));
+        }
         // The user's own post, in the prompt's channel and thread (not a reply to the prompt, not a slash command).
-        PostDraft draft = new PostDraft(prompt.channelId, payload.command).rootId(prompt.rootId != null ? prompt.rootId : "");
+        // Outside DMs Hermes reads only posts that mention it. The pending id makes a retried send the same post.
+        String command = parsed.command(payload.choice, dm ? null : author.username);
+        PostDraft draft = new PostDraft(prompt.channelId, command).rootId(prompt.rootId != null ? prompt.rootId : "")
+                .pendingPostId(account.session.userId + ":approval." + prompt.id + "." + payload.choice.rawValue);
         Post sent = account.client.createPost(draft);
         RelayConfig.log(TAG, "approval: " + payload.choice.rawValue + " for " + prompt.id + " → " + (sent != null ? sent.id : "?"));
-        answers(account).remember(prompt.id, payload.choice);
-        String channelId = prompt.channelId;
-        String postId = prompt.id;
-        bridge.post(() -> RelayLive.of(bridge, account).reemitPost(channelId, postId));
+        setApprovalState(account, prompt.id, AgentApprovalState.sent(payload.choice));
+        reemit(bridge, account, prompt.channelId, prompt.id);
         return answer(null, false);
+    }
+
+    /** A tap that must not send: the prompt shows "No longer pending" from now on. */
+    private static TLObject refuse(RelayBridge bridge, RelayAccount account, Post prompt, String reason) {
+        RelayConfig.log(TAG, "approval: " + prompt.id + " not sent (" + reason + ")");
+        setApprovalState(account, prompt.id, AgentApprovalState.CLOSED);
+        reemit(bridge, account, prompt.channelId, prompt.id);
+        return answer(AgentApprovalState.CLOSED_MESSAGE, true);
+    }
+
+    private static void reemit(RelayBridge bridge, RelayAccount account, String channelId, String postId) {
+        bridge.post(() -> RelayLive.of(bridge, account).reemitPost(channelId, postId));
+    }
+
+    private static AgentApprovalPending.Item item(Post post) {
+        com.google.gson.JsonElement attachments = post.props != null ? post.props.get("attachments") : null;
+        boolean hasAttachments = attachments != null && attachments.isJsonArray() && attachments.getAsJsonArray().size() > 0;
+        return new AgentApprovalPending.Item(post.id, post.userId, post.rootId, post.createAt, post.message, hasAttachments, post.isDeleted());
     }
 
     private static TLRPC.TL_messages_botCallbackAnswer answer(String message, boolean alert) {
@@ -255,11 +348,21 @@ public final class RelayPostActions {
     private static final class Waiter {
         final RelayAccount account;
         final String channelId;
+        final String postId;
+        final String rootId;
         final AtomicReference<Post> post = new AtomicReference<>();
 
-        Waiter(RelayAccount account, String channelId) {
+        Waiter(RelayAccount account, Post action) {
             this.account = account;
-            this.channelId = channelId;
+            this.channelId = action.channelId;
+            this.postId = action.id;
+            this.rootId = action.rootId != null ? action.rootId : "";
+        }
+
+        /** The integration answers in the action's post or thread: its root is the post, or the post's root (both empty: top level). */
+        boolean matches(RelayAccount account, Post ephemeral) {
+            String root = ephemeral.rootId != null ? ephemeral.rootId : "";
+            return this.account == account && channelId.equals(ephemeral.channelId) && (root.equals(postId) || root.equals(rootId));
         }
 
         Post await(long timeoutMs) {
@@ -293,12 +396,12 @@ public final class RelayPostActions {
 
     /**
      * {@code ephemeral_message} (bridge executor, before {@code RelayComposer} writes it into the chat): hands it to an
-     * action waiting in its channel. False when nobody waits.
+     * action waiting in its post or thread. False when nobody waits.
      */
     static boolean deliverEphemeral(RelayAccount account, Post post) {
         boolean delivered = false;
         for (Waiter waiter : waiters) {
-            if (waiter.account == account && waiter.channelId.equals(post.channelId) && waiter.post.get() == null) {
+            if (waiter.post.get() == null && waiter.matches(account, post)) {
                 waiter.deliver(post);
                 delivered = true;
             }

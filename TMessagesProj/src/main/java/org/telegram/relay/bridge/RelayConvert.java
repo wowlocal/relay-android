@@ -191,7 +191,7 @@ final class RelayConvert {
                 m.media_unread = true;
             }
             if (forwarded == null) {
-                RelayPostActions.apply(account, post, m); // buttons under posts (docs/relay-post-actions.md)
+                RelayPostActions.apply(account, post, directMessage, m); // buttons under posts (docs/relay-post-actions.md)
             }
         } else {
             m.message = "";
