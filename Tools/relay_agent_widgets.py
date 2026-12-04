@@ -645,7 +645,7 @@ ICON_HIDDEN_PAGES = {
 }
 ICON_HIDDEN_MANIFEST = {"show_icon": False, "widgets": [
     {"id": "a", "name": "Alpha", "entry": "a.html", "sizes": ["s"], "open": "/#a"},
-    {"id": "b", "name": "Beta", "entry": "b.html", "sizes": ["s"]},
+    {"id": "b", "name": "Beta", "entry": "b.html", "sizes": ["s"], "opens": False},
 ]}
 ICON_RECORD_MANIFEST = {"widgets": [{"id": "a", "name": "Alpha", "entry": "a.html", "sizes": ["s"]}]}
 
@@ -819,7 +819,11 @@ def icon_hidden(r):
 
         # Remove every widget of the first app: its icon comes back (the safety) and a real tap opens the app.
         x.remote("icon", app=app_id, value="hide")
+        # a (it opens the app) removed first: b says "opens": false, so it does not stand in for the icon.
         x.remote("widget-remove", app=app_id, widget="a")
+        st = layout_when(lambda l: f"app:{app_id}" in l, 8)
+        r.check("ih. the widget that opens the app removed: the icon is back although b (opens: false) is still there",
+                f"app:{app_id}" in st.get("layout", []) and f"widget:{app_id}/b:s" in st.get("layout", []), st.get("layout", [])[:8])
         x.remote("widget-remove", app=app_id, widget="b")
         st = layout_when(lambda l: f"app:{app_id}" in l, 8)
         r.check("ih. every widget removed: the icon is back although hidden", f"app:{app_id}" in st.get("layout", []) and app_state(st, app_id).get("iconHidden") is True,

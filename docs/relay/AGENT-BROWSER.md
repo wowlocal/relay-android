@@ -3012,3 +3012,6 @@ as a new item at the top).
   for both smoke files.
 - Device run (2026-12-04, emulator-5554, bob, this branch's APK installed over the debug app with bob's data kept,
   mmdev with server plugin 0.9.3): `--icon-hidden` **25/25**, `--widget-only` 24/24, `--widgets` 55/55.
+- After "only a widget that opens the app keeps the icon away" (the smoke now removes the opening widget first,
+  leaving one that says `"opens": false`, and checks the icon is back): JVM 297 tests, 0 failed; lint and the APK
+  built; on emulator-5554 `--icon-hidden` **26/26**, `--widget-only` 24/24.
