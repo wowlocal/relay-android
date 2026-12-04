@@ -2995,7 +2995,7 @@ as a new item at the top).
   Show Icon persisted across a relaunch, `PATCH show_icon` false / null heard as `kind=meta`, the bot's true over
   relay.json's false, the debug state's fields, a head read by parser 1 read again). `FakeAppsPlugin` lists
   `show_icon` when set. `WidgetOnlyAppsTest`: the page false → true icon position (§21.3).
-- Smoke (written, not run): `Tools/relay-agent-browser-smoke.py --icon-hidden` (`relay_agent_widgets.icon_hidden`):
+- Smoke: `Tools/relay-agent-browser-smoke.py --icon-hidden` (`relay_agent_widgets.icon_hidden`):
   an app with `index.html`, two widgets and `"show_icon": false` → both widgets and no icon, the debug state's fields;
   a real tap on a widget opens the app (RelayAppScreen), close; the widget's menu (real touch and hold) has
   `Open <app>` and `Show Icon` (one Open); Open <app> opens the app; `menu which=widget` titles; Show Icon (a real tap)
@@ -3007,4 +3007,6 @@ as a new item at the top).
 - Results (2026-12-04): JVM **295 tests, 0 failed** (281 before; `IconHiddenTest` 14 new). `:relay-agent-android:lintDebug`
   and `:TMessagesProj_App:assembleAfatDebug` (arm64-v8a, build root `~/relay-builds/relay-android-iconhidden/build`)
   passed; the APK is `<build root>/TMessagesProj_App/outputs/apk/afat/debug/app.apk`. `python3 -m py_compile` passes
-  for both smoke files. Not run on a device yet.
+  for both smoke files.
+- Device run (2026-12-04, emulator-5554, bob, this branch's APK installed over the debug app with bob's data kept,
+  mmdev with server plugin 0.9.3): `--icon-hidden` **25/25**, `--widget-only` 24/24, `--widgets` 55/55.
