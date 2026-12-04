@@ -60,6 +60,14 @@ public final class AgentTurns {
         }
     }
 
+    /** What the person's post shows on its replies button. */
+    public enum Footer {
+        /** "Vitalik is replying…" with a spinner. */
+        REPLYING,
+        /** "No reply yet" (at 0 replies). */
+        NO_REPLY
+    }
+
     /** One turn: the person's top-level post in a bot's DM and what the bot did since. */
     public static final class Turn {
         public final String channelId;
@@ -266,13 +274,26 @@ public final class AgentTurns {
     public List<Effect> ownRootPosted(String channelId, String botUserId, String postId, String message, long at, Double sendElapsedMs, boolean hasFiles) {
         List<Effect> effects = new ArrayList<>();
         if (AgentProgressText.trim(message != null ? message : "", false).startsWith("/")) {
+            // A command supersedes the turn before it (the bot's typing now is the command's).
+            turns.remove(channelId);
             return effects;
         }
+        boolean opensNow = styles.get(botUserId) == ReplyStyle.THREAD && sendElapsedMs != null && sendElapsedMs <= timing.openAfterSendCap && !hasFiles;
         Turn current = turns.get(channelId);
         if (current != null && current.rootPostId.equals(postId)) {
-            return effects; // the post's echo after its request, or a replay
+            // The post's echo after its request, or a replay. The echo can come first, before this device's send
+            // reports its confirmation: that one still opens the thread.
+            if (!opensNow || current.openRequested || current.threadReplyCount != 0) {
+                return effects;
+            }
+            current.openRequested = true;
+            effects.add(Effect.openThread(channelId, postId, OpenTrigger.SENT));
+            return effects;
         }
         List<String> roots = ownRoots.get(channelId);
+        if (roots != null && roots.contains(postId)) {
+            return effects; // a late echo of an older post: the newer turn stays
+        }
         if (roots == null) {
             roots = new ArrayList<>();
             ownRoots.put(channelId, roots);
@@ -282,7 +303,7 @@ public final class AgentTurns {
             roots.remove(0);
         }
         Turn turn = new Turn(channelId, botUserId, postId, at);
-        if (styles.get(botUserId) == ReplyStyle.THREAD && sendElapsedMs != null && sendElapsedMs <= timing.openAfterSendCap && !hasFiles) {
+        if (opensNow) {
             turn.openRequested = true;
             effects.add(Effect.openThread(channelId, postId, OpenTrigger.SENT));
         }
@@ -336,6 +357,9 @@ public final class AgentTurns {
         Turn turn = turns.get(channelId);
         if (turn == null || !postId.equals(turn.progressPostId) || AgentProgressText.kind(message) != AgentProgressText.Kind.PROGRESS) {
             return;
+        }
+        if (turn.lastAnswerAt != null && at - turn.lastAnswerAt < timing.answerSettle) {
+            return; // the progress post's last flush, after the answer
         }
         turn.lastActivityAt = at;
         turn.needsFreshEvidence = false;
@@ -396,6 +420,29 @@ public final class AgentTurns {
             return now - turn.startedAt <= timing.waitGrace ? Phase.WAITING : Phase.SILENT;
         }
         return now - turn.lastActivityAt <= timing.silence ? Phase.WORKING : Phase.SILENT;
+    }
+
+    /**
+     * What the person's post shows (its replies button): "replying" while the bot works, "no reply" when it went silent
+     * without a reply. Nothing for a bot that answers flat, and, for a bot whose style isn't known yet, nothing until it
+     * shows a sign of life (so bots that never answer leave no trace).
+     */
+    public Footer footer(Turn turn, long now) {
+        ReplyStyle style = styles.get(turn.botUserId);
+        if (style == ReplyStyle.FLAT || turn.answeredFlat) {
+            return null;
+        }
+        boolean alive = turn.lastActivityAt != null || turn.threadReplyCount > 0;
+        switch (phase(turn, now)) {
+            case WORKING:
+                return Footer.REPLYING;
+            case WAITING:
+                return style == ReplyStyle.THREAD ? Footer.REPLYING : null;
+            case SILENT:
+                return turn.threadReplyCount == 0 && (style == ReplyStyle.THREAD || alive) ? Footer.NO_REPLY : null;
+            default:
+                return null;
+        }
     }
 
     private void record(AgentProgressText.Kind kind, String postId, long at, Turn turn) {

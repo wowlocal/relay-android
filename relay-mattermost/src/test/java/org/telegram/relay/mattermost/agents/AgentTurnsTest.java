@@ -5,6 +5,7 @@ import static org.junit.Assert.assertNull;
 
 import org.junit.Test;
 import org.telegram.relay.mattermost.agents.AgentTurns.Effect;
+import org.telegram.relay.mattermost.agents.AgentTurns.Footer;
 import org.telegram.relay.mattermost.agents.AgentTurns.OpenTrigger;
 import org.telegram.relay.mattermost.agents.AgentTurns.Phase;
 import org.telegram.relay.mattermost.agents.AgentTurns.ReplyStyle;
@@ -88,10 +89,64 @@ public class AgentTurnsTest {
     }
 
     @Test
-    public void slashCommandsAreNoTurn() {
+    public void theEchoBeforeTheSendersConfirmationStillOpensOnce() {
         AgentTurns turns = threadBot();
-        assertEquals(none(), turns.ownRootPosted(dm, bot, "r1", "/new", t0, 100.0));
+        assertEquals(none(), turns.ownRootPosted(dm, bot, "r1", "hi", t0, null));
+        assertEquals(list(Effect.openThread(dm, "r1", OpenTrigger.SENT)), turns.ownRootPosted(dm, bot, "r1", "hi", t0 + 50, 300.0));
+        assertEquals(none(), turns.ownRootPosted(dm, bot, "r1", "hi", t0 + 90, 300.0));
+        assertEquals(t0, turns.turn(dm).startedAt);
+    }
+
+    @Test
+    public void slashCommandsAreNoTurnAndEndThePreviousOne() {
+        AgentTurns turns = threadBot();
+        turns.ownRootPosted(dm, bot, "r0", "hi", t0, 100.0);
+        assertEquals(none(), turns.ownRootPosted(dm, bot, "r1", "/new", t0 + 1_000, 100.0));
         assertNull(turns.turn(dm));
+        assertNull(turns.botTyping(dm, bot, "", t0 + 1_500));
+    }
+
+    @Test
+    public void aLateEchoOfAnOlderPostKeepsTheNewerTurn() {
+        AgentTurns turns = threadBot();
+        turns.ownRootPosted(dm, bot, "a", "one", t0, 100.0);
+        turns.ownRootPosted(dm, bot, "b", "two", t0 + 500, 100.0);
+        assertEquals(none(), turns.ownRootPosted(dm, bot, "a", "one", t0 + 900, null));
+        assertEquals("b", turns.turn(dm).rootPostId);
+    }
+
+    @Test
+    public void aProgressFlushAfterTheAnswerIsNotWork() {
+        AgentTurns turns = threadBot();
+        turns.ownRootPosted(dm, bot, "r1", "hi", t0, 100.0);
+        turns.botPosted(dm, bot, "p1", "r1", "🐍 Running code", t0 + 1_000);
+        turns.botPosted(dm, bot, "a1", "r1", "Done.", t0 + 5_000);
+        turns.botEdited(dm, "p1", "🐍 Running code\n📖 client_browser_page_text...", t0 + 5_500);
+        assertEquals(Phase.ANSWERED, turns.phase(dm, t0 + 6_000));
+    }
+
+    @Test
+    public void footer() {
+        AgentTurns turns = threadBot();
+        turns.ownRootPosted(dm, bot, "r1", "hi", t0, 100.0);
+        AgentTurns.Turn turn = turns.turn(dm);
+        assertEquals(Footer.REPLYING, turns.footer(turn, t0 + 1_000));
+        assertEquals(Footer.NO_REPLY, turns.footer(turn, t0 + 40_000));
+        turns.botPosted(dm, bot, "a1", "r1", "Done.", t0 + 2_000);
+        turn = turns.turn(dm);
+        assertNull(turns.footer(turn, t0 + 3_000));
+        // A bot not known yet shows nothing until it shows a sign of life; one that never answers leaves no trace.
+        AgentTurns unknown = new AgentTurns();
+        unknown.ownRootPosted(dm, bot, "r2", "hi", t0, 100.0);
+        assertNull(unknown.footer(unknown.turn(dm), t0 + 1_000));
+        assertNull(unknown.footer(unknown.turn(dm), t0 + 40_000));
+        unknown.botTyping(dm, bot, "", t0 + 41_000);
+        assertEquals(Footer.REPLYING, unknown.footer(unknown.turn(dm), t0 + 42_000));
+        // A flat bot never shows it.
+        AgentTurns flat = new AgentTurns(Collections.singletonMap("bot1", ReplyStyle.FLAT));
+        flat.ownRootPosted(dm, bot, "r3", "hi", t0, 100.0);
+        flat.botTyping(dm, bot, "", t0 + 500);
+        assertNull(flat.footer(flat.turn(dm), t0 + 1_000));
     }
 
     @Test
