@@ -64,8 +64,9 @@ import java.util.Map;
  * {@code RelayAppsGridView}): a 4-column grid in the layout's stable order over a static backdrop: the Browser tile,
  * each app's icon (emoji on its colour, name, New / Updated badge, the data's age) and the apps' widgets (S 2×2, M 4×2,
  * L 4×4) on glass, live web pages of the app through the account's {@code WidgetHost}. "Offline · apps open from this
- * device" when the last pull failed. Touch and hold an app: Show Widget ▸, Ask <bot>, Reset Data, Delete; a widget:
- * Size ▸, Remove Widget, Ask <bot>, Reset Data, Delete. A tap morphs the app out of its tile. Touch and hold the title
+ * device" when the last pull failed. Touch and hold an app: Show Widget ▸, Hide Icon (one of its widgets on the tab),
+ * Ask <bot>, Reset Data, Delete; a widget: Open <app> (its icon hidden), Size ▸, Remove Widget, Show Icon (its icon
+ * hidden), Ask <bot>, Reset Data, Delete (§21, "Hidden app icons"). A tap morphs the app out of its tile. Touch and hold the title
  * (0.8 s, DEBUG builds): the scroll benchmark. Showing the tab pulls.
  */
 public final class RelayAppsTab extends BaseFragment implements RelayApps.Watcher, MainTabsActivity.TabFragmentDelegate,
@@ -582,6 +583,17 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         return false;
     }
 
+    /**
+     * A widget's Open <app> (its app's icon is hidden, §21): the app opens at its root as its icon would, morphing out
+     * of the widget's tile; also for a widget that says {@code opens: false}. False for a widget-only app.
+     */
+    boolean openAppFrom(final GridItem item) {
+        final RelayApps apps = apps();
+        if (apps == null || item.app == null || benchItems != null || apps.sync.app(item.app) == null || !apps.sync.hasPage(item.app)) return false;
+        morphOpen(apps, item, null);
+        return true;
+    }
+
     /** A tap on a tile (or the debug remote's): the app's screen morphs out of it when it is on screen. */
     boolean openItem(final GridItem item, final String path) {
         final RelayApps apps = apps();
@@ -599,10 +611,15 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
             AppManifest.Widget spec = specOf(apps, item, apps.sync.layout());
             if (spec != null && !spec.opens) return false;
         }
+        morphOpen(apps, item, path);
+        return true;
+    }
+
+    private void morphOpen(final RelayApps apps, final GridItem item, final String path) {
         final AppMorph.Source source = tileSource(item, false);
         if (source == null || !shown) {
             apps.open(item.app, path, null);
-            return true;
+            return;
         }
         capture(item, new Runnable() {
             @Override
@@ -612,7 +629,6 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
                 apps.open(item.app, path, new AppMorph(s, tileFor(item)));
             }
         });
-        return true;
     }
 
     /** The tile's picture as it is on screen (PixelCopy of its rect; a drawn one below Android 8). */
@@ -778,6 +794,10 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
             }
             menu.add(org.telegram.messenger.R.drawable.msg_add, "Show Widget", () -> menu.openSwipeback(sub));
         }
+        // Hide Icon (§21): only while one of its widgets is on the tab (else the icon would stay anyway).
+        if (layout.canHideIcon(appId)) {
+            menu.add(org.telegram.messenger.R.drawable.msg_archive_hide, "Hide Icon", () -> apps.onLane(() -> apps.sync.setIconChoice(appId, false)));
+        }
         appChildren(menu, apps, app);
         shownMenu = menu;
         menu.show();
@@ -788,9 +808,15 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         if (apps == null) return;
         final GridItem item = cell.item;
         final AppSummary app = apps.sync.app(item.app);
-        final AppManifest.Widget spec = apps.sync.layout().widget(item.app, item.widget);
+        final LayoutState layout = apps.sync.layout();
+        final AppManifest.Widget spec = layout.widget(item.app, item.widget);
         if (app == null || spec == null) return;
         final ItemOptions menu = ItemOptions.makeOptions(this, cell.tile, true).addText(spec.name + " · " + app.name + " · by " + app.botName(), 13);
+        // The app's icon is hidden (§21): the widget's menu opens the app at its root as the icon would, and shows the icon.
+        final boolean iconHidden = layout.canShowIcon(item.app);
+        if (iconHidden) {
+            menu.add(org.telegram.messenger.R.drawable.msg_openin, "Open " + app.name, () -> openAppFrom(item));
+        }
         if (spec.sizes.size() > 1) {
             final ItemOptions sub = menu.makeSwipeback();
             sub.add(org.telegram.messenger.R.drawable.ic_ab_back, "Back", menu::closeSwipeback);
@@ -804,6 +830,9 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
             menu.add(org.telegram.messenger.R.drawable.msg_expand, "Size", () -> menu.openSwipeback(sub));
         }
         menu.add(org.telegram.messenger.R.drawable.msg_remove, "Remove Widget", () -> apps.onLane(() -> apps.sync.removeWidget(item.app, item.widget)));
+        if (iconHidden) {
+            menu.add(org.telegram.messenger.R.drawable.msg_archive_show, "Show Icon", () -> apps.onLane(() -> apps.sync.setIconChoice(item.app, true)));
+        }
         menu.addGap();
         appChildren(menu, apps, app);
         shownMenu = menu;

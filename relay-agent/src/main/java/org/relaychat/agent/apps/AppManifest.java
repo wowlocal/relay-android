@@ -22,6 +22,12 @@ import java.util.Locale;
  * (its versions need no {@code index.html}), no icon on the Apps tab (unless none of its widgets is there), and its
  * widgets open nothing. One widget of an app with a page may say {@code "opens": false} instead: a tap on it opens
  * nothing, the app's icon still opens the app. A non-bool {@code page} or {@code opens} is a problem and counts as true.
+ *
+ * <p>{@code "show_icon": false} (docs/relay/AGENT-BROWSER.md §21, "Hidden app icons") keeps the app's page but leaves its
+ * icon off the Apps tab while one of its widgets is there (a tap on a widget still opens the app). The bot's app record
+ * ({@link AppSummary#showIcon}) and the person's choice ({@link LayoutState#iconChoice}) come before it. A non-bool
+ * {@code show_icon} is a problem and counts as true; {@code false} with no widgets is a problem too (the icon then shows
+ * anyway: an app's icon is on the tab whenever none of its widgets is).
  */
 public final class AppManifest {
     public static final String FILE_NAME = "relay.json";
@@ -29,9 +35,9 @@ public final class AppManifest {
     /**
      * Bumped when {@link #parse} reads more: the layout file's manifests read with an older parser are read again
      * ({@link LayoutState.AppWidgets#parser}; absent in older files = 0), so a head cached before keeps no stale spec.
-     * 1: {@code page}, {@code opens}. (iOS counts its own: 3 there for the same keys.)
+     * 1: {@code page}, {@code opens}. 2: {@code show_icon}. (iOS counts its own.)
      */
-    public static final int PARSER_REVISION = 1;
+    public static final int PARSER_REVISION = 2;
     public static final AppManifest EMPTY = new AppManifest(Collections.<Widget>emptyList());
 
     /** A widget's size on the 4-column grid: S 2×2 cells, M 4×2, L 4×4 (as on the iOS home screen). */
@@ -156,14 +162,21 @@ public final class AppManifest {
     public final List<Widget> widgets;
     /** False: a widget-only app ({@code "page": false}), with no page to open. */
     public final boolean page;
+    /** {@code "show_icon"} (default true). False: no icon tile while one of the app's widgets is on the tab. */
+    public final boolean showIcon;
 
     public AppManifest(List<Widget> widgets) {
         this(widgets, true);
     }
 
     public AppManifest(List<Widget> widgets, boolean page) {
+        this(widgets, page, true);
+    }
+
+    public AppManifest(List<Widget> widgets, boolean page, boolean showIcon) {
         this.widgets = Collections.unmodifiableList(new ArrayList<Widget>(widgets));
         this.page = page;
+        this.showIcon = showIcon;
     }
 
     public Widget widget(String id) {
@@ -208,14 +221,27 @@ public final class AppManifest {
                 problems.add("page must be true or false");
             }
         }
+        // show_icon: a JSON boolean; anything else shows the icon (a problem, as page).
+        boolean showIcon = true;
+        JsonElement rawShowIcon = root.getAsJsonObject().get("show_icon");
+        if (rawShowIcon != null) {
+            Boolean flag = jsonBool(rawShowIcon);
+            if (flag != null) {
+                showIcon = flag;
+            } else {
+                problems.add("show_icon must be true or false");
+            }
+        }
         JsonElement raw = root.getAsJsonObject().get("widgets");
         if (raw == null) {
             if (!page) problems.add("page: false needs at least one widget");
-            return new Parsed(page ? EMPTY : new AppManifest(Collections.<Widget>emptyList(), false), problems);
+            if (!showIcon) problems.add("show_icon: false needs at least one widget");
+            return new Parsed(page && showIcon ? EMPTY : new AppManifest(Collections.<Widget>emptyList(), page, showIcon), problems);
         }
         if (!raw.isJsonArray()) {
             problems.add("widgets must be a list");
-            return new Parsed(new AppManifest(Collections.<Widget>emptyList(), page), problems);
+            if (!showIcon) problems.add("show_icon: false needs at least one widget");
+            return new Parsed(new AppManifest(Collections.<Widget>emptyList(), page, showIcon), problems);
         }
         JsonArray list = raw.getAsJsonArray();
         List<Widget> widgets = new ArrayList<Widget>();
@@ -304,7 +330,11 @@ public final class AppManifest {
         if (!page && widgets.isEmpty()) {
             problems.add("page: false needs at least one widget");
         }
-        return new Parsed(new AppManifest(widgets, page), problems);
+        if (!showIcon && widgets.isEmpty()) {
+            // Kept false (the debug state shows it); the tab shows the icon anyway while none of its widgets is there.
+            problems.add("show_icon: false needs at least one widget");
+        }
+        return new Parsed(new AppManifest(widgets, page, showIcon), problems);
     }
 
     /** A JSON {@code true} / {@code false}, else null (a string "false" or a number is not one). */
@@ -314,11 +344,12 @@ public final class AppManifest {
 
     @Override
     public boolean equals(Object other) {
-        return other instanceof AppManifest && ((AppManifest) other).widgets.equals(widgets) && ((AppManifest) other).page == page;
+        return other instanceof AppManifest && ((AppManifest) other).widgets.equals(widgets) && ((AppManifest) other).page == page
+                && ((AppManifest) other).showIcon == showIcon;
     }
 
     @Override
     public int hashCode() {
-        return widgets.hashCode() * 31 + (page ? 1 : 0);
+        return widgets.hashCode() * 31 + (page ? 1 : 0) + (showIcon ? 2 : 0);
     }
 }

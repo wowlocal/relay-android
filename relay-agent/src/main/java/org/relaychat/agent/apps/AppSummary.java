@@ -54,6 +54,12 @@ public final class AppSummary {
     public final long updatedAt;
     public final String dataEtag;
     public final long dataUpdatedAt;
+    /**
+     * The bot's app record's {@code show_icon} (set with {@code PATCH /v1/apps/{id}}, no republish; docs/relay/
+     * AGENT-BROWSER.md §21): false hides the app's icon, true shows it whatever its relay.json says; null (absent, or
+     * not a JSON bool) leaves it to relay.json. The person's own choice on this device comes before it.
+     */
+    public final Boolean showIcon;
     private final JsonObject raw;
 
     private AppSummary(JsonObject o) {
@@ -79,6 +85,7 @@ public final class AppSummary {
         updatedAt = Util.num(o, "updated_at", 0);
         dataEtag = Util.str(o, "data_etag");
         dataUpdatedAt = Util.num(o, "data_updated_at", 0);
+        showIcon = AppManifest.jsonBool(o.get("show_icon"));
     }
 
     /** One app object; null when it has no valid id. */
