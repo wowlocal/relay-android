@@ -2902,3 +2902,6 @@ widget's route shows the same.
   kept, against mmdev with server plugin 0.9.2: `--widget-only --user <bob> --channel <the bot's DM with bob>`
   passed **24/24 checks** (screenshots: the tab with the two widgets and no icon, the menu without Open, the fallback
   icon; `index.json` and `widget-only-checks.json` beside them).
+- After merging `relay-agent-browser` (parallel tasks, `b07d762cf`; 2026-12-04): JVM 281 tests, 0 failed;
+  `:relay-agent-android:lintDebug` and the afatDebug APK built; on emulator-5554 (bob) `--widget-only` 24/24,
+  `RELAY_TASKS_CASES=1,2,3,4,5,6 --tasks` 25/25, the default smoke 14/14.
