@@ -21806,6 +21806,10 @@ public class ChatActivity extends BaseFragment implements
                 } else {
                     msg.message = LocaleController.getString(R.string.NoReplies);
                 }
+                // Relay thread follow: not "No replies here yet..." while the bot works on the answer.
+                if (org.telegram.relay.ui.RelayThreadFollow.footerState(currentAccount, threadMessageObject) == org.telegram.relay.ui.RelayThreadFollow.FooterState.REPLYING) {
+                    msg.message = LocaleController.formatString(R.string.RelayAgentWorkingOnReply, UserObject.getFirstName(getMessagesController().getUser(dialog_id)));
+                }
             } else {
                 msg.message = LocaleController.getString(R.string.DiscussionStarted);
             }
@@ -29029,6 +29033,10 @@ public class ChatActivity extends BaseFragment implements
                 text = LocaleController.getString(R.string.NoComments);
             } else {
                 text = LocaleController.getString(R.string.NoReplies);
+            }
+            // Relay thread follow: not "No replies here yet..." while the bot works on the answer.
+            if (org.telegram.relay.ui.RelayThreadFollow.footerState(currentAccount, threadMessageObject) == org.telegram.relay.ui.RelayThreadFollow.FooterState.REPLYING) {
+                text = LocaleController.formatString(R.string.RelayAgentWorkingOnReply, UserObject.getFirstName(getMessagesController().getUser(dialog_id)));
             }
         } else {
             text = LocaleController.getString(R.string.DiscussionStarted);
