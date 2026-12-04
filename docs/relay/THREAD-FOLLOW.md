@@ -125,3 +125,9 @@ answer with the thread open shows "Widget Smoke replied in the chat" with Show; 
 "working" in the header and no footer. Fixed during the run: "No replies here yet..." under the post while the bot
 works now reads "Widget Smoke is working on a reply…". Screenshots: kept with the run's build outputs (outside the repository).
 
+## Re-check after review round 2 (2026-12-04, emulator-5554)
+
+With `thread-open-delay ms=3000` (then `ms=0`): the control send opened the thread after the delay; typing a
+follow-up, opening the attach sheet, or going back to the chat list during the delay each kept the person where they
+were, with no bulletin (logcat: "not shown (the person moved on during the round trip)").
+
