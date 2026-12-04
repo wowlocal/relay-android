@@ -11766,6 +11766,11 @@
     <string name="RelayCommandNotFound">There is no command /%1$s. Send it as a message?</string>
     <string name="RelayCommandFailed">Command failed: %1$s</string>
     <string name="RelaySendAsMessage">Send as Message</string>
+    <string name="RelayPostActionNoOptions">No options</string>
+    <string name="RelayPostActionChanged">This request has changed. Scroll to the latest one.</string>
+    <string name="RelayPostActionNotOnServer">This message isn\'t on the server yet.</string>
+    <string name="RelayPostActionNotConnected">Not connected to a Mattermost server.</string>
+    <string name="RelayPostActionUnreachable">Couldn\'t reach the server. Tap again to retry.</string>
     <string name="RelaySettingsServer">Server</string>
     <string name="RelaySettingsAbout">About Relay</string>
     <string name="RelayServerCopied">Server address copied to clipboard</string>

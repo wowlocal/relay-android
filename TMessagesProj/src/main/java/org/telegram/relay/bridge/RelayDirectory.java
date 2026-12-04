@@ -97,6 +97,11 @@ final class RelayDirectory {
     }
 
     /** The last snapshot, whatever its age, or a fresh one. */
+    /** The snapshot already fetched, or null (never fetches; post actions' menus read it from the UI thread). */
+    Snapshot cachedSnapshot() {
+        return snapshot;
+    }
+
     Snapshot any() throws MattermostException {
         Snapshot current = snapshot;
         return current != null ? current : get(0);

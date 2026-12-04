@@ -4093,6 +4093,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         if (messageObject == null || button == null || parentFragment == null) {
             return;
         }
+        if (org.telegram.relay.RelayConfig.ENABLED && org.telegram.relay.ui.RelayPostActionsUi.interceptCallback(currentAccount, messageObject, button, parentFragment)) {
+            return; // Relay: a Mattermost menu picks its option first (docs/relay-post-actions.md)
+        }
         final boolean cacheFinal;
         int type;
         if (TLKeyboardHelper.isType(button, TL_keyboard.TL_inlineButtonTypeUrlAuth.class)) {

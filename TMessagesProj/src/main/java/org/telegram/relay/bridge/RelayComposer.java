@@ -389,6 +389,9 @@ public final class RelayComposer {
         if (post == null || post.channelId == null) {
             return;
         }
+        if (RelayPostActions.deliverEphemeral(account, post)) {
+            return; // an integration's answer to a button just tapped: shown with the tap's result
+        }
         RelayReadPath path = RelayReadPath.of(account);
         Channel channel = path.directory.channel(post.channelId);
         if (channel == null) {
