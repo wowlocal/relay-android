@@ -91,3 +91,13 @@ Same as iOS (`docs/relay-thread-follow.md` in the iOS repo): "working" for every
 setting; no Hermes change now; Hermes keeps thread mode; the dev bot stays flat (no profile change, no restart). Open:
 progress-post pushes, left as is until the owner decides. Device run: the scripted bot alone is
 `tools/relay_thread_follow_smoke.py --serve thread --bot-token-file <tgw-smoke token> --person bob` in the iOS tree.
+
+## Device run (2026-12-04, emulator-5554, bob)
+
+With the scripted `tgw-smoke` bot (`--serve thread|flat`): first contact opens on the bot's first thread reply with
+the keyboard kept; a known thread bot opens 3 ms after the send's confirmation; "Widget Smoke is working" in the
+thread; back in the DM mid-turn the post reads "Widget Smoke is replying…" with a spinner, then "2 Replies"; a flat
+answer with the thread open shows "Widget Smoke replied in the chat" with Show; a flat bot keeps bob in the DM with
+"working" in the header and no footer. Fixed during the run: "No replies here yet..." under the post while the bot
+works now reads "Widget Smoke is working on a reply…". Screenshots: `~/relay-builds/threadfollow-shots/android`.
+
