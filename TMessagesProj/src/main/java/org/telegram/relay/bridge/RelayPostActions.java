@@ -96,7 +96,8 @@ public final class RelayPostActions {
     static List<List<PostActionButton>> buttons(RelayAccount account, Post post, boolean directMessage) {
         com.google.gson.JsonElement attachments = post.props != null ? post.props.get("attachments") : null;
         User author = post.userId != null ? account.cachedUser(post.userId) : null;
-        return PostActionLayout.buttons(post.message, attachments, typedAgent(account, author, directMessage), () -> approvalState(account, post.id));
+        return PostActionLayout.buttons(post.message, attachments, typedAgent(account, author, directMessage, RelayReadPath.of(account).directory.cachedSnapshot()),
+                () -> approvalState(account, post.id));
     }
 
     /**
@@ -105,7 +106,7 @@ public final class RelayPostActions {
      * person has a direct-message channel with (their own agents). (iOS's rule; Android's agent allowlists are about
      * browser and widget bots, not about who may ask for approvals.)
      */
-    static boolean typedAgent(RelayAccount account, User author, boolean directMessage) {
+    static boolean typedAgent(RelayAccount account, User author, boolean directMessage, RelayDirectory.Snapshot snapshot) {
         if (author == null || !author.isBot || author.id == null || author.id.equals(account.session.userId)
                 || author.id.startsWith(RelayAccount.OVERRIDE_PREFIX)) {
             return false;
@@ -113,7 +114,6 @@ public final class RelayPostActions {
         if (directMessage) {
             return true;
         }
-        RelayDirectory.Snapshot snapshot = RelayReadPath.of(account).directory.cachedSnapshot();
         return snapshot != null && snapshot.dmByUser.containsKey(author.id);
     }
 
@@ -260,7 +260,7 @@ public final class RelayPostActions {
         }
         Channel channel = path.directory.channel(prompt.channelId);
         boolean dm = channel != null && channel.isDirect();
-        if (channel == null || !typedAgent(account, author, dm)) {
+        if (channel == null || !typedAgent(account, author, dm, dm ? null : path.directory.any())) {
             return refuse(bridge, account, prompt, "not an allowed agent");
         }
         com.google.gson.JsonElement attachments = prompt.props != null ? prompt.props.get("attachments") : null;
