@@ -1,0 +1,465 @@
+package org.telegram.relay.bridge;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import org.telegram.relay.RelayConfig;
+import org.telegram.relay.account.RelayAccount;
+import org.telegram.relay.mattermost.PostsQuery;
+import org.telegram.relay.mattermost.agents.AgentTurns;
+import org.telegram.relay.mattermost.agents.AgentTurns.Effect;
+import org.telegram.relay.mattermost.agents.AgentTurns.Phase;
+import org.telegram.relay.mattermost.agents.AgentTurns.ReplyStyle;
+import org.telegram.relay.mattermost.agents.AgentTurns.Turn;
+import org.telegram.relay.mattermost.model.Channel;
+import org.telegram.relay.mattermost.model.Post;
+import org.telegram.relay.mattermost.model.PostList;
+import org.telegram.relay.mattermost.model.User;
+import org.telegram.relay.mattermost.ws.WebSocketEvent;
+import org.telegram.relay.ui.RelayThreadFollow;
+import org.telegram.relay.ui.RelayThreadFollow.FooterState;
+import org.telegram.tgnet.TLObject;
+import org.telegram.tgnet.TLRPC;
+import org.telegram.tgnet.tl.TL_update;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Thread follow (docs/relay/THREAD-FOLLOW.md): agent turns in bots' DMs, the bridge side. Port of iOS
+ * {@code MattermostSync/Sources/Sync/AgentThreadFollow.swift}: feeds the pure state ({@link AgentTurns},
+ * relay-mattermost) with the live path's events and acts on its effects.
+ *
+ * <ul>
+ *   <li>Applies only to a DM whose partner is a Mattermost bot ({@code is_bot}) while collapsed reply threads are on.</li>
+ *   <li>Learned reply styles persist in the account's kv ({@value #KV_STYLES}); the first time a bot is met, the
+ *       stored DM decides (a bot reply in the thread of one of the person's posts means "thread").</li>
+ *   <li>The bot's channel-level typing (Hermes types without {@code parent_id}) is mirrored into the thread of its
+ *       newest turn ({@code updateUserTyping} with {@code top_msg_id}) and cancelled when the turn ends.</li>
+ *   <li>A 1 s tick while a turn changes with time reconciles the footer state of the turn's root
+ *       ({@link RelayThreadFollow#setFooterState}) and re-sends the root as an edit so its cell lays out again.</li>
+ *   <li>Events for the chat screens: open the thread, answered (TalkBack), answered in the chat (the toast).</li>
+ * </ul>
+ * Everything runs on the account's serial bridge executor. Times are the device's receive time.
+ */
+final class RelayAgentTurns {
+    private static final String TAG = "RelayThreadFollow";
+    static final String KV_STYLES = "agent_reply_styles";
+
+    private final RelayLive live;
+    private final RelayAccount account;
+    private final RelayReadPath path;
+    private AgentTurns turns;
+
+    /** What was shown per channel: the root carrying the footer state, the state, the phase. */
+    private static final class Shown {
+        final int root;
+        final long dialogId;
+        final FooterState state;
+        final Phase phase;
+
+        Shown(int root, long dialogId, FooterState state, Phase phase) {
+            this.root = root;
+            this.dialogId = dialogId;
+            this.state = state;
+            this.phase = phase;
+        }
+    }
+
+    /** The thread a bot's channel typing was mirrored into. */
+    private static final class Mirrored {
+        final long botTlId;
+        final int root;
+
+        Mirrored(long botTlId, int root) {
+            this.botTlId = botTlId;
+            this.root = root;
+        }
+    }
+
+    private final Map<String, Shown> shown = new HashMap<>();
+    private final Map<String, Mirrored> mirrored = new HashMap<>();
+    /** Bots whose style the stored DM was asked for already (once per run; live evidence teaches the rest). */
+    private final Set<String> inferred = new HashSet<>();
+    private boolean ticking;
+    /**
+     * Posts this device sent (the write path, before its answer goes out): their {@code posted} echo, often handled
+     * before the send's own hook runs, must not start the turn as "sent elsewhere".
+     */
+    private final Set<String> sentHere = new java.util.LinkedHashSet<>();
+
+    RelayAgentTurns(RelayLive live) {
+        this.live = live;
+        this.account = live.account;
+        this.path = live.path;
+    }
+
+    private AgentTurns turns() {
+        if (turns == null) {
+            Map<String, ReplyStyle> styles = new HashMap<>();
+            String raw = account.db().kv(KV_STYLES);
+            if (raw != null) {
+                try {
+                    JsonObject json = JsonParser.parseString(raw).getAsJsonObject();
+                    for (Map.Entry<String, JsonElement> entry : json.entrySet()) {
+                        ReplyStyle style = ReplyStyle.of(entry.getValue().getAsString());
+                        if (style != null) {
+                            styles.put(entry.getKey(), style);
+                        }
+                    }
+                } catch (Throwable t) {
+                    RelayConfig.logError(TAG, "bad " + KV_STYLES, t);
+                }
+            }
+            turns = new AgentTurns(styles);
+        }
+        return turns;
+    }
+
+    private static long now() {
+        return System.currentTimeMillis();
+    }
+
+    /**
+     * The bot of a DM channel when the feature applies: a DM (not the self-DM) with a bot account, while collapsed
+     * reply threads hide the replies from the DM. Null otherwise.
+     */
+    private String agentBot(Channel channel) {
+        if (channel == null || !channel.isDirect() || !RelayThreads.collapses(account, channel, RelayThreadsHooks.collapsedThreads(account.account))) {
+            return null;
+        }
+        String partner = path.directory.dmUser(channel);
+        if (partner == null || partner.isEmpty() || partner.equals(account.session.userId)) {
+            return null;
+        }
+        User user = account.cachedUser(partner);
+        if (user == null) {
+            try {
+                account.ensureUsers(Collections.singletonList(partner));
+            } catch (Throwable t) {
+                return null;
+            }
+            user = account.cachedUser(partner);
+        }
+        return user != null && user.isBot ? partner : null;
+    }
+
+    private Channel channel(String channelId) {
+        try {
+            return path.directory.any().channels.get(channelId);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    // MARK: - Inputs
+
+    /** The write path created this post (called inside the write, before {@link #ownPostSent} is posted). */
+    void sentHere(String postId) {
+        synchronized (sentHere) {
+            sentHere.add(postId);
+            while (sentHere.size() > 50) {
+                sentHere.remove(sentHere.iterator().next());
+            }
+        }
+    }
+
+    private boolean isSentHere(String postId) {
+        synchronized (sentHere) {
+            return sentHere.contains(postId);
+        }
+    }
+
+    /**
+     * The person's own top-level post in a bot's DM: from this device's send ({@code sendElapsedMs}: Send to the
+     * server's answer) or from elsewhere (null).
+     */
+    void ownPostSent(Channel channel, Post post, Double sendElapsedMs) {
+        if (post == null || post.isReply() || post.type != null && !post.type.isEmpty()) {
+            return;
+        }
+        String bot = agentBot(channel);
+        if (bot == null) {
+            return;
+        }
+        AgentTurns turns = turns();
+        if (turns.style(bot) == null && inferred.add(bot)) {
+            ReplyStyle style = inferStyle(channel, bot);
+            if (style != null) {
+                RelayConfig.log(TAG, "agent: " + bot + " answers in " + style.raw + " (from the stored history)");
+                turns.setStyle(style, bot);
+                saveStyles();
+            }
+        }
+        boolean hasFiles = post.fileIds != null && !post.fileIds.isEmpty();
+        List<Effect> effects = turns.ownRootPosted(channel.id, bot, post.id, post.message, now(), sendElapsedMs, hasFiles);
+        RelayConfig.log(TAG, "agent: turn on " + post.id + " in " + channel.id + " (sent "
+                + (sendElapsedMs != null ? "in " + Math.round(sendElapsedMs) + " ms" : "elsewhere") + ")");
+        apply(effects, channel);
+        reconcile();
+        ensureTicking();
+    }
+
+    /** A post in a channel (live, mapped): the bot's posts in its DM feed the turn; own posts from elsewhere start one. */
+    void posted(Channel channel, Post post) {
+        if (post == null || channel == null || !channel.isDirect()) {
+            return;
+        }
+        if (account.session.userId.equals(post.userId)) {
+            if (!isSentHere(post.id)) {
+                ownPostSent(channel, post, null); // from another device
+            }
+            return;
+        }
+        if (post.type != null && !post.type.isEmpty() || "true".equals(post.prop("from_plugin"))) {
+            return; // system posts; plugin notes are not the bot's model talking
+        }
+        String bot = agentBot(channel);
+        if (bot == null || !bot.equals(post.userId)) {
+            return;
+        }
+        List<Effect> effects = turns().botPosted(channel.id, post.userId, post.id, post.rootId, post.message, now());
+        apply(effects, channel);
+        reconcile();
+        ensureTicking();
+    }
+
+    void edited(Channel channel, Post post) {
+        if (post == null || channel == null || account.session.userId.equals(post.userId) || agentBot(channel) == null || turns == null) {
+            return;
+        }
+        turns.botEdited(channel.id, post.id, post.message, now());
+        reconcile();
+    }
+
+    void deleted(Channel channel, Post post) {
+        if (post == null || channel == null || turns == null || agentBot(channel) == null) {
+            return;
+        }
+        turns.postDeleted(channel.id, post.id);
+        reconcile();
+    }
+
+    /** The bot's typing without a thread: also shown in the thread of its turn (Hermes types in the channel). */
+    void typing(Channel channel, WebSocketEvent.Typing typing) {
+        if (typing == null || channel == null || !channel.isDirect() || turns == null) {
+            return;
+        }
+        String bot = agentBot(channel);
+        if (bot == null || !bot.equals(typing.userId)) {
+            return;
+        }
+        String root = turns.botTyping(channel.id, typing.userId, typing.parentId, now());
+        int rootId = root != null ? path.history.localIdOf(channel.id, root) : 0;
+        if (rootId != 0) {
+            long botTlId = account.userTlId(bot);
+            deliverTyping(channel, bot, botTlId, rootId, new TLRPC.TL_sendMessageTypingAction());
+            mirrored.put(channel.id, new Mirrored(botTlId, rootId));
+        }
+        ensureTicking();
+    }
+
+    private void deliverTyping(Channel channel, String bot, long botTlId, int rootId, TLRPC.SendMessageAction action) {
+        TL_update.TL_updateUserTyping u = new TL_update.TL_updateUserTyping();
+        u.user_id = botTlId;
+        u.action = action;
+        u.top_msg_id = rootId;
+        u.flags |= TLObject.FLAG_0;
+        ArrayList<TLRPC.Update> list = new ArrayList<>();
+        list.add(u);
+        live.updates.deliver(list, live.refs(channel, Collections.singletonList(bot)));
+    }
+
+    // MARK: - Effects and the footer state
+
+    private void saveStyles() {
+        JsonObject json = new JsonObject();
+        for (Map.Entry<String, ReplyStyle> entry : turns().styles().entrySet()) {
+            json.addProperty(entry.getKey(), entry.getValue().raw);
+        }
+        account.db().putKv(KV_STYLES, json.toString());
+    }
+
+    private void apply(List<Effect> effects, Channel channel) {
+        long dialogId = path.directory.dialogId(channel);
+        for (Effect effect : effects) {
+            switch (effect.type) {
+                case STYLE_LEARNED:
+                    RelayConfig.log(TAG, "agent: " + effect.botUserId + " answers in " + effect.style.raw);
+                    saveStyles();
+                    break;
+                case OPEN_THREAD: {
+                    int root = path.history.localIdOf(channel.id, effect.rootPostId);
+                    if (root == 0) {
+                        break;
+                    }
+                    boolean afterSend = effect.trigger == AgentTurns.OpenTrigger.SENT;
+                    RelayConfig.log(TAG, "agent: open the thread of " + effect.rootPostId + " (" + (afterSend ? "sent" : "first reply") + ")");
+                    RelayThreadFollow.openThread(account.account, dialogId, root, afterSend);
+                    break;
+                }
+                case ANSWERED_FLAT: {
+                    int root = path.history.localIdOf(channel.id, effect.rootPostId);
+                    if (root == 0) {
+                        break;
+                    }
+                    RelayThreadFollow.answeredInChat(account.account, dialogId, root, path.history.localIdOf(channel.id, effect.answerPostId));
+                    break;
+                }
+            }
+        }
+    }
+
+    private void ensureTicking() {
+        if (ticking || turns == null) {
+            return;
+        }
+        ticking = true;
+        live.bridge.postDelayed(this::tick, 1000);
+    }
+
+    private void tick() {
+        boolean busy;
+        try {
+            busy = reconcile();
+        } catch (Throwable t) {
+            RelayConfig.logError(TAG, "agent: reconcile", t);
+            busy = false;
+        }
+        if (busy) {
+            live.bridge.postDelayed(this::tick, 1000);
+        } else {
+            ticking = false;
+        }
+    }
+
+    /**
+     * Writes each turn's footer state on its root, ends mirrored typing with the turn, and reports answers. True while
+     * some turn still changes with time.
+     */
+    boolean reconcile() {
+        if (turns == null) {
+            return false;
+        }
+        if (!live.isConnected()) {
+            turns.connectionLost();
+        }
+        long now = now();
+        boolean busy = false;
+        for (Turn turn : turns.turns()) {
+            Phase phase = turns.phase(turn, now);
+            Channel channel = channel(turn.channelId);
+            int root = channel != null ? path.history.localIdOf(turn.channelId, turn.rootPostId) : 0;
+            if (root == 0) {
+                continue;
+            }
+            long dialogId = path.directory.dialogId(channel);
+            if (phase.isActive() || phase == Phase.ANSWERED && turn.lastAnswerAt() != null && now - turn.lastAnswerAt() < 10_000) {
+                busy = true;
+            }
+            FooterState state;
+            switch (phase) {
+                case WAITING:
+                case WORKING:
+                    state = turn.answeredFlat() ? null : FooterState.REPLYING;
+                    break;
+                case SILENT:
+                    state = turn.threadReplyCount() == 0 && !turn.answeredFlat() ? FooterState.NO_REPLY : null;
+                    break;
+                default:
+                    state = null;
+                    break;
+            }
+            Shown previous = shown.get(turn.channelId);
+            if (previous != null && previous.phase.isActive() && phase == Phase.ANSWERED && !turn.answeredFlat()) {
+                RelayThreadFollow.answered(account.account, dialogId, root);
+            }
+            if (!phase.isActive()) {
+                Mirrored m = mirrored.remove(turn.channelId);
+                if (m != null) {
+                    deliverTyping(channel, turn.botUserId, m.botTlId, m.root, new TLRPC.TL_sendMessageCancelAction());
+                }
+            }
+            if (previous == null || previous.root != root || previous.state != state) {
+                if (previous != null && previous.root != root && previous.state != null) {
+                    RelayThreadFollow.setFooterState(account.account, previous.dialogId, previous.root, null);
+                    reemit(channel, previous.root);
+                }
+                if (previous != null && previous.root == root || state != null) {
+                    RelayThreadFollow.setFooterState(account.account, dialogId, root, state);
+                    reemit(channel, root);
+                    RelayConfig.log(TAG, "agent: " + turn.rootPostId + " " + phase + " -> footer " + state);
+                }
+            }
+            shown.put(turn.channelId, new Shown(root, dialogId, state, phase));
+        }
+        // Turns that ended (a deleted root): their footer and mirrored typing go too.
+        Set<String> current = new HashSet<>();
+        for (Turn turn : turns.turns()) {
+            current.add(turn.channelId);
+        }
+        for (String channelId : new ArrayList<>(shown.keySet())) {
+            if (current.contains(channelId)) {
+                continue;
+            }
+            Shown gone = shown.remove(channelId);
+            Mirrored m = mirrored.remove(channelId);
+            Channel channel = channel(channelId);
+            if (gone.state != null) {
+                RelayThreadFollow.setFooterState(account.account, gone.dialogId, gone.root, null);
+                if (channel != null) {
+                    reemit(channel, gone.root);
+                }
+            }
+            if (m != null && channel != null) {
+                deliverTyping(channel, path.directory.dmUser(channel), m.botTlId, m.root, new TLRPC.TL_sendMessageCancelAction());
+            }
+        }
+        return busy;
+    }
+
+    /** Re-sends a root as an edit (same content) so its cell lays out again with the footer state. */
+    private void reemit(Channel channel, int localId) {
+        try {
+            RelayHistory.Unit unit = path.history.unitAt(channel.id, localId);
+            if (unit == null) {
+                return;
+            }
+            live.emitEdits(channel, Collections.singletonList(unit));
+        } catch (Throwable t) {
+            RelayConfig.logError(TAG, "agent: re-send " + localId, t);
+        }
+    }
+
+    /** A bot's style from the stored DM: a reply of the bot in the thread of the person's own post. */
+    private ReplyStyle inferStyle(Channel channel, String bot) {
+        try {
+            PostList list = account.client.posts(channel.id, PostsQuery.latest(100));
+            if (list == null || list.posts == null) {
+                return null;
+            }
+            for (Post post : list.posts.values()) {
+                if (!bot.equals(post.userId) || !post.isReply() || post.isDeleted()) {
+                    continue;
+                }
+                Post root = list.posts.get(post.rootId);
+                if (root == null) {
+                    root = path.history.cachedPost(post.rootId);
+                }
+                if (root != null && account.session.userId.equals(root.userId)) {
+                    return ReplyStyle.THREAD;
+                }
+            }
+        } catch (Throwable t) {
+            RelayConfig.logError(TAG, "agent: style of " + bot + " from the history", t);
+            inferred.remove(bot); // try again on the next send
+        }
+        return null;
+    }
+}

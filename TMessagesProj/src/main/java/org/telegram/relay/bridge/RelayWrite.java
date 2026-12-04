@@ -254,6 +254,17 @@ final class RelayWrite {
         return target.isReply() ? target.rootId : target.id;
     }
 
+    /**
+     * Thread follow (docs/relay/THREAD-FOLLOW.md): the person's post to a bot's DM starts an agent turn and, for a bot
+     * known to answer in threads, may open the thread. Runs after this write answered, so the client has the post
+     * before its root is re-sent with the footer state.
+     */
+    private void agentSent(Channel channel, Post post, long sendStartedAt) {
+        double elapsed = System.currentTimeMillis() - sendStartedAt;
+        live.agents.sentHere(post.id);
+        bridge.post(() -> live.agents.ownPostSent(channel, post, elapsed));
+    }
+
     private String pendingPostId(long randomId) {
         return account.session.userId + ":" + Long.toHexString(randomId);
     }
@@ -375,6 +386,7 @@ final class RelayWrite {
     // MARK: - Text
 
     TLObject sendMessage(TLRPC.TL_messages_sendMessage r) {
+        long sendStartedAt = System.currentTimeMillis(); // thread follow: Send → the server's confirmation
         return enqueue("sendMessage", job -> {
             Channel channel = channelOf(r.peer);
             if (channel == null) {
@@ -383,7 +395,9 @@ final class RelayWrite {
             String root = rootFor(channel.id, r.reply_to);
             Post post = createPost(channel.id, markdown(r.message, r.entities), root, null, null, r.random_id);
             RelayConfig.log(TAG, "sent " + post.id + " to " + channel.name + (root.isEmpty() ? "" : " in thread " + root));
-            return sent(channel, post, single(r.random_id));
+            TLObject answer = sent(channel, post, single(r.random_id));
+            agentSent(channel, post, sendStartedAt);
+            return answer;
         });
     }
 
@@ -798,6 +812,7 @@ final class RelayWrite {
     }
 
     TLObject sendMedia(TLRPC.TL_messages_sendMedia r) {
+        long sendStartedAt = System.currentTimeMillis(); // thread follow
         return enqueue("sendMedia", job -> {
             Channel channel = channelOf(r.peer);
             if (channel == null) {
@@ -819,7 +834,9 @@ final class RelayWrite {
             }
             Post post = createPost(channel.id, markdown(r.message, r.entities), root, fileIds, upload.props, r.random_id);
             RelayConfig.log(TAG, "sent media post " + post.id + " to " + channel.name);
-            return sent(channel, post, single(r.random_id));
+            TLObject answer = sent(channel, post, single(r.random_id));
+            agentSent(channel, post, sendStartedAt);
+            return answer;
         });
     }
 
@@ -843,6 +860,7 @@ final class RelayWrite {
     }
 
     TLObject sendMultiMedia(TLRPC.TL_messages_sendMultiMedia r) {
+        long sendStartedAt = System.currentTimeMillis(); // thread follow
         return enqueue("sendMultiMedia", job -> {
             Channel channel = channelOf(r.peer);
             if (channel == null) {
@@ -881,7 +899,9 @@ final class RelayWrite {
                 randoms[part] = random != null ? random : 0;
             }
             RelayConfig.log(TAG, "sent album post " + post.id + " (" + fileIds.size() + " files) to " + channel.name);
-            return sent(channel, post, randoms);
+            TLObject answer = sent(channel, post, randoms);
+            agentSent(channel, post, sendStartedAt);
+            return answer;
         });
     }
 
