@@ -23,7 +23,7 @@ Cases (iOS's numbering):
   9. snapshotOnly: no live pages but the interactive one; back to live
  10. a version without the bad widget drops it; a rollback brings it back; delete removes tiles and snapshots
 
-`--widget-only` (widget_only, UNVERIFIED on a device): relay.json "page": false and a widget's "opens": false (§20).
+`--widget-only` (widget_only): relay.json "page": false and a widget's "opens": false (§20).
 """
 import base64, json, os, subprocess, time
 
@@ -472,8 +472,8 @@ def widget_only_files(manifest, pages, index=False):
 
 
 def widget_only(r):
-    """--widget-only: widget-only apps (page: false) and a widget with opens: false. UNVERIFIED: written with the
-    feature (2026-12-03), not yet run on a device; the lead schedules device time."""
+    """--widget-only: widget-only apps (page: false) and a widget with opens: false (§20; 24/24 on emulator-5554,
+    2026-12-04)."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("relay_agent_apps", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_apps.py"))
     appsmod = importlib.util.module_from_spec(spec)

@@ -269,7 +269,7 @@ def main():
     ap.add_argument("--native-helpers", action="store_true", help="relay.fetch / relay.browse from a bot app, the Browser tile, real sign-ins (no model)")
     ap.add_argument("--agent", action="store_true", help="relay.agent against the relaybrowser profile's live worker: tools, call, ask, into, cache, tells, the outbox, presence wakes, §8.1 (not app_worker: false)")
     # Phase 7 (widgets, the scroll benchmark), Tools/relay_agent_widgets.py.
-    ap.add_argument("--widget-only", dest="widget_only", action="store_true", help="widget-only apps (relay.json page: false) and opens: false (UNVERIFIED on a device, §20)")
+    ap.add_argument("--widget-only", dest="widget_only", action="store_true", help="widget-only apps (relay.json page: false) and opens: false (§20; 24/24 on emulator-5554, 2026-12-04)")
     ap.add_argument("--widgets", action="store_true", help="widgets: relay.json, the tab, app_report widgets + contact sheet, data, interactive (real taps), the morph, Size/Remove/Show, snapshots, renderer kill, policies, versions")
     ap.add_argument("--scrollbench", choices=["quick", "full", "smoke"], help="the DEBUG scroll benchmark on the device (apps do=scrollbench), its results and the posted report")
     # Phase 8 (sign-in popups), Tools/relay_agent_popups.py.

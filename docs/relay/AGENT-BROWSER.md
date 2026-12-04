@@ -2872,8 +2872,8 @@ widget's route shows the same.
     read by an older parser read again at launch.
   - `AppVerbsTest` +2: `app_open` → `no_page` and nothing shown; `app_report` → `page: false` and the widgets'
     `opens: false`.
-- Smoke: `Tools/relay-agent-browser-smoke.py --widget-only` (`relay_agent_widgets.widget_only`). **UNVERIFIED: not run
-  on a device**, only `python3 -m py_compile`. It covers:
+- Smoke: `Tools/relay-agent-browser-smoke.py --widget-only` (`relay_agent_widgets.widget_only`), run on
+  emulator-5554 (bob) on 2026-12-04 (below). It covers:
   - the plugin's refusal of page false without widgets;
   - a widget-only push (no `index.html`): widgets, no icon, `page: false` / `:noopen` in the manifests, no badge;
   - `relay.widget.opens` false;
@@ -2891,3 +2891,8 @@ widget's route shows the same.
   :TMessagesProj:compileDebugJavaWithJavac` passed (lint with NewApi fatal is clean). No APK was built: the native
   submodules are not checked out in this worktree, and a fresh CMake build is long. Build it with
   `Tools/relay-build.sh` before the device run.
+- Device run (2026-12-04): the afatDebug APK of this branch (arm64-v8a, built with the internal build root
+  `~/relay-builds/relay-android-widgetonly/build`), installed over the debug app on emulator-5554 with bob's data
+  kept, against mmdev with server plugin 0.9.2: `--widget-only --user <bob> --channel <the bot's DM with bob>`
+  passed **24/24 checks** (screenshots: the tab with the two widgets and no icon, the menu without Open, the fallback
+  icon; `index.json` and `widget-only-checks.json` beside them).
