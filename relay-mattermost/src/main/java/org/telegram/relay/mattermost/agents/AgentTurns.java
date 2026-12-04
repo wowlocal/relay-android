@@ -90,6 +90,14 @@ public final class AgentTurns {
         boolean openRequested;
         /** The connection dropped during the turn: only fresh evidence shows it again. */
         boolean needsFreshEvidence;
+        /** The person sent it from this device just now (not another device, not a send queued long ago). */
+        boolean localSend;
+        /** The person's reply in a thread (a follow-up), not a new top-level post: never opens, never teaches "flat". */
+        boolean followUp;
+        /** The flat answer was committed as the bot's style (once per turn). */
+        boolean flatSettled;
+        /** The person's reply that made this turn a follow-up (its echo doesn't restart the turn). */
+        String followUpPostId;
 
         Turn(String channelId, String botUserId, String rootPostId, long startedAt) {
             this.channelId = channelId;
@@ -121,13 +129,28 @@ public final class AgentTurns {
         public boolean openRequested() {
             return openRequested;
         }
+
+        public boolean localSend() {
+            return localSend;
+        }
+
+        public boolean followUp() {
+            return followUp;
+        }
+
+        public boolean answeredFlatUnsettled() {
+            return answeredFlat && !flatSettled && !followUp && threadReplyCount == 0;
+        }
     }
 
     /** Why the thread opens. */
     public enum OpenTrigger {
         /** Right after the person's post was confirmed, for a bot known to answer in threads. */
         SENT,
-        /** On the bot's first reply in the thread, for a bot whose style was not known. */
+        /**
+         * On the bot's first reply in the thread, for a bot whose style was not known (this device's send, within
+         * {@code firstReplyOpenWindow} of it).
+         */
         FIRST_REPLY
     }
 
@@ -217,6 +240,8 @@ public final class AgentTurns {
         public long flatAnswerWindow = 10 * 60_000L;
         /** The confirmed send opens the thread only this soon after Send (ms on the device's clock). */
         public double openAfterSendCap = 1_500;
+        /** The bot's first thread reply opens the thread only this soon after the send. */
+        public long firstReplyOpenWindow = 90_000;
     }
 
     public final Timing timing;
@@ -268,8 +293,9 @@ public final class AgentTurns {
 
     /**
      * The person posted top-level in a bot's DM. {@code sendElapsedMs} is the time from Send to the server's
-     * confirmation when this device sent it (null: another device), which may open the thread at once. A slash
-     * command is no turn.
+     * confirmation when this device sent it just now (null: another device, a send queued long ago, the echo before
+     * the confirmation). Only such sends open the thread: at once (a known thread bot, a text post, a fast
+     * confirmation), or on the bot's first thread reply within {@code firstReplyOpenWindow}. A slash command is no turn.
      */
     public List<Effect> ownRootPosted(String channelId, String botUserId, String postId, String message, long at, Double sendElapsedMs, boolean hasFiles) {
         List<Effect> effects = new ArrayList<>();
@@ -282,7 +308,10 @@ public final class AgentTurns {
         Turn current = turns.get(channelId);
         if (current != null && current.rootPostId.equals(postId)) {
             // The post's echo after its request, or a replay. The echo can come first, before this device's send
-            // reports its confirmation: that one still opens the thread.
+            // reports its confirmation: that one still makes it this device's send, and may open the thread.
+            if (sendElapsedMs != null) {
+                current.localSend = true;
+            }
             if (!opensNow || current.openRequested || current.threadReplyCount != 0) {
                 return effects;
             }
@@ -303,12 +332,32 @@ public final class AgentTurns {
             roots.remove(0);
         }
         Turn turn = new Turn(channelId, botUserId, postId, at);
+        turn.localSend = sendElapsedMs != null;
         if (opensNow) {
             turn.openRequested = true;
             effects.add(Effect.openThread(channelId, postId, OpenTrigger.SENT));
         }
         turns.put(channelId, turn);
         return effects;
+    }
+
+    /**
+     * The person replied in a thread of the bot's DM (a follow-up in the current thread, or in an older one): that
+     * thread becomes the turn, so the bot's typing and "replying…" follow it. Nothing opens (the person is there).
+     */
+    public void ownReplyPosted(String channelId, String botUserId, String postId, String rootId, long at) {
+        Turn previous = turns.get(channelId);
+        if (previous != null && postId != null && postId.equals(previous.followUpPostId)) {
+            return; // the reply's echo after its request, or a replay
+        }
+        Turn turn = new Turn(channelId, botUserId, rootId, at);
+        turn.openRequested = true;
+        turn.followUp = true;
+        turn.followUpPostId = postId;
+        if (previous != null && previous.rootPostId.equals(rootId)) {
+            turn.threadReplyCount = previous.threadReplyCount;
+        }
+        turns.put(channelId, turn);
     }
 
     /**
@@ -329,7 +378,8 @@ public final class AgentTurns {
                 return effects;
             }
             turn.threadReplyCount += 1;
-            if (turn.threadReplyCount == 1 && !turn.openRequested) {
+            turn.answeredFlat = false; // a stray flat post before it was not the answer
+            if (turn.threadReplyCount == 1 && !turn.openRequested && turn.localSend && at - turn.startedAt <= timing.firstReplyOpenWindow) {
                 turn.openRequested = true;
                 effects.add(Effect.openThread(channelId, rootId, OpenTrigger.FIRST_REPLY));
             }
@@ -338,15 +388,15 @@ public final class AgentTurns {
         }
         // Top-level: the answer to the waiting root, when the bot answers flat.
         Turn turn = turns.get(channelId);
-        if (turn == null || !turn.botUserId.equals(botUserId) || at < turn.startedAt || at - turn.startedAt > timing.flatAnswerWindow
+        if (turn == null || !turn.botUserId.equals(botUserId) || turn.followUp || at < turn.startedAt || at - turn.startedAt > timing.flatAnswerWindow
                 || turn.threadReplyCount != 0) {
             return effects;
         }
         if (kind == AgentProgressText.Kind.ANSWER && turn.answeredAt == null) {
+            // The answer came flat (the "replied in the chat" notice, only while the turn has no thread reply). The
+            // style becomes flat only when the turn ends that way (settle): one top-level post teaches nothing yet.
             turn.answeredFlat = true;
             effects.add(Effect.answeredFlat(channelId, turn.rootPostId, postId));
-            // Flat only when the turn ends with no thread reply: decided here, as the answer arrives flat.
-            effects.addAll(learn(botUserId, ReplyStyle.FLAT));
         }
         record(kind, postId, at, turn);
         return effects;
@@ -384,6 +434,27 @@ public final class AgentTurns {
             return null;
         }
         return parent.isEmpty() ? turn.rootPostId : null;
+    }
+
+    /**
+     * Commits what ended turns teach: a turn that answered flat and stayed without a thread reply for the silence
+     * window after its last answer makes the bot "flat". Called with the indicators' tick.
+     */
+    public List<Effect> settle(long now) {
+        List<Effect> effects = new ArrayList<>();
+        for (Turn turn : new ArrayList<>(turns.values())) {
+            if (!turn.answeredFlat || turn.flatSettled || turn.followUp || turn.threadReplyCount != 0) {
+                continue;
+            }
+            long last = Math.max(turn.lastAnswerAt != null ? turn.lastAnswerAt : turn.startedAt,
+                    turn.lastActivityAt != null ? turn.lastActivityAt : turn.startedAt);
+            if (now - last < timing.silence) {
+                continue;
+            }
+            turn.flatSettled = true;
+            effects.addAll(learn(turn.botUserId, ReplyStyle.FLAT));
+        }
+        return effects;
     }
 
     /** The root was deleted: its turn ends. */
@@ -439,7 +510,7 @@ public final class AgentTurns {
             case WAITING:
                 return style == ReplyStyle.THREAD ? Footer.REPLYING : null;
             case SILENT:
-                return turn.threadReplyCount == 0 && (style == ReplyStyle.THREAD || alive) ? Footer.NO_REPLY : null;
+                return turn.threadReplyCount == 0 && !turn.followUp && (style == ReplyStyle.THREAD || alive) ? Footer.NO_REPLY : null;
             default:
                 return null;
         }

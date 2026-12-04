@@ -44,13 +44,68 @@ public class AgentTurnsTest {
     }
 
     @Test
-    public void slowConfirmationOrFilesOrOtherDeviceWaitForTheFirstReply() {
-        Object[][] cases = {{2_000.0, false}, {200.0, true}, {null, false}};
+    public void slowConfirmationOrFilesWaitForTheFirstReply() {
+        Object[][] cases = {{2_000.0, false}, {200.0, true}};
         for (Object[] c : cases) {
             AgentTurns turns = threadBot();
             assertEquals(none(), turns.ownRootPosted(dm, bot, "r1", "hi", t0, (Double) c[0], (Boolean) c[1]));
             assertEquals(list(Effect.openThread(dm, "r1", OpenTrigger.FIRST_REPLY)), turns.botPosted(dm, bot, "a1", "r1", "Hello!", t0 + 3_000));
         }
+    }
+
+    @Test
+    public void firstReplyOpensOnlyWithin90sAndNeverForAnotherDevice() {
+        AgentTurns late = new AgentTurns();
+        late.ownRootPosted(dm, bot, "r1", "hi", t0, 200.0);
+        assertEquals(list(Effect.styleLearned(bot, ReplyStyle.THREAD)), late.botPosted(dm, bot, "a1", "r1", "Hello!", t0 + 91_000));
+        AgentTurns onTime = new AgentTurns();
+        onTime.ownRootPosted(dm, bot, "r1", "hi", t0, 200.0);
+        assertEquals(list(Effect.styleLearned(bot, ReplyStyle.THREAD), Effect.openThread(dm, "r1", OpenTrigger.FIRST_REPLY)),
+                onTime.botPosted(dm, bot, "a1", "r1", "Hello!", t0 + 89_000));
+        AgentTurns elsewhere = threadBot();
+        elsewhere.ownRootPosted(dm, bot, "r1", "hi", t0, null);
+        assertEquals(none(), elsewhere.botPosted(dm, bot, "a1", "r1", "Hello!", t0 + 3_000));
+    }
+
+    @Test
+    public void followUpInAThreadBecomesTheTurnWithoutOpening() {
+        AgentTurns turns = threadBot();
+        turns.ownRootPosted(dm, bot, "r2", "new", t0, 100.0);
+        // The person goes back to an older thread and replies there.
+        turns.ownReplyPosted(dm, bot, "f1", "r1", t0 + 5_000);
+        assertEquals("r1", turns.turn(dm).rootPostId);
+        assertEquals("r1", turns.botTyping(dm, bot, "", t0 + 5_500));
+        // The reply's echo doesn't start the turn again.
+        turns.ownReplyPosted(dm, bot, "f1", "r1", t0 + 5_600);
+        assertEquals(t0 + 5_000, turns.turn(dm).startedAt);
+        assertEquals(Footer.REPLYING, turns.footer(turns.turn(dm), t0 + 6_000));
+        assertEquals(none(), turns.botPosted(dm, bot, "a1", "r1", "Sure.", t0 + 8_000));
+        assertEquals(Phase.ANSWERED, turns.phase(dm, t0 + 12_000));
+        // A silent follow-up never reads "No reply yet", and a flat post during it teaches nothing.
+        turns.ownReplyPosted(dm, bot, "f2", "r1", t0 + 20_000);
+        assertEquals(none(), turns.botPosted(dm, bot, "x", "", "Unrelated.", t0 + 21_000));
+        assertNull(turns.footer(turns.turn(dm), t0 + 90_000));
+        assertEquals(none(), turns.settle(t0 + 200_000));
+    }
+
+    @Test
+    public void flatIsLearnedOnlyWhenTheTurnEndsWithoutAThreadReply() {
+        AgentTurns turns = threadBot();
+        turns.ownRootPosted(dm, bot, "r1", "hi", t0, 100.0);
+        assertEquals(list(Effect.answeredFlat(dm, "r1", "n1")), turns.botPosted(dm, bot, "n1", "", "Heads up: maintenance tonight.", t0 + 1_000));
+        assertEquals(ReplyStyle.THREAD, turns.style(bot));
+        // The real answer comes in the thread: nothing flat is learned.
+        turns.botPosted(dm, bot, "p1", "r1", "🔍 Searching the web", t0 + 2_000);
+        assertEquals(Footer.REPLYING, turns.footer(turns.turn(dm), t0 + 2_500));
+        turns.botPosted(dm, bot, "a1", "r1", "Here.", t0 + 4_000);
+        assertEquals(none(), turns.settle(t0 + 60_000));
+        assertEquals(ReplyStyle.THREAD, turns.style(bot));
+        // A turn that ends flat: learned once the silence window has passed.
+        turns.ownRootPosted(dm, bot, "r2", "again", t0 + 100_000, 100.0);
+        turns.botPosted(dm, bot, "a2", "", "Flat answer.", t0 + 103_000);
+        assertEquals(none(), turns.settle(t0 + 120_000));
+        assertEquals(list(Effect.styleLearned(bot, ReplyStyle.FLAT)), turns.settle(t0 + 134_000));
+        assertEquals(none(), turns.settle(t0 + 140_000));
     }
 
     @Test
@@ -73,8 +128,9 @@ public class AgentTurnsTest {
         List<Effect> progress = turns.botPosted(dm, bot, "p1", "", "📖 client_browser_page_text...", t0 + 1_000);
         assertEquals(none(), progress);
         List<Effect> answer = turns.botPosted(dm, bot, "a1", "", "It costs $41.", t0 + 4_000);
-        assertEquals(list(Effect.answeredFlat(dm, "r1", "a1"), Effect.styleLearned(bot, ReplyStyle.FLAT)), answer);
+        assertEquals(list(Effect.answeredFlat(dm, "r1", "a1")), answer);
         assertEquals(Phase.ANSWERED, turns.phase(dm, t0 + 5_000));
+        assertEquals(list(Effect.styleLearned(bot, ReplyStyle.FLAT)), turns.settle(t0 + 35_000));
         assertEquals(none(), turns.ownRootPosted(dm, bot, "r2", "and?", t0 + 60_000, 200.0));
         // Known flat: its typing stays in the DM.
         assertNull(turns.botTyping(dm, bot, "", t0 + 61_000));
