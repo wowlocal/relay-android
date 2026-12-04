@@ -147,7 +147,7 @@ public final class LayoutState {
             }
             // A new app's icon goes after its new widgets. An app already on the tab with widgets gets its icon back
             // (shown again, or a page again) right after its last widget: placeIcon below.
-            boolean icon = !iconHidden(app.id) || (!hasWidgetIn(items, app.id) && !hasWidgetIn(inserted, app.id));
+            boolean icon = !iconHidden(app.id) || (!hasStandInIn(items, app.id) && !hasStandInIn(inserted, app.id));
             if (icon && !hasWidgetIn(items, app.id) && !items.contains(GridItem.app(app.id)) && !inserted.contains(GridItem.app(app.id))) {
                 inserted.add(GridItem.app(app.id));
             }
@@ -167,7 +167,7 @@ public final class LayoutState {
      */
     private void placeIcon(String app) {
         GridItem icon = GridItem.app(app);
-        boolean want = !iconHidden(app) || !hasWidgetIn(items, app);
+        boolean want = !iconHidden(app) || !hasStandInIn(items, app);
         if (!want) {
             items.remove(icon);
         } else if (!items.contains(icon)) {
@@ -208,9 +208,17 @@ public final class LayoutState {
         return hasWidgetIn(items, app);
     }
 
-    /** The icon's menu offers Hide Icon: an app with a page, one of its widgets on the tab (else hiding does nothing). */
+    /**
+     * A widget of the app that stands in for its icon is on the tab: for an app with a page, one that opens the app
+     * (not {@code "opens": false}); for a widget-only app, any (its icon would only bring the widgets back).
+     */
+    public boolean hasIconStandInOnTab(String app) {
+        return hasStandInIn(items, app);
+    }
+
+    /** The icon's menu offers Hide Icon: an app with a page and a widget on the tab that opens it (else hiding does nothing). */
     public boolean canHideIcon(String app) {
-        return hasPage(app) && hasWidgetOnTab(app);
+        return hasPage(app) && hasIconStandInOnTab(app);
     }
 
     /** A widget's menu offers Show Icon (and Open <app>): an app with a page whose icon is hidden. */
@@ -253,6 +261,17 @@ public final class LayoutState {
             if (indexOfWidget(app + "/" + w.id) < 0) out.add(w);
         }
         return out;
+    }
+
+    private boolean hasStandInIn(List<GridItem> list, String app) {
+        boolean page = hasPage(app);
+        for (GridItem item : list) {
+            if (item.type != GridItem.Type.WIDGET || !item.app.equals(app)) continue;
+            if (!page) return true;
+            AppManifest.Widget spec = widget(app, item.widget);
+            if (spec == null || spec.opens) return true;
+        }
+        return false;
     }
 
     private static boolean hasWidgetIn(List<GridItem> list, String app) {
@@ -298,7 +317,7 @@ public final class LayoutState {
         // The last widget of an app whose icon is hidden gone (widget-only, or show_icon false): its icon comes back
         // where the widget was, so the person can still reach the app (a widget-only app's: get the widgets back with a
         // tap or Show Widget ▸; an app with a page's: a normal icon that opens it), or delete it.
-        if (iconHidden(app) && manifests.containsKey(app) && !hasWidgetIn(items, app) && !items.contains(GridItem.app(app))) {
+        if (iconHidden(app) && manifests.containsKey(app) && !hasStandInIn(items, app) && !items.contains(GridItem.app(app))) {
             int browser = items.indexOf(GridItem.BROWSER);
             items.add(Math.max(at >= 0 ? at : browser + 1, browser + 1), GridItem.app(app));
         }
@@ -313,7 +332,7 @@ public final class LayoutState {
             return;
         }
         items.add(items.indexOf(GridItem.BROWSER) + 1, GridItem.widget(app, widget, spec.defaultSize));
-        if (iconHidden(app)) items.remove(GridItem.app(app));
+        if (iconHidden(app) && hasStandInIn(items, app)) items.remove(GridItem.app(app));
     }
 
     /**

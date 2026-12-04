@@ -2944,8 +2944,10 @@ choice does not apply to it (`setIconChoice` refuses it; no Show Icon / Hide Ico
 
 - An app whose icon is hidden has no icon tile while one of its widgets is on the tab. Its widgets work as usual: a tap
   morphs the app open at the widget's route; an `"opens": false` widget still opens nothing.
-- **Safety**: an app's icon is on the tab whenever none of its widgets is, whatever the choice (the widget-only fallback
-  generalised). Remove Widget on the last one puts the icon where that widget was. For an app with a page it is a
+- **Safety**: an app's icon is on the tab whenever no widget of it that opens the app is (not `"opens": false`; for a
+  widget-only app any of its widgets counts), whatever the choice (the widget-only fallback generalised,
+  `hasIconStandInOnTab`; Hide Icon is offered only while such a widget is there). Remove Widget on the last such widget
+  puts the icon where that widget was; a head whose widgets all stop opening the app brings it back after them. For an app with a page it is a
   normal icon (a tap opens the app at `/`, touch-down prewarms); a widget-only app's stays the §20 fallback (a tap
   brings its widgets back). Show Widget on an app whose icon is hidden puts the widget at the top and takes the icon away.
 - **Shown again** (Show Icon, or the bot's record / the manifest no longer hiding it): the icon goes right after the

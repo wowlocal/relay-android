@@ -219,6 +219,47 @@ public class IconHiddenTest {
         assertFalse(s.canHideIcon("b"));
     }
 
+    static LayoutState.AppWidgets headOpens(String version, boolean showIcon, Object... idAndOpens) {
+        List<AppManifest.Widget> list = new ArrayList<AppManifest.Widget>();
+        for (int i = 0; i < idAndOpens.length; i += 2) list.add(WidgetOnlyAppsTest.widget((String) idAndOpens[i], (Boolean) idAndOpens[i + 1]));
+        return new LayoutState.AppWidgets(version, list, true, showIcon, AppManifest.PARSER_REVISION);
+    }
+
+    @Test
+    public void onlyAWidgetThatOpensTheAppKeepsTheIconAway() {
+        LayoutState s = new LayoutState();
+        s.manifests.put("a", headOpens("v1", false, "x", true, "q", false));
+        s.reconcile(LayoutAndGridTest.apps("a"));
+        assertEquals("[browser, widget:a/x:s, widget:a/q:s]", s.debugNames().toString());
+        assertTrue(s.hasIconStandInOnTab("a"));
+        // The opening widget removed: q opens nothing, so the icon comes back where x was.
+        s.removeWidget("a", "x");
+        assertEquals("[browser, app:a, widget:a/q:s]", s.debugNames().toString());
+        assertFalse(s.hasIconStandInOnTab("a"));
+        assertFalse("Hide Icon is not offered", s.canHideIcon("a"));
+        assertFalse("a reconcile keeps it", s.reconcile(LayoutAndGridTest.apps("a")));
+        // The person's Hide Icon cannot take it away either.
+        s.setIconChoice("a", false);
+        assertEquals("[browser, app:a, widget:a/q:s]", s.debugNames().toString());
+        // Show Widget x: the icon goes again.
+        s.showWidget("a", "x");
+        assertEquals("[browser, widget:a/x:s, widget:a/q:s]", s.debugNames().toString());
+        // A head whose widgets all stop opening the app: they stay, the icon comes back after them.
+        s.iconChoice.clear();
+        s.manifests.put("a", headOpens("v2", false, "x", false, "q", false));
+        s.reconcile(LayoutAndGridTest.apps("a"));
+        assertEquals("[browser, widget:a/x:s, widget:a/q:s, app:a]", s.debugNames().toString());
+    }
+
+    @Test
+    public void aWidgetOnlyAppsWidgetsStillKeepItsIconAway() {
+        LayoutState s = new LayoutState();
+        s.manifests.put("p", WidgetOnlyAppsTest.pageless("v1", "s"));
+        s.reconcile(LayoutAndGridTest.apps("p"));
+        assertEquals("[browser, widget:p/s:s]", s.debugNames().toString());
+        assertTrue(s.hasIconStandInOnTab("p"));
+    }
+
     @Test
     public void removingEveryWidgetBringsBackANormalIcon() {
         LayoutState s = new LayoutState();
