@@ -84,3 +84,10 @@ Use a bot that no Hermes worker serves and script it as iOS's `tools/relay_threa
 flat, first (thread opens on the first reply), known (opens right after Send; "<bot> is working" in the thread title),
 away (back in the DM: "<bot> is replying…" with a spinner, then "N Replies"), flatanswer (thread open, bot answers in
 the DM: "<bot> replied in the chat" + Show). Logs: `adb logcat | grep RelayThreadFollow`.
+
+## Owner decisions (2026-12-04)
+
+Same as iOS (`docs/relay-thread-follow.md` in the iOS repo): "working" for every bot's typing; auto-open without a
+setting; no Hermes change now; Hermes keeps thread mode; the dev bot stays flat (no profile change, no restart). Open:
+progress-post pushes, left as is until the owner decides. Device run: the scripted bot alone is
+`tools/relay_thread_follow_smoke.py --serve thread --bot-token-file <tgw-smoke token> --person bob` in the iOS tree.
