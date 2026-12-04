@@ -145,6 +145,8 @@ final class Fakes {
         volatile boolean alive = true;
         volatile boolean minimized;
         volatile int closed;
+        /** The task key whose agent page this is (parallel tasks). */
+        volatile String task = "";
 
         @Override public PageRuntime runtime() { return alive ? runtime : null; }
         @Override public String appId() { return null; }
@@ -212,6 +214,25 @@ final class Fakes {
 
         @Override public AgentHost.BrowserPage agentPage() { Page p = agent; return p != null && p.alive ? p : null; }
 
+        // Parallel tasks: a page per task key.
+        final java.util.Map<String, Page> taskPages = new java.util.concurrent.ConcurrentHashMap<String, Page>();
+        final List<String> throttles = Collections.synchronizedList(new ArrayList<String>());
+        final java.util.Set<Page> watched = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<Page, Boolean>());
+
+        @Override public AgentHost.BrowserPage agentPage(String task) { Page p = taskPages.get(task); return p != null && p.alive ? p : null; }
+
+        @Override
+        public AgentHost.BrowserPage openAgentPage(String task, String url) {
+            Page p = (Page) openAgentPage(url);
+            p.task = task;
+            taskPages.put(task, p);
+            return p;
+        }
+
+        @Override public void throttle(AgentHost.BrowserPage page, boolean on) { throttles.add(((Page) page).task + (on ? " on" : " off")); }
+        @Override public void watch(AgentHost.BrowserPage page) { watched.clear(); watched.add((Page) page); }
+        @Override public void unwatch(AgentHost.BrowserPage page) { watched.remove(page); }
+
         @Override
         public AgentHost.BrowserPage openAgentPage(String url) {
             agentOpened.incrementAndGet();
@@ -226,7 +247,7 @@ final class Fakes {
         @Override
         public String placement(AgentHost.BrowserPage page) {
             if (!(page instanceof Page) || !agentPages.contains(page)) return null;
-            return ((Page) page).alive ? "staged" : "closed";
+            return !((Page) page).alive ? "closed" : watched.contains(page) ? "watched" : "staged";
         }
 
         @Override public void releaseAgentPage(AgentHost.BrowserPage page) { released.add((Page) page); ((Page) page).alive = false; ((Page) page).runtime.gone = true; }

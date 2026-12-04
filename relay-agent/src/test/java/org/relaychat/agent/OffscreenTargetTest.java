@@ -54,13 +54,13 @@ public class OffscreenTargetTest {
         org.relaychat.agent.session.AgentSession fresh = new org.relaychat.agent.session.AgentSession(plugin.transport("default-dev"),
                 new Fakes.Screens(), new Fakes.Ui(), new Fakes.App(), new org.relaychat.agent.store.KeyValueStore.Memory(), app,
                 org.relaychat.agent.session.Clock.SYSTEM, Fakes.fastTiming(), null, "default");
-        assertTrue("on with nothing stored", fresh.offscreen());
+        assertTrue("on with nothing stored", fresh.isOffscreen());
         fresh.setOffscreen(false);
         assertEquals("0", app.get("agent_offscreen"));
         org.relaychat.agent.session.AgentSession again = new org.relaychat.agent.session.AgentSession(plugin.transport("default-dev"),
                 new Fakes.Screens(), new Fakes.Ui(), new Fakes.App(), new org.relaychat.agent.store.KeyValueStore.Memory(), app,
                 org.relaychat.agent.session.Clock.SYSTEM, Fakes.fastTiming(), null, "default-2");
-        assertFalse("off after the switch, across a relaunch", again.offscreen());
+        assertFalse("off after the switch, across a relaunch", again.isOffscreen());
         again.setOffscreen(true);
         assertEquals("1", app.get("agent_offscreen"));
         fresh.stop();

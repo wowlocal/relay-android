@@ -1309,6 +1309,9 @@ bar's ✕ on a watched agent page closes it by design (§5.4).
 
 ## Single-page assumptions (for parallel tasks)
 
+**Done:** parallel tasks are built on branch `relay-agent-tasks`; every place below is now per task. What was built,
+the measurements (N = 3) and the tests: [AGENT-TASKS.md](AGENT-TASKS.md).
+
 Where the build assumes one agent page, one queue, one hold or one card per account (line numbers at `630088239`), and
 what keying it per `task` would take. Nothing here is refactored yet.
 

@@ -2782,6 +2782,12 @@ before each tap (`bot-banners/incident-…png`).
   with the widget), `hacker-news-2`, `quotes`. The bot is not Always Allowed at the end (7's setup forgot it after 9);
   its page is staged (it closes itself after 5 idle minutes); the banner switch is on (default).
 
+## 19. Parallel tasks (branch `relay-agent-tasks`)
+
+A page, a queue and a runner per `(bot, task)`, run concurrently, with the cap of live pages (3), eviction, per-task
+Stop / hand-over / Take over, the stack and the task list: [AGENT-TASKS.md](AGENT-TASKS.md) (the Android build of the
+shared design `docs/relay-agent-tasks.md` in the iOS repo).
+
 ## 20. Widget-only apps (2026-12-03)
 
 Branch `relay-widget-only` (from `relay-agent-browser` at `4455090f1`). The owner: "On the apps page, a link to a website

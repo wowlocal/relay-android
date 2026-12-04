@@ -49,7 +49,9 @@ import java.util.concurrent.Callable;
  * (shorter thresholds for tests; {@code s=default} restores), {@code keep-awake-end reason=}, {@code sim what=run|command|
  * result|hand-over|consent-card|eval-card bot= url= message= declinable=1 ring=top|bottom} (a session without a bot:
  * nothing is posted to the plugin), {@code features add= remove=}, {@code card-put-away}, {@code request-done|cant|stop},
- * {@code notifications} (Relay's active notifications). Each answer is
+ * {@code notifications} (Relay's active notifications); parallel tasks phase 0 ({@link RelayAgentStageProbe}):
+ * {@code probe-pages n= urls=a,b,c}, {@code probe-state}, {@code probe-scroll on=1|0 period_ms= dy=},
+ * {@code probe-force-visible on=1|0}, {@code probe-eval i= code=}, {@code probe-close}. Each answer is
  * {@code files/relay-agent-<rid>.json} ({@code {ok, op, error?, extra}}) and the logcat line
  * {@code DEBUG_AGENT <op> ok|failed rid=<rid>} (tag RelayDebug). Ops run off the main thread.
  */
@@ -322,7 +324,9 @@ public final class RelayAgentDebug {
                 Boolean done = RelayMain.call(new Callable<Boolean>() {
                     @Override
                     public Boolean call() {
-                        return RelayAgentStage.open(account, url) != null;
+                        // Parallel tasks: the debug remote's page without a bot is the simulated run's task, so `sim what=run`
+                        // takes this page (and keep-awake forces exactly it visible).
+                        return RelayAgentStage.open(account, org.relaychat.agent.session.AgentSession.SIM_KEY, url) != null;
                     }
                 }, Boolean.FALSE);
                 return done != null && done;
@@ -330,10 +334,19 @@ public final class RelayAgentDebug {
             case "watch":
             case "unwatch":
             case "stage-close": {
+                final String task = intent.getStringExtra("task");
+                if (op.equals("watch") && task != null && !task.isEmpty()) {
+                    // Parallel tasks: the session's watch (one page at a time: another watched page goes back first).
+                    boolean ok = c.session.watchTask(task);
+                    if (!ok) out.addProperty("error", "no page of task " + task + " to watch");
+                    return ok;
+                }
                 Boolean done = RelayMain.call(new Callable<Boolean>() {
                     @Override
                     public Boolean call() {
-                        RelayAgentStage.Entry e = RelayAgentStage.top(account);
+                        RelayAgentStage.Entry e = task != null && !task.isEmpty() ? RelayAgentStage.top(account, fullKey(c, task))
+                                : op.equals("unwatch") && RelayAgentStage.watched(account) != null ? RelayAgentStage.watched(account)
+                                : RelayAgentStage.top(account);
                         if (e == null) return false;
                         if (op.equals("watch")) return RelayAgentStage.watch(e);
                         if (op.equals("unwatch")) {
@@ -487,6 +500,12 @@ public final class RelayAgentDebug {
                 // Visits, kept pages, app, what each DM was told, the next descriptor (not counted as told).
                 extra.add("browsing", c.browsing.debugState());
                 extra.addProperty("telegramHistory", org.telegram.ui.web.BrowserHistory.getHistory().size());
+                String forChannel = intent.getStringExtra("channel");
+                if (forChannel != null && !forChannel.isEmpty()) {
+                    // channel=<DM>: the relay_context a post of the person's in that DM would carry now.
+                    org.relaychat.agent.context.BrowsingContext.Prepared p = c.browsing.context.peek(forChannel);
+                    extra.add("descriptorFor", p != null ? p.json : new com.google.gson.JsonObject());
+                }
                 return true;
             }
             case "clear-history":
@@ -628,17 +647,45 @@ public final class RelayAgentDebug {
             case "deny":
                 return answer(c, AgentHost.ConsentAnswer.DENY, out);
             case "done":
-                return c.session.finishHandOver();
-            case "stop":
+                return c.session.finishHandOver(intent.getStringExtra("task"));
+            case "stop": {
+                // Parallel tasks: task= stops that task; without it, Stop all (the only task when there is one).
+                String task = intent.getStringExtra("task");
+                if (task != null && !task.isEmpty()) c.session.stopTask(task, "1".equals(intent.getStringExtra("forget")));
+                else c.session.stopAgent(false);
+                return true;
+            }
+            case "stop-all":
                 c.session.stopAgent(false);
                 return true;
+            case "task-list": {
+                boolean on = !"0".equals(intent.getStringExtra("on"));
+                c.session.showTaskList(on);
+                return true;
+            }
+            case "max-pages": {
+                String n = intent.getStringExtra("n");
+                int max = c.session.setMaxLivePages(n == null || n.equals("default") ? 0 : Integer.parseInt(n));
+                extra.addProperty("maxLivePages", max);
+                return true;
+            }
+            case "memory-warning":
+                c.session.memoryWarning("debug remote");
+                return true;
+            case "evictable-after": {
+                String sec = intent.getStringExtra("s");
+                long ms = sec == null || sec.equals("default") ? 90_000 : Math.round(Double.parseDouble(sec) * 1000);
+                c.session.debugEvictableAfterMs(ms);
+                extra.addProperty("evictableAfterMs", ms);
+                return true;
+            }
             case "forget":
                 c.session.stopAgent(true);
                 return true;
             case "takeover":
-                return c.session.takeOver();
+                return c.session.takeOver(intent.getStringExtra("task"));
             case "giveback":
-                return c.session.giveBackPage();
+                return c.session.giveBackPage(intent.getStringExtra("task"));
             case "browse": {
                 final String url = intent.getStringExtra("url");
                 Boolean opened = RelayMain.call(new Callable<Boolean>() {
@@ -677,7 +724,10 @@ public final class RelayAgentDebug {
             }
             case "js": {
                 String code = intent.getStringExtra("code");
-                final String which = intent.getStringExtra("which") != null ? intent.getStringExtra("which") : "top";
+                final String which0 = intent.getStringExtra("which") != null ? intent.getStringExtra("which") : "top";
+                // Parallel tasks: task= reads that task's page (the top of its stack).
+                final String jsTask = intent.getStringExtra("task");
+                final String which = jsTask != null && !jsTask.isEmpty() ? "task:" + jsTask : which0;
                 WebView w = RelayMain.call(new Callable<WebView>() {
                     @Override
                     public WebView call() {
@@ -751,6 +801,68 @@ public final class RelayAgentDebug {
                 extra.addProperty("reloaded", n);
                 return true;
             }
+            // Parallel tasks, phase 0 (RelayAgentStageProbe): N extra staged agent pages for the cost measurements.
+            case "probe-pages": {
+                final int n = Integer.parseInt(intent.getStringExtra("n") != null ? intent.getStringExtra("n") : "1");
+                final String urls = intent.getStringExtra("urls") != null ? intent.getStringExtra("urls") : "about:blank";
+                Integer count = RelayMain.call(new Callable<Integer>() {
+                    @Override
+                    public Integer call() {
+                        return RelayAgentStageProbe.ensure(account, urls.split(","), n);
+                    }
+                }, -1, 10_000);
+                extra.addProperty("pages", count);
+                return count != null && count == n;
+            }
+            case "probe-state": {
+                JsonObject probe = RelayMain.call(new Callable<JsonObject>() {
+                    @Override
+                    public JsonObject call() {
+                        return RelayAgentStageProbe.state();
+                    }
+                }, new JsonObject());
+                for (Map.Entry<String, JsonElement> e : probe.entrySet()) extra.add(e.getKey(), e.getValue());
+                return true;
+            }
+            case "probe-scroll": {
+                final boolean on = "1".equals(intent.getStringExtra("on"));
+                final long period = Long.parseLong(intent.getStringExtra("period_ms") != null ? intent.getStringExtra("period_ms") : "2000");
+                final int dy = Integer.parseInt(intent.getStringExtra("dy") != null ? intent.getStringExtra("dy") : "700");
+                RelayMain.call(new Callable<Void>() {
+                    @Override
+                    public Void call() {
+                        RelayAgentStageProbe.scroll(on, period, dy);
+                        return null;
+                    }
+                }, null);
+                return true;
+            }
+            case "probe-force-visible": {
+                final boolean on = "1".equals(intent.getStringExtra("on"));
+                RelayMain.call(new Callable<Void>() {
+                    @Override
+                    public Void call() {
+                        RelayAgentStageProbe.forceVisible(on);
+                        return null;
+                    }
+                }, null);
+                return true;
+            }
+            case "probe-eval": {
+                int index = Integer.parseInt(intent.getStringExtra("i") != null ? intent.getStringExtra("i") : "0");
+                String value = RelayAgentStageProbe.eval(index, intent.getStringExtra("code"));
+                extra.addProperty("value", value);
+                return value != null;
+            }
+            case "probe-close":
+                RelayMain.call(new Callable<Void>() {
+                    @Override
+                    public Void call() {
+                        RelayAgentStageProbe.closeAll();
+                        return null;
+                    }
+                }, null, 10_000);
+                return true;
             case "renderer": {
                 JsonArray list = new JsonArray();
                 for (Map.Entry<WebView, ScriptRuntime> e : ScriptRuntime.all().entrySet()) {
@@ -816,6 +928,15 @@ public final class RelayAgentDebug {
         }
     }
 
+    /** A task key from the debug remote: {@code <bot>/<task>} as given, else the bare id of a staged task's key. */
+    static String fullKey(RelayAgentCoordinator c, String task) {
+        if (task.contains("/")) return task;
+        for (RelayAgentStage.Entry e : RelayAgentStage.entries()) {
+            if (e.account == c.account && e.task.endsWith("/" + task)) return e.task;
+        }
+        return task;
+    }
+
     /**
      * The browser a page op means: {@code top} (shown on top), {@code minimized} (the last one minimized),
      * {@code popup} (the top one when it is a popup), {@code opener} (the browser under the top popup that opened it).
@@ -827,6 +948,10 @@ public final class RelayAgentDebug {
             // Offscreen: with nothing shown, "top" is the agent's page (staged), as the agent sees it.
             RelayAgentStage.Entry staged = RelayAgentStage.top(c.account);
             top = staged != null ? staged.viewer : null;
+        }
+        if (which.startsWith("task:")) {
+            RelayAgentStage.Entry e = RelayAgentStage.top(c.account, fullKey(c, which.substring(5)));
+            return e != null ? e.viewer : null;
         }
         switch (which) {
             case "agent": {

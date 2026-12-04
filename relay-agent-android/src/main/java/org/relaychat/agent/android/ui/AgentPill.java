@@ -60,6 +60,14 @@ public final class AgentPill extends LinearLayout {
     private String text = "";
     private int hapticCount;
     private int badgeCount;
+    /** Parallel tasks: how many tasks the pill stands for (2 or more: the stack and its count). */
+    private int count = 1;
+    private boolean countAccent;
+    private final TextView countView;
+    private final GradientDrawable countBg;
+    private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint edgeStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF edgeRect = new RectF();
     // Touch: tap, long press, drag.
     private float downX, downY, startTx, startTy;
     private boolean dragging, held;
@@ -144,6 +152,75 @@ public final class AgentPill extends LinearLayout {
         ring.setStyle(Paint.Style.STROKE);
         ring.setStrokeWidth(SheetTheme.dp(context, 3));
         ring.setColor(theme.accent);
+
+        // The stack's count ("3") over the thumbnail's top corner; accent when a task needs the person.
+        countView = text(context, 11, true, 0xFFFFFFFF);
+        countBg = new GradientDrawable();
+        countBg.setCornerRadius(SheetTheme.dp(context, 9));
+        countBg.setColor(GREY);
+        countView.setBackground(countBg);
+        countView.setGravity(Gravity.CENTER);
+        countView.setMinWidth(SheetTheme.dp(context, 18));
+        countView.setPadding(SheetTheme.dp(context, 5), 0, SheetTheme.dp(context, 5), 0);
+        countView.setVisibility(GONE);
+        countView.setContentDescription("relay-agent-pill-count");
+        FrameLayout.LayoutParams cl = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, SheetTheme.dp(context, 18), Gravity.TOP | Gravity.START);
+        thumbBox.addView(countView, cl);
+        edge.setColor(theme.card);
+        edgeStroke.setStyle(Paint.Style.STROKE);
+        edgeStroke.setStrokeWidth(SheetTheme.dp(context, 1));
+        edgeStroke.setColor(theme.separator);
+    }
+
+    /**
+     * Parallel tasks: the pill stands for {@code n} tasks (the front one shown). Two or more: the edges of the others
+     * behind it and the count; {@code accent}: one of them needs the person.
+     */
+    public void setCount(int n, boolean accent) {
+        int was = count;
+        count = Math.max(1, n);
+        countAccent = accent;
+        countView.setText(String.valueOf(count));
+        countBg.setColor(accent ? theme.accent : GREY);
+        countView.setVisibility(count >= 2 ? VISIBLE : GONE);
+        int extra = count >= 2 ? SheetTheme.dp(getContext(), 6) : 0;
+        int p = SheetTheme.dp(getContext(), 6);
+        setPadding(p, p + extra, SheetTheme.dp(getContext(), 12), p);
+        // The front card starts below the edges' strip.
+        setBackground(extra > 0 ? new android.graphics.drawable.InsetDrawable(bg, 0, extra, 0, 0) : bg);
+        if (was != count) {
+            text = text.replaceAll(" \\| tasks \\d+", "") + (count >= 2 ? " | tasks " + count : "");
+            invalidate();
+            requestLayout();
+        }
+    }
+
+    public int count() {
+        return count;
+    }
+
+    public boolean countAccent() {
+        return countAccent;
+    }
+
+    /** The edges of the other tasks: two thinner cards peeking above the front one (drawn before the children). */
+    @Override
+    protected void dispatchDraw(Canvas canvas) {
+        if (count >= 2) {
+            int strip = SheetTheme.dp(getContext(), 6);
+            float step = SheetTheme.dp(getContext(), 3);
+            float r = SheetTheme.dp(getContext(), 20);
+            canvas.save();
+            canvas.clipRect(0, 0, getWidth(), strip + SheetTheme.dp(getContext(), 1));
+            for (int i = Math.min(count - 1, 2); i >= 1; i--) {
+                float inset = SheetTheme.dp(getContext(), 14) * i;
+                edgeRect.set(inset, strip - step * i, getWidth() - inset, strip + r * 2);
+                canvas.drawRoundRect(edgeRect, r, r, edge);
+                canvas.drawRoundRect(edgeRect, r, r, edgeStroke);
+            }
+            canvas.restore();
+        }
+        super.dispatchDraw(canvas);
     }
 
     private static TextView text(Context context, int sp, boolean bold, int color) {
@@ -175,7 +252,8 @@ public final class AgentPill extends LinearLayout {
         awake.setVisibility(awakeOn ? VISIBLE : GONE);
         dotBg.setColor(attentionNow ? theme.accent : "working".equals(state) ? BLUE : "done".equals(state) ? 0xFF34C759 : GREY);
         setContentDescription(description);
-        text = titleText + " | " + lineText + (awakeOn ? " | Awake" : "") + (badgeCount > 0 ? " | badge " + badgeCount : "");
+        text = titleText + " | " + lineText + (awakeOn ? " | Awake" : "") + (badgeCount > 0 ? " | badge " + badgeCount : "")
+                + (count >= 2 ? " | tasks " + count : "");
         if (attentionNow && !was) {
             startPulse();
             // One haptic, following the system setting (no repeat).

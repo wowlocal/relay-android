@@ -20,6 +20,8 @@ final class RelayAgentWatch {
     static final long WAIT_MS = 120_000;
     private static int pendingAccount = -1;
     private static String pendingWhat = "";
+    /** The task the tapped notification names ("" for the front task). */
+    private static String pendingTask = "";
     private static long pendingUntil;
     private static boolean polling;
     private static volatile String last = "";
@@ -32,12 +34,14 @@ final class RelayAgentWatch {
         if (intent == null || !RelayAgentNotifications.ACTION_WATCH.equals(intent.getAction())) return false;
         int account = intent.getIntExtra(RelayAgentNotifications.EXTRA_ACCOUNT, UserConfig.selectedAccount);
         String what = intent.getStringExtra(RelayAgentNotifications.EXTRA_WHAT);
+        String task = intent.getStringExtra(RelayAgentNotifications.EXTRA_TASK);
         intent.setAction(null);
-        last = "intent " + what + " account " + account;
+        last = "intent " + what + " account " + account + (task != null && !task.isEmpty() ? " task " + task : "");
         Log.i(TAG, "agent notification tapped: " + what + " (account " + account + ")");
         if ("watch".equals(what) || "request".equals(what)) {
             pendingAccount = account;
             pendingWhat = what;
+            pendingTask = task != null ? task : "";
             pendingUntil = SystemClock.elapsedRealtime() + WAIT_MS;
             waitedPolls = 0;
             poll();
@@ -82,11 +86,18 @@ final class RelayAgentWatch {
                 }
                 final RelayAgentCoordinator c = RelayAgentCoordinator.of(account);
                 if (c == null) return;
-                last = "watching (" + pendingWhat + ") after " + (waitedPolls * 250) + " ms of waiting";
+                final String task = pendingTask;
+                last = "watching (" + pendingWhat + (task.isEmpty() ? "" : " " + task) + ") after " + (waitedPolls * 250) + " ms of waiting";
                 RelayAgentPresence.off("notification-watch", new Runnable() {
                     @Override
                     public void run() {
-                        boolean ok = c.session.watchAgentPage();
+                        // The task the notification names; gone (or none named with several live): the list opens.
+                        boolean ok = c.session.watchTask(task.isEmpty() ? null : task);
+                        if (!ok && !task.isEmpty()) {
+                            c.session.showTaskList(true);
+                            last = last + ": the task is gone; the list opened";
+                            return;
+                        }
                         last = last + (ok ? ": watched" : ": no agent page to watch");
                     }
                 });

@@ -58,8 +58,9 @@ def http(base, token, method, path, body=None, timeout=30):
         return 0, {"error": "request_failed", "detail": str(e)[:200]}
 
 
-def command(base, token, user, channel, action, args=None, timeout=90, cid=None):
-    """One command. v2: POST /v2/commands (waits ≤20 s), then GET ?wait=20 until it ends; every request is short."""
+def command(base, token, user, channel, action, args=None, timeout=90, cid=None, task=None, task_title=None, root_id=None):
+    """One command. v2: POST /v2/commands (waits ≤20 s), then GET ?wait=20 until it ends; every request is short.
+    Parallel tasks (plugin 0.9.0): `task`, `task_title`, `root_id` go in the body when given."""
     started = time.time()
     if USE_V1:
         status, out = http(base, token, "POST", PLUGIN + "/v1/commands", {"user_id": user, "channel_id": channel,
@@ -71,6 +72,12 @@ def command(base, token, user, channel, action, args=None, timeout=90, cid=None)
     cid = cid or str(uuid.uuid4())
     body = {"id": cid, "user_id": user, "channel_id": channel, "action": action, "args": args or {},
             "timeout_ms": timeout * 1000}
+    if task is not None:
+        body["task"] = task
+    if task_title is not None:
+        body["task_title"] = task_title
+    if root_id is not None:
+        body["root_id"] = root_id
     status, view = http(base, token, "POST", PLUGIN + "/v2/commands?wait=20", body)
     requests = 1
     while status in (0, 202) or status >= 500:
@@ -90,7 +97,7 @@ def command(base, token, user, channel, action, args=None, timeout=90, cid=None)
         out = dict(view)
         out.setdefault("ok", False)
         out["http"] = status
-    for key in ("warning", "client_contract_version"):
+    for key in ("warning", "client_contract_version", "client_features", "task_ignored"):
         if key in view:
             out["_" + key] = view[key]
     out.update({"_seconds": round(time.time() - started, 2), "_id": cid, "_state": view.get("state"), "_requests": requests})
@@ -255,6 +262,9 @@ def main():
     ap.add_argument("--real-site", action="store_true", help="--http-auth: also the-internet.herokuapp.com/basic_auth")
     ap.add_argument("--keyboard", action="store_true", help="sheets never under the keyboard, the draft kept, the bar above the keyboard")
     ap.add_argument("--tablet", action="store_true", help="--keyboard: the display is at its own size (wm size reset): dialog hosting")
+    ap.add_argument("--task", help="--one: the command's task id (parallel tasks, plugin 0.9.0)")
+    ap.add_argument("--tasks", action="store_true", help="parallel tasks: the design's cases 1-21 (Tools/relay_agent_tasks.py; RELAY_TASKS_CASES=1,2 runs some)")
+    ap.add_argument("--task-title", help="--one: the command's task_title")
     ap.add_argument("--renderer", action="store_true", help="O4: the shared renderer's recovery ladder (alone: no terminate; with the person's pages: terminate as the last rung, their pages show Reload; real taps)")
     ap.add_argument("--minimized", action="store_true", help="the minimized-browser rules: kept minimized for the task, a DM to the bot, hand_over")
     # Phase 3 (browsing context), Tools/relay_agent_modes.py.
@@ -292,7 +302,7 @@ def main():
     USE_V1 = a.v1
     base, token = os.environ.get("RELAY_BROWSER_MM_URL", "http://127.0.0.1:8065"), token_from_env()
     if a.one:
-        res = command(base, token, a.user, a.channel, a.one, json.loads(a.args), a.timeout, a.id)
+        res = command(base, token, a.user, a.channel, a.one, json.loads(a.args), a.timeout, a.id, task=a.task, task_title=a.task_title)
         image = res.pop("image_base64", None)
         if image and a.save_image:
             open(a.save_image, "wb").write(base64.b64decode(image))
@@ -308,7 +318,7 @@ def main():
         # No kept page of the person's where the mode relaunches the app (--permissions, --durability, --widgets, --agent: a minimized tab does not survive the
         # process: "untouched" would fail by construction) or opens and minimizes the person's own browsers itself
         # (--apps, --native-helpers: the Browser tile; the end check reads the last minimized browser).
-        person = offscreen_begin(device, a, keep_person_page=not (a.popups or a.context or a.renderer or a.permissions or a.durability or a.widgets or a.widget_only or a.agent or a.card_placement or a.apps or a.native_helpers or a.no_person_page))
+        person = offscreen_begin(device, a, keep_person_page=not (a.tasks or a.popups or a.context or a.renderer or a.permissions or a.durability or a.widgets or a.widget_only or a.agent or a.card_placement or a.apps or a.native_helpers or a.no_person_page))
     else:
         print("offscreen (comparison run):", device.remote("offscreen", on="0").get("extra"))
     failed_count_end = 0
@@ -400,7 +410,7 @@ def close_leftover_browsers(device):
 
 
 def run_all(a, device, base, token):
-    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "renderer", "context", "apps", "native_helpers", "agent", "widgets", "widget_only", "scrollbench", "popups", "o2", "background", "card_placement") if getattr(a, m)]
+    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "renderer", "context", "apps", "native_helpers", "agent", "widgets", "widget_only", "scrollbench", "popups", "o2", "background", "card_placement", "tasks") if getattr(a, m)]
     if modes:
         spec = importlib.util.spec_from_file_location("relay_agent_modes", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_modes.py"))
         mods = importlib.util.module_from_spec(spec)
@@ -425,6 +435,13 @@ def run_all(a, device, base, token):
                 continue
             if m == "widget_only":
                 failed += widgets_mod.widget_only(run)
+                continue
+            if m == "tasks":
+                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                tasks_spec = importlib.util.spec_from_file_location("relay_agent_tasks", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_tasks.py"))
+                tasks_mod = importlib.util.module_from_spec(tasks_spec)
+                tasks_spec.loader.exec_module(tasks_mod)
+                failed += tasks_mod.tasks(run)
                 continue
             if m == "popups":
                 popups_spec = importlib.util.spec_from_file_location("relay_agent_popups", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_popups.py"))

@@ -40,9 +40,23 @@ public final class RelayAgentHooks {
         }
     }
 
+    /**
+     * Parallel tasks (docs relay-agent-tasks.md, Android; measured: muted autoplay is not blocked by
+     * setMediaPlaybackRequiresUserGesture(true), one news page cost 135% of a core while idle): on an agent's page media
+     * plays only after a user gesture (the person's tap on a watched page, or the agent's own native tap); autoplay of
+     * any frame is paused as it starts. Every frame (a document-start script).
+     */
+    static final String MEDIA_HOLD = "(function(){try{if(window.__relayMediaHold)return;window.__relayMediaHold=1;"
+            + "var held=0;var stop=function(e){var m=e.target;if(!m||!m.pause)return;"
+            + "var ua=navigator.userActivation;if(ua&&ua.isActive)return;try{m.pause();held++;window.__relayMediaHeld=held;}catch(x){}};"
+            + "document.addEventListener('play',stop,true);document.addEventListener('playing',stop,true);"
+            + "}catch(e){}})();";
+
     /** Document-start script of an agent's page: no vibration (WebView has no switch for it; iOS review #8). */
     private static final String NO_VIBRATE = "(function(){try{var f=function(){return false;};"
-            + "Object.defineProperty(Navigator.prototype,'vibrate',{value:f,writable:false,configurable:false});}catch(e){}})();";
+            + "Object.defineProperty(Navigator.prototype,'vibrate',{value:f,writable:false,configurable:false});}catch(e){}})();"
+            + MEDIA_HOLD;
+
     private static final java.util.Map<WebView, androidx.webkit.ScriptHandler> VIBRATE_DENIALS =
             new java.util.WeakHashMap<WebView, androidx.webkit.ScriptHandler>();
 
@@ -82,6 +96,11 @@ public final class RelayAgentHooks {
     /** The agent is about to terminate a frozen page's renderer: the deaths that follow are expected. */
     static void agentTerminating() {
         agentTerminateUntil = SystemClock.elapsedRealtime() + 5_000;
+        try {
+            RelayAgentCoordinator.rendererGone("a frozen page's renderer is terminated");
+        } catch (Throwable t) {
+            Log.e(TAG, "renderer gone", t);
+        }
     }
 
     /** Whether a renderer death now is the agent's own terminate (BWVC then closes quietly, no alert). */
@@ -113,6 +132,14 @@ public final class RelayAgentHooks {
     /** BWVC's handler noted a death too (it closes its page itself). */
     public static void noteRenderGone(String where) {
         renderGoneCount++;
+        if (!isAgentTerminate()) {
+            try {
+                // Every WebView shares one renderer: the agent's task pages died with it too.
+                RelayAgentCoordinator.rendererGone("renderer gone in " + where);
+            } catch (Throwable t) {
+                Log.e(TAG, "renderer gone", t);
+            }
+        }
         lastRenderGone = where + (isAgentTerminate() ? " (agent terminate)" : "");
         Log.w(TAG, "renderer gone in " + lastRenderGone);
     }
@@ -224,7 +251,7 @@ public final class RelayAgentHooks {
     /** ArticleViewer.updateTitle: the browser's address or title may have changed (main thread). */
     public static void onBrowserPage(org.telegram.ui.ArticleViewer viewer) {
         try {
-            if (viewer == null || viewer.sheet == null) return;
+            if (viewer == null || viewer.sheet == null || RelayAgentStageProbe.owns(viewer)) return; // probe pages: no browsing context
             RelayAgentCoordinator c = RelayAgentCoordinator.forViewer(viewer);
             if (c != null) c.browsing.pageChanged(viewer);
         } catch (Throwable t) {
@@ -252,7 +279,7 @@ public final class RelayAgentHooks {
         try {
             if (viewer == null || viewer.sheet == null) return false;
             RelayAgentCoordinator c = RelayAgentCoordinator.forViewer(viewer);
-            waits = c != null && c.browsing.beforeDestroy(viewer);
+            waits = c != null && !RelayAgentStageProbe.owns(viewer) && c.browsing.beforeDestroy(viewer);
             return waits;
         } catch (Throwable t) {
             Log.e(TAG, "browser destroy", t);
@@ -329,6 +356,13 @@ public final class RelayAgentHooks {
     public static void onTrimMemory(int level) {
         try {
             if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) RelayAgentCoordinator.onTrimMemory();
+            // Parallel tasks' memory rule: RUNNING_LOW / RUNNING_CRITICAL (in front, memory is short) and MODERATE /
+            // COMPLETE evict every evictable task page and lower the cap for 10 minutes. UI_HIDDEN (20) and BACKGROUND
+            // (40) are not memory warnings: every trip to the background sends UI_HIDDEN.
+            if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+                    || level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
+                RelayAgentCoordinator.memoryWarning("onTrimMemory " + level);
+            }
         } catch (Throwable t) {
             Log.e(TAG, "trim memory", t);
         }
@@ -442,7 +476,7 @@ public final class RelayAgentHooks {
             if (e == null || e.placement != RelayAgentStage.Placement.WATCHED) return false;
             if (e.unwatching) return true;
             RelayAgentCoordinator c = RelayAgentCoordinator.of(e.account);
-            if (c != null && c.session.personHasPageNow()) return false; // the person's Back navigates their page
+            if (c != null && c.session.personHasPageNow(c.screens.new Page(viewer))) return false; // the person's Back navigates their page
             return RelayAgentStage.unwatch(e);
         } catch (Throwable t) {
             Log.e(TAG, "agent back", t);
@@ -574,7 +608,7 @@ public final class RelayAgentHooks {
         RelayAgentStage.Entry e = RelayAgentStage.entryOf(webView);
         RelayAgentCoordinator c = e != null ? RelayAgentCoordinator.of(e.account) : null;
         Log.i(TAG, "staged page: " + text);
-        if (c != null) c.session.pageDialog(text);
+        if (c != null) c.session.pageDialog(e != null ? c.screens.new Page(e.viewer) : null, text);
     }
 
     static String clip(String text) {
@@ -671,6 +705,13 @@ public final class RelayAgentHooks {
     public static boolean headlessRenderGone(WebView webView) {
         if (!everAgent(webView)) return false;
         agentCrashes++;
+        if (!isAgentTerminate()) {
+            try {
+                RelayAgentCoordinator.rendererGone("an agent page's renderer died");
+            } catch (Throwable t) {
+                Log.e(TAG, "renderer gone", t);
+            }
+        }
         noteDialog(webView, "the page crashed (its renderer is gone) and closed; it is not reloaded: open it again if you need it");
         return true;
     }

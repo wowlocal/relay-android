@@ -298,6 +298,17 @@ public final class RelayAgentCoordinator {
         }
     }
 
+    /** A memory warning: every account's evictable task pages close and its cap is lower for a while. */
+    static void memoryWarning(String why) {
+        RelayAgentCoordinator[] all;
+        synchronized (instances) {
+            all = instances.clone();
+        }
+        for (RelayAgentCoordinator c : all) {
+            if (c != null) c.session.memoryWarning(why);
+        }
+    }
+
     /** The person minimized ({@code minimized}) or brought back a browser (main thread). */
     static void browserMinimized(org.telegram.ui.ArticleViewer viewer, boolean minimized) {
         RelayAgentCoordinator[] all;
@@ -350,6 +361,13 @@ public final class RelayAgentCoordinator {
     public static <T, E extends Exception> T sendPost(int account, String channelId, String channelType, boolean toBot,
                                                       com.google.gson.JsonObject props,
                                                       org.relaychat.agent.context.ContextPost.Sender<T, E> sender) throws E {
+        return sendPost(account, channelId, null, channelType, toBot, props, sender);
+    }
+
+    /** As above for a post in the thread {@code rootId} (what each thread of a DM was told is kept apart). */
+    public static <T, E extends Exception> T sendPost(int account, String channelId, String rootId, String channelType, boolean toBot,
+                                                      com.google.gson.JsonObject props,
+                                                      org.relaychat.agent.context.ContextPost.Sender<T, E> sender) throws E {
         RelayAgentCoordinator c = of(account);
         org.relaychat.agent.context.BrowsingContext context = null;
         if (c != null && org.relaychat.agent.context.ContextPost.carries(channelType, toBot)) {
@@ -357,7 +375,7 @@ public final class RelayAgentCoordinator {
             c.browsing.flush();
             context = c.browsing.context;
         }
-        T sent = org.relaychat.agent.context.ContextPost.send(context, channelId, channelType, toBot, props, sender);
+        T sent = org.relaychat.agent.context.ContextPost.send(context, channelId, rootId, channelType, toBot, props, sender);
         if (c != null && org.relaychat.agent.context.ContextPost.carries(channelType, toBot)) {
             c.session.personSentRequest();
         }
@@ -373,6 +391,17 @@ public final class RelayAgentCoordinator {
     }
 
     /** The activity went (§8.4): every account's browsers are gone. */
+    /** The shared web renderer died or is being terminated: every account's session learns it (crashed task pages). */
+    static void rendererGone(String why) {
+        RelayAgentCoordinator[] all;
+        synchronized (instances) {
+            all = instances.clone();
+        }
+        for (RelayAgentCoordinator c : all) {
+            if (c != null) c.session.rendererGone(why);
+        }
+    }
+
     static void browsersGone(String why) {
         RelayAgentCoordinator[] all;
         synchronized (instances) {

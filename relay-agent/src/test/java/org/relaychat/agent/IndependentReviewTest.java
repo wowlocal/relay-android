@@ -68,10 +68,11 @@ public class IndependentReviewTest {
         assertTrue(run(plugin, "open", "{\"url\":\"https://shop.example/\"}").get("ok").getAsBoolean());
         assertEquals(KeepAwake.State.WORKING, awake.state(0));
         assertEquals(FakePlugin.BOT, awake.runBot(0));
-        // Another bot asks; the person says no.
+        // Another bot asks; the person says no. (Parallel tasks: another bot never acts on this bot's page; its own open
+        // asks for its own page.)
         a.ui.answer = AgentHost.ConsentAnswer.DENY;
         plugin.bot = OTHER_BOT;
-        JsonObject denied = run(plugin, "snapshot", null);
+        JsonObject denied = run(plugin, "open", "{\"url\":\"https://shop.example/other\"}");
         assertEquals(denied.toString(), "denied", denied.get("error").getAsString());
         assertEquals("the first bot's run goes on", KeepAwake.State.WORKING, awake.state(0));
         assertEquals(FakePlugin.BOT, awake.runBot(0));

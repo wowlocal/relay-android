@@ -69,9 +69,32 @@ public final class KeepAwake {
         public final boolean needsYouPlain;
         /** WORKING without the service while Relay is in the background: the "paused" notification (§6.2). */
         public final boolean paused;
+        /**
+         * Parallel tasks: the task keys ({@code <account>|<bot>/<task>}) whose pages are forced visible (WORKING), one line
+         * per run for the service notification ("Vitalik · flights — github.com — working"), and its title ("Vitalik
+         * needs you" / "2 agent tasks are browsing" / "" for one task: the host keeps today's text).
+         */
+        public final Set<String> forceVisibleTasks;
+        public final List<String> lines;
+        public final String title;
+        /** Runs holding now (WORKING or WAITING_PERSON before the cap). */
+        public final int runs;
+        /** The task key ({@code <bot>/<task>}) of the run the notification shows ("" when none): its tap watches it. */
+        public String task = "";
 
         Holds(boolean screen, boolean wakeLock, long wakeLockTimeoutMs, boolean fgs, Set<Integer> forceVisible, String notification, int account,
               String bot, String host, String message, boolean declinable, long deadManMs, boolean needsYouPlain, boolean paused) {
+            this(screen, wakeLock, wakeLockTimeoutMs, fgs, forceVisible, notification, account, bot, host, message, declinable, deadManMs,
+                    needsYouPlain, paused, new TreeSet<String>(), new ArrayList<String>(), "", 0);
+        }
+
+        Holds(boolean screen, boolean wakeLock, long wakeLockTimeoutMs, boolean fgs, Set<Integer> forceVisible, String notification, int account,
+              String bot, String host, String message, boolean declinable, long deadManMs, boolean needsYouPlain, boolean paused,
+              Set<String> forceVisibleTasks, List<String> lines, String title, int runs) {
+            this.forceVisibleTasks = Collections.unmodifiableSet(forceVisibleTasks);
+            this.lines = Collections.unmodifiableList(lines);
+            this.title = title;
+            this.runs = runs;
             this.screen = screen;
             this.wakeLock = wakeLock;
             this.wakeLockTimeoutMs = wakeLockTimeoutMs;
@@ -95,7 +118,8 @@ public final class KeepAwake {
 
         public String describe() {
             return "screen=" + screen + " wakeLock=" + wakeLock + (wakeLock ? "(" + (wakeLockTimeoutMs / 1000) + "s)" : "") + " fgs=" + fgs
-                    + " forceVisible=" + forceVisible + " notification=" + notification + (needsYouPlain ? " needsYouPlain" : "") + (paused ? " paused" : "");
+                    + " forceVisible=" + forceVisible + (forceVisibleTasks.isEmpty() ? "" : forceVisibleTasks.toString()) + " notification=" + notification
+                    + (runs > 1 ? " runs=" + runs : "") + (needsYouPlain ? " needsYouPlain" : "") + (paused ? " paused" : "");
         }
     }
 
@@ -111,9 +135,11 @@ public final class KeepAwake {
         void log(String line);
     }
 
-    /** One account's run. */
+    /** One task's run (parallel tasks: a run per task key; the default task's key is "<bot>/"). */
     private static final class Run {
         final int account;
+        final String task;
+        String title = "";
         State state = State.WORKING;
         String botUserId;
         String bot;
@@ -130,8 +156,9 @@ public final class KeepAwake {
         boolean fgsCapped;
         int commands;
 
-        Run(int account, long now) {
+        Run(int account, String task, long now) {
             this.account = account;
+            this.task = task;
             this.startedAt = now;
             this.since = now;
             this.lastEnd = now;
@@ -142,7 +169,8 @@ public final class KeepAwake {
     private final Clock clock;
     private volatile Effector effector;
     private final Log log;
-    private final LinkedHashMap<Integer, Run> runs = new LinkedHashMap<Integer, Run>();
+    /** Runs by {@code <account>|<task key>}. */
+    private final LinkedHashMap<String, Run> runs = new LinkedHashMap<String, Run>();
     private boolean foreground = true;
     private boolean fgsUp;
     private String fgsStartError = "";
@@ -176,24 +204,41 @@ public final class KeepAwake {
 
     // MARK: Events
 
+    private static String key(int account, String task) {
+        return account + "|" + (task != null ? task : "");
+    }
+
+    /** The account's runs (any task). */
+    private List<Run> runsOf(int account) {
+        List<Run> out = new ArrayList<Run>();
+        for (Run r : runs.values()) if (r.account == account) out.add(r);
+        return out;
+    }
+
+    /** The task-less API of a single run per account (tests, the debug remote): the task "". */
+    public void commandStarted(int account, String botUserId, String botName, String host, long deadlineElapsedMs) {
+        commandStarted(account, "", botUserId, botName, "", host, deadlineElapsedMs);
+    }
+
     /**
-     * A command starts on the account's agent page (after consent; a consent wait never starts a run). IDLE → WORKING;
+     * A command starts on the task's agent page (after consent; a consent wait never starts a run). IDLE → WORKING;
      * WORKING: the wake lock is re-armed to the command's remaining time + the margin. Ignored while the person has the
      * page (WAITING_PERSON).
      */
-    public synchronized void commandStarted(int account, String botUserId, String botName, String host, long deadlineElapsedMs) {
+    public synchronized void commandStarted(int account, String task, String botUserId, String botName, String title, String host, long deadlineElapsedMs) {
         long now = clock.elapsedMs();
-        Run r = runs.get(account);
+        Run r = runs.get(key(account, task));
         if (r == null) {
-            r = new Run(account, now);
-            runs.put(account, r);
-            note(account, "IDLE → WORKING (" + botName + ")");
+            r = new Run(account, task, now);
+            runs.put(key(account, task), r);
+            note(account, task, "IDLE → WORKING (" + botName + ")");
         } else if (r.state == State.WAITING_PERSON) {
-            note(account, "command while waiting for the person: ignored");
+            note(account, task, "command while waiting for the person: ignored");
             return;
         }
         r.botUserId = botUserId;
         r.bot = botName;
+        if (title != null) r.title = title;
         if (host != null && !host.isEmpty()) r.host = host;
         r.running = true;
         r.commandDeadline = deadlineElapsedMs;
@@ -201,9 +246,13 @@ public final class KeepAwake {
         publish("command");
     }
 
+    public void commandEnded(int account, String host) {
+        commandEnded(account, "", host);
+    }
+
     /** The command's result was delivered: the gap starts (the wake lock is re-armed to the margin). */
-    public synchronized void commandEnded(int account, String host) {
-        Run r = runs.get(account);
+    public synchronized void commandEnded(int account, String task, String host) {
+        Run r = runs.get(key(account, task));
         if (r == null) return;
         r.running = false;
         r.lastEnd = clock.elapsedMs();
@@ -212,24 +261,38 @@ public final class KeepAwake {
     }
 
     /** The page's host changed (the notification text). */
-    public synchronized void hostChanged(int account, String host) {
-        Run r = runs.get(account);
+    public synchronized void hostChanged(int account, String task, String host) {
+        Run r = runs.get(key(account, task));
         if (r == null || host == null || host.isEmpty() || host.equals(r.host)) return;
         r.host = host;
         publish("host");
     }
 
-    /** A command of the run's bot was claimed: the gap starts over (review Important 5, "cancelled by a claim"). */
+    public void hostChanged(int account, String host) {
+        hostChanged(account, "", host);
+    }
+
+    /** A command of a run's bot was claimed: the gap of that bot's runs starts over (review Important 5). */
     public synchronized void noteClaim(int account) {
-        Run r = runs.get(account);
-        if (r != null) r.lastEnd = Math.max(r.lastEnd, clock.elapsedMs());
+        for (Run r : runsOf(account)) r.lastEnd = Math.max(r.lastEnd, clock.elapsedMs());
+    }
+
+    /** A command of {@code botUserId} was claimed in the background: the gap of its runs starts over. */
+    public synchronized void noteClaim(int account, String botUserId) {
+        for (Run r : runsOf(account)) {
+            if (botUserId != null && botUserId.equals(r.botUserId)) r.lastEnd = Math.max(r.lastEnd, clock.elapsedMs());
+        }
+    }
+
+    public void handOver(int account, String message, boolean declinable) {
+        handOver(account, "", message, declinable);
     }
 
     /** {@code hand_over}: WORKING → WAITING_PERSON (the service with "needs you" only). */
-    public synchronized void handOver(int account, String message, boolean declinable) {
-        Run r = runs.get(account);
+    public synchronized void handOver(int account, String task, String message, boolean declinable) {
+        Run r = runs.get(key(account, task));
         if (r == null || r.state != State.WORKING) {
-            note(account, "hand-over ignored (" + (r == null ? "IDLE" : r.state.name()) + ")");
+            note(account, task, "hand-over ignored (" + (r == null ? "IDLE" : r.state.name()) + ")");
             return;
         }
         long now = clock.elapsedMs();
@@ -240,13 +303,17 @@ public final class KeepAwake {
         r.message = message != null ? message : "";
         r.declinable = declinable;
         r.fgsCapped = false;
-        note(account, "WORKING → WAITING_PERSON");
+        note(account, task, "WORKING → WAITING_PERSON");
         publish("hand_over");
     }
 
+    public void handOverDone(int account) {
+        handOverDone(account, "");
+    }
+
     /** Done on a hand-over: WAITING_PERSON → WORKING (re-acquired; the gap starts now). */
-    public synchronized void handOverDone(int account) {
-        Run r = runs.get(account);
+    public synchronized void handOverDone(int account, String task) {
+        Run r = runs.get(key(account, task));
         if (r == null || r.state != State.WAITING_PERSON) return;
         long now = clock.elapsedMs();
         r.waitingMs += now - r.since;
@@ -255,13 +322,24 @@ public final class KeepAwake {
         r.state = State.WORKING;
         r.message = "";
         r.fgsCapped = false;
-        note(account, "WAITING_PERSON → WORKING (Done)");
+        note(account, task, "WAITING_PERSON → WORKING (Done)");
         publish("done");
     }
 
-    /** Ends the account's run: everything it held is released. */
+    /** Ends every run of the account (all its tasks): everything they held is released. */
     public synchronized void end(int account, String reason) {
-        Run r = runs.remove(account);
+        List<Run> all = runsOf(account);
+        if (all.isEmpty()) return;
+        for (Run r : all) {
+            runs.remove(key(r.account, r.task));
+            finishRun(r, reason);
+        }
+        publish(reason);
+    }
+
+    /** Ends one task's run: everything it held is released (the other tasks' runs hold on). */
+    public synchronized void end(int account, String task, String reason) {
+        Run r = runs.remove(key(account, task));
         if (r == null) return;
         finishRun(r, reason);
         publish(reason);
@@ -269,21 +347,25 @@ public final class KeepAwake {
 
     /**
      * Ends the account's run only when it is {@code botUserId}'s (independent review, minor: another bot's
-     * {@code denied} ended the first bot's run). True when it ended.
+     * {@code denied} ended the first bot's run). True when it ended. Task-less: the default task's run.
      */
-    public synchronized boolean endIfBot(int account, String botUserId, String reason) {
-        Run r = runs.get(account);
+    public boolean endIfBot(int account, String botUserId, String reason) {
+        return endIfBot(account, "", botUserId, reason);
+    }
+
+    public synchronized boolean endIfBot(int account, String task, String botUserId, String reason) {
+        Run r = runs.get(key(account, task));
         if (r == null || botUserId == null || !botUserId.equals(r.botUserId)) return false;
-        runs.remove(account);
+        runs.remove(key(account, task));
         finishRun(r, reason);
         publish(reason);
         return true;
     }
 
-    /** The bot whose run the account has, or null (tests, debug). */
+    /** The bot whose run the account has (the first one), or null (tests, debug). */
     public synchronized String runBot(int account) {
-        Run r = runs.get(account);
-        return r != null ? r.botUserId : null;
+        List<Run> all = runsOf(account);
+        return all.isEmpty() ? null : all.get(0).botUserId;
     }
 
     /** Ends every run (the activity's end, the debug remote). */
@@ -299,7 +381,7 @@ public final class KeepAwake {
         boolean any = false;
         for (Run r : new ArrayList<Run>(runs.values())) {
             if (r.account != keep) {
-                runs.remove(r.account);
+                runs.remove(key(r.account, r.task));
                 finishRun(r, reason);
                 any = true;
             }
@@ -307,24 +389,28 @@ public final class KeepAwake {
         if (any) publish(reason);
     }
 
+    public String tick(int account, boolean busy) {
+        return tick(account, "", busy);
+    }
+
     /**
-     * The account's session thread, periodically: the 180 s gap ({@code busy}: a command runs, is queued, or a claim is
-     * in flight, so no gap), a command past its deadline + grace, the hand-over service cap. Returns the reason when
-     * the run ended now, else null.
+     * The account's session thread, periodically, per task: the 180 s gap ({@code busy}: a command of the task runs, is
+     * queued, or a claim is in flight, so no gap), a command past its deadline + grace, the hand-over service cap.
+     * Returns the reason when the task's run ended now, else null.
      */
-    public synchronized String tick(int account, boolean busy) {
-        Run r = runs.get(account);
+    public synchronized String tick(int account, String task, boolean busy) {
+        Run r = runs.get(key(account, task));
         if (r == null) return null;
         long now = clock.elapsedMs();
         if (r.state == State.WORKING) {
             if (r.running && r.commandDeadline > 0 && now > r.commandDeadline + timing.deadlineGraceMs) {
-                runs.remove(account);
+                runs.remove(key(account, task));
                 finishRun(r, "deadline");
                 publish("deadline");
                 return "deadline";
             }
             if (!busy && !r.running && now - r.lastEnd >= timing.gapMs) {
-                runs.remove(account);
+                runs.remove(key(account, task));
                 finishRun(r, "idle");
                 if (!foreground && effector != null) effector.notice("stopped", account, r.bot, r.host);
                 publish("idle");
@@ -332,7 +418,7 @@ public final class KeepAwake {
             }
         } else if (r.state == State.WAITING_PERSON && !r.fgsCapped && now - r.since >= timing.handOverFgsCapMs) {
             r.fgsCapped = true;
-            note(account, "hand-over: the service stops after " + (timing.handOverFgsCapMs / 1000) + " s; a plain notification stays");
+            note(account, task, "hand-over: the service stops after " + (timing.handOverFgsCapMs / 1000) + " s; a plain notification stays");
             publish("handover_cap");
         }
         return null;
@@ -360,25 +446,52 @@ public final class KeepAwake {
 
     // MARK: Queries
 
+    /** The account's state over its tasks: WORKING when any task works, else WAITING_PERSON when any waits, else IDLE. */
     public synchronized State state(int account) {
-        Run r = runs.get(account);
+        State out = State.IDLE;
+        for (Run r : runsOf(account)) {
+            if (r.state == State.WORKING) return State.WORKING;
+            out = State.WAITING_PERSON;
+        }
+        return out;
+    }
+
+    public synchronized State state(int account, String task) {
+        Run r = runs.get(key(account, task));
         return r != null ? r.state : State.IDLE;
     }
 
-    /** A run holds the phone for this account now (the pill's "Awake" glyph). */
+    /** A run holds the phone for this account now (any task). */
     public synchronized boolean holding(int account) {
-        Run r = runs.get(account);
+        for (Run r : runsOf(account)) if (r.state == State.WORKING || !r.fgsCapped) return true;
+        return false;
+    }
+
+    /** The task's run holds the phone now (the row's and the pill's "Awake" glyph). */
+    public synchronized boolean holding(int account, String task) {
+        Run r = runs.get(key(account, task));
         return r != null && (r.state == State.WORKING || !r.fgsCapped);
     }
 
+    /** How many of the account's tasks hold now (the debug state's {@code keepAwake.holds}). */
+    public synchronized int holdCount(int account) {
+        int n = 0;
+        for (Run r : runsOf(account)) if (r.state == State.WORKING || !r.fgsCapped) n++;
+        return n;
+    }
+
     /**
-     * §7: with the run's service up, the run's bot's commands are claimed in the background (WORKING or WAITING_PERSON
-     * before the hand-over cap); other bots, no run, or no service: no.
+     * §7: with a run's service up, that run's bot's commands are claimed in the background (WORKING or WAITING_PERSON
+     * before the hand-over cap); other bots, no run, or no service: no. Parallel tasks: any run of the bot counts (a
+     * second task of a bot that is working follows the same rule as its first).
      */
     public synchronized boolean claimsInBackground(int account, String botUserId) {
-        Run r = runs.get(account);
-        if (r == null || !fgsUp || botUserId == null || !botUserId.equals(r.botUserId)) return false;
-        return r.state == State.WORKING || (r.state == State.WAITING_PERSON && !r.fgsCapped);
+        if (!fgsUp || botUserId == null) return false;
+        for (Run r : runsOf(account)) {
+            if (!botUserId.equals(r.botUserId)) continue;
+            if (r.state == State.WORKING || (r.state == State.WAITING_PERSON && !r.fgsCapped)) return true;
+        }
+        return false;
     }
 
     /** Some run works now with the service up (the watchdog counts background time then, §7). */
@@ -399,9 +512,12 @@ public final class KeepAwake {
     /** The debug state's {@code keepAwake} (without the host's effective values, which the host adds). */
     public synchronized JsonObject debugState(int account) {
         JsonObject o = new JsonObject();
-        Run r = runs.get(account);
+        List<Run> mine = runsOf(account);
+        Run r = mine.isEmpty() ? null : mine.get(0);
+        for (Run x : mine) if (x.state == State.WAITING_PERSON) r = x;
+        for (Run x : mine) if (x.state == State.WORKING && (r == null || r.state != State.WAITING_PERSON)) r = x;
         long now = clock.elapsedMs();
-        o.addProperty("state", r != null ? r.state.name() : State.IDLE.name());
+        o.addProperty("state", state(account).name());
         o.addProperty("reason", lastReason);
         o.addProperty("sinceMs", r != null ? now - r.since : now - lastChangeAt);
         if (r != null) {
@@ -414,6 +530,24 @@ public final class KeepAwake {
             o.addProperty("handOverCapped", r.fgsCapped);
         }
         o.addProperty("runs", runs.size());
+        o.addProperty("holdCount", holdCount(account));
+        JsonArray tasks = new JsonArray();
+        for (Run x : mine) {
+            JsonObject t = new JsonObject();
+            t.addProperty("task", x.task);
+            t.addProperty("state", x.state.name());
+            t.addProperty("bot", x.bot);
+            t.addProperty("title", x.title);
+            t.addProperty("host", x.host);
+            t.addProperty("running", x.running);
+            t.addProperty("idleMs", x.running ? 0 : now - x.lastEnd);
+            tasks.add(t);
+        }
+        o.add("tasks", tasks);
+        o.addProperty("title", last.title);
+        JsonArray lines = new JsonArray();
+        for (String l : last.lines) lines.add(l);
+        o.add("lines", lines);
         o.addProperty("wantScreen", last.screen);
         o.addProperty("wantWakeLock", last.wakeLock);
         o.addProperty("wakeLockTimeoutMs", last.wakeLockTimeoutMs);
@@ -469,23 +603,34 @@ public final class KeepAwake {
         Run workingRun = null;
         boolean plain = false;
         Set<Integer> fv = new TreeSet<Integer>();
+        Set<String> fvTasks = new TreeSet<String>();
+        List<String> lines = new ArrayList<String>();
         long deadMan = 0;
+        int holdingRuns = 0;
+        int waitingFgsRuns = 0;
         for (Run r : runs.values()) {
+            String who = (r.bot != null ? r.bot : "Agent") + (r.title.isEmpty() ? "" : " · " + r.title);
             if (r.state == State.WORKING) {
                 working = true;
                 workingRun = r;
                 fv.add(r.account);
+                fvTasks.add(key(r.account, r.task));
                 long remaining = r.running && r.commandDeadline > 0 ? Math.max(0, r.commandDeadline - now) : 0;
                 wakeLockMs = Math.max(wakeLockMs, remaining + timing.wakeLockMarginMs);
                 deadMan = Math.max(deadMan, remaining + timing.wakeLockMarginMs);
+                holdingRuns++;
+                lines.add(who + (r.host.isEmpty() ? "" : " — " + r.host) + " — working");
             } else if (r.state == State.WAITING_PERSON) {
                 if (r.fgsCapped) {
                     plain = true;
                     if (waiting == null) waiting = r;
                 } else {
-                    waiting = r;
+                    if (waiting == null || waiting.fgsCapped) waiting = r;
+                    waitingFgsRuns++;
+                    holdingRuns++;
                     deadMan = Math.max(deadMan, Math.max(30_000, timing.handOverFgsCapMs - (now - r.since) + 30_000));
                 }
+                lines.add(who + (r.host.isEmpty() ? "" : " — " + r.host) + " — needs you");
             }
         }
         boolean waitingFgs = waiting != null && !waiting.fgsCapped;
@@ -493,9 +638,15 @@ public final class KeepAwake {
         String notification = waitingFgs ? "needs_you" : working ? "browsing" : "none";
         Run shown = waitingFgs ? waiting : workingRun != null ? workingRun : waiting;
         boolean paused = working && !fgsUp && !foreground;
-        return new Holds(working, working, wakeLockMs, fgs, fv, notification, shown != null ? shown.account : -1,
+        String title = "";
+        if (runs.size() > 1) {
+            title = waitingFgs ? (waiting.bot != null ? waiting.bot : "Agent") + " needs you" : (holdingRuns == 1 ? "1 agent task is browsing" : holdingRuns + " agent tasks are browsing");
+        }
+        Holds out = new Holds(working, working, wakeLockMs, fgs, fv, notification, shown != null ? shown.account : -1,
                 shown != null ? shown.bot : "", shown != null ? shown.host : "", shown != null ? shown.message : "",
-                shown != null && shown.declinable, deadMan, plain && !waitingFgs, paused);
+                shown != null && shown.declinable, deadMan, plain && !waitingFgs, paused, fvTasks, lines, title, holdingRuns);
+        out.task = shown != null ? shown.task : "";
+        return out;
     }
 
     private void publish(String reason) {
@@ -513,7 +664,11 @@ public final class KeepAwake {
     }
 
     private void note(int account, String text) {
-        String line = "keep-awake" + (account >= 0 ? " [" + account + "]" : "") + ": " + text;
+        note(account, "", text);
+    }
+
+    private void note(int account, String task, String text) {
+        String line = "keep-awake" + (account >= 0 ? " [" + account + (task != null && !task.isEmpty() && !task.endsWith("/") ? " " + task : "") + "]" : "") + ": " + text;
         events.add(line);
         while (events.size() > 40) events.remove(0);
         if (log != null) log.log(line);
@@ -522,7 +677,7 @@ public final class KeepAwake {
     /** For tests: the runs' accounts. */
     synchronized Map<Integer, State> states() {
         Map<Integer, State> m = new LinkedHashMap<Integer, State>();
-        for (Run r : runs.values()) m.put(r.account, r.state);
+        for (Run r : runs.values()) m.put(r.account, state(r.account));
         return m;
     }
 }

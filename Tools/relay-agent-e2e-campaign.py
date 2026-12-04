@@ -8,6 +8,7 @@ and its model choose the tools, and Relay's WebView browser works on real public
     Tools/relay-agent-e2e-campaign.py [--serial emulator-5554] [--user <person id>] [--channel <DM id>] \\
         [--state-db <profile>/state.db] [--shots <dir>] [--only 1,2a,3]
     Tools/relay-agent-e2e-campaign.py --dry-run [--only …]     # steps and debug ops per scenario; touches nothing
+    Tools/relay-agent-e2e-campaign.py --reanalyze <results.json>  # scenario 18's analysis on a saved run
     Tools/relay-agent-e2e-campaign.py --db-sessions 3           # the state.db reader on the last sessions (read-only)
     Tools/relay-agent-e2e-campaign.py --rest-check              # a harmless REST read as the bot (the DM's posts)
 
@@ -105,7 +106,9 @@ OP_PHASE = {**{("agent", op): "B1" for op in ("state", "allow", "allow-always", 
             **{("apps", op): "B7" for op in ("widgets", "tap", "widget-js")},
             # Offscreen (AGENT-OFFSCREEN.md): the stage (O0) and the presence layer's views with their rects (O2).
             **{("agent", op): "O0" for op in ("watch", "unwatch", "stage-close", "offscreen")},
-            **{("agent", op): "O2" for op in ("presence",)}}
+            **{("agent", op): "O2" for op in ("presence",)},
+            # Parallel tasks (docs/relay/AGENT-TASKS.md): the task list, per-task verbs, the command log in `state`.
+            **{("agent", op): "T1" for op in ("task-list", "stop-all", "max-pages", "memory-warning", "evictable-after")}}
 # Every scenario reaches the DM and types through these (go_to_dm / type_message): the composer's rects and text, the
 # app screen on top (closed with its capsule's ✕), Hermes's approvals. They are listed once here, not per scenario.
 COMMON = {"agent": {"state", "screen-rect", "minimize", "composer", "compose", "ui", "presence", "watch"}, "apps": {"state", "ui", "close"}}
@@ -187,6 +190,10 @@ SCENARIO_TABLE = {
            "apps": ["tab", "pull", "state", "reveal", "widgets", "widget-js", "tap", "js", "close"],
            "features": ["relay.json widgets, interactive widget, app_report widgets (B7)", "widget → app morph (B7)"],
            "phase": "B7"},
+    "18": {"agent": ["state", "presence", "task-list", "stop-all"], "apps": [],
+           "features": ["parallel tasks: a page and a queue per task, run concurrently (T1)", "the stack and the task list (T1)",
+                        "state.commandLog / state.tasks (T1)", "Hermes relay_browser 0.12.0 sending task (the lead's switch)"],
+           "phase": "T1"},
     "16": {"agent": ["state", "screen-rect", "minimize", "stage-close", "close-browser", "js", "presence", "watch", "compose"], "apps": [],
            "features": ["the staged page and the pill (O0, O2)", "cards that never take the keyboard (O2)",
                         "watch by the pill's tap, same load (O2)", "bob's own chat use while the bot works"],
@@ -228,6 +235,8 @@ ASKS = {
     "13": ["Open {url} in my browser and tell me its heading."],
     "16": ["In my browser, look up these space telescopes on Wikipedia, one page after another: Hubble, James Webb, Spitzer, "
            "Kepler and Chandra. For each, when was it launched and how wide is its main mirror? Answer briefly with the sources."],
+    "18": ["(thread A, a reply under one root post) Open {url_a} in my browser and tell me the code word on that page.",
+           "(thread B, a reply under another root, sent at the same moment) Open {url_b} in my browser and tell me the number in the table (the row Number)."],
     "14": ["Can you add a widget for my water tracker to my Apps tab? A small one that shows how many glasses I've had "
            "today, with a button to log a glass right from the widget."],
 }
@@ -235,6 +244,15 @@ SESSION = "/new, Send as Message, /approve on Hermes's confirmation (a fresh bot
 # Offscreen (§18): the person's answers are cards and the pill; the bot's page is staged and watched only on bob's tap.
 WATCHED_SHOT = "screenshots of the bot's page: bob taps the pill (watch), the shot, the bar's ⌄ puts it back"
 STEPS = {
+    "18": ["setup: stop-all; the nonce sites (Tools/relay-agent-tasks-sites.py: site A's code word, site B's number; "
+           "CAMPAIGN_SITE_A_PORT / _B_PORT, default 8931 / 8932) and `adb reverse` of both ports",
+           "bob replies in two threads of the DM at the same moment (REST as bob, RELAY_PERSON_MM_TOKEN_FILE: two replies under "
+           "the two newest root posts older than a minute)",
+           "Person ticks: the permission card answered Allow by a real tap; while both tasks are live: the stack shot, "
+           "`task-list on=1`, the list shot, `task-list on=0`",
+           "checks: both nonces in the bot's answers (matched by content: the profile posts flat in the DM); two tasks, one per "
+           "site; their commands overlap in state.commandLog; every task's results on its own site; no person_in_control, "
+           "stopped or busy; the stack shot taken", "teardown: the sites stop, the reverses go, the DM on top, the chat shot"],
     "1": ["setup: giveback + done (nothing left in force); open saucedemo (setup command, Allow via `allow`), `js` "
           "localStorage.removeItem('cart-contents') and the session cookie removed (signed out; on the page on top or the "
           "minimized one), close", "setup: forget, close-browser", SESSION,
@@ -2359,14 +2377,243 @@ def s16(scn="16"):
     return s.done({"device": device.events, "kept_using": out})
 
 
+def task_sites():
+    """The nonce sites (Tools/relay-agent-tasks-sites.py) on CAMPAIGN_SITE_A_PORT / _B_PORT, reached by the emulator
+    through `adb reverse` at the same 127.0.0.1 URLs."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("relay_agent_tasks_sites", os.path.join(TOOLS, "relay-agent-tasks-sites.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    sites = module.TaskSites(int(os.environ.get("CAMPAIGN_SITE_A_PORT", "8931")), int(os.environ.get("CAMPAIGN_SITE_B_PORT", "8932")))
+    PHONE.reverse(sites.port_a)
+    PHONE.reverse(sites.port_b)
+    return sites
+
+
+def unreverse(sites):
+    for port in (sites.port_a, sites.port_b):
+        PHONE.dev.adb("reverse", "--remove", "tcp:%d" % port, check=False)
+
+
+def person_token():
+    path = os.environ.get("RELAY_PERSON_MM_TOKEN_FILE", os.path.join(DEFAULT_SCRATCH, "mmdev-android-bob.token"))
+    return open(path).read().strip()
+
+
+def person_http(method, path, body=None, timeout=30):
+    """A REST request as bob (his own token; never printed)."""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(A.base.rstrip("/") + path, data=data, method=method,
+                                 headers={"Authorization": "Bearer " + person_token(), "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+            return r.status, (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as e:
+        return e.code, {}
+    except Exception as e:
+        return 0, {"error": str(e)[:200]}
+
+
+def analyze_s18(entries, since, port_a, port_b):
+    """Scenario 18's verdict from the device's command log (as iOS ebc6a73d3d): only entries at or after `since` (ms,
+    just before bob's replies) count, and the two tasks are the task keys whose commands began after the replies
+    (exactly two, or the analysis fails and names them). Returns the two task keys (by site), their spans, each task's
+    sites, whether they overlap, cross-talk, the errors that must not happen, and `problems`."""
+    entries = sorted((e for e in entries if e.get("t", 0) >= since), key=lambda e: e.get("t", 0))
+    started = []
+    for e in entries:
+        k = e.get("task") or ""
+        if e.get("phase") == "start" and k and not k.endswith("/") and k != "/*" and k not in started:
+            started.append(k)
+    by_task = {k: [e for e in entries if e.get("task") == k] for k in started}
+    spans = {k: (min(e["t"] for e in v), max(e["t"] for e in v)) for k, v in by_task.items() if v}
+    site_of = {k: sorted({(e.get("url") or "").split("/")[2] for e in v if e.get("phase") == "end" and (e.get("url") or "").startswith("http")})
+               for k, v in by_task.items()}
+    a_host, b_host = f"127.0.0.1:{port_a}", f"127.0.0.1:{port_b}"
+    problems = []
+    if len(started) != 2:
+        problems.append(f"{len(started)} tasks began after the replies (expected 2): {started}")
+    task_a = next((k for k in started if a_host in site_of.get(k, [])), None)
+    task_b = next((k for k in started if b_host in site_of.get(k, []) and k != task_a), None)
+    if not (task_a and task_b):
+        problems.append(f"no task per site: {site_of}")
+    # Overlap is proven by two commands, one of each task, that ran at the same time: one started before the other
+    # ended and the other started before the first ended (the start and end entries of each command, by its id).
+    intervals = {}
+    for e in entries:
+        if e.get("task") in (task_a, task_b) and e.get("id"):
+            iv = intervals.setdefault(e["id"], {"task": e.get("task"), "action": e.get("action")})
+            iv[e.get("phase")] = e.get("t")
+    done = [dict(iv, id=i) for i, iv in intervals.items() if iv.get("start") is not None and iv.get("end") is not None]
+    pairs = [(x, y) for x in done if x["task"] == task_a for y in done if y["task"] == task_b
+             if x["start"] < y["end"] and y["start"] < x["end"]]
+    overlap = bool(not problems and pairs)
+    cross_talk = bool(not problems and (set(site_of[task_a]) - {a_host} or set(site_of[task_b]) - {b_host}))
+    errors = [e for e in entries if e.get("phase") == "end" and e.get("task") in started
+              and e.get("error") in ("person_in_control", "stopped", "busy")]
+    return {"task_a": task_a, "task_b": task_b, "tasks": started, "spans": spans, "sites_by_task": site_of,
+            "overlap": overlap, "overlapping_commands": [[{"id": x["id"], "action": x["action"], "start": x["start"], "end": x["end"]},
+                                                         {"id": y["id"], "action": y["action"], "start": y["start"], "end": y["end"]}] for x, y in pairs[:3]], "cross_talk": cross_talk, "errors": errors, "problems": problems, "entries": entries}
+
+
+def reanalyze_s18(path):
+    """`--reanalyze <results.json>`: scenario 18's analysis again on a saved run (no device, no bot)."""
+    run = json.load(open(path)).get("18") or {}
+    sent = run.get("sent") or {}
+    since = run.get("since") or (min(v.get("at", 0) for v in sent.values()) - 2000 if sent else 0)
+    nonces = run.get("nonces") or {}
+    r = analyze_s18(run.get("command_log") or [], since, nonces["site_a"]["port"], nonces["site_b"]["port"])
+    verdict = {"since": since, "tasks": r["tasks"], "task_a": r["task_a"], "task_b": r["task_b"], "spans": r["spans"],
+               "overlapping_commands": r["overlapping_commands"],
+               "sites_by_task": r["sites_by_task"], "overlap": r["overlap"], "cross_talk": r["cross_talk"],
+               "errors": r["errors"], "problems": r["problems"],
+               "pass": not r["problems"] and r["overlap"] and not r["cross_talk"] and not r["errors"]}
+    print(json.dumps(verdict, indent=1))
+    return verdict
+
+
+def s18(scn="18"):
+    """Parallel tasks (design "The real-model scenario"; iOS relay-e2e-campaign.py s18): bob replies in two threads of
+    his DM with the relaybrowser bot at the same moment, each asking about a page with a nonce made for this run. Pass:
+    both answers carry the right nonce; the device's command log shows the two tasks' commands overlapping in time;
+    every result of a task is on its own site; no person_in_control, stopped or busy; the stack and the list are shot
+    while both run. Answers come flat in the DM (the relaybrowser profile has no thread reply mode): matched by content.
+    Needs Hermes relay_browser 0.12.0 (it sends `task`)."""
+    s = Scenario(scn, f"parallel tasks: two threads of {PERSON}'s DM ask at the same moment; two pages, no cross-talk")
+    agent("stop-all")
+    sites = task_sites()
+    info = sites.describe()
+    save_json("s18-nonces.json", info)
+    print(f"  sites: A {sites.url_a}  B {sites.url_b}")
+    # Two existing root posts of the DM, older than a minute (a reply makes a thread; a new root would start a turn).
+    _, listed = http("GET", f"/api/v4/channels/{A.channel}/posts?per_page=200")
+    roots = sorted((p for p in (listed.get("posts") or {}).values() if not p.get("root_id") and p.get("create_at", 0) < (time.time() - 60) * 1000),
+                   key=lambda p: p["create_at"], reverse=True)
+    if len(roots) < 2:
+        s.check("two root posts exist in the DM", False, len(roots))
+        sites.stop()
+        unreverse(sites)
+        return s.done()
+    root_a, root_b = roots[0]["id"], roots[1]["id"]
+    asks = {"A": f"Open {sites.url_a} in my browser and tell me the code word on that page.",
+            "B": f"Open {sites.url_b} in my browser and tell me the number in the table (the row Number)."}
+    go_to_dm()
+    device = Person(scn, consent="allow")
+    # The moment just before the replies: the command log's older entries (earlier runs, a smoke's tasks) do not count.
+    since = int(time.time() * 1000) - 500
+    sent = {}
+
+    def reply(which, root):
+        st, post = person_http("POST", "/api/v4/posts", {"channel_id": A.channel, "root_id": root, "message": asks[which]})
+        sent[which] = {"status": st, "id": post.get("id"), "at": int(time.time() * 1000), "root": root}
+    threads = [threading.Thread(target=reply, args=("A", root_a)), threading.Thread(target=reply, args=("B", root_b))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    print(f"  {PERSON} replied in two threads: {json.dumps({k: (v['status'], v['at']) for k, v in sent.items()})}")
+    log, shots_taken = {}, set()
+    found = {"A": None, "B": None}
+    began = time.time()
+    while time.time() - began < float(os.environ.get("CAMPAIGN_S18_LIMIT", "600")):
+        st = device.tick() or {}
+        for entry in st.get("commandLog") or []:
+            log[(entry.get("id"), entry.get("phase"))] = entry
+        # This run's tasks only: those whose commands began after the replies (older tasks may still be listed).
+        ours = {e.get("task") for e in log.values() if e.get("phase") == "start" and e.get("t", 0) >= since
+                and not (e.get("task") or "").endswith("/")}
+        live = [t for t in st.get("tasks") or [] if t.get("live") and t.get("key") in ours]
+        if len(live) >= 2 and "stack" not in shots_taken and (pv(st).get("pillVisible") or pv(st).get("more")):
+            shots_taken.add("stack")
+            shot(scn, "stack", "both tasks live: the pill as a stack with the count")
+            agent("task-list", on="1")
+            time.sleep(1.0)
+            shot(scn, "list", "the task list while both run: one row per task")
+            agent("task-list", on="0")
+        for p in bot_posts(since):
+            text = p.get("message", "")
+            if sites.word in text:
+                found["A"] = found["A"] or text
+            if str(sites.number) in text:
+                found["B"] = found["B"] or text
+        if found["A"] and found["B"]:
+            break
+        time.sleep(2.0)
+    st = state()
+    for entry in st.get("commandLog") or []:
+        log[(entry.get("id"), entry.get("phase"))] = entry
+    sites.stop()
+    unreverse(sites)
+    r = analyze_s18(list(log.values()), since, sites.port_a, sites.port_b)
+    entries, site_of = r["entries"], r["sites_by_task"]
+    s.check(f"{PERSON}'s two replies went out at the same moment", all(v["status"] == 201 for v in sent.values())
+            and abs(sent.get("A", {}).get("at", 0) - sent.get("B", {}).get("at", 9e12)) < 3000, sent)
+    s.check(f"the answer in thread A carries the code word ({sites.word})", bool(found["A"]), found["A"])
+    s.check(f"the answer in thread B carries the number ({sites.number})", bool(found["B"]), found["B"])
+    s.check(f"two tasks began after {PERSON}'s replies, one per site", not r["problems"], r["problems"] or site_of)
+    s.check("their commands overlapped in time (the device's command log)", r["overlap"], r["spans"])
+    s.check("no cross-talk: every result of a task is on its own site", not r["problems"] and not r["cross_talk"], site_of)
+    s.check("no person_in_control, stopped or busy", not r["errors"], r["errors"][:3])
+    s.check("the stack and the list were shot while both ran", "stack" in shots_taken, sorted(shots_taken))
+    go_to_dm()
+    shot(scn, "chat", "The DM: the two answers")
+    return s.done({"nonces": info, "sent": sent, "since": since, "tasks": r["tasks"], "task_a": r["task_a"], "task_b": r["task_b"],
+                   "spans": r["spans"], "sites_by_task": site_of, "command_log": entries[-120:], "answers": found})
+
+
+def s18_selfcheck():
+    """Dry run of s18's device side without the bot's model (--s18-selfcheck): the nonce sites behind `adb reverse`, two
+    tasks of the smoke bot (this script's bot token) opening and reading them at once, the device's command log
+    analysed as s18 does. Posts nothing to the DM; Hermes is not involved."""
+    print("s18 self-check: the sites, the reverses, two tasks at once through the plugin, the command log")
+    agent("stop-all")
+    sites = task_sites()
+    print(f"  sites: A {sites.url_a}  B {sites.url_b}")
+    results = {}
+    since = int(time.time() * 1000) - 500
+
+    def run(which, url, needle):
+        task = "selfcheck-" + which + "-" + str(int(time.time()))
+        r1 = REST.command(A.user, A.channel, "open", {"url": url}, 90, task=task)
+        r2 = REST.command(A.user, A.channel, "snapshot", None, 60, task=task)
+        r3 = REST.command(A.user, A.channel, "wait", {"seconds": 3}, 60, task=task)
+        results[which] = {"open": r1.get("ok"), "found": needle in json.dumps(r2), "task": task, "errors": [r.get("error") for r in (r1, r2, r3) if not r.get("ok")]}
+    threads = [threading.Thread(target=run, args=("A", sites.url_a, sites.word)), threading.Thread(target=run, args=("B", sites.url_b, str(sites.number)))]
+    for t in threads:
+        t.start()
+    # The permission card: the person's Allow (the debug remote; the real taps are s18's Person).
+    end = time.time() + 30
+    while time.time() < end and any(t.is_alive() for t in threads):
+        if state().get("consentVisible"):
+            agent("allow")
+        time.sleep(0.5)
+    st = state()
+    if len([t for t in st.get("tasks") or [] if t.get("live")]) >= 2:
+        shot("18", "selfcheck-stack", "s18 self-check: two tasks live (the smoke bot), the pill as a stack")
+    for t in threads:
+        t.join(120)
+    entries = sorted((state().get("commandLog") or []), key=lambda e: e.get("t", 0))
+    sites.stop()
+    unreverse(sites)
+    x = analyze_s18(entries, since, sites.port_a, sites.port_b)
+    ok = all(v["open"] and v["found"] and not v["errors"] for v in results.values()) and not x["problems"] and x["overlap"] \
+        and not x["cross_talk"] and not x["errors"]
+    print(json.dumps({"results": results, "since": since, "tasks": x["tasks"], "overlap": x["overlap"], "spans": x["spans"],
+                      "sites": x["sites_by_task"], "errors": x["errors"], "problems": x["problems"]}, indent=1))
+    print("s18 self-check: " + ("PASS" if ok else "FAIL"))
+    agent("stop-all")
+    return 0 if ok else 1
+
+
 SCENARIOS = {"1": s1, "2": s2, "3": s3, "4": s4, "5": s5, "6a": s6a, "6b": s6b, "6c": s6c, "7": s7, "9": s9,
-             "10": s10, "11": s11, "12": s12, "13": s13, "14": s14, "16": s16, "8a": lambda: s8("8a", "relaunch"), "8b": lambda: s8("8b", "ws"), "8c": lambda: s8("8c", "stop")}
+             "10": s10, "11": s11, "12": s12, "13": s13, "14": s14, "16": s16, "18": s18, "8a": lambda: s8("8a", "relaunch"), "8b": lambda: s8("8b", "ws"), "8c": lambda: s8("8c", "stop")}
 # Only when asked for (--only 4b): see the docstring.
 OPTIONAL = {"4b": lambda: s4("4b", during_open=True)}
 # The function each scenario id runs (for --dry-run's check of the table against the code).
 ENTRY = {"1": "s1", "2a": "s2", "2b": "s2", "2c": "s2", "2d": "s2", "2e": "s2", "2f": "s2", "3": "s3", "4": "s4", "4b": "s4",
          "5": "s5", "6a": "s6a", "6b": "s6b", "6c": "s6c", "7": "s7", "8a": "s8", "8b": "s8", "8c": "s8", "9": "s9",
-         "10": "s10", "11": "s11", "12": "s12", "13": "s13", "14": "s14", "16": "s16"}
+         "10": "s10", "11": "s11", "12": "s12", "13": "s13", "14": "s14", "16": "s16", "18": "s18"}
 
 
 # ----------------------------------------------------------------------------------------------------------- dry run
@@ -2452,11 +2699,14 @@ def dry_run(ids):
 # --------------------------------------------------------------------------------------------------------------- main
 
 def all_ids():
-    return ["1", "2a", "2b", "2c", "2d", "2e", "2f", "3", "4", "5", "6a", "6b", "6c", "7", "9", "10", "11", "12", "13", "14", "16", "8a", "8b", "8c"]
+    return ["1", "2a", "2b", "2c", "2d", "2e", "2f", "3", "4", "5", "6a", "6b", "6c", "7", "9", "10", "11", "12", "13", "14", "16", "18", "8a", "8b", "8c"]
 
 
 def main():
     global A, REST, DB, PHONE, BOT_ID, BOT_NAME, BOT_NAMES
+    if len(sys.argv) == 3 and sys.argv[1] == "--reanalyze":
+        # Scenario 18's analysis on a saved results.json (no device, no bot): exit 0 when it passes.
+        sys.exit(0 if reanalyze_s18(sys.argv[2])["pass"] else 1)
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog="Scenarios: " + ", ".join(all_ids() + ["4b (only with --only)"]))
     ap.add_argument("--serial", default=os.environ.get("RELAY_SERIAL", "emulator-5554"))
@@ -2469,6 +2719,8 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="print each scenario's steps and debug ops; touch nothing")
     ap.add_argument("--db-sessions", type=int, metavar="N", help="print the last N Hermes sessions' tool trajectories (read-only) and exit")
     ap.add_argument("--rest-check", action="store_true", help="read the bot's identity and the DM's last posts (harmless) and exit")
+    ap.add_argument("--s18-selfcheck", action="store_true", help="s18's device side with this script's bot token instead of the model: "
+                    "the nonce sites, two tasks at once, the command log (posts nothing to the DM)")
     A = ap.parse_args()
     wanted = [x.strip() for x in A.only.split(",")] if A.only else None
 
@@ -2519,6 +2771,8 @@ def main():
     os.makedirs(A.shots, exist_ok=True)
     PHONE = Phone(A.serial)
     PHONE.reverse(8065)
+    if A.s18_selfcheck:
+        sys.exit(s18_selfcheck())
     _, status_ = http("GET", f"/api/v4/users/{A.user}/status")
     if status_.get("status") == "offline":
         print(f"  !! {PERSON} is offline on the server: the plugin refuses commands until Relay is up (§9.9)")

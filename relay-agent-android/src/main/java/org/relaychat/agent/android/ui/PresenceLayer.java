@@ -20,6 +20,13 @@ public final class PresenceLayer extends FrameLayout {
     private final EdgeGlow glow;
     private final AgentPill pill;
     private final FrameLayout cards;
+    /** Parallel tasks: "2 more" while one task is watched (top trailing corner, under the status bar). */
+    private final android.widget.TextView more;
+    private final android.graphics.drawable.GradientDrawable moreBg;
+    /** The task list while it is open (modal), or null. */
+    private TaskList list;
+    /** A one-shot line ("Closed Vitalik · flights to make room"), shown under the status bar for a few seconds. */
+    private final android.widget.TextView notice;
     private boolean pillLeading;
     private float pillShare = 0.35f;
     private int bottomTaken;
@@ -27,6 +34,8 @@ public final class PresenceLayer extends FrameLayout {
 
     public PresenceLayer(Context context, SheetTheme theme) {
         super(context);
+        this.accentColor = theme.accent;
+        this.primaryColor = theme.primaryText;
         setClickable(false);
         setFocusable(false);
         setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
@@ -44,6 +53,127 @@ public final class PresenceLayer extends FrameLayout {
         // A card is above the pill (both are lifted; siblings draw by elevation).
         cards.setElevation(SheetTheme.dp(context, 14));
         addView(cards, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP));
+        more = new android.widget.TextView(context);
+        more.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
+        more.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        more.setTextColor(theme.primaryText);
+        moreBg = new android.graphics.drawable.GradientDrawable();
+        moreBg.setCornerRadius(SheetTheme.dp(context, 16));
+        moreBg.setColor(theme.card);
+        moreBg.setStroke(SheetTheme.dp(context, 1), theme.separator);
+        more.setBackground(moreBg);
+        more.setPadding(SheetTheme.dp(context, 12), SheetTheme.dp(context, 6), SheetTheme.dp(context, 12), SheetTheme.dp(context, 6));
+        more.setElevation(SheetTheme.dp(context, 10));
+        more.setClickable(true);
+        more.setFocusable(false);
+        more.setVisibility(GONE);
+        more.setContentDescription("relay-agent-more");
+        addView(more, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END));
+        notice = new android.widget.TextView(context);
+        notice.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
+        notice.setTextColor(0xFFFFFFFF);
+        android.graphics.drawable.GradientDrawable nb = new android.graphics.drawable.GradientDrawable();
+        nb.setCornerRadius(SheetTheme.dp(context, 14));
+        nb.setColor(0xE0202124);
+        notice.setBackground(nb);
+        notice.setPadding(SheetTheme.dp(context, 14), SheetTheme.dp(context, 8), SheetTheme.dp(context, 14), SheetTheme.dp(context, 8));
+        notice.setElevation(SheetTheme.dp(context, 12));
+        notice.setVisibility(GONE);
+        notice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        addView(notice, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+    }
+
+    /** The "N more" pill (parallel tasks): {@code n} other live tasks, {@code accent} when one needs the person; 0 hides it. */
+    public void setMore(int n, boolean accent, View.OnClickListener tap) {
+        if (n <= 0) {
+            more.setVisibility(GONE);
+            return;
+        }
+        more.setText((accent ? "● " : "") + n + " more");
+        more.setTextColor(accent ? accent() : primaryText());
+        more.setContentDescription(n + " more agent task" + (n == 1 ? "" : "s") + (accent ? ", one needs you" : "") + ". Double-tap to show them.");
+        more.setOnClickListener(tap);
+        more.setVisibility(VISIBLE);
+        more.bringToFront();
+    }
+
+    private int accentColor = 0xFF2AABEE;
+    private int primaryColor = 0xFF000000;
+
+    private int accent() {
+        return accentColor;
+    }
+
+    private int primaryText() {
+        return primaryColor;
+    }
+
+    public boolean moreShown() {
+        return more.getVisibility() == VISIBLE;
+    }
+
+    public String moreText() {
+        return moreShown() ? more.getText().toString() : "";
+    }
+
+    public android.graphics.Rect moreRect() {
+        return moreShown() ? HoldMenu.screenRect(more) : null;
+    }
+
+    /** The eviction notice on screen (px), null when hidden. */
+    public android.graphics.Rect noticeRect() {
+        return notice.getVisibility() == VISIBLE ? HoldMenu.screenRect(notice) : null;
+    }
+
+    /** A one-shot line for a few seconds (the eviction notice); null hides it. Announced to a screen reader. */
+    public void setNotice(String text) {
+        if (text == null || text.isEmpty()) {
+            notice.setVisibility(GONE);
+            return;
+        }
+        if (!text.contentEquals(notice.getText()) || notice.getVisibility() != VISIBLE) {
+            notice.setText(text);
+            notice.setVisibility(VISIBLE);
+            notice.bringToFront();
+            notice.announceForAccessibility(text);
+        }
+    }
+
+    public String noticeText() {
+        return notice.getVisibility() == VISIBLE ? notice.getText().toString() : "";
+    }
+
+    /** Opens the task list (modal) with {@code rows}; the card's top at {@code top} (px), or under the status bar if negative. */
+    public TaskList showList(SheetTheme theme, java.util.List<TaskList.Row> rows, int top, TaskList.Listener listener) {
+        if (list == null) {
+            list = new TaskList(getContext(), theme);
+            addView(list, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+            list.setElevation(SheetTheme.dp(getContext(), 20));
+        }
+        list.setListener(listener);
+        list.setRows(rows);
+        int[] in = insets();
+        list.setCardTop(top >= 0 ? top : in[0] + SheetTheme.dp(getContext(), 8));
+        list.bringToFront();
+        // The list is modal for a screen reader too.
+        for (int i = 0; i < getChildCount(); i++) {
+            View c = getChildAt(i);
+            if (c != list) c.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        }
+        list.announceForAccessibility(rows.size() + " agent tasks");
+        return list;
+    }
+
+    public TaskList list() {
+        return list;
+    }
+
+    public void closeList() {
+        if (list != null) {
+            removeView(list);
+            list = null;
+            for (int i = 0; i < getChildCount(); i++) getChildAt(i).setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        }
     }
 
     public AgentPill pill() {
@@ -160,6 +290,22 @@ public final class PresenceLayer extends FrameLayout {
         int top = Math.max(freeTop, Math.min(freeBottom - h, cy - h / 2));
         int left = pillLeading ? m : (r - l) - m - w;
         pill.layout(left, top, left + w, top + h);
+        // "N more" at the top trailing corner under the status bar (clear of the watched page's bar at the bottom and
+        // of a request card docked there); the notice centred under it.
+        if (more.getVisibility() == VISIBLE) {
+            int mw = more.getMeasuredWidth(), mh = more.getMeasuredHeight();
+            int mt = in[0] + SheetTheme.dp(getContext(), 56);
+            more.layout((r - l) - m - mw, mt, (r - l) - m, mt + mh);
+        }
+        if (notice.getVisibility() == VISIBLE) {
+            // A small toast by the pill (above it, else under it), on the pill's side: never over the chat's header
+            // (independent review nit: centred under the status bar it covered the header for 4 s).
+            int nw = Math.min(notice.getMeasuredWidth(), (r - l) - 2 * m), nh = notice.getMeasuredHeight();
+            int nt = top - m - nh;
+            if (nt < freeTop) nt = top + h + m;
+            int nl = pillLeading ? m : (r - l) - m - nw;
+            notice.layout(nl, nt, nl + nw, nt + nh);
+        }
     }
 
     @Override

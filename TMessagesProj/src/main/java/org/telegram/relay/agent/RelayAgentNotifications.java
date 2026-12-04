@@ -36,6 +36,8 @@ final class RelayAgentNotifications {
     static final String ACTION_WATCH = "org.relaychat.AGENT_WATCH";
     static final String EXTRA_ACCOUNT = "relay_agent_account";
     static final String EXTRA_WHAT = "relay_agent_what";
+    /** Parallel tasks: the task key ({@code <bot>/<task>}) a tap watches ("" or absent: the front task, or the list). */
+    static final String EXTRA_TASK = "relay_agent_task";
 
     private RelayAgentNotifications() {
     }
@@ -85,12 +87,29 @@ final class RelayAgentNotifications {
 
     /** Opens Relay and watches the agent's page (after a passcode, with no dialog on top, review B2). */
     static PendingIntent watchIntent(Context c, int account, String what) {
+        return watchIntent(c, account, what, "");
+    }
+
+    /**
+     * As above for one task: the data URI and the request code carry the task, so each task's notification opens its
+     * own task (docs relay-agent-tasks.md "Keep-awake and the background").
+     */
+    static PendingIntent watchIntent(Context c, int account, String what, String task) {
         Intent i = new Intent(c, LaunchActivity.class);
         i.setAction(ACTION_WATCH);
         i.putExtra(EXTRA_ACCOUNT, account);
         i.putExtra(EXTRA_WHAT, what);
+        String t = task != null ? task : "";
+        i.putExtra(EXTRA_TASK, t);
+        i.setData(android.net.Uri.parse("relay-agent://watch/" + account + "/" + android.net.Uri.encode(t) + "/" + what));
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        return PendingIntent.getActivity(c, 0x5241 + account * 8 + what.hashCode() % 7, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        return PendingIntent.getActivity(c, 0x5241 + account * 8 + what.hashCode() % 7 + 31 * t.hashCode(), i,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    /** The attention notification id of one task (the heads-up while a dialog is on top). */
+    static int headsUpId(int account, String task) {
+        return task == null || task.isEmpty() ? ID_HEADS_UP : ID_HEADS_UP + 0x100 + ((account * 31 + task.hashCode()) & 0xffff);
     }
 
     /** An action handled by the service (an explicit intent: an FGS start exemption, review Important 7). */
@@ -113,9 +132,30 @@ final class RelayAgentNotifications {
                 .setSmallIcon(R.drawable.notification)
                 .setOngoing(true)
                 .setShowWhen(false)
-                .setContentIntent(watchIntent(c, Math.max(0, h.account), needs ? "request" : "watch"))
+                .setContentIntent(watchIntent(c, Math.max(0, h.account), needs ? "request" : "watch", h.runs > 1 && !needs ? "" : h.task))
                 .setDeleteIntent(serviceIntent(c, RelayAgentService.ACTION_DISMISSED, 3))
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE);
+        if (h.lines.size() > 1) {
+            // Parallel tasks: one line per task ("Vitalik · flights — github.com — working"); Stop is Stop all.
+            NotificationCompat.InboxStyle inbox = new NotificationCompat.InboxStyle();
+            for (String line : h.lines) inbox.addLine(cleanText(line));
+            String title = !h.title.isEmpty() ? cleanText(h.title) : h.lines.size() + " agent tasks are browsing"; // lines.size() > 1 here
+            inbox.setBigContentTitle(title);
+            b.setContentTitle(title)
+                    .setContentText(needs ? (!cleanText(h.message).isEmpty() ? cleanText(h.message) : "Tap to see the tasks") : "Tap to watch")
+                    .setStyle(inbox)
+                    .setOnlyAlertOnce(!alert)
+                    .setCategory(needs ? NotificationCompat.CATEGORY_REMINDER : NotificationCompat.CATEGORY_PROGRESS)
+                    .setPriority(alert ? NotificationCompat.PRIORITY_HIGH : NotificationCompat.PRIORITY_LOW);
+            if (needs) {
+                b.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                        .setPublicVersion(new NotificationCompat.Builder(c, CH_NEEDS_YOU).setSmallIcon(R.drawable.notification)
+                                .setContentTitle("An agent needs you").build());
+                if (h.declinable) b.addAction(0, "I can't", serviceIntent(c, RelayAgentService.ACTION_CANT, 2));
+            }
+            b.addAction(0, "Stop all", serviceIntent(c, RelayAgentService.ACTION_STOP, 1));
+            return b.build();
+        }
         if (needs) {
             String message = !cleanText(h.message).isEmpty() ? cleanText(h.message) : bot + " needs you on " + host;
             b.setContentTitle(bot + " needs you")
@@ -165,11 +205,15 @@ final class RelayAgentNotifications {
 
     /** D3: the hand-over outlived the service's cap; the hand-over stays open and this stays. */
     static void needsYouPlain(int account, String bot, String message) {
+        needsYouPlain(account, bot, message, "");
+    }
+
+    static void needsYouPlain(int account, String bot, String message, String task) {
         Context c = context();
         bot = botName(bot);
         message = cleanText(message);
         post(ID_NEEDS_YOU_PLAIN, plain(c, CH_NEEDS_YOU, bot + " needs you", !message.isEmpty() ? message : "Open Relay to finish on the page.")
-                .setContentIntent(watchIntent(c, account, "request")).setCategory(NotificationCompat.CATEGORY_REMINDER).build());
+                .setContentIntent(watchIntent(c, account, "request", task)).setCategory(NotificationCompat.CATEGORY_REMINDER).build());
     }
 
     /** §6.2: the fallback (no service) while Relay is in the background. */
@@ -219,14 +263,33 @@ final class RelayAgentNotifications {
 
     /** §5.1 / D6: attention started while a dialog window is on top (the pill and glow are not over it). */
     static void headsUpNeedsYou(int account, String bot, String message) {
+        headsUpNeedsYou(account, bot, message, "");
+    }
+
+    /** Parallel tasks: a heads-up per task ("Vitalik · flights needs you"); its tap watches that task. */
+    static void headsUpNeedsYou(int account, String bot, String message, String task) {
         Context c = context();
         bot = botName(bot);
-        post(ID_HEADS_UP, plain(c, CH_NEEDS_YOU, bot + " needs you", cleanText(message))
-                .setContentIntent(watchIntent(c, account, "request")).setPriority(NotificationCompat.PRIORITY_HIGH)
+        int id = headsUpId(account, task);
+        HEADS_UP.add(id);
+        post(id, plain(c, CH_NEEDS_YOU, bot + " needs you", cleanText(message))
+                .setContentIntent(watchIntent(c, account, "request", task)).setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_REMINDER).build());
     }
 
+    private static final java.util.Set<Integer> HEADS_UP = java.util.Collections.synchronizedSet(new java.util.HashSet<Integer>());
+
     static void cancelHeadsUp() {
         cancel(ID_HEADS_UP);
+        synchronized (HEADS_UP) {
+            for (Integer id : HEADS_UP) cancel(id);
+            HEADS_UP.clear();
+        }
+    }
+
+    static void cancelHeadsUp(int account, String task) {
+        int id = headsUpId(account, task);
+        HEADS_UP.remove(id);
+        cancel(id);
     }
 }
