@@ -832,6 +832,18 @@ public class MattermostClient {
         return object != null ? object : new JsonObject();
     }
 
+    /**
+     * {@code POST /posts/{post_id}/actions/{action_id}}: a message-attachment button or menu (docs/relay-post-actions.md).
+     * The body is {@code {}}, or carries {@code selected_option} (menus) and {@code cookie} (actions of ephemeral posts),
+     * as iOS MattermostKit's {@code performPostAction}. The answer is {@code {"status":"OK","trigger_id":…}}.
+     */
+    public JsonObject performPostAction(String postId, String actionId, String selectedOption, String cookie) throws MattermostException {
+        JsonObject body = org.telegram.relay.mattermost.actions.PostActionPayload.actionBody(selectedOption, cookie);
+        Response response = execute(new Request("POST", UrlCodec.path("posts", postId, "actions", actionId)).json(body));
+        JsonObject object = Json.parseObjectOrNull(response.text());
+        return object != null ? object : new JsonObject();
+    }
+
     /** {@code GET /channels/{id}/timezones}: the distinct time zones of a channel's members. */
     public List<String> channelTimezones(String channelId) throws MattermostException {
         Response response = execute(new Request("GET", UrlCodec.path("channels", channelId, "timezones")));

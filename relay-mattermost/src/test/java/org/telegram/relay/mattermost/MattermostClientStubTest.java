@@ -193,6 +193,18 @@ public class MattermostClientStubTest {
     }
 
     @Test
+    public void performPostActionPostsTheActionBody() throws Exception {
+        client.setToken("t");
+        com.google.gson.JsonObject answer = client.performPostAction("post1", "once", null, null);
+        assertEquals("POST", last().method);
+        assertEquals("/api/v4/posts/post1/actions/once", last().uri);
+        assertEquals("{}", new String(last().body, UTF8));
+        assertEquals("OK", answer.get("status").getAsString());
+        client.performPostAction("post1", "menu", "v2", "ck");
+        assertEquals("{\"selected_option\":\"v2\",\"cookie\":\"ck\"}", new String(last().body, UTF8));
+    }
+
+    @Test
     public void pingReadsVersionHeader() throws Exception {
         assertEquals("11.7.14", client.ping(true).getServerVersion().toString());
         assertEquals("get_server_status=true", last().rawQuery);

@@ -175,7 +175,7 @@ final class RelayConvert {
             RelayForwards.setHeader(m, forwarded, account, usersOut);
         }
         if (part == layout.textPart) {
-            FormattedText text = format(messageText(forwarded != null ? forwarded : post));
+            FormattedText text = formatWithAttachments(forwarded != null ? forwarded : post);
             m.message = text.getText();
             ArrayList<TLRPC.MessageEntity> entities = entities(text);
             RelayEmoji.of(account).addCustomEmojiEntities(text, entities); // A7c: custom emoji images in text
@@ -189,6 +189,9 @@ final class RelayConvert {
                 // Polish 2a (QA-16): Telegram counts a mention (the chat list's "@") only for mentioned messages that
                 // are also "media unread" (MessagesStorage.putMessages); a read message is not counted either way.
                 m.media_unread = true;
+            }
+            if (forwarded == null) {
+                RelayPostActions.apply(account, post, directMessage, m); // buttons under posts (docs/relay-post-actions.md)
             }
         } else {
             m.message = "";
@@ -355,6 +358,106 @@ final class RelayConvert {
             }
         }
         return out.toString();
+    }
+
+    /**
+     * The post's text with its message attachments as cards (iOS {@code AttachmentConverter}): each attachment's
+     * pretext, then a block quote (standing in for Mattermost's colour bar; Telegram has no per-quote colour) with the
+     * author, the title (a link with {@code title_link}), the text, the fields and the footer (italic). Same content as
+     * {@link #messageText}, which previews and notifications keep using.
+     */
+    private FormattedText formatWithAttachments(Post post) {
+        JsonElement raw = post.props != null ? post.props.get("attachments") : null;
+        if (raw == null || !raw.isJsonArray() || ((JsonArray) raw).size() == 0) {
+            return format(messageText(post));
+        }
+        StringBuilder text = new StringBuilder();
+        List<TextEntity> entities = new ArrayList<>();
+        String message = post.message != null ? post.message : "";
+        if (!message.trim().isEmpty()) {
+            appendFormatted(text, entities, format(message), false);
+        }
+        for (JsonElement element : (JsonArray) raw) {
+            if (!element.isJsonObject()) {
+                continue;
+            }
+            JsonObject a = element.getAsJsonObject();
+            String pretext = string(a, "pretext").trim();
+            if (!pretext.isEmpty()) {
+                separate(text);
+                appendFormatted(text, entities, format(pretext), false);
+            }
+            StringBuilder body = new StringBuilder();
+            String author = string(a, "author_name").trim();
+            if (!author.isEmpty()) {
+                String link = string(a, "author_link").trim();
+                appendLine(body, link.isEmpty() ? "**" + author + "**" : "**[" + author + "](" + link + ")**");
+            }
+            String title = string(a, "title").trim();
+            if (!title.isEmpty()) {
+                String link = string(a, "title_link").trim();
+                appendLine(body, link.isEmpty() ? "**" + title + "**" : "**[" + title + "](" + link + ")**");
+            }
+            appendLine(body, string(a, "text"));
+            JsonElement fields = a.get("fields");
+            if (fields != null && fields.isJsonArray()) {
+                for (JsonElement f : (JsonArray) fields) {
+                    if (f.isJsonObject()) {
+                        String name = string(f.getAsJsonObject(), "title").trim();
+                        String value = string(f.getAsJsonObject(), "value").trim();
+                        appendLine(body, name.isEmpty() ? value : value.isEmpty() ? "**" + name + "**" : "**" + name + ":** " + value);
+                    }
+                }
+            }
+            String footer = string(a, "footer").trim();
+            if (body.length() == 0 && footer.isEmpty() && !hasActions(a) && string(a, "image_url").isEmpty()) {
+                appendLine(body, string(a, "fallback"));
+            }
+            if (body.length() == 0 && footer.isEmpty()) {
+                continue;
+            }
+            separate(text);
+            int quoteStart = text.length();
+            int quoteIndex = entities.size();
+            if (body.length() > 0) {
+                appendFormatted(text, entities, format(body.toString()), true);
+            }
+            if (!footer.isEmpty()) {
+                if (text.length() > quoteStart) {
+                    text.append('\n');
+                }
+                int start = text.length();
+                text.append(footer);
+                entities.add(TextEntity.of(TextEntity.Type.ITALIC, start, footer.length()));
+            }
+            if (text.length() > quoteStart) {
+                entities.add(quoteIndex, TextEntity.of(TextEntity.Type.BLOCKQUOTE, quoteStart, text.length() - quoteStart));
+            }
+        }
+        return new FormattedText(text.toString(), entities);
+    }
+
+    private static boolean hasActions(JsonObject attachment) {
+        JsonElement actions = attachment.get("actions");
+        return actions != null && actions.isJsonArray() && ((JsonArray) actions).size() > 0;
+    }
+
+    private static void separate(StringBuilder text) {
+        if (text.length() > 0 && text.charAt(text.length() - 1) != '\n') {
+            text.append('\n');
+        }
+    }
+
+    /** Appends formatted text, shifting its entities; inside a quote its own quotes are dropped (Telegram doesn't nest them). */
+    private static void appendFormatted(StringBuilder text, List<TextEntity> entities, FormattedText piece, boolean inQuote) {
+        int offset = text.length();
+        text.append(piece.getText());
+        for (TextEntity e : piece.getEntities()) {
+            if (inQuote && e.getType() == TextEntity.Type.BLOCKQUOTE) {
+                continue;
+            }
+            entities.add(e.withRange(e.getOffset() + offset, e.getLength()));
+        }
     }
 
     private static void appendLine(StringBuilder block, String line) {

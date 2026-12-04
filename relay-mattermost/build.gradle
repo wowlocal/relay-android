@@ -18,9 +18,9 @@ java {
     targetCompatibility = JavaVersion.VERSION_17
 }
 
-// Build outputs on the fast external disk when it is mounted (shared with the Android build).
+// Build outputs under ~/relay-builds/relay-android/build when it exists (shared with the Android build).
 // A worktree points it elsewhere: RELAY_BUILD_ROOT or -Prelay.buildRoot (then <root>/relay-mattermost).
-def externalBuildRoot = file(System.getenv('RELAY_BUILD_ROOT') ?: findProperty('relay.buildRoot') ?: '/Volumes/X5/relay-android/build')
+def externalBuildRoot = file(System.getenv('RELAY_BUILD_ROOT') ?: findProperty('relay.buildRoot') ?: new File(System.getProperty('user.home'), 'relay-builds/relay-android/build').path)
 if (externalBuildRoot.isDirectory()) {
     layout.buildDirectory = new File(externalBuildRoot, 'relay-mattermost')
 }

@@ -157,6 +157,7 @@ final class RelayHandlers {
         RelayEmoji.register(map);
         RelayReactions.register(map);
         RelayComposer.register(map);
+        RelayPostActions.register(map); // buttons under posts: messages.getBotCallbackAnswer (docs/relay-post-actions.md)
         RelayProfile.register(map);
         RelayNotifications.register(map);
 
