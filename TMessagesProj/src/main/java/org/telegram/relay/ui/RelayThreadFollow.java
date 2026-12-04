@@ -62,6 +62,11 @@ public final class RelayThreadFollow {
         }
     }
 
+    /** The footer state a root carries now, or null. */
+    public static FooterState footerState(int account, long dialogId, int messageId) {
+        return footer.get(key(account, dialogId, messageId));
+    }
+
     /** The live footer state of a root in a bot's DM, or null. */
     public static FooterState footerState(int account, MessageObject message) {
         if (!RelayConfig.ENABLED || message == null || message.messageOwner == null || footer.isEmpty()) {

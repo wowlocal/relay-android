@@ -262,6 +262,7 @@ final class RelayAgentTurns {
             deliverTyping(channel, bot, botTlId, rootId, new TLRPC.TL_sendMessageTypingAction());
             mirrored.put(channel.id, new Mirrored(botTlId, rootId));
         }
+        reconcile(); // a silent turn coming back to life shows at once, not at the next tick
         ensureTicking();
     }
 
@@ -321,27 +322,48 @@ final class RelayAgentTurns {
             return;
         }
         ticking = true;
-        live.bridge.postDelayed(this::tick, 1000);
-    }
-
-    private void tick() {
-        boolean busy;
         try {
-            busy = reconcile();
-        } catch (Throwable t) {
-            RelayConfig.logError(TAG, "agent: reconcile", t);
-            busy = false;
-        }
-        if (busy) {
             live.bridge.postDelayed(this::tick, 1000);
-        } else {
-            ticking = false;
+        } catch (Throwable t) {
+            ticking = false; // the bridge is shutting down
         }
     }
 
     /**
-     * Writes each turn's footer state on its root, ends mirrored typing with the turn, and reports answers. True while
-     * some turn still changes with time.
+     * The 1 s loop while some turn changes with time. Whatever ends it clears the flag, so the next event starts it
+     * again. Events and ticks run on the one bridge executor, so no event can slip in between the last reconcile and
+     * the flag reset (iOS looks once more before leaving because its events run concurrently).
+     */
+    private void tick() {
+        boolean again = false;
+        try {
+            again = reconcile();
+        } catch (Throwable t) {
+            RelayConfig.logError(TAG, "agent: reconcile", t);
+        } finally {
+            ticking = false;
+            if (again) {
+                ensureTicking();
+            }
+        }
+    }
+
+    /** Some turn still changes with time (an active one, or one that answered within the last 10 s). */
+    private boolean busy(long now) {
+        for (Turn turn : turns.turns()) {
+            Phase phase = turns.phase(turn, now);
+            if (phase.isActive() || phase == Phase.ANSWERED && turn.lastAnswerAt() != null && now - turn.lastAnswerAt() < 10_000) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Writes each turn's footer state on its root ({@link AgentTurns#footer}), ends mirrored typing with the turn, and
+     * reports answers. The state written is compared with what the root carries now (not with what this loop wrote
+     * last), and the ID map is read in the same pass; everything runs on the serial bridge executor, so the last pass
+     * writes the latest state. True while some turn still changes with time.
      */
     boolean reconcile() {
         if (turns == null) {
@@ -351,33 +373,19 @@ final class RelayAgentTurns {
             turns.connectionLost();
         }
         long now = now();
-        boolean busy = false;
+        Set<String> current = new HashSet<>();
         for (Turn turn : turns.turns()) {
+            current.add(turn.channelId);
             Phase phase = turns.phase(turn, now);
+            AgentTurns.Footer footer = turns.footer(turn, now);
             Channel channel = channel(turn.channelId);
             int root = channel != null ? path.history.localIdOf(turn.channelId, turn.rootPostId) : 0;
             if (root == 0) {
                 continue;
             }
             long dialogId = path.directory.dialogId(channel);
-            if (phase.isActive() || phase == Phase.ANSWERED && turn.lastAnswerAt() != null && now - turn.lastAnswerAt() < 10_000) {
-                busy = true;
-            }
-            FooterState state;
-            switch (phase) {
-                case WAITING:
-                case WORKING:
-                    state = turn.answeredFlat() ? null : FooterState.REPLYING;
-                    break;
-                case SILENT:
-                    state = turn.threadReplyCount() == 0 && !turn.answeredFlat() ? FooterState.NO_REPLY : null;
-                    break;
-                default:
-                    state = null;
-                    break;
-            }
             Shown previous = shown.get(turn.channelId);
-            if (previous != null && previous.phase.isActive() && phase == Phase.ANSWERED && !turn.answeredFlat()) {
+            if (previous != null && previous.root == root && previous.phase.isActive() && phase == Phase.ANSWERED && !turn.answeredFlat()) {
                 RelayThreadFollow.answered(account.account, dialogId, root);
             }
             if (!phase.isActive()) {
@@ -386,24 +394,16 @@ final class RelayAgentTurns {
                     deliverTyping(channel, turn.botUserId, m.botTlId, m.root, new TLRPC.TL_sendMessageCancelAction());
                 }
             }
-            if (previous == null || previous.root != root || previous.state != state) {
-                if (previous != null && previous.root != root && previous.state != null) {
-                    RelayThreadFollow.setFooterState(account.account, previous.dialogId, previous.root, null);
-                    reemit(channel, previous.root);
-                }
-                if (previous != null && previous.root == root || state != null) {
-                    RelayThreadFollow.setFooterState(account.account, dialogId, root, state);
-                    reemit(channel, root);
-                    RelayConfig.log(TAG, "agent: " + turn.rootPostId + " " + phase + " -> footer " + state);
-                }
+            if (previous != null && previous.root != root) {
+                writeState(channel, previous.dialogId, previous.root, null);
+            }
+            FooterState state = footer == null ? null : footer == AgentTurns.Footer.REPLYING ? FooterState.REPLYING : FooterState.NO_REPLY;
+            if (writeState(channel, dialogId, root, state)) {
+                RelayConfig.log(TAG, "agent: " + turn.rootPostId + " " + phase + " -> footer " + state);
             }
             shown.put(turn.channelId, new Shown(root, dialogId, state, phase));
         }
-        // Turns that ended (a deleted root): their footer and mirrored typing go too.
-        Set<String> current = new HashSet<>();
-        for (Turn turn : turns.turns()) {
-            current.add(turn.channelId);
-        }
+        // A turn that ended (a slash command, a deleted root): its root carries nothing any more, its typing goes.
         for (String channelId : new ArrayList<>(shown.keySet())) {
             if (current.contains(channelId)) {
                 continue;
@@ -411,17 +411,26 @@ final class RelayAgentTurns {
             Shown gone = shown.remove(channelId);
             Mirrored m = mirrored.remove(channelId);
             Channel channel = channel(channelId);
-            if (gone.state != null) {
-                RelayThreadFollow.setFooterState(account.account, gone.dialogId, gone.root, null);
-                if (channel != null) {
-                    reemit(channel, gone.root);
+            if (channel != null) {
+                writeState(channel, gone.dialogId, gone.root, null);
+                if (m != null) {
+                    deliverTyping(channel, path.directory.dmUser(channel), m.botTlId, m.root, new TLRPC.TL_sendMessageCancelAction());
                 }
-            }
-            if (m != null && channel != null) {
-                deliverTyping(channel, path.directory.dmUser(channel), m.botTlId, m.root, new TLRPC.TL_sendMessageCancelAction());
+            } else {
+                RelayThreadFollow.setFooterState(account.account, gone.dialogId, gone.root, null);
             }
         }
-        return busy;
+        return busy(now);
+    }
+
+    /** Sets a root's footer state when it differs from what the root carries, re-sending the root. True when changed. */
+    private boolean writeState(Channel channel, long dialogId, int root, FooterState state) {
+        if (RelayThreadFollow.footerState(account.account, dialogId, root) == state) {
+            return false;
+        }
+        RelayThreadFollow.setFooterState(account.account, dialogId, root, state);
+        reemit(channel, root);
+        return true;
     }
 
     /** Re-sends a root as an edit (same content) so its cell lays out again with the footer state. */

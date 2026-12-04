@@ -33,6 +33,25 @@ public final class RelayHooks {
         return request;
     }
 
+    private static final Map<TLObject, Integer> sendDates = Collections.synchronizedMap(new WeakHashMap<>());
+
+    /**
+     * Thread follow: {@code SendMessagesHelper.performSendMessageRequest} tags a send with its local message's date (when
+     * the person tapped Send). A send queued offline or resent after a relaunch carries an old date and never opens the
+     * bot's thread ({@code RelayWrite.agentSent}).
+     */
+    public static void tagSendDate(TLObject request, org.telegram.messenger.MessageObject message) {
+        if (RelayConfig.ENABLED && request != null && message != null && message.messageOwner != null && message.messageOwner.date != 0) {
+            sendDates.put(request, message.messageOwner.date);
+        }
+    }
+
+    /** The local message's date of a send (seconds, {@code ConnectionsManager} time), or 0 when untagged. */
+    static int taggedSendDate(TLObject request) {
+        Integer date = sendDates.get(request);
+        return date != null ? date : 0;
+    }
+
     static long taggedDialog(TLObject request) {
         Long dialogId = dialogTags.get(request);
         return dialogId != null ? dialogId : 0;

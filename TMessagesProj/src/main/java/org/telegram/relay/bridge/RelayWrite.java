@@ -257,10 +257,14 @@ final class RelayWrite {
     /**
      * Thread follow (docs/relay/THREAD-FOLLOW.md): the person's post to a bot's DM starts an agent turn and, for a bot
      * known to answer in threads, may open the thread. Runs after this write answered, so the client has the post
-     * before its root is re-sent with the footer state.
+     * before its root is re-sent with the footer state. Only a send made just now opens: its local message (tagged
+     * by {@code SendMessagesHelper}) under 5 s old, so a send queued offline or resent after a relaunch never does;
+     * the confirmation time is measured from this attempt's start.
      */
-    private void agentSent(Channel channel, Post post, long sendStartedAt) {
-        double elapsed = System.currentTimeMillis() - sendStartedAt;
+    private void agentSent(Channel channel, Post post, TLObject request, long attemptStartedAt) {
+        int tappedAt = RelayHooks.taggedSendDate(request);
+        int sinceTap = org.telegram.tgnet.ConnectionsManager.getInstance(account.account).getCurrentTime() - tappedAt;
+        Double elapsed = tappedAt != 0 && sinceTap < 5 ? (double) (System.currentTimeMillis() - attemptStartedAt) : null;
         live.agents.sentHere(post.id);
         bridge.post(() -> live.agents.ownPostSent(channel, post, elapsed));
     }
@@ -386,8 +390,8 @@ final class RelayWrite {
     // MARK: - Text
 
     TLObject sendMessage(TLRPC.TL_messages_sendMessage r) {
-        long sendStartedAt = System.currentTimeMillis(); // thread follow: Send → the server's confirmation
         return enqueue("sendMessage", job -> {
+            long attemptStartedAt = System.currentTimeMillis(); // thread follow: this attempt → the server's confirmation
             Channel channel = channelOf(r.peer);
             if (channel == null) {
                 return peerInvalid();
@@ -396,7 +400,7 @@ final class RelayWrite {
             Post post = createPost(channel.id, markdown(r.message, r.entities), root, null, null, r.random_id);
             RelayConfig.log(TAG, "sent " + post.id + " to " + channel.name + (root.isEmpty() ? "" : " in thread " + root));
             TLObject answer = sent(channel, post, single(r.random_id));
-            agentSent(channel, post, sendStartedAt);
+            agentSent(channel, post, r, attemptStartedAt);
             return answer;
         });
     }
@@ -812,8 +816,8 @@ final class RelayWrite {
     }
 
     TLObject sendMedia(TLRPC.TL_messages_sendMedia r) {
-        long sendStartedAt = System.currentTimeMillis(); // thread follow
         return enqueue("sendMedia", job -> {
+            long attemptStartedAt = System.currentTimeMillis(); // thread follow
             Channel channel = channelOf(r.peer);
             if (channel == null) {
                 return peerInvalid();
@@ -835,7 +839,7 @@ final class RelayWrite {
             Post post = createPost(channel.id, markdown(r.message, r.entities), root, fileIds, upload.props, r.random_id);
             RelayConfig.log(TAG, "sent media post " + post.id + " to " + channel.name);
             TLObject answer = sent(channel, post, single(r.random_id));
-            agentSent(channel, post, sendStartedAt);
+            agentSent(channel, post, r, attemptStartedAt);
             return answer;
         });
     }
@@ -860,8 +864,8 @@ final class RelayWrite {
     }
 
     TLObject sendMultiMedia(TLRPC.TL_messages_sendMultiMedia r) {
-        long sendStartedAt = System.currentTimeMillis(); // thread follow
         return enqueue("sendMultiMedia", job -> {
+            long attemptStartedAt = System.currentTimeMillis(); // thread follow
             Channel channel = channelOf(r.peer);
             if (channel == null) {
                 return peerInvalid();
@@ -900,7 +904,7 @@ final class RelayWrite {
             }
             RelayConfig.log(TAG, "sent album post " + post.id + " (" + fileIds.size() + " files) to " + channel.name);
             TLObject answer = sent(channel, post, randoms);
-            agentSent(channel, post, sendStartedAt);
+            agentSent(channel, post, r, attemptStartedAt);
             return answer;
         });
     }
