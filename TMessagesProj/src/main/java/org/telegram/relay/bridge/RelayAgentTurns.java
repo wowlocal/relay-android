@@ -140,15 +140,26 @@ final class RelayAgentTurns {
         }
         User user = account.cachedUser(partner);
         if (user == null) {
-            try {
-                account.ensureUsers(Collections.singletonList(partner));
-            } catch (Throwable t) {
-                return null;
+            // Not cached yet (rare: DM partners are loaded with the chat list). Fetched off the serial executor; this
+            // event goes by, the next one sees it.
+            if (fetching.add(partner)) {
+                org.telegram.messenger.Utilities.globalQueue.postRunnable(() -> {
+                    try {
+                        account.ensureUsers(Collections.singletonList(partner));
+                    } catch (Throwable t) {
+                        RelayConfig.logError(TAG, "agent: user " + partner, t);
+                    } finally {
+                        live.bridge.post(() -> fetching.remove(partner));
+                    }
+                });
             }
-            user = account.cachedUser(partner);
+            return null;
         }
-        return user != null && user.isBot ? partner : null;
+        return user.isBot ? partner : null;
     }
+
+    /** DM partners being fetched (bridge executor). */
+    private final Set<String> fetching = new HashSet<>();
 
     private Channel channel(String channelId) {
         try {
@@ -177,11 +188,12 @@ final class RelayAgentTurns {
     }
 
     /**
-     * The person's own top-level post in a bot's DM: from this device's send ({@code sendElapsedMs}: Send to the
-     * server's answer) or from elsewhere (null).
+     * The person's own post in a bot's DM: from this device's send ({@code sendElapsedMs}: Send to the server's answer,
+     * null when not a send made just now) or from elsewhere (null). A top-level post starts a turn; a reply in one of the
+     * DM's threads makes that thread the turn (a follow-up: nothing opens).
      */
     void ownPostSent(Channel channel, Post post, Double sendElapsedMs) {
-        if (post == null || post.isReply() || post.type != null && !post.type.isEmpty()) {
+        if (post == null || post.type != null && !post.type.isEmpty()) {
             return;
         }
         String bot = agentBot(channel);
@@ -189,13 +201,15 @@ final class RelayAgentTurns {
             return;
         }
         AgentTurns turns = turns();
+        if (post.isReply()) {
+            turns.ownReplyPosted(channel.id, bot, post.id, post.rootId, now());
+            RelayConfig.log(TAG, "agent: follow-up " + post.id + " in the thread of " + post.rootId);
+            reconcile();
+            ensureTicking();
+            return;
+        }
         if (turns.style(bot) == null && inferred.add(bot)) {
-            ReplyStyle style = inferStyle(channel, bot);
-            if (style != null) {
-                RelayConfig.log(TAG, "agent: " + bot + " answers in " + style.raw + " (from the stored history)");
-                turns.setStyle(style, bot);
-                saveStyles();
-            }
+            inferStyle(channel, bot);
         }
         boolean hasFiles = post.fileIds != null && !post.fileIds.isEmpty();
         List<Effect> effects = turns.ownRootPosted(channel.id, bot, post.id, post.message, now(), sendElapsedMs, hasFiles);
@@ -231,7 +245,7 @@ final class RelayAgentTurns {
     }
 
     void edited(Channel channel, Post post) {
-        if (post == null || channel == null || account.session.userId.equals(post.userId) || agentBot(channel) == null || turns == null) {
+        if (turns == null || post == null || channel == null || account.session.userId.equals(post.userId) || agentBot(channel) == null) {
             return;
         }
         turns.botEdited(channel.id, post.id, post.message, now());
@@ -239,7 +253,7 @@ final class RelayAgentTurns {
     }
 
     void deleted(Channel channel, Post post) {
-        if (post == null || channel == null || turns == null || agentBot(channel) == null) {
+        if (turns == null || post == null || channel == null || agentBot(channel) == null) {
             return;
         }
         turns.postDeleted(channel.id, post.id);
@@ -352,7 +366,8 @@ final class RelayAgentTurns {
     private boolean busy(long now) {
         for (Turn turn : turns.turns()) {
             Phase phase = turns.phase(turn, now);
-            if (phase.isActive() || phase == Phase.ANSWERED && turn.lastAnswerAt() != null && now - turn.lastAnswerAt() < 10_000) {
+            if (phase.isActive() || phase == Phase.ANSWERED && turn.lastAnswerAt() != null && now - turn.lastAnswerAt() < 10_000
+                    || turn.answeredFlatUnsettled()) { // settle still has to commit "flat"
                 return true;
             }
         }
@@ -373,6 +388,13 @@ final class RelayAgentTurns {
             turns.connectionLost();
         }
         long now = now();
+        // What ended turns teach (a turn that answered flat and stayed without a thread reply: the bot is flat).
+        for (Effect effect : turns.settle(now)) {
+            if (effect.type == Effect.Type.STYLE_LEARNED) {
+                RelayConfig.log(TAG, "agent: " + effect.botUserId + " answers in " + effect.style.raw + " (the turn ended flat)");
+                saveStyles();
+            }
+        }
         Set<String> current = new HashSet<>();
         for (Turn turn : turns.turns()) {
             current.add(turn.channelId);
@@ -446,29 +468,59 @@ final class RelayAgentTurns {
         }
     }
 
-    /** A bot's style from the stored DM: a reply of the bot in the thread of the person's own post. */
-    private ReplyStyle inferStyle(Channel channel, String bot) {
-        try {
-            PostList list = account.client.posts(channel.id, PostsQuery.latest(100));
-            if (list == null || list.posts == null) {
-                return null;
-            }
-            for (Post post : list.posts.values()) {
-                if (!bot.equals(post.userId) || !post.isReply() || post.isDeleted()) {
-                    continue;
-                }
-                Post root = list.posts.get(post.rootId);
-                if (root == null) {
-                    root = path.history.cachedPost(post.rootId);
-                }
-                if (root != null && account.session.userId.equals(root.userId)) {
-                    return ReplyStyle.THREAD;
-                }
-            }
-        } catch (Throwable t) {
-            RelayConfig.logError(TAG, "agent: style of " + bot + " from the history", t);
-            inferred.remove(bot); // try again on the next send
+    /**
+     * A bot's style from the stored DM: a reply of the bot in the thread of the person's own post. The bridge's post
+     * cache answers at once; otherwise the DM's newest 100 posts are read off the serial executor and the style, if
+     * found, applies from the next event on (this send then waits for the bot's first reply, as for an unknown bot).
+     */
+    private void inferStyle(Channel channel, String bot) {
+        if (threadEvidence(path.history.cachedPosts(channel.id), bot)) {
+            learnFromHistory(bot);
+            return;
         }
-        return null;
+        org.telegram.messenger.Utilities.globalQueue.postRunnable(() -> {
+            boolean thread;
+            try {
+                PostList list = account.client.posts(channel.id, PostsQuery.latest(100));
+                thread = list != null && list.posts != null && threadEvidence(new ArrayList<>(list.posts.values()), bot);
+            } catch (Throwable t) {
+                RelayConfig.logError(TAG, "agent: style of " + bot + " from the history", t);
+                live.bridge.post(() -> inferred.remove(bot)); // try again on the next send
+                return;
+            }
+            if (thread) {
+                live.bridge.post(() -> learnFromHistory(bot));
+            }
+        });
+    }
+
+    private boolean threadEvidence(List<Post> posts, String bot) {
+        Map<String, Post> byId = new HashMap<>();
+        for (Post post : posts) {
+            byId.put(post.id, post);
+        }
+        for (Post post : posts) {
+            if (!bot.equals(post.userId) || !post.isReply() || post.isDeleted()) {
+                continue;
+            }
+            Post root = byId.get(post.rootId);
+            if (root == null) {
+                root = path.history.cachedPost(post.rootId);
+            }
+            if (root != null && account.session.userId.equals(root.userId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Bridge executor: the stored DM shows the bot answering in threads (live evidence learned since wins). */
+    private void learnFromHistory(String bot) {
+        if (turns().style(bot) != null) {
+            return;
+        }
+        RelayConfig.log(TAG, "agent: " + bot + " answers in thread (from the stored history)");
+        turns().setStyle(ReplyStyle.THREAD, bot);
+        saveStyles();
     }
 }

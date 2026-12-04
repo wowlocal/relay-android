@@ -55,10 +55,32 @@ public final class RelayThreadFollow {
 
     /** Bridge: the footer state of a root (null clears it); the bridge then re-sends the root so its cell lays out again. */
     public static void setFooterState(int account, long dialogId, int messageId, FooterState state) {
-        if (state == null) {
-            footer.remove(key(account, dialogId, messageId));
-        } else {
-            footer.put(key(account, dialogId, messageId), state);
+        FooterState before = state == null ? footer.remove(key(account, dialogId, messageId)) : footer.put(key(account, dialogId, messageId), state);
+        if (before != state) {
+            AndroidUtilities.runOnUIThread(() -> refreshOpenThreads(account, dialogId, messageId));
+        }
+    }
+
+    /**
+     * The thread of a root whose state changed, when open (anywhere in the stack): its empty-thread header ("Vitalik is
+     * working on a reply…" or "No replies here yet") follows, so it never stays "working" after the turn ended.
+     */
+    private static void refreshOpenThreads(int account, long dialogId, int rootId) {
+        BaseFragment last = LaunchActivity.getLastFragment();
+        if (last == null || last.getParentLayout() == null) {
+            return;
+        }
+        for (BaseFragment fragment : new java.util.ArrayList<>(last.getParentLayout().getFragmentStack())) {
+            if (fragment instanceof ChatActivity) {
+                ChatActivity chat = (ChatActivity) fragment;
+                if (chat.getCurrentAccount() == account && chat.getDialogId() == dialogId && chat.isThreadChat() && chat.getThreadId() == rootId) {
+                    try {
+                        chat.updateReplyMessageHeader(true);
+                    } catch (Throwable t) {
+                        RelayConfig.logError(TAG, "thread header " + rootId, t);
+                    }
+                }
+            }
         }
     }
 
@@ -118,6 +140,7 @@ public final class RelayThreadFollow {
     }
 
     private static final ConcurrentHashMap<String, Boolean> bots = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Long> unknownBots = new ConcurrentHashMap<>();
 
     /**
      * True when a Telegram user is a Mattermost bot account ({@code is_bot}; Relay's TL users never set {@code bot}, so
@@ -129,60 +152,91 @@ public final class RelayThreadFollow {
         if (cached != null) {
             return cached;
         }
-        boolean bot = false;
+        Long unknownAt = unknownBots.get(key);
+        if (unknownAt != null && System.currentTimeMillis() - unknownAt < 60_000) {
+            return false; // not known a moment ago: no storage read on every typing tick
+        }
+        boolean bot;
         try {
             org.telegram.relay.account.RelayAccount a = org.telegram.relay.account.RelayAccount.get(account);
             String mmId = a != null ? a.db().mmId(org.telegram.relay.account.RelayDatabase.KIND_USER, userTlId) : null;
             org.telegram.relay.mattermost.model.User user = mmId != null ? a.cachedUser(mmId) : null;
             if (user == null) {
-                return false; // not known yet: asked again next time
+                unknownBots.put(key, System.currentTimeMillis()); // not cached yet: asked again in a minute
+                return false;
             }
             bot = user.isBot;
         } catch (Throwable t) {
+            unknownBots.put(key, System.currentTimeMillis());
             return false;
         }
         bots.put(key, bot);
+        unknownBots.remove(key);
         return bot;
     }
 
     // MARK: - Events (from the bridge)
 
-    /** Open the thread of the person's post, if they are still on that DM screen and not doing something there. */
+    /** Debug builds: extra latency before the automatic open's round trip is handled ({@code DEBUG_AGENT thread-open-delay}). */
+    public static volatile long debugOpenDelayMs;
+
+    /**
+     * Open the thread of the person's post, if they are still on that DM screen and not doing something there. The
+     * guards run again right before the thread is shown (after the {@code getDiscussionMessage} round trip). A refused
+     * open is not retried: the turn's {@code openRequested} is set, so nothing opens later for that post (the footer
+     * still shows the bot's work).
+     */
     public static void openThread(int account, long dialogId, int rootId, boolean afterSend) {
         AndroidUtilities.runOnUIThread(() -> {
-            ChatActivity chat = frontmostChat(account, dialogId);
-            if (chat == null || chat.isThreadChat()) {
-                RelayConfig.log(TAG, "open thread " + rootId + " of " + dialogId + ": not on the DM screen");
-                return;
-            }
-            // Never while the person does something here: a follow-up being typed, a recording, a selection, a search.
-            ChatActivityEnterView enter = chat.getChatActivityEnterView();
-            ActionBar actionBar = chat.getActionBar();
-            CharSequence text = enter != null ? enter.getFieldText() : null;
-            boolean busy = text != null && text.length() > 0 || enter != null && enter.isRecordingAudioVideo()
-                    || actionBar != null && (actionBar.isActionModeShowed() || actionBar.isSearchFieldVisible());
-            if (busy) {
-                RelayConfig.log(TAG, "open thread " + rootId + " of " + dialogId + ": the person is busy on the DM screen");
+            ChatActivity chat = idleDmScreen(account, dialogId, rootId, "open");
+            if (chat == null) {
                 return;
             }
             boolean keyboardUp = chat.isKeyboardVisible();
             RelayConfig.log(TAG, "open thread " + rootId + " of " + dialogId + " (" + (afterSend ? "after send" : "first reply") + ", keyboard " + keyboardUp + ")");
             String name = botName(account, dialogId);
-            RelayThreadsUi.openThread(chat, account, dialogId, rootId, 0, thread -> {
-                if (keyboardUp) {
-                    // The keyboard stays up, so a follow-up goes to the thread.
-                    AndroidUtilities.runOnUIThread(() -> {
-                        ChatActivityEnterView field = thread.getChatActivityEnterView();
-                        if (field != null && LaunchActivity.getLastFragment() == thread) {
-                            field.setFieldFocused();
-                            field.openKeyboard();
+            RelayThreadsUi.openThread(chat, account, dialogId, rootId, 0,
+                    () -> idleDmScreen(account, dialogId, rootId, "show") == chat,
+                    thread -> {
+                        if (keyboardUp) {
+                            // The keyboard stays up, so a follow-up goes to the thread.
+                            AndroidUtilities.runOnUIThread(() -> {
+                                ChatActivityEnterView field = thread.getChatActivityEnterView();
+                                if (field != null && LaunchActivity.getLastFragment() == thread) {
+                                    field.setFieldFocused();
+                                    field.openKeyboard();
+                                }
+                            }, 350);
                         }
-                    }, 350);
-                }
-                AndroidUtilities.runOnUIThread(() -> AndroidUtilities.makeAccessibilityAnnouncement(
-                        LocaleController.formatString(R.string.RelayAgentThreadOpened, name)), 600);
-            });
+                        AndroidUtilities.runOnUIThread(() -> AndroidUtilities.makeAccessibilityAnnouncement(
+                                LocaleController.formatString(R.string.RelayAgentThreadOpened, name)), 600);
+                    }, debugOpenDelayMs);
         });
+    }
+
+    /**
+     * The DM screen when the person is on it and not doing something there (a follow-up being typed, a recording, a
+     * selection, a search, a context menu, the attach sheet, a dialog); null otherwise (logged with {@code what}).
+     */
+    private static ChatActivity idleDmScreen(int account, long dialogId, int rootId, String what) {
+        ChatActivity chat = frontmostChat(account, dialogId);
+        if (chat == null || chat.isThreadChat()) {
+            RelayConfig.log(TAG, what + " thread " + rootId + " of " + dialogId + ": not on the DM screen");
+            return null;
+        }
+        ChatActivityEnterView enter = chat.getChatActivityEnterView();
+        ActionBar actionBar = chat.getActionBar();
+        CharSequence text = enter != null ? enter.getFieldText() : null;
+        boolean busy = text != null && text.length() > 0 || enter != null && enter.isRecordingAudioVideo()
+                || actionBar != null && (actionBar.isActionModeShowed() || actionBar.isSearchFieldVisible())
+                || chat.scrimPopupWindow != null && chat.scrimPopupWindow.isShowing()
+                || chat.chatAttachAlert != null && chat.chatAttachAlert.isShowing()
+                || chat.getVisibleDialog() != null && chat.getVisibleDialog().isShowing();
+        if (busy) {
+            RelayConfig.log(TAG, what + " thread " + rootId + " of " + dialogId + ": the person is busy on the DM screen");
+            return null;
+        }
+        return chat;
     }
 
     /** The bot answered in its thread (TalkBack, when that thread is open). */
@@ -246,6 +300,11 @@ public final class RelayThreadFollow {
         ChatActivity chat = (ChatActivity) last;
         if (chat.getCurrentAccount() != account || chat.getDialogId() != dialogId || chat.getChatMode() != 0 || chat.isInPreviewMode()
                 || chat.getParentActivity() == null) {
+            return null;
+        }
+        // Not while a screen moves: an interactive swipe back, a fragment transition.
+        org.telegram.ui.ActionBar.INavigationLayout layout = chat.getParentLayout();
+        if (layout != null && (layout.isTransitionAnimationInProgress() || layout.isSwipeInProgress())) {
             return null;
         }
         return chat;
