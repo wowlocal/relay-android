@@ -256,6 +256,28 @@ public final class AppSync {
         return layout.hasPage(app);
     }
 
+    /**
+     * The person's Hide Icon ({@code false}) / Show Icon ({@code true}) on this device, or no choice ({@code null}:
+     * the bot's record and relay.json decide). False for a widget-only app (no choice there) and when nothing changed.
+     */
+    public boolean setIconChoice(String app, Boolean shown) {
+        boolean changed;
+        synchronized (this) {
+            changed = app(app) != null && layout.setIconChoice(app, shown);
+            if (changed) cache.writeLayout(layout);
+        }
+        if (changed) {
+            note("icon " + app + ": " + (shown == null ? "default" : shown ? "show" : "hide"));
+            listener.changed();
+        }
+        return changed;
+    }
+
+    /** The app's icon is off the tab while one of its widgets is there (§21; widget-only apps too). */
+    public synchronized boolean iconHidden(String app) {
+        return layout.iconHidden(app);
+    }
+
     /** Deletes the app on the server (for every device), then here: its cache and storage. False when refused. */
     public boolean delete(String id) {
         PluginTransport.Response r = transport.request("DELETE", "v1/apps/" + id, null, REQUEST_TIMEOUT_MS);
@@ -518,7 +540,7 @@ public final class AppSync {
             String head = app.headVersion();
             if (head == null) continue;
             LayoutState.AppWidgets known = layout.manifests.get(app.id);
-            // Read again when an older parser read it (it may have missed page / opens).
+            // Read again when an older parser read it (it may have missed page / opens / show_icon).
             if (known != null && known.version.equals(head) && known.parser == AppManifest.PARSER_REVISION) continue;
             AppSnapshot snapshot = snapshot(app.id, head);
             if (snapshot == null) continue;
@@ -528,7 +550,8 @@ public final class AppSync {
                     if (snapshot.manifest().widget(before.id) == null) forgotten.add(new String[]{app.id, before.id});
                 }
             }
-            layout.manifests.put(app.id, new LayoutState.AppWidgets(head, widgets, snapshot.manifest().page, AppManifest.PARSER_REVISION));
+            layout.manifests.put(app.id, new LayoutState.AppWidgets(head, widgets, snapshot.manifest().page, snapshot.manifest().showIcon,
+                    AppManifest.PARSER_REVISION));
         }
         List<AppSummary> newestFirst = new ArrayList<AppSummary>(apps);
         Collections.sort(newestFirst, new Comparator<AppSummary>() {
@@ -538,7 +561,7 @@ public final class AppSync {
             }
         });
         List<LayoutState.AppRef> refs = new ArrayList<LayoutState.AppRef>();
-        for (AppSummary a : newestFirst) refs.add(new LayoutState.AppRef(a.id, a.updatedAt));
+        for (AppSummary a : newestFirst) refs.add(new LayoutState.AppRef(a.id, a.updatedAt, a.showIcon));
         String before = Util.toJson(layout.toJson());
         layout.reconcile(refs);
         return !before.equals(Util.toJson(layout.toJson()));
@@ -589,6 +612,22 @@ public final class AppSync {
                 for (String k : d.keys()) keys.add(k);
             }
             a.add("dataKeys", keys);
+            // Hidden app icons (§21): relay.json's show_icon, the bot's record, the person's choice, the effective rule.
+            a.addProperty("page", layout.hasPage(app.id));
+            a.addProperty("showIcon", layout.manifestShowIcon(app.id));
+            if (app.showIcon != null) {
+                a.addProperty("botShowIcon", app.showIcon);
+            } else {
+                a.add("botShowIcon", com.google.gson.JsonNull.INSTANCE);
+            }
+            Boolean choice = layout.iconChoice.get(app.id);
+            if (choice != null) {
+                a.addProperty("iconChoice", choice);
+            } else {
+                a.add("iconChoice", com.google.gson.JsonNull.INSTANCE);
+            }
+            a.addProperty("iconHidden", layout.iconHidden(app.id));
+            a.addProperty("iconOnTab", layout.items.contains(GridItem.app(app.id)));
             list.add(a);
         }
         o.add("apps", list);

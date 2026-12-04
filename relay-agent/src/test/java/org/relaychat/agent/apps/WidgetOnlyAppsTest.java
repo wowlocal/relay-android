@@ -236,7 +236,7 @@ public class WidgetOnlyAppsTest {
         assertEquals("[browser, widget:srv/status:s]", s.debugNames().toString());
         s.manifests.put("srv", withPage("v3", "status"));
         assertTrue(s.reconcile(LayoutAndGridTest.apps("srv")));
-        assertEquals("the icon is new again: on top", "[browser, app:srv, widget:srv/status:s]", s.debugNames().toString());
+        assertEquals("the icon is back (a page again): right after its last widget (§21)", "[browser, widget:srv/status:s, app:srv]", s.debugNames().toString());
         // page false while the person had removed every widget: the icon stays, as the fallback.
         s.removeWidget("srv", "status");
         s.manifests.put("srv", pageless("v4", "status"));

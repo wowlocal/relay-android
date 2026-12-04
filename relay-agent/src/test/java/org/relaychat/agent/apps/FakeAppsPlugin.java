@@ -25,6 +25,8 @@ public final class FakeAppsPlugin implements PluginTransport {
         String dataEtag = "";
         long dataUpdatedAt;
         boolean deleted;
+        /** The record's show_icon (PATCH /v1/apps/{id}); null: not set, not listed. */
+        Boolean showIcon;
         final Map<String, Map<String, String>> versions = new LinkedHashMap<String, Map<String, String>>();
         final Map<String, String> data = new LinkedHashMap<String, String>();
     }
@@ -59,6 +61,11 @@ public final class FakeAppsPlugin implements PluginTransport {
         a.data.put(key, json);
         a.dataUpdatedAt = ++now;
         a.dataEtag = "e" + now;
+    }
+
+    /** {@code PATCH /v1/apps/{id} {"show_icon": …}} (null clears); the device hears {@code app_changed kind=meta}. */
+    void setShowIcon(String id, Boolean shown) {
+        apps.get(id).showIcon = shown;
     }
 
     JsonObject event(String id, String kind) {
@@ -104,6 +111,7 @@ public final class FakeAppsPlugin implements PluginTransport {
                 o.addProperty("updated_at", a.updatedAt);
                 o.addProperty("data_etag", a.dataEtag);
                 o.addProperty("data_updated_at", a.dataUpdatedAt);
+                if (a.showIcon != null) o.addProperty("show_icon", a.showIcon);
                 list.add(o);
             }
             JsonObject out = new JsonObject();

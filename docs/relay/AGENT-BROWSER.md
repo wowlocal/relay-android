@@ -1,6 +1,6 @@
 # Relay for Android — Agent Browser (design)
 
-Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Phase 1 (B0, B1) is built on `relay-ab-p1`: §9. Phase 2 (B2, person UX) is built on `relay-ab-p2`: §10. Phase 3 (B3, browsing context) is built on `relay-ab-p3`: §11. Phase 4 (B4, bot apps and the Apps tab) is built on `relay-ab-p4`: §12. Phases 5 and 6 (B5 native helpers, B6 relay.agent) are built on `relay-ab-p5`: §13. Phase 7 (B7, widgets) is built on `relay-ab-p7`: §14. Phase 8 (B8, sign-in popups) is built on `relay-ab-p8`: §15. The end-to-end campaign is §16, the checkpoint regression §17. **Offscreen** (the bot's pages never shown over the person's screens; `AGENT-OFFSCREEN.md`) is built and **on by default** since O4 on `relay-ab-o4`: §18. Widget-only apps (`relay.json` `page: false`, a widget's `opens: false`) are on `relay-widget-only`: §20.
+Status: draft for review (2026-12-02), branch `relay-agent-browser` (from `relay` at `626a250e5`). Phase 1 (B0, B1) is built on `relay-ab-p1`: §9. Phase 2 (B2, person UX) is built on `relay-ab-p2`: §10. Phase 3 (B3, browsing context) is built on `relay-ab-p3`: §11. Phase 4 (B4, bot apps and the Apps tab) is built on `relay-ab-p4`: §12. Phases 5 and 6 (B5 native helpers, B6 relay.agent) are built on `relay-ab-p5`: §13. Phase 7 (B7, widgets) is built on `relay-ab-p7`: §14. Phase 8 (B8, sign-in popups) is built on `relay-ab-p8`: §15. The end-to-end campaign is §16, the checkpoint regression §17. **Offscreen** (the bot's pages never shown over the person's screens; `AGENT-OFFSCREEN.md`) is built and **on by default** since O4 on `relay-ab-o4`: §18. Widget-only apps (`relay.json` `page: false`, a widget's `opens: false`) are on `relay-widget-only`: §20. Hidden app icons (`relay.json` `show_icon: false`, the bot's record, the person's Hide Icon / Show Icon) are on `relay-app-icon-hidden`: §21.
 This is the build spec for the port of iOS's Relay Agent Browser. The iOS reference is
 `~/Developer/relay-calls-integration/ios-device` on branch `relay/agent-browser` at `d19e9cfb58`, which is read-only from
 here. Its complete design, wire contract and test record is `docs/relay-agent-browser.md` there (cited below as
@@ -2905,3 +2905,106 @@ widget's route shows the same.
 - After merging `relay-agent-browser` (parallel tasks, `b07d762cf`; 2026-12-04): JVM 281 tests, 0 failed;
   `:relay-agent-android:lintDebug` and the afatDebug APK built; on emulator-5554 (bob) `--widget-only` 24/24,
   `RELAY_TASKS_CASES=1,2,3,4,5,6 --tasks` 25/25, the default smoke 14/14.
+
+## 21. Hidden app icons (2026-12-04)
+
+Branch `relay-app-icon-hidden` (from `relay-agent-browser` at `f3984be35`). The owner: remove the apps' shortcuts (icon
+tiles) from the Apps tab, keep the widgets, and a tap on a widget still opens the app. Same design as iOS, the server
+plugin (0.9.3: `show_icon` on the app record, `PATCH /v1/apps/{id}`) and Hermes (0.16.0). **Code, JVM tests and a build
+only: not run on a device yet** (the lead schedules device time).
+
+### 21.1 Who hides an icon
+
+Three sources; the first that says something wins:
+
+1. **The person, per device**: Hide Icon / Show Icon, kept in the layout file (`LayoutState.iconChoice[app]`: `true`
+   shown, `false` hidden, absent no choice).
+2. **The bot's app record**: `PATCH /v1/apps/{id} {"show_icon": false|true|null}` (null clears) without a republish.
+   `GET /v1/apps` and the app view carry `"show_icon"` when it is set and leave it out otherwise
+   (`AppSummary.showIcon`, a nullable Boolean; a non-bool counts as not set). The device hears the change as
+   `app_changed kind=meta` → the usual list pull. The layout keeps the last list's values (`LayoutState.botShowIcon`,
+   set by `reconcile` from `AppRef.showIcon`), so a copy of the layout and a relaunch see them before the next pull.
+3. **The manifest**: top-level `relay.json` `"show_icon"` (bool, default true).
+
+Effective: `iconHidden(app) = !hasPage(app) || (iconChoice[app] ?? botShowIcon[app] ?? manifest.showIcon ?? true) == false`
+(`LayoutState.iconHidden`, `showIconSetting`). A widget-only app (`page: false`, §20) is always hidden and the person's
+choice does not apply to it (`setIconChoice` refuses it; no Show Icon / Hide Icon on it).
+
+### 21.2 The manifest and the layout file
+
+- `show_icon` not a JSON bool: the problem `show_icon must be true or false`, counted as true. `show_icon: false` with
+  no widget left: the problem `show_icon: false needs at least one widget`; the parse keeps `showIcon` false, and the
+  tab shows the icon anyway (the safety below). The plugin refuses both; the device never fails on them.
+- `AppManifest.PARSER_REVISION` = 2 (1 was `page` / `opens`). A head read by parser 1 is read again at the next launch.
+- The layout file: the per-app manifest record gains `showIcon` (written only when false; absent = true), the top level
+  gains `iconChoice` and `botShowIcon` (objects of app → bool, written only when non-empty). Old layout files decode
+  (no choice, no record, `showIcon` true). A deleted app's choice and record go with its other layout state.
+
+### 21.3 The tab, as built (`LayoutState.reconcile`, `placeIcon`, `removeWidget`, `showWidget`, `setIconChoice`)
+
+- An app whose icon is hidden has no icon tile while one of its widgets is on the tab. Its widgets work as usual: a tap
+  morphs the app open at the widget's route; an `"opens": false` widget still opens nothing.
+- **Safety**: an app's icon is on the tab whenever none of its widgets is, whatever the choice (the widget-only fallback
+  generalised). Remove Widget on the last one puts the icon where that widget was. For an app with a page it is a
+  normal icon (a tap opens the app at `/`, touch-down prewarms); a widget-only app's stays the §20 fallback (a tap
+  brings its widgets back). Show Widget on an app whose icon is hidden puts the widget at the top and takes the icon away.
+- **Shown again** (Show Icon, or the bot's record / the manifest no longer hiding it): the icon goes right after the
+  app's last widget on the tab (else at the top, after the Browser). **Hidden**: the item is just removed.
+- **A new app** keeps the old order: its widgets at the top, then its icon unless hidden.
+- **Android change to §20**: a widget-only app that becomes an app with a page again (`page: false` → `true`) while its
+  widgets are on the tab now also gets its icon right after its last widget (before: at the top). The layout keeps no
+  history of why an icon was missing, so one rule covers every icon that comes back. `WidgetOnlyAppsTest` was updated.
+
+### 21.4 The menus (native, per device; `RelayAppsTab.showMenu`, `showWidgetMenu`)
+
+- **Icon tile** of an app with a page: **Hide Icon** when at least one of the app's widgets is on the tab (else not
+  offered: hiding would do nothing). It sets `iconChoice[app] = false`. The rest is unchanged: Show Widget ▸, Ask <bot>,
+  Reset Data, Delete.
+- **A widget** of an app with a page whose icon is hidden: **Open <app name>** first (opens the app at its root `/` as
+  its icon would, morphing out of the widget's tile, also for an `opens: false` widget; `RelayAppsTab.openAppFrom`) and
+  **Show Icon** after Remove Widget (sets `iconChoice[app] = true`). Android's widget menu had no Open item before
+  (§20.2), so there is no duplicate. The rest is unchanged: Size ▸, Remove Widget, Ask <bot>, Reset Data, Delete.
+- There is no menu item for "no choice"; the debug remote's `icon value=default` clears it.
+
+### 21.5 The agent and the debug remote
+
+- `app_open` and `app_report` are unchanged for an app whose icon is hidden (it has a page). Badges are unchanged too.
+- `apps do=state`: each `apps[]` entry gains `page`, `showIcon` (relay.json), `botShowIcon` (the record; absent when
+  not set), `iconChoice` (absent when no choice), `iconHidden` (effective) and `iconOnTab`; `manifests[app]` gains
+  `showIcon`.
+- `icon app= value=hide|show|default`: the person's choice as the menus set it (default: no choice). It answers
+  `changed`, `iconHidden`, `iconOnTab` and the `layout`; it fails for a widget-only app.
+- `menu which=widget app= widget=`: a widget's touch-and-hold menu (beside `which=tile|screen`). Every `menu` answer now
+  carries `titles`, the shown menu's texts (the same as `ui.menu`, without rects).
+
+### 21.6 Old builds
+
+A build before this change ignores `show_icon` in `relay.json` and in the app list: the app keeps its icon tile, and
+its widgets open it as before. A layout file written by this build still decodes in an older one (the new keys are
+ignored and dropped at its next write, the person's choice too; a hidden icon comes back at its next reconcile,
+as a new item at the top).
+
+### 21.7 Tests
+
+- JVM, `relay-agent`: new `apps.IconHiddenTest` (14): the manifest (`show_icon` absent / true / false / non-bool,
+  false without widgets and the icon shown anyway), the parser revision, the summary's `show_icon` (and the cached list
+  keeping it), the precedence (the full person × bot × manifest table), widget-only unaffected, the layout (no icon,
+  new hidden-icon apps, Show Icon after the last widget with other tiles between, Hide Icon, the bot record and the
+  manifest showing it again, every widget removed → a normal icon, Hide while no widget is there, Show Widget), the
+  layout file (an old one decodes, the new fields round trip, a deleted app's choice goes), and the sync (relay.json,
+  Show Icon persisted across a relaunch, `PATCH show_icon` false / null heard as `kind=meta`, the bot's true over
+  relay.json's false, the debug state's fields, a head read by parser 1 read again). `FakeAppsPlugin` lists
+  `show_icon` when set. `WidgetOnlyAppsTest`: the page false → true icon position (§21.3).
+- Smoke (written, not run): `Tools/relay-agent-browser-smoke.py --icon-hidden` (`relay_agent_widgets.icon_hidden`):
+  an app with `index.html`, two widgets and `"show_icon": false` → both widgets and no icon, the debug state's fields;
+  a real tap on a widget opens the app (RelayAppScreen), close; the widget's menu (real touch and hold) has
+  `Open <app>` and `Show Icon` (one Open); Open <app> opens the app; `menu which=widget` titles; Show Icon (a real tap)
+  → the icon right after the app's last widget; the icon's menu has Hide Icon, a real tap removes it; `icon
+  value=show|default`; a second app (relay.json without `show_icon`): `PATCH {"show_icon": false}` hides its icon after
+  the meta event, `{"show_icon": null}` brings it back after its widget; every widget of the first app removed → its
+  icon is back (still hidden by choice), its menu has no Hide Icon, and a real tap opens the app; both apps deleted.
+  Screenshots `icon-hidden-01..05-*.png` with `index.json` and `icon-hidden-checks.json`.
+- Results (2026-12-04): JVM **295 tests, 0 failed** (281 before; `IconHiddenTest` 14 new). `:relay-agent-android:lintDebug`
+  and `:TMessagesProj_App:assembleAfatDebug` (arm64-v8a, build root `~/relay-builds/relay-android-iconhidden/build`)
+  passed; the APK is `<build root>/TMessagesProj_App/outputs/apk/afat/debug/app.apk`. `python3 -m py_compile` passes
+  for both smoke files. Not run on a device yet.

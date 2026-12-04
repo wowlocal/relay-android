@@ -24,6 +24,9 @@ Cases (iOS's numbering):
  10. a version without the bad widget drops it; a rollback brings it back; delete removes tiles and snapshots
 
 `--widget-only` (widget_only): relay.json "page": false and a widget's "opens": false (§20).
+
+`--icon-hidden` (icon_hidden): hidden app icons (§21): relay.json "show_icon": false, the bot's record (PATCH
+show_icon), the person's Hide Icon / Show Icon, and the icon coming back when no widget is left.
 """
 import base64, json, os, subprocess, time
 
@@ -632,6 +635,216 @@ def widget_only(r):
             x.api("DELETE", f"/{other_id}")
     return r.finish("widget-only")
 
+
+
+# Hidden app icons (docs/relay/AGENT-BROWSER.md §21): relay.json "show_icon": false, the bot's app record's show_icon
+# (PATCH /v1/apps/{id}), the person's Hide Icon / Show Icon.
+ICON_HIDDEN_PAGES = {
+    "a.html": "<!doctype html><link rel=stylesheet href=w.css><div>hidden icon</div><div class=n>A</div><script>relay.widget.ready()</script>",
+    "b.html": "<!doctype html><link rel=stylesheet href=w.css><div>hidden icon</div><div class=n>B</div><script>relay.widget.ready()</script>",
+}
+ICON_HIDDEN_MANIFEST = {"show_icon": False, "widgets": [
+    {"id": "a", "name": "Alpha", "entry": "a.html", "sizes": ["s"], "open": "/#a"},
+    {"id": "b", "name": "Beta", "entry": "b.html", "sizes": ["s"]},
+]}
+ICON_RECORD_MANIFEST = {"widgets": [{"id": "a", "name": "Alpha", "entry": "a.html", "sizes": ["s"]}]}
+
+
+def icon_hidden(r):
+    """--icon-hidden: an app with a page whose icon is hidden (relay.json show_icon false, the bot's record, the
+    person's choice), its widgets opening it, Show Icon / Hide Icon, and the icon back when no widget is left (§21)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("relay_agent_apps", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_apps.py"))
+    appsmod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(appsmod)
+    a, d = r.a, r.d
+    x = appsmod.Apps(r)
+    name = "Smoke Hidden Icon"
+
+    def wstate():
+        return (x.remote("widgets").get("extra") or {})
+
+    def entry(st, key):
+        return next((e for e in st.get("entries", []) if e.get("key") == key), {})
+
+    def wait_for(fn, timeout=8.0, every=0.4):
+        end = time.time() + timeout
+        value = fn()
+        while not value and time.time() < end:
+            time.sleep(every)
+            value = fn()
+        return value
+
+    def tile_frame(item):
+        return next((t["frame"] for t in wstate().get("tiles", []) if t.get("item") == item), None)
+
+    def app_state(st, app_id):
+        return next((a_ for a_ in st.get("apps", []) if a_.get("id") == app_id), {})
+
+    def layout_when(pred, timeout=12):
+        return wait_for(lambda: (lambda s: s if pred(s.get("layout", [])) else None)(x.state()), timeout) or x.state()
+
+    def after_last_widget(layout, app_id):
+        icon = f"app:{app_id}"
+        if icon not in layout:
+            return False
+        last = max((i for i, n in enumerate(layout) if n.startswith(f"widget:{app_id}/")), default=-1)
+        return last >= 0 and layout.index(icon) == last + 1
+
+    def close_app(app_id):
+        x.remote("close", app=app_id)
+        wait_for(lambda: x.state().get("top") != "RelayAppScreen", 6)
+        time.sleep(0.8)
+
+    def menu_items():
+        return [i.get("text") for i in (x.ui().get("menu") or [])]
+
+    def dismiss_menu():
+        d.adb("shell", "input keyevent KEYCODE_BACK")
+        time.sleep(0.6)
+
+    x.remote("tab")
+    x.remote("bench-close")
+    time.sleep(1.0)
+    status, app = x.api("POST", "", {"user_id": a.user, "channel_id": a.channel, "slug": "smoke-icon-hidden", "name": name, "icon": "🙈", "color": "#af52de"})
+    r.check("ih. create the app", status == 201, {"status": status, "app": app})
+    if status != 201:
+        return r.finish("icon-hidden")
+    app_id = app["id"]
+    other_id = None
+    try:
+        status, out = x.api("POST", f"/{app_id}/versions", {"files": widget_only_files(ICON_HIDDEN_MANIFEST, ICON_HIDDEN_PAGES, index=True), "message": "v1"})
+        r.check("ih. v1 (index.html, two widgets, show_icon false) stored", status == 200 and (out.get("version") or {}).get("id") == "v1", {"status": status, "out": out})
+
+        # The tab: both widgets, no icon; the debug state says why.
+        x.remote("pull")
+        st = layout_when(lambda l: f"widget:{app_id}/a:s" in l and f"widget:{app_id}/b:s" in l)
+        layout = st.get("layout", [])
+        r.check("ih. both widgets are on the tab and the app has no icon tile",
+                f"widget:{app_id}/a:s" in layout and f"widget:{app_id}/b:s" in layout and f"app:{app_id}" not in layout, layout[:8])
+        s_ = app_state(st, app_id)
+        m = (st.get("manifests") or {}).get(app_id, {})
+        r.check("ih. state: page true, showIcon false (manifest), no bot record, no choice, iconHidden",
+                s_.get("page") is True and s_.get("showIcon") is False and s_.get("botShowIcon") is None and s_.get("iconChoice") is None
+                and s_.get("iconHidden") is True and m.get("showIcon") is False and m.get("page") is True, {"app": s_, "manifest": m})
+        x.remote("tab-scroll", y="0")
+        ready = wait_for(lambda: entry(wstate(), f"{app_id}/a:s").get("ready") and entry(wstate(), f"{app_id}/b:s").get("ready"), 15)
+        r.check("ih. both widgets render ready", ready)
+        time.sleep(1.0)
+        r.shot("icon-hidden-01-tab.png", "show_icon false: the app's two widgets on the tab, no icon tile", "icon-hidden")
+
+        # A real tap on a plain widget opens the app (its route), then close.
+        frame = tile_frame(f"widget:{app_id}/a:s")
+        if frame:
+            d.tap(int(frame[0] + frame[2] * 0.5), int(frame[1] + frame[3] * 0.5))
+        st = wait_for(lambda: (lambda s: s if s.get("top") == "RelayAppScreen" and s.get("open") == app_id else None)(x.state()), 10) or x.state()
+        r.check("ih. a real tap on a widget opens the app (RelayAppScreen)", frame and st.get("top") == "RelayAppScreen" and st.get("open") == app_id,
+                {"top": st.get("top"), "open": st.get("open"), "url": st.get("url")})
+        close_app(app_id)
+
+        # The widget's menu: Open <app> and Show Icon (plus the usual items).
+        frame = tile_frame(f"widget:{app_id}/b:s")
+        items = []
+        if frame:
+            d.long_press(int(frame[0] + frame[2] / 2), int(frame[1] + frame[3] / 2), 900)
+            time.sleep(0.8)
+            items = menu_items()
+        r.check("ih. the widget's menu (real touch and hold): Open <app>, Remove Widget, Show Icon, Ask, Reset Data, Delete",
+                "Open " + name in items and "Show Icon" in items and all(t in items for t in ("Remove Widget", "Reset Data", "Delete"))
+                and sum(1 for t in items if (t or "").startswith("Open ")) == 1, items)
+        r.shot("icon-hidden-02-widget-menu.png", "A widget of an app whose icon is hidden: Open <app> and Show Icon", "icon-hidden")
+        # Open <app> (a real tap on the menu item): the app at its root.
+        opened = x.tap_menu_item("Open " + name)
+        st = wait_for(lambda: (lambda s: s if s.get("top") == "RelayAppScreen" and s.get("open") == app_id else None)(x.state()), 10) or x.state()
+        r.check("ih. Open <app> from the widget's menu opens the app", opened and st.get("top") == "RelayAppScreen" and st.get("open") == app_id,
+                {"tapped": opened, "top": st.get("top"), "url": st.get("url")})
+        close_app(app_id)
+        # The debug remote's widget menu answers the same titles.
+        res = x.remote("menu", which="widget", app=app_id, widget="a")
+        titles = (res.get("extra") or {}).get("titles") or []
+        r.check("ih. menu which=widget answers the titles (Open <app>, Show Icon)", res.get("ok") and "Open " + name in titles and "Show Icon" in titles, res)
+        # Show Icon (a real tap on the menu item): right after the app's last widget.
+        shown = x.tap_menu_item("Show Icon")
+        if not shown:
+            dismiss_menu()
+            x.remote("icon", app=app_id, value="show")
+        st = layout_when(lambda l: f"app:{app_id}" in l, 8)
+        layout = st.get("layout", [])
+        s_ = app_state(st, app_id)
+        r.check("ih. Show Icon: the icon right after the app's last widget; iconChoice true", after_last_widget(layout, app_id)
+                and s_.get("iconChoice") is True and s_.get("iconHidden") is False, {"tapped": shown, "layout": layout[:10], "app": s_})
+        time.sleep(1.0)
+        r.shot("icon-hidden-03-shown.png", "Show Icon: the icon is back right after the app's widgets", "icon-hidden")
+        # The icon's menu now has Hide Icon; hiding removes it.
+        res = x.remote("menu", which="tile", app=app_id)
+        titles = (res.get("extra") or {}).get("titles") or []
+        r.check("ih. the icon's menu has Hide Icon (its widgets are on the tab)", res.get("ok") and "Hide Icon" in titles, titles)
+        r.shot("icon-hidden-04-icon-menu.png", "The icon's menu: Hide Icon", "icon-hidden")
+        hid = x.tap_menu_item("Hide Icon")
+        if not hid:
+            dismiss_menu()
+            x.remote("icon", app=app_id, value="hide")
+        st = layout_when(lambda l: f"app:{app_id}" not in l, 8)
+        s_ = app_state(st, app_id)
+        r.check("ih. Hide Icon removes the icon again; iconChoice false", f"app:{app_id}" not in st.get("layout", []) and s_.get("iconChoice") is False,
+                {"tapped": hid, "layout": st.get("layout", [])[:8], "app": s_})
+        # The debug op as the menus: show, then default (relay.json's false: hidden).
+        res = x.remote("icon", app=app_id, value="show")
+        r.check("ih. icon value=show (debug): the icon after the last widget", res.get("ok") and after_last_widget((res.get("extra") or {}).get("layout") or [], app_id), res.get("extra"))
+        res = x.remote("icon", app=app_id, value="default")
+        r.check("ih. icon value=default (debug): relay.json's show_icon false hides it", res.get("ok") and (res.get("extra") or {}).get("iconHidden") is True
+                and f"app:{app_id}" not in ((res.get("extra") or {}).get("layout") or []), res.get("extra"))
+
+        # A second app whose relay.json says nothing: the bot's record hides its icon (meta event), null brings it back.
+        status, other = x.api("POST", "", {"user_id": a.user, "channel_id": a.channel, "slug": "smoke-icon-record", "name": "Smoke Icon Record", "icon": "🏷", "color": "#ff2d55"})
+        r.check("ih. create the second app", status == 201, {"status": status})
+        if status == 201:
+            other_id = other["id"]
+            status, _ = x.api("POST", f"/{other_id}/versions", {"files": widget_only_files(ICON_RECORD_MANIFEST, ICON_HIDDEN_PAGES, index=True), "message": "v1"})
+            x.remote("pull")
+            st = layout_when(lambda l: f"widget:{other_id}/a:s" in l and f"app:{other_id}" in l)
+            r.check("ih. the second app: its widget and its icon", f"app:{other_id}" in st.get("layout", []) and app_state(st, other_id).get("showIcon") is True, st.get("layout", [])[:10])
+            status, out = x.api("PATCH", f"/{other_id}", {"show_icon": False})
+            r.check("ih. PATCH show_icon false (the bot's record)", status == 200, {"status": status, "out": out})
+            st = layout_when(lambda l: f"app:{other_id}" not in l, 12)
+            s_ = app_state(st, other_id)
+            r.check("ih. after the meta event: no icon, botShowIcon false, iconHidden", f"app:{other_id}" not in st.get("layout", [])
+                    and f"widget:{other_id}/a:s" in st.get("layout", []) and s_.get("botShowIcon") is False and s_.get("iconHidden") is True, {"layout": st.get("layout", [])[:10], "app": s_})
+            status, out = x.api("PATCH", f"/{other_id}", {"show_icon": None})
+            r.check("ih. PATCH show_icon null (cleared)", status == 200, {"status": status, "out": out})
+            st = layout_when(lambda l: f"app:{other_id}" in l, 12)
+            s_ = app_state(st, other_id)
+            r.check("ih. cleared: the icon back after its widget, no bot record", after_last_widget(st.get("layout", []), other_id)
+                    and s_.get("botShowIcon") is None and s_.get("iconHidden") is False, {"layout": st.get("layout", [])[:10], "app": s_})
+
+        # Remove every widget of the first app: its icon comes back (the safety) and a real tap opens the app.
+        x.remote("icon", app=app_id, value="hide")
+        x.remote("widget-remove", app=app_id, widget="a")
+        x.remote("widget-remove", app=app_id, widget="b")
+        st = layout_when(lambda l: f"app:{app_id}" in l, 8)
+        r.check("ih. every widget removed: the icon is back although hidden", f"app:{app_id}" in st.get("layout", []) and app_state(st, app_id).get("iconHidden") is True,
+                {"layout": st.get("layout", [])[:8], "app": app_state(st, app_id)})
+        time.sleep(1.0)
+        r.shot("icon-hidden-05-no-widgets.png", "No widget left: the hidden icon is back on the tab", "icon-hidden")
+        res = x.remote("menu", which="tile", app=app_id)
+        titles = (res.get("extra") or {}).get("titles") or []
+        r.check("ih. …its menu has Show Widget and no Hide Icon (hiding would do nothing)", "Show Widget" in titles and "Hide Icon" not in titles, titles)
+        dismiss_menu()
+        icon = x.tile("app:" + app_id)
+        if icon:
+            d.tap(icon["frame"]["cx"], icon["frame"]["cy"])
+        st = wait_for(lambda: (lambda s: s if s.get("top") == "RelayAppScreen" and s.get("open") == app_id else None)(x.state()), 10) or x.state()
+        r.check("ih. a real tap on that icon opens the app", icon and st.get("top") == "RelayAppScreen" and st.get("open") == app_id, {"top": st.get("top"), "open": st.get("open")})
+        close_app(app_id)
+    finally:
+        status, _ = x.api("DELETE", f"/{app_id}")
+        gone = wait_for(lambda: not any(app_id in i for i in x.state().get("layout", [])), 10)
+        r.check("ih. delete the first app: every tile is gone", status == 200 and gone, {"status": status})
+        if other_id:
+            status, _ = x.api("DELETE", f"/{other_id}")
+            gone = wait_for(lambda: not any(other_id in i for i in x.state().get("layout", [])), 10)
+            r.check("ih. delete the second app: every tile is gone", status == 200 and gone, {"status": status})
+    return r.finish("icon-hidden")
 
 def scrollbench(r, matrix="quick"):
     """--scrollbench: the DEBUG scroll benchmark on the device (apps do=scrollbench), its results and the posted report."""

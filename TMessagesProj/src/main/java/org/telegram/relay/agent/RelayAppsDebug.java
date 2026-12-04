@@ -42,7 +42,10 @@ import java.util.concurrent.Callable;
  * pages); phase 5: {@code state.native} (hidden pages, stats, log, userAgent) and {@code state.personPage} (the bar's
  * text and Done / Stop rects), {@code person-done}, {@code person-stop}, {@code native-trim}; phase 6: {@code state.agent}
  * (outbox, holdOutbox, cacheEntries, stats, presence, log), {@code agent-hold on=1|0}, {@code agent-flush},
- * {@code agent-cache-clear}. Answers as {@code DEBUG_AGENT}: {@code files/relay-agent-<rid>.json}, logcat {@code DEBUG_APPS <op> ok rid=}.
+ * {@code agent-cache-clear}; hidden app icons (§21): {@code icon app= value=hide|show|default} (the person's Hide Icon /
+ * Show Icon, or no choice), {@code menu which=widget app= widget=} (a widget's menu), and {@code menu} answering the
+ * shown menu's {@code titles}; {@code state.apps[]} has {@code showIcon}, {@code botShowIcon}, {@code iconChoice},
+ * {@code iconHidden}, {@code iconOnTab}. Answers as {@code DEBUG_AGENT}: {@code files/relay-agent-<rid>.json}, logcat {@code DEBUG_APPS <op> ok rid=}.
  */
 final class RelayAppsDebug {
     private RelayAppsDebug() {
@@ -282,6 +285,7 @@ final class RelayAppsDebug {
             }
             case "menu": {
                 final String which = intent.getStringExtra("which") != null ? intent.getStringExtra("which") : "screen";
+                final String widget = intent.getStringExtra("widget");
                 Boolean ok = RelayMain.call(new Callable<Boolean>() {
                     @Override
                     public Boolean call() {
@@ -293,6 +297,18 @@ final class RelayAppsDebug {
                         }
                         RelayAppsTab tab = RelayAppsTab.visible;
                         if (tab == null || app == null) return false;
+                        if (which.equals("widget")) {
+                            // A widget's touch-and-hold menu (Open <app> / Show Icon when its app's icon is hidden).
+                            if (widget == null) return false;
+                            for (View v : widgetCells(tab)) {
+                                org.relaychat.agent.android.apps.WidgetCellView cell = (org.relaychat.agent.android.apps.WidgetCellView) v;
+                                if (cell.item.app.equals(app) && cell.item.widget.equals(widget)) {
+                                    tab.showWidgetMenu(cell);
+                                    return true;
+                                }
+                            }
+                            return false;
+                        }
                         for (View v : tabTiles(tab)) {
                             if (v instanceof org.relaychat.agent.android.apps.AppTileView
                                     && ("app:" + app).equals(((org.relaychat.agent.android.apps.AppTileView) v).item.debugName())) {
@@ -303,7 +319,39 @@ final class RelayAppsDebug {
                         return false;
                     }
                 }, Boolean.FALSE);
-                return ok != null && ok;
+                if (ok == null || !ok) return false;
+                // The shown menu's titles (the same texts as ui.menu, without rects).
+                JsonArray titles = RelayMain.call(new Callable<JsonArray>() {
+                    @Override
+                    public JsonArray call() {
+                        JsonArray out = new JsonArray();
+                        JsonElement items = uiState(apps).get("menu");
+                        if (items != null && items.isJsonArray()) {
+                            for (JsonElement e : items.getAsJsonArray()) out.add(e.getAsJsonObject().get("text"));
+                        }
+                        return out;
+                    }
+                }, new JsonArray());
+                extra.add("titles", titles);
+                return true;
+            }
+            case "icon": {
+                // The person's Hide Icon / Show Icon (as the menus), or no choice (default): §21.
+                final String value = intent.getStringExtra("value");
+                if (app == null || !("hide".equals(value) || "show".equals(value) || "default".equals(value))) {
+                    return fail(out, "app= and value=hide|show|default are required");
+                }
+                if (apps.sync.app(app) == null) return fail(out, "no such app on this device: " + app);
+                if (!apps.sync.hasPage(app)) return fail(out, app + " is a widget-only app (relay.json page: false): its icon has no choice");
+                boolean changed = apps.sync.setIconChoice(app, "default".equals(value) ? null : Boolean.valueOf("show".equals(value)));
+                org.relaychat.agent.apps.LayoutState layout = apps.sync.layout();
+                extra.addProperty("changed", changed);
+                extra.addProperty("iconHidden", layout.iconHidden(app));
+                extra.addProperty("iconOnTab", layout.items.contains(org.relaychat.agent.apps.GridItem.app(app)));
+                JsonArray names = new JsonArray();
+                for (String n : layout.debugNames()) names.add(n);
+                extra.add("layout", names);
+                return true;
             }
             case "confirm": {
                 final boolean cancel = "1".equals(intent.getStringExtra("cancel"));
@@ -549,6 +597,7 @@ final class RelayAppsDebug {
             JsonObject m = new JsonObject();
             m.addProperty("version", e.getValue().version);
             m.addProperty("page", e.getValue().page);
+            m.addProperty("showIcon", e.getValue().showIcon);
             m.addProperty("parser", e.getValue().parser);
             JsonArray list = new JsonArray();
             for (org.relaychat.agent.apps.AppManifest.Widget w : e.getValue().widgets) {
@@ -650,6 +699,21 @@ final class RelayAppsDebug {
         View root = tab.getFragmentView();
         collect(root, out);
         return out;
+    }
+
+    /** The tab's widget cells. Main thread. */
+    static java.util.List<View> widgetCells(RelayAppsTab tab) {
+        java.util.List<View> out = new java.util.ArrayList<View>();
+        if (tab.getFragmentView() != null) collectCells(tab.getFragmentView(), out);
+        return out;
+    }
+
+    private static void collectCells(View v, java.util.List<View> out) {
+        if (v instanceof org.relaychat.agent.android.apps.WidgetCellView) out.add(v);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) collectCells(g.getChildAt(i), out);
+        }
     }
 
     private static void collect(View v, java.util.List<View> out) {
