@@ -46,6 +46,17 @@ public final class RelayThreadsUi {
      * it loads through {@code messages.getReplies} with the user peer and reads with {@code readDiscussion}.
      */
     public static void openThread(BaseFragment from, int account, long dialogId, int rootMessageId, int highlightId) {
+        openThread(from, account, dialogId, rootMessageId, highlightId, null, null, 0);
+    }
+
+    /**
+     * {@link #openThread(BaseFragment, int, long, int, int)} for thread follow's automatic open: {@code beforePresent}
+     * is asked again right before the thread is shown (the person may have started something during the round trip;
+     * false: nothing opens), failures are silent, {@code onOpened} gets the thread's screen. {@code responseDelayMs}
+     * delays the answer's handling (debug builds simulate latency with it; 0 otherwise).
+     */
+    public static void openThread(BaseFragment from, int account, long dialogId, int rootMessageId, int highlightId,
+                                  java.util.concurrent.Callable<Boolean> beforePresent, org.telegram.messenger.Utilities.Callback<ChatActivity> onOpened, long responseDelayMs) {
         if (from == null || !RelayThreadsHooks.threadsIn(account, dialogId)) {
             return;
         }
@@ -61,7 +72,9 @@ public final class RelayThreadsUi {
         req.msg_id = rootMessageId;
         ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
             if (!(response instanceof TLRPC.TL_messages_discussionMessage)) {
-                if (from.getParentActivity() != null) {
+                if (beforePresent != null) {
+                    RelayConfig.log(TAG, "openThread: " + rootMessageId + " in " + dialogId + " not found (automatic open, silent)");
+                } else if (from.getParentActivity() != null) {
                     BulletinFactory.of(from).createErrorBulletin(LocaleController.getString(R.string.RelayLinkNotFound)).show();
                 }
                 return;
@@ -94,9 +107,24 @@ public final class RelayThreadsUi {
             if (highlightId != 0) {
                 chatActivity.highlightMessageId = highlightId;
             }
+            if (beforePresent != null) {
+                boolean still;
+                try {
+                    still = beforePresent.call();
+                } catch (Exception e) {
+                    still = false;
+                }
+                if (!still) {
+                    RelayConfig.log(TAG, "openThread: " + rootMessageId + " in " + dialogId + " not shown (the person moved on during the round trip)");
+                    return;
+                }
+            }
             from.presentFragment(chatActivity);
+            if (onOpened != null) {
+                onOpened.run(chatActivity);
+            }
             RelayConfig.log(TAG, "opened thread " + rootMessageId + " in " + dialogId + (highlightId != 0 ? " at " + highlightId : ""));
-        }));
+        }, Math.max(0, responseDelayMs)));
     }
 
     /**

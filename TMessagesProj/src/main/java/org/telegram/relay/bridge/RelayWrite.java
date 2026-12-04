@@ -254,6 +254,21 @@ final class RelayWrite {
         return target.isReply() ? target.rootId : target.id;
     }
 
+    /**
+     * Thread follow (docs/relay/THREAD-FOLLOW.md): the person's post to a bot's DM starts an agent turn and, for a bot
+     * known to answer in threads, may open the thread. Runs after this write answered, so the client has the post
+     * before its root is re-sent with the footer state. Only a send made just now opens: its local message (tagged
+     * by {@code SendMessagesHelper}) under 5 s old, so a send queued offline or resent after a relaunch never does;
+     * the confirmation time is measured from this attempt's start.
+     */
+    private void agentSent(Channel channel, Post post, TLObject request, long attemptStartedAt) {
+        int tappedAt = RelayHooks.taggedSendDate(request);
+        int sinceTap = org.telegram.tgnet.ConnectionsManager.getInstance(account.account).getCurrentTime() - tappedAt;
+        Double elapsed = tappedAt != 0 && sinceTap < 5 ? (double) (System.currentTimeMillis() - attemptStartedAt) : null;
+        live.agents.sentHere(post.id);
+        bridge.post(() -> live.agents.ownPostSent(channel, post, elapsed));
+    }
+
     private String pendingPostId(long randomId) {
         return account.session.userId + ":" + Long.toHexString(randomId);
     }
@@ -376,6 +391,7 @@ final class RelayWrite {
 
     TLObject sendMessage(TLRPC.TL_messages_sendMessage r) {
         return enqueue("sendMessage", job -> {
+            long attemptStartedAt = System.currentTimeMillis(); // thread follow: this attempt → the server's confirmation
             Channel channel = channelOf(r.peer);
             if (channel == null) {
                 return peerInvalid();
@@ -383,7 +399,9 @@ final class RelayWrite {
             String root = rootFor(channel.id, r.reply_to);
             Post post = createPost(channel.id, markdown(r.message, r.entities), root, null, null, r.random_id);
             RelayConfig.log(TAG, "sent " + post.id + " to " + channel.name + (root.isEmpty() ? "" : " in thread " + root));
-            return sent(channel, post, single(r.random_id));
+            TLObject answer = sent(channel, post, single(r.random_id));
+            agentSent(channel, post, r, attemptStartedAt);
+            return answer;
         });
     }
 
@@ -799,6 +817,7 @@ final class RelayWrite {
 
     TLObject sendMedia(TLRPC.TL_messages_sendMedia r) {
         return enqueue("sendMedia", job -> {
+            long attemptStartedAt = System.currentTimeMillis(); // thread follow
             Channel channel = channelOf(r.peer);
             if (channel == null) {
                 return peerInvalid();
@@ -819,7 +838,9 @@ final class RelayWrite {
             }
             Post post = createPost(channel.id, markdown(r.message, r.entities), root, fileIds, upload.props, r.random_id);
             RelayConfig.log(TAG, "sent media post " + post.id + " to " + channel.name);
-            return sent(channel, post, single(r.random_id));
+            TLObject answer = sent(channel, post, single(r.random_id));
+            agentSent(channel, post, r, attemptStartedAt);
+            return answer;
         });
     }
 
@@ -844,6 +865,7 @@ final class RelayWrite {
 
     TLObject sendMultiMedia(TLRPC.TL_messages_sendMultiMedia r) {
         return enqueue("sendMultiMedia", job -> {
+            long attemptStartedAt = System.currentTimeMillis(); // thread follow
             Channel channel = channelOf(r.peer);
             if (channel == null) {
                 return peerInvalid();
@@ -881,7 +903,9 @@ final class RelayWrite {
                 randoms[part] = random != null ? random : 0;
             }
             RelayConfig.log(TAG, "sent album post " + post.id + " (" + fileIds.size() + " files) to " + channel.name);
-            return sent(channel, post, randoms);
+            TLObject answer = sent(channel, post, randoms);
+            agentSent(channel, post, r, attemptStartedAt);
+            return answer;
         });
     }
 

@@ -6774,6 +6774,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     if (commentProgress == null) {
                         commentProgress = new InfiniteProgress(dp(7));
                     }
+                    // Relay thread follow: "Vitalik is replying…" / "No reply yet" on the root of an agent turn.
+                    final String relayAgentText = relayRepliesFooter ? org.telegram.relay.ui.RelayThreadFollow.footerText(currentAccount,
+                            currentMessagesGroup != null && !currentMessagesGroup.messages.isEmpty() ? currentMessagesGroup.messages.get(0) : messageObject, commentCount) : null;
                     if (isRepliesChat) {
                         comment = getString("ViewInChat", R.string.ViewInChat);
                     } else {
@@ -6828,9 +6831,12 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                             }
                         }
                     }
+                    if (relayAgentText != null) {
+                        comment = relayAgentText; // Relay thread follow
+                    }
                     commentWidth = totalCommentWidth = (int) Math.ceil(Theme.chat_commentTextPaint.measureText(comment));
                     commentLayout = new StaticLayout(comment, Theme.chat_commentTextPaint, commentWidth + dp(2), Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
-                    if (commentCount != 0 && !LocaleController.isRTL) {
+                    if (commentCount != 0 && !LocaleController.isRTL && relayAgentText == null) { // Relay thread follow: the agent text replaces "N Replies"
                         drawCommentNumber = true;
                         if (commentNumberLayout == null) {
                             commentNumberLayout = new AnimatedNumberLayout(this, Theme.chat_commentTextPaint);
@@ -20691,7 +20697,8 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             }
             if (currentPosition == null || (currentPosition.flags & MessageObject.POSITION_FLAG_LEFT) != 0 && currentPosition.minX == 0 && currentPosition.maxX == 0) {
                 boolean drawProgress = delegate != null && delegate.shouldDrawThreadProgress(this, false);
-                boolean drawProgressDelayed = delegate != null && delegate.shouldDrawThreadProgress(this, true);
+                boolean drawProgressDelayed = delegate != null && delegate.shouldDrawThreadProgress(this, true)
+                        || org.telegram.relay.ui.RelayThreadFollow.footerSpinner(currentAccount, currentMessagesGroup != null && !currentMessagesGroup.messages.isEmpty() ? currentMessagesGroup.messages.get(0) : currentMessageObject); // Relay thread follow: the bot is working
                 if (drawProgress) {
                     if (commentLoading == null) {
                         commentLoading = new LoadingDrawable();

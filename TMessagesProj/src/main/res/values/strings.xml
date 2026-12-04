@@ -11785,6 +11785,16 @@
     <string name="RelayThreadUnfollowed">You\'re no longer following this thread.</string>
     <string name="RelayThreadMarkRead">Mark as Read</string>
     <string name="RelayThreadOpen">Open Thread</string>
+    <!-- Thread follow: agent turns in bots' DMs (docs/relay/THREAD-FOLLOW.md) -->
+    <string name="RelayAgentReplying">%1$s is replying…</string>
+    <string name="RelayAgentNoReplyYet">No reply yet</string>
+    <string name="RelayAgentWorkingOnReply">%1$s is working on a reply…</string>
+    <string name="RelayAgentWorking">working</string>
+    <string name="RelayAgentNameWorking">%1$s is working</string>
+    <string name="RelayAgentRepliedInChat">%1$s replied in the chat</string>
+    <string name="RelayAgentRepliedInChatShow">Show</string>
+    <string name="RelayAgentThreadOpened">Thread with %1$s</string>
+    <string name="RelayAgentReplied">%1$s replied</string>
     <string name="RelayRepliesNoNumber_zero">Replies</string>
     <string name="RelayRepliesNoNumber_one">Reply</string>
     <string name="RelayRepliesNoNumber_two">Replies</string>

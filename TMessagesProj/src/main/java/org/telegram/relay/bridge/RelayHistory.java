@@ -107,6 +107,17 @@ final class RelayHistory {
         return posts.get(postId);
     }
 
+    /** Thread follow: the cached posts of a channel (a copy). */
+    synchronized List<Post> cachedPosts(String channelId) {
+        List<Post> result = new ArrayList<>();
+        for (Post post : posts.values()) {
+            if (channelId.equals(post.channelId)) {
+                result.add(post);
+            }
+        }
+        return result;
+    }
+
     /** DM threads + replier avatars: the authors of the root's replies in the post cache, newest first, distinct, at most {@code max}. */
     synchronized List<String> cachedReplyAuthors(String rootId, int max) {
         List<Post> replies = new ArrayList<>();

@@ -11336,6 +11336,10 @@ public class MessagesController extends BaseController implements NotificationCe
                             text = LocaleController.formatString("IsTypingGroup", R.string.IsTypingGroup, getUserNameForTyping(user));
                         } else {
                             text = LocaleController.getString(R.string.Typing);
+                            CharSequence relayText = org.telegram.relay.ui.RelayThreadFollow.typingText(currentAccount, key, threadId, user); // Relay thread follow: a bot "working"
+                            if (relayText != null) {
+                                text = relayText;
+                            }
                         }
                         type = 0;
                     }

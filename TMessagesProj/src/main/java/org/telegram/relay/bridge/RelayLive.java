@@ -99,6 +99,8 @@ final class RelayLive implements WebSocketListener {
     final RelayAccount account;
     final RelayReadPath path;
     final RelayUpdates updates;
+    /** Thread follow: agent turns in bots' DMs (docs/relay/THREAD-FOLLOW.md). */
+    final RelayAgentTurns agents;
 
     private MattermostWebSocket socket;
     private volatile boolean started;
@@ -125,6 +127,12 @@ final class RelayLive implements WebSocketListener {
         this.account = account;
         this.path = RelayReadPath.of(account);
         this.updates = new RelayUpdates(bridge, account, path);
+        this.agents = new RelayAgentTurns(this);
+    }
+
+    /** True while the WebSocket is connected (thread follow: a drop shows nothing from memory). */
+    boolean isConnected() {
+        return connected;
     }
 
     // MARK: - Lifecycle
@@ -728,6 +736,7 @@ final class RelayLive implements WebSocketListener {
                 // latest repliers still follow (DM threads + replier avatars).
                 refreshRoot(channel, post.rootId);
             }
+            agents.posted(channel, post); // thread follow (also our own send's echo: the turn ignores it)
             return;
         }
         emitNew(channel, units);
@@ -740,6 +749,7 @@ final class RelayLive implements WebSocketListener {
         }
         RelayConfig.log(TAG, "live: posted " + post.id + " in " + channel.name + " -> " + units.size() + " message(s), "
                 + (System.currentTimeMillis() - receivedAt) + " ms after the event");
+        agents.posted(channel, post); // thread follow: agent turns in bots' DMs
     }
 
     /**
@@ -792,7 +802,7 @@ final class RelayLive implements WebSocketListener {
         emitEdits(channel, units);
     }
 
-    private void emitEdits(Channel channel, List<RelayHistory.Unit> units) throws Exception {
+    void emitEdits(Channel channel, List<RelayHistory.Unit> units) throws Exception {
         List<String> users = new ArrayList<>();
         ArrayList<TLRPC.Message> messages = path.messages(channel, units, users);
         ArrayList<TLRPC.Update> list = new ArrayList<>();
@@ -824,6 +834,7 @@ final class RelayLive implements WebSocketListener {
         }
         Post before = path.history.cachedPost(post.id);
         path.history.rememberPost(post);
+        agents.edited(channel, post); // thread follow: the progress post growing is the bot working
         List<RelayHistory.Unit> units = mappedUnits(channel.id, post);
         if (units.isEmpty()) {
             return;
@@ -841,6 +852,7 @@ final class RelayLive implements WebSocketListener {
             return;
         }
         emitDeleted(channel, Collections.singletonList(post.id));
+        agents.deleted(channel, post); // thread follow: a deleted root ends its turn
         if (post.isReply()) {
             refreshRoot(channel, post.rootId);
         }
@@ -971,6 +983,8 @@ final class RelayLive implements WebSocketListener {
         ArrayList<TLRPC.Update> list = new ArrayList<>();
         list.add(update);
         updates.deliver(list, refs(channel, Collections.singletonList(typing.userId)));
+        // Thread follow: a bot typing in its DM's channel is working on the person's newest post: shown in that thread too.
+        agents.typing(channel, typing);
     }
 
     /** Our composer is typing ({@code messages.setTyping}): {@code user_typing} over the WebSocket. */

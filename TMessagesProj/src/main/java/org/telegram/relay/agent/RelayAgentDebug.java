@@ -108,6 +108,15 @@ public final class RelayAgentDebug {
     }
 
     private static boolean handle(int account, String op, Intent intent, JsonObject extra, JsonObject out) throws Exception {
+        if (op.equals("thread-open-delay")) {
+            // Thread follow (docs/relay/THREAD-FOLLOW.md): latency before the automatic open's round trip is handled,
+            // so the guards' re-check before the thread shows can be tried (--es ms 3000; 0 turns it off).
+            String ms = intent.getStringExtra("ms");
+            long delay = ms != null ? Long.parseLong(ms.trim()) : intent.getIntExtra("ms", 0);
+            org.telegram.relay.ui.RelayThreadFollow.debugOpenDelayMs = Math.max(0, Math.min(delay, 60_000));
+            extra.addProperty("ms", org.telegram.relay.ui.RelayThreadFollow.debugOpenDelayMs);
+            return true;
+        }
         final RelayAgentCoordinator c = RelayAgentCoordinator.of(account);
         if (c == null && !op.equals("browse")) {
             out.addProperty("error", "no agent session for account " + account);

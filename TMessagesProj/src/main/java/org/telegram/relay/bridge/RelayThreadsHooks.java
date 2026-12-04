@@ -178,10 +178,13 @@ public final class RelayThreadsHooks {
         return Math.max(max, newest);
     }
 
-    /** {@code ChatMessageCell}: Telegram's comment footer ("N Replies", the latest repliers' avatars) on thread roots of a main history. */
+    /**
+     * {@code ChatMessageCell}: Telegram's comment footer ("N Replies", the latest repliers' avatars) on thread roots of a main
+     * history; thread follow: also at 0 replies while an agent turn shows on the root ("Vitalik is replying…").
+     */
     public static boolean showRepliesFooter(int account, MessageObject message, boolean threadChat) {
         return message != null && !threadChat && message.messageOwner != null && hidesReplies(account, message.getDialogId())
-                && message.hasReplies() && !message.messageOwner.isThreadMessage
+                && (message.hasReplies() || org.telegram.relay.ui.RelayThreadFollow.footerState(account, message) != null) && !message.messageOwner.isThreadMessage
                 && !isThreadReply(message.messageOwner) && !message.scheduled;
     }
 }
