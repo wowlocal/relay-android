@@ -46,6 +46,11 @@ public final class RelayThreadsUi {
      * it loads through {@code messages.getReplies} with the user peer and reads with {@code readDiscussion}.
      */
     public static void openThread(BaseFragment from, int account, long dialogId, int rootMessageId, int highlightId) {
+        openThread(from, account, dialogId, rootMessageId, highlightId, null);
+    }
+
+    /** {@link #openThread(BaseFragment, int, long, int, int)}, then {@code onOpened} with the thread's screen (thread follow). */
+    public static void openThread(BaseFragment from, int account, long dialogId, int rootMessageId, int highlightId, org.telegram.messenger.Utilities.Callback<ChatActivity> onOpened) {
         if (from == null || !RelayThreadsHooks.threadsIn(account, dialogId)) {
             return;
         }
@@ -95,6 +100,9 @@ public final class RelayThreadsUi {
                 chatActivity.highlightMessageId = highlightId;
             }
             from.presentFragment(chatActivity);
+            if (onOpened != null) {
+                onOpened.run(chatActivity);
+            }
             RelayConfig.log(TAG, "opened thread " + rootMessageId + " in " + dialogId + (highlightId != 0 ? " at " + highlightId : ""));
         }));
     }
