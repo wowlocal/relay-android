@@ -50,6 +50,7 @@ public final class RelayAgentCoordinator {
     /** The Hub (nav §5): small bot widgets over the chat list. */
     final org.telegram.relay.hub.RelayHub hub;
     static final String APP_CHANGED_EVENT = "custom_org.relaychat.browser_app_changed";
+    static final String RELEVANCE_CHANGED_EVENT = "custom_org.relaychat.browser_relevance_changed";
 
     private RelayAgentCoordinator(final RelayAccount relayAccount) {
         this.account = relayAccount.account;
@@ -145,6 +146,7 @@ public final class RelayAgentCoordinator {
         this.apps = new RelayApps(this, relayAccount.session.userId, transport, clock);
         this.session.setApps(apps);
         this.hub = new org.telegram.relay.hub.RelayHub(account, relayAccount.session.userId, transport, clock); // nav §5
+        this.hub.setRelevance(apps.relevance.hubProvider); // relevance: the Hub's WidgetRelevance (design P3/P4)
     }
 
     /** Once per process: the page runtime's assets, the foreground signal and the window lookup. */
@@ -229,6 +231,8 @@ public final class RelayAgentCoordinator {
             } else if (APP_CHANGED_EVENT.equals(event.event)) {
                 // A hint (B4): the new head is fetched at once, the open app reloads, then a pull brings the list in step.
                 c.apps.onEvent(event.data);
+            } else if (RELEVANCE_CHANGED_EVENT.equals(event.event)) {
+                c.apps.onRelevanceEvent(event.event, event.data); // relevance: the person's choices, other devices' counters
             } else {
                 c.session.onEvent(event.event, event.data);
             }

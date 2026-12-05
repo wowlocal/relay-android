@@ -164,6 +164,39 @@ public final class WidgetHost {
     private long snapshotMsTotal;
     private long snapshotMsMax;
 
+    /** Engagement for the relevance engine (design §3.6): a tile on screen for a second, a use. Main thread. */
+    public interface Engagement {
+        void seen(String app, String widget);
+
+        void used(String app, String widget, String kind);
+    }
+
+    /** A widget tile counts as seen after this long on screen, once per appearance. */
+    public static final long SEEN_AFTER_MS = 1000;
+    private Engagement engagement;
+
+    public void setEngagement(Engagement e) {
+        engagement = e;
+    }
+
+    /** One impression per appearance: still the same tile, the tab visible and the person not flinging past it. */
+    private void scheduleSeen(final WidgetKey key, final WidgetTileView tile) {
+        if (engagement == null) return;
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                Entry e = entries.get(key);
+                if (e == null || e.tile != tile || tile.key != key || !tabVisible()) return;
+                if (scrolling) {
+                    main.postDelayed(this, SEEN_AFTER_MS);
+                    return;
+                }
+                Engagement g = engagement;
+                if (g != null) g.seen(key.app, key.widget);
+            }
+        }, SEEN_AFTER_MS);
+    }
+
     public WidgetHost(Environment env) {
         this.env = env;
     }
@@ -369,6 +402,8 @@ public final class WidgetHost {
             @Override
             public void onUsed() {
                 env.used(key.app);
+                Engagement g = engagement;
+                if (g != null) g.used(key.app, key.widget, "action");
             }
         });
         made[0] = page;
@@ -426,6 +461,7 @@ public final class WidgetHost {
         tile.key = key;
         e.lastUsed = SystemClock.elapsedRealtime();
         tile.showSnapshot(e.snapshot);
+        scheduleSeen(key, tile);
         if (e.page != null) {
             if (pagesAway && e.ready != null && e.snapshotFresh && e.snapshot != null) {
                 // The tab is out of the window (or under a morph): the picture, and the page later (bringPagesBack).
@@ -1057,6 +1093,16 @@ public final class WidgetHost {
     }
 
     /** The entry of {@code app/widget} at {@code size}, or (size null) the one with a live page, else any. */
+    /** The live pages of an app's widget ({@code widget} null: all of the app's), any size. Main thread. */
+    public List<AppWebPage> pagesOf(String app, String widget) {
+        List<AppWebPage> out = new ArrayList<AppWebPage>();
+        for (Map.Entry<WidgetKey, Entry> en : entries.entrySet()) {
+            WidgetKey k = en.getKey();
+            if (k.app.equals(app) && (widget == null || k.widget.equals(widget)) && en.getValue().page != null) out.add(en.getValue().page);
+        }
+        return out;
+    }
+
     public WidgetKey find(String app, String widget, AppManifest.Size size) {
         WidgetKey any = null;
         for (Map.Entry<WidgetKey, Entry> me : entries.entrySet()) {

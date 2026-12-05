@@ -48,6 +48,21 @@ public final class RelayHub {
     public final HubStore store;
     private final ExecutorService lane;
     volatile String lastReason = "";
+    /** The relevance engine behind the Hub's WidgetRelevance hook (relevance design P3/P4); null: the default provider. */
+    private volatile org.relaychat.agent.relevance.RelevanceHubProvider relevance;
+
+    /** Backs the Hub's visibility and order with the relevance engine; the engine gets every widget on each change. */
+    public void setRelevance(org.relaychat.agent.relevance.RelevanceHubProvider provider) {
+        relevance = provider;
+        store.setRelevance(provider);
+        onLane(this::syncRelevance);
+    }
+
+    /** The Hub list changed (lane): every widget's record to the engine (outside the store's lock). */
+    private void syncRelevance() {
+        org.relaychat.agent.relevance.RelevanceHubProvider r = relevance;
+        if (r != null) r.sync(store.widgets());
+    }
 
     public RelayHub(final int account, String userId, PluginTransport transport, Clock clock) {
         this.account = account;
@@ -96,6 +111,7 @@ public final class RelayHub {
         hub.onLane(() -> {
             boolean pull = hub.store.handleEvent(data);
             if (pull) hub.refresh("event " + (data.has("kind") ? data.get("kind").getAsString() : "?"));
+            hub.syncRelevance();
         });
     }
 
@@ -116,6 +132,7 @@ public final class RelayHub {
         } catch (Throwable t) {
             Log.w(TAG, "[" + account + "] refresh " + reason + ": " + t);
         }
+        syncRelevance();
     }
 
     public void onLane(Runnable r) {

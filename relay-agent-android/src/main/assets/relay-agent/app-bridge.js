@@ -9,7 +9,8 @@
 //   relay.info() -> {app, version, name, bot, data_etag, data_updated_at}     relay.age(ms) -> "5 min ago"
 //   relay.fetch(input, init) -> Response, relay.browse(url, fn, opts), relay.browse.close(key),
 //   relay.agent.{tools, call, ask, tell, status} (docs/relay-agent-browser.md "Native helpers", "relay.agent";
-//   docs/relay/AGENT-BROWSER.md §13).
+//   docs/relay/AGENT-BROWSER.md §13), relay.event(type, props), relay.state.{get, set, all, onChange},
+//   relay.widget.{relevance, onRelevance, snooze, dismiss, done} (relevance design §3.6).
 //
 // The native channel is the WebMessageListener `__relayNative` (origin-restricted to the app hosts, top frame only).
 // JSON strings: {type: console|error|reset, ...} one way; requests {op, rid, ...} answered {rid, ok, ...}; {op: cancel,
@@ -256,6 +257,33 @@
     tell: (event, data) => agentRequest('tell', {event: String(event), data: data === undefined ? null : data}),
     status: () => agentRequest('status', {})
   };
+  // Relevance (design §3.6): the app's synced event log and state, and this widget's verdict.
+  const relevanceRequest = async (op, payload) => {
+    const out = strip(await request('relevance', {request: Object.assign({op: op}, payload || {})}));
+    if (!out.ok) { const e = new Error('relay.' + op + ': ' + (out.message || out.error || 'failed')); e.code = out.error || 'failed'; throw e; }
+    return out.value;
+  };
+  relay.event = (type, props) => relevanceRequest('event', {type: String(type), props: props === undefined ? null : props});
+  relay.state = {
+    get: (key) => relevanceRequest('state.get', {key: String(key)}),
+    set: (key, value) => relevanceRequest('state.set', {key: String(key), value: value === undefined ? null : value}),
+    all: () => relevanceRequest('state.all', {}),
+    onChange: (fn) => window.addEventListener('relay:state', (e) => { try { fn(e.detail); } catch (err) { console.error(err); } })
+  };
+  let relevance = null;
+  Object.defineProperty(window, '__relaySetRelevance', {value: (v) => {
+    relevance = v || null;
+    window.dispatchEvent(new CustomEvent('relay:relevance', {detail: relevance}));
+  }});
+  relay.widget = relay.widget || {};
+  Object.defineProperty(relay.widget, 'relevance', {get: () => relevance, enumerable: true, configurable: true});
+  Object.assign(relay.widget, {
+    onRelevance: (fn) => window.addEventListener('relay:relevance', (e) => { try { fn(e.detail); } catch (err) { console.error(err); } }),
+    snooze: (d) => relevanceRequest('widget.snooze', {until: d instanceof Date ? d.getTime() : undefined, ms: typeof d === 'number' ? d : undefined}),
+    dismiss: () => relevanceRequest('widget.dismiss', {}),
+    done: (props) => relevanceRequest('widget.done', {props: props === undefined ? null : props})
+  });
+  relevanceRequest('widget.relevance', {}).then((v) => { if (v && !relevance) window.__relaySetRelevance(v); }, () => {});
   window.RelayAgentError = RelayAgentError;
   Object.defineProperty(window, 'relay', {value: relay, configurable: true, writable: true});
 })();

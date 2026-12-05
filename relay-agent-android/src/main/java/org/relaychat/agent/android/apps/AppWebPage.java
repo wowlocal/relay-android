@@ -122,6 +122,8 @@ public final class AppWebPage {
     /** One request of the page: {@code op} ({@code fetch}, {@code browse}, {@code browse.close}, {@code agent}). */
     public static final class NativeCall implements org.relaychat.agent.agentcalls.AgentCalls.Cancel {
         public final String appId;
+        /** The widget's id when the call comes from a widget page; null from an app screen. */
+        public final String widget;
         public final String op;
         public final JsonObject message;
         /** The request's body (relay.fetch), or null. */
@@ -136,6 +138,7 @@ public final class AppWebPage {
         NativeCall(AppWebPage page, String op, JsonObject message, byte[] body, int rid, long generation) {
             this.page = page;
             this.appId = page.appId;
+            this.widget = page.widgetSpec != null ? page.widgetSpec.id : null;
             this.op = op;
             this.message = message;
             this.body = body;
@@ -552,6 +555,21 @@ public final class AppWebPage {
     boolean isAppUrl(String url) {
         Uri u = Uri.parse(url);
         return u.getHost() != null && u.getHost().equalsIgnoreCase(host);
+    }
+
+    /**
+     * The widget's relevance changed (relevance design §3.6): {@code relay.widget.relevance} is replaced and
+     * {@code relay:relevance} fires with it (main thread). {@code json} is the verdict object.
+     */
+    public void dispatchRelevance(String json) {
+        if (destroyed || webView == null) return;
+        webView.evaluateJavascript("try { window.__relaySetRelevance && window.__relaySetRelevance(" + json + ") } catch (e) {}; 0", null);
+    }
+
+    /** {@code relay:state} with {@code {key, value}} for {@code relay.state.onChange} (main thread). */
+    public void dispatchState(String json) {
+        if (destroyed || webView == null) return;
+        webView.evaluateJavascript("try { window.dispatchEvent(new CustomEvent('relay:state', {detail: " + json + "})) } catch (e) {}; 0", null);
     }
 
     /** {@code relay:data} with the keys and when (main thread). */

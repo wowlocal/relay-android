@@ -51,10 +51,142 @@ import java.util.concurrent.Callable;
  * value=card|fullscreen|default}, {@code move app= [widget=] to=}, {@code layout-report [send=0]}; {@code tap} goes through
  * the open mode (card or full screen); {@code state.manifests} have {@code openMode}, {@code iconOpenMode},
  * {@code manifestOpenMode}, {@code botOpenMode}, {@code openModeChoice}, {@code cardHeight}; {@code state} has
- * {@code botLayouts}, {@code layoutChanged}, {@code layoutChangedBy}, {@code layoutDeferred}, {@code card}. Answers as {@code DEBUG_AGENT}: {@code files/relay-agent-<rid>.json}, logcat {@code DEBUG_APPS <op> ok rid=}.
+ * {@code botLayouts}, {@code layoutChanged}, {@code layoutChangedBy}, {@code layoutDeferred}, {@code card}. Relevance (design P3): {@code relevance do=state} (the
+ * engine's report, errors, the outbox, the sync log, the tab's composition), {@code do=explain target= [surface=]},
+ * {@code do=set-now at=<wall ms> | 0} (the engine's clock; the tab composes again), {@code do=event app= type= [widget=]
+ * [props=<json>]}, {@code do=pin target= [surface=apps|hub] [on=1|0]}, {@code do=snooze target= ms=|0},
+ * {@code do=less target=}, {@code do=show-now target=}, {@code do=suggestions on=1|0}, {@code do=compose} (as if the tab
+ * appeared), {@code do=sync}. Answers as {@code DEBUG_AGENT}: {@code files/relay-agent-<rid>.json}, logcat {@code DEBUG_APPS <op> ok rid=}.
  */
 final class RelayAppsDebug {
     private RelayAppsDebug() {
+    }
+
+    /** {@code relevance do=…} (design P3: the smoke's --relevance drives the engine's clock and inputs). Lane work blocks. */
+    private static boolean relevance(final RelayApps apps, final Intent intent, JsonObject extra) throws Exception {
+        final org.relaychat.agent.relevance.RelevanceAccount r = apps.relevance;
+        String what = intent.getStringExtra("do") != null ? intent.getStringExtra("do") : "state";
+        String target = intent.getStringExtra("target");
+        String surface = intent.getStringExtra("surface") != null ? intent.getStringExtra("surface") : "apps";
+        final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        final JsonObject[] box = {new JsonObject()};
+        final boolean[] ok = {true};
+        Runnable recompose = () -> RelayMain.post(() -> {
+            RelayAppsTab tab = RelayAppsTab.visible;
+            if (tab != null) tab.debugRecompose();
+        });
+        switch (what) {
+            case "state":
+                apps.onLane(() -> {
+                    box[0] = r.debugState();
+                    done.countDown();
+                });
+                break;
+            case "explain":
+                apps.onLane(() -> {
+                    box[0] = r.explain(target, surface);
+                    ok[0] = !box[0].has("error");
+                    done.countDown();
+                });
+                break;
+            case "set-now": {
+                final long at = parseLong(intent.getStringExtra("at"), 0);
+                apps.onLane(() -> {
+                    r.setNow(at);
+                    box[0].addProperty("now", r.clock.wallMs());
+                    done.countDown();
+                });
+                break;
+            }
+            case "event": {
+                final String app = intent.getStringExtra("app"), type = intent.getStringExtra("type"), widget = intent.getStringExtra("widget");
+                final String props = intent.getStringExtra("props");
+                apps.onLane(() -> {
+                    JsonObject p = props != null ? org.relaychat.agent.apps.Util.parseObject(props) : null;
+                    String why = r.pageEvent(app, widget, type, p);
+                    ok[0] = why == null;
+                    if (why != null) box[0].addProperty("error", why);
+                    done.countDown();
+                });
+                break;
+            }
+            case "pin": {
+                final boolean on = !"0".equals(intent.getStringExtra("on"));
+                apps.onLane(() -> {
+                    if (on) r.person.pin(surface, target);
+                    else r.person.unpin(surface, target);
+                    done.countDown();
+                });
+                break;
+            }
+            case "snooze": {
+                final long ms = parseLong(intent.getStringExtra("ms"), 3_600_000L);
+                apps.onLane(() -> {
+                    org.relaychat.agent.relevance.RelevanceEngine.Target t = org.relaychat.agent.relevance.RelevanceAccount.parseTarget(target);
+                    if (t == null) ok[0] = false;
+                    else if (ms <= 0) r.engine.endSnooze(t);
+                    else r.engine.snooze(t, r.clock.wallMs() + ms);
+                    done.countDown();
+                });
+                break;
+            }
+            case "less":
+                apps.onLane(() -> {
+                    box[0].addProperty("level", r.person.showLess(target));
+                    done.countDown();
+                });
+                break;
+            case "show-now":
+                apps.onLane(() -> {
+                    r.person.showNow(target);
+                    done.countDown();
+                });
+                break;
+            case "suggestions": {
+                final boolean on = !"0".equals(intent.getStringExtra("on"));
+                apps.onLane(() -> {
+                    r.setSuggestionsOnTop(on);
+                    done.countDown();
+                });
+                break;
+            }
+            case "sync":
+                apps.onLane(() -> {
+                    ok[0] = r.sync(android.os.Build.MODEL, "debug");
+                    done.countDown();
+                });
+                break;
+            case "compose":
+                done.countDown();
+                break;
+            default:
+                extra.addProperty("error", "relevance do=state|explain|set-now|event|pin|snooze|less|show-now|suggestions|sync|compose");
+                return false;
+        }
+        if (!done.await(20, java.util.concurrent.TimeUnit.SECONDS)) {
+            extra.addProperty("error", "the apps lane did not answer");
+            return false;
+        }
+        if (!what.equals("state") && !what.equals("explain")) recompose.run();
+        Thread.sleep(150);
+        for (Map.Entry<String, JsonElement> e : box[0].entrySet()) extra.add(e.getKey(), e.getValue());
+        JsonObject tab = RelayMain.call(new Callable<JsonObject>() {
+            @Override
+            public JsonObject call() {
+                RelayAppsTab t = RelayAppsTab.visible;
+                return t != null ? t.debugRelevance() : null;
+            }
+        }, null);
+        if (tab != null) extra.add("tab", tab);
+        return ok[0];
+    }
+
+    private static long parseLong(String s, long fallback) {
+        try {
+            return s != null ? Long.parseLong(s.trim()) : fallback;
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
     }
 
     static boolean handle(int account, String op, final Intent intent, JsonObject extra, JsonObject out) throws Exception {
@@ -264,6 +396,8 @@ final class RelayAppsDebug {
                 extra.addProperty("height", r[3]);
                 return true;
             }
+            case "relevance":
+                return relevance(apps, intent, extra);
             case "tiles": {
                 JsonArray tiles = RelayMain.call(new Callable<JsonArray>() {
                     @Override

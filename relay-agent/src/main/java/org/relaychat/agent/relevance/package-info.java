@@ -23,6 +23,14 @@
  *
  * <h2>Integration notes for P3 (Apps tab) and P4 (Hub)</h2>
  *
+ * <p><b>Wired in the app (P3):</b> {@code RelayApps} holds a {@link org.relaychat.agent.relevance.RelevanceAccount} per
+ * account (heads, data, removal, the sync after every pull, the WebSocket kinds, the page bridge's {@code relevance}
+ * op, impressions and uses from {@code WidgetHost}, the one timer on the main looper); {@code RelayAppsTab} composes when
+ * it appears ({@code composeRelevance}), shows "N hidden for now ›" and its sheet, the tile menus' Always Show / Hide for
+ * Now / Show Less, and the pin glyph; {@code RelayHub} takes {@link org.relaychat.agent.relevance.RelevanceHubProvider};
+ * {@code RelayAppsDebug} answers {@code op=relevance do=…}; {@code Tools/relay-agent-browser-smoke.py --relevance}.
+ * The notes below are the API those use.
+ *
  * <p><b>Wiring</b> (one of each per account, on the apps lane):
  * <pre>
  * RelevanceStore  store  = new RelevanceStore(files, account, deviceId, clock);
