@@ -1036,6 +1036,8 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
             java.util.List<org.relaychat.agent.hub.HubWidget> live = new java.util.ArrayList<org.relaychat.agent.hub.HubWidget>();
             for (org.relaychat.agent.hub.HubWidget w : hub.store.widgets()) if (!w.muted && !w.expired(now)) live.add(w);
             org.relaychat.agent.hub.HubLayout hl = hub.store.layout();
+            s.hubSmart = hl.smart();
+            s.hubPrevious = hl.lastShown();
             for (org.relaychat.agent.hub.HubLayout.Tile t : hl.arrange(live, now, org.relaychat.agent.hub.WidgetRelevance.DEFAULT)) {
                 org.relaychat.agent.hub.HubWidget w = t.widget;
                 String personSize = hl.sizeOverride(w.id);
