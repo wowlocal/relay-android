@@ -113,6 +113,8 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
     private final Map<String, RectF> lastRects = new HashMap<String, RectF>();
     /** The app expanded in place (docs relay-apps-layout.md), while it is up. */
     private RelayAppCard card;
+    /** nav: the card's owner for this tab (RelayAppCard.ownerOf), kept for the way back after a hand-off. */
+    Object cardOwner;
     /** A tile's long-press menu is up (a bot's new layout waits). */
     private boolean menuShown;
     /** What the sync was last told: a card, a morph or a menu is up. */
@@ -539,7 +541,13 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
     private List<GridItem> composeRelevance(RelayApps apps, LayoutState layout, List<GridItem> list) {
         layoutItemOf.clear();
         for (GridItem it : list) layoutItemOf.put(org.relaychat.agent.relevance.RelevanceAccount.key(it), it);
-        if (relevanceFresh || relevancePlan == null) {
+        if (relevanceFresh && relevancePlan != null) {
+            // The tab appeared: the plan is made on the apps lane (the engine never runs on the main thread once there is
+            // a plan) and applied in one step when it is ready; meanwhile the last plan stands.
+            requestPlan(apps, layout, new ArrayList<GridItem>(list));
+            relevanceFresh = false;
+        }
+        if (relevancePlan == null) {
             Map<String, String> bots = new HashMap<String, String>(), names = new HashMap<String, String>();
             Map<String, List<AppManifest.Widget>> widgets = new HashMap<String, List<AppManifest.Widget>>();
             for (GridItem it : list) {
@@ -583,6 +591,40 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
             if (it.type == GridItem.Type.WIDGET && size != null) out.set(i, GridItem.widget(it.app, it.widget, size));
         }
         return out;
+    }
+
+    private boolean planRequested;
+
+    /** Makes the relevance plan on the apps lane and applies it on the main thread (one refresh). */
+    private void requestPlan(final RelayApps apps, final LayoutState layout, final List<GridItem> list) {
+        if (planRequested) return;
+        planRequested = true;
+        final Map<String, String> bots = new HashMap<String, String>(), names = new HashMap<String, String>();
+        final Map<String, List<AppManifest.Widget>> widgets = new HashMap<String, List<AppManifest.Widget>>();
+        for (GridItem it : list) {
+            if (it.app == null || bots.containsKey(it.app)) continue;
+            AppSummary a = apps.sync.app(it.app);
+            bots.put(it.app, a != null && a.botUserId != null ? a.botUserId : it.app);
+            names.put(it.app, a != null ? a.name : it.app);
+            if (layout != null) widgets.put(it.app, layout.widgets(it.app));
+        }
+        android.content.res.Configuration config = getParentActivity() != null ? getParentActivity().getResources().getConfiguration()
+                : org.telegram.messenger.ApplicationLoader.applicationContext.getResources().getConfiguration();
+        final boolean tablet = RelayApps.largestDisplaySmallestWidthDp(config) >= 600;
+        apps.onLane(() -> {
+            org.relaychat.agent.relevance.RelevanceAccount.AppsTab plan = null;
+            try {
+                plan = apps.relevance.composeApps(list, bots, names, widgets, tablet);
+            } catch (RuntimeException e) {
+                android.util.Log.w("RelayAppsTab", "relevance compose failed: " + e);
+            }
+            final org.relaychat.agent.relevance.RelevanceAccount.AppsTab made = plan;
+            AndroidUtilities.runOnUIThread(() -> {
+                planRequested = false;
+                if (made != null) relevancePlan = made;
+                refresh();
+            });
+        });
     }
 
     /** The stored layout's item for a shown one (layout actions: Move to Top, Size). */
@@ -737,6 +779,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         o.add("items", items);
         o.add("hidden", hidden);
         o.addProperty("fresh", relevanceFresh);
+        o.addProperty("pending", planRequested);
         return o;
     }
 
@@ -821,7 +864,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         public void onTap(WidgetCellView cell) {
             RelayApps apps = apps();
             AppManifest.Widget spec = apps != null ? specOf(apps, cell.item, apps.sync.layout()) : null;
-            if (apps != null && benchItems == null && cell.item.type == GridItem.Type.WIDGET) apps.recents.widgetUsed(cell.item.app, cell.item.widget); // nav: launcher recents
+            if (apps != null && benchItems == null && cell.item.type == GridItem.Type.WIDGET) apps.noteWidgetUsed(cell.item.app, cell.item.widget); // nav: launcher recents
             if (spec != null && !spec.opens) {
                 if (benchItems == null) apps.tappedWithoutOpen(cell.item.app, cell.item.widget);
                 return;

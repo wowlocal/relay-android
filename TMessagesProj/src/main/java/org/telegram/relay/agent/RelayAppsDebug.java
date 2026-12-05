@@ -168,15 +168,20 @@ final class RelayAppsDebug {
             return false;
         }
         if (!what.equals("state") && !what.equals("explain")) recompose.run();
-        Thread.sleep(150);
         for (Map.Entry<String, JsonElement> e : box[0].entrySet()) extra.add(e.getKey(), e.getValue());
-        JsonObject tab = RelayMain.call(new Callable<JsonObject>() {
-            @Override
-            public JsonObject call() {
-                RelayAppsTab t = RelayAppsTab.visible;
-                return t != null ? t.debugRelevance() : null;
-            }
-        }, null);
+        // The tab makes its plan on the apps lane: wait for it (at most 5 s).
+        JsonObject tab = null;
+        long end = System.currentTimeMillis() + 5_000;
+        do {
+            Thread.sleep(100);
+            tab = RelayMain.call(new Callable<JsonObject>() {
+                @Override
+                public JsonObject call() {
+                    RelayAppsTab t = RelayAppsTab.visible;
+                    return t != null ? t.debugRelevance() : null;
+                }
+            }, null);
+        } while (tab != null && (tab.get("pending").getAsBoolean() || tab.get("fresh").getAsBoolean()) && System.currentTimeMillis() < end);
         if (tab != null) extra.add("tab", tab);
         return ok[0];
     }

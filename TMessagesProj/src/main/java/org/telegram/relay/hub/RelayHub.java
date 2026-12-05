@@ -54,6 +54,8 @@ public final class RelayHub {
     /** Backs the Hub's visibility and order with the relevance engine; the engine gets every widget on each change. */
     public void setRelevance(org.relaychat.agent.relevance.RelevanceHubProvider provider) {
         relevance = provider;
+        // judge() runs under the store's lock (and on the main thread): it answers from a cache, computed on this lane.
+        if (provider != null) provider.setAsync(this::onLane, () -> notifyChanged(account));
         store.setRelevance(provider);
         onLane(this::syncRelevance);
     }
@@ -73,6 +75,12 @@ public final class RelayHub {
             t.setDaemon(true);
             return t;
         });
+        // The person's order and sizes are written off the main thread (Move to Top, Size, new widgets seen).
+        this.store.layout().setWriter(Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "hub-disk-" + account);
+            t.setDaemon(true);
+            return t;
+        }));
     }
 
     // MARK: Lifecycle (RelayAgentCoordinator)
@@ -165,6 +173,16 @@ public final class RelayHub {
     public static boolean available(int account) {
         RelayHub hub = of(account);
         return hub != null && hub.store.enabled() && hub.store.hasVisible(System.currentTimeMillis());
+    }
+
+    /**
+     * The Hub can be opened: it has a visible widget, or a bot is muted (the panel's footer is the only way to Unmute,
+     * so muting the only bot must not hide the way back). The launcher's Hub row and the pull use this; the hint needs
+     * widgets ({@link #available}).
+     */
+    public static boolean reachable(int account) {
+        RelayHub hub = of(account);
+        return hub != null && hub.store.enabled() && (hub.store.hasVisible(System.currentTimeMillis()) || !hub.store.mutedBots().isEmpty());
     }
 
     /** The Hub exists on the server (the panel may still be empty). */
