@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Relay: the Activity tab icon (a bell, outlined like Telegram's tab icons; iOS bell). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="72"
+    android:viewportHeight="72">
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M36,9.5C25.5,9.5 18,17.5 18,28V39.5C18,43 16.5,46.5 13.5,49.5L11.5,51.5H60.5L58.5,49.5C55.5,46.5 54,43 54,39.5V28C54,17.5 46.5,9.5 36,9.5Z" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M28,58.5C29.5,62 32.5,64 36,64C39.5,64 42.5,62 44,58.5" />
+</vector>

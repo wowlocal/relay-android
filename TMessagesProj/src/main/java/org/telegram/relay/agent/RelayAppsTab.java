@@ -245,6 +245,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         column.addView(emptyLabel, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 32, 40, 32, 0));
 
         contentView.addView(scrollView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        org.telegram.relay.hub.RelayHubPull.attach(scrollView, this); // nav §5.1: a pull on the grid opens the Hub
         // The header ("Apps"): the glass helper adds it only over a list, so it goes in here, over the grid.
         org.telegram.messenger.AndroidUtilities.removeFromParent(simpleActionBar);
         simpleActionBar.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, resourceProvider));
@@ -573,6 +574,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         public void onTap(WidgetCellView cell) {
             RelayApps apps = apps();
             AppManifest.Widget spec = apps != null ? specOf(apps, cell.item, apps.sync.layout()) : null;
+            if (apps != null && benchItems == null && cell.item.type == GridItem.Type.WIDGET) apps.recents.widgetUsed(cell.item.app, cell.item.widget); // nav: launcher recents
             if (spec != null && !spec.opens) {
                 if (benchItems == null) apps.tappedWithoutOpen(cell.item.app, cell.item.widget);
                 return;

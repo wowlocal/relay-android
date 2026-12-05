@@ -94,6 +94,22 @@ public class BotCommandsMenuView extends View implements Theme.Colorable {
         invalidate();
     }
 
+    // Relay (nav §4): an icon instead of the menu lines (the Apps icon / pill), and a dot (an app's badge).
+    private Drawable relayIcon;
+    private boolean relayDot;
+
+    public void setRelayIcon(Drawable icon, boolean dot) {
+        if (relayIcon != icon || relayDot != dot) {
+            relayIcon = icon;
+            relayDot = dot;
+            invalidate();
+        }
+    }
+
+    public boolean relayHasIcon() {
+        return relayIcon != null;
+    }
+
     public void setWebView(boolean webView) {
         isWebView = webView;
         invalidate();
@@ -195,7 +211,17 @@ public class BotCommandsMenuView extends View implements Theme.Colorable {
                 backgroundDrawable.draw(canvas);
             }
 
-            if (isWebView) {
+            if (relayIcon != null) {
+                final int s = AndroidUtilities.dp(22);
+                relayIcon.setColorFilter(new PorterDuffColorFilter(textPaint.getColor() | 0xFF000000, PorterDuff.Mode.SRC_IN));
+                relayIcon.setBounds(AndroidUtilities.dp(9), (getMeasuredHeight() - s) / 2, AndroidUtilities.dp(9) + s, (getMeasuredHeight() + s) / 2);
+                relayIcon.draw(canvas);
+                if (relayDot) {
+                    paint.setColor(Theme.getColor(Theme.key_chats_unreadCounter));
+                    canvas.drawCircle(AndroidUtilities.dp(29), AndroidUtilities.dp(7), AndroidUtilities.dp(3.5f), paint);
+                    paint.setColor(Theme.getColor(Theme.key_chat_messagePanelVoiceBackground));
+                }
+            } else if (isWebView) {
                 canvas.save();
                 canvas.translate(AndroidUtilities.dp(9.5f), AndroidUtilities.dp(6));
                 RLottieDrawable drawable = webViewAnimation;

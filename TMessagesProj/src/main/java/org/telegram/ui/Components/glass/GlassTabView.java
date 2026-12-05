@@ -609,7 +609,8 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         // Relay: the Threads and Mentions main tabs (static icons, tinted like the other tabs).
         RELAY_THREADS(TabAnimationType.STATIC, R.drawable.relay_tab_threads),
         RELAY_MENTIONS(TabAnimationType.STATIC, R.drawable.filled_chatlist_mention),
-        RELAY_APPS(TabAnimationType.STATIC, R.drawable.relay_tab_apps);
+        RELAY_APPS(TabAnimationType.STATIC, R.drawable.relay_tab_apps),
+        RELAY_ACTIVITY(TabAnimationType.STATIC, R.drawable.relay_tab_activity); // Relay: Threads · Mentions (nav)
 
         public final @RawRes int iconToFilled;
         public final @RawRes int iconToOutline;

@@ -92,6 +92,8 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
 
     /** The plugin (the benchmark posts its report). */
     final PluginTransport transport;
+    /** Nav (docs relay-nav-activity-hub.md §3): the launcher's recent apps and widgets, fed by opens and widget taps. */
+    final org.relaychat.agent.apps.AppsRecents recents;
 
     RelayApps(RelayAgentCoordinator owner, String userId, PluginTransport transport, Clock clock) {
         this.owner = owner;
@@ -101,6 +103,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         FileStore files = new FileStore.Dir(ApplicationLoader.applicationContext.getFilesDir());
         this.cache = new AppCache(files, safe(userId));
         this.sync = new AppSync(transport, cache, clock, this);
+        this.recents = new org.relaychat.agent.apps.AppsRecents(files, safe(userId), clock);
         this.appNative = new org.relaychat.agent.android.apps.AppNative(new org.relaychat.agent.android.apps.AppNative.Host() {
             @Override
             public ViewGroup hostView() {
@@ -352,6 +355,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 return null;
             }
         }, null, 3_000);
+        recents.forgetApp(app); // nav: a deleted app leaves the launcher
         JsonObject r = resetHidden(app);
         sync.noteFromHost("storage of removed " + app + ": " + (r != null ? r.toString() : "reset page did not answer"));
     }
@@ -493,6 +497,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     void openFromWidget(org.relaychat.agent.apps.WidgetKey key, String path) {
         AppManifest.Widget spec = sync.layout().widget(key.app, key.widget);
         if (spec != null && !spec.opens) return; // the host checked its own spec; the layout's is the newer one
+        recents.widgetUsed(key.app, key.widget); // nav: the launcher's recent widgets
         RelayAppsTab tab = RelayAppsTab.visible;
         if (tab != null && tab.openWidget(key, path)) return;
         open(key.app, path, null);
@@ -603,8 +608,14 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
 
     /** An app's card came up: it counts as the app being open (badges, the browsing context). Main thread. */
     void cardOpened(RelayAppCard c) {
+        // nav: one card at a time (a chat's and the Apps tab's).
+        RelayAppCard chatCard = RelayChatAppCard.currentCard();
+        if (chatCard != null && chatCard != c && chatCard.isOpen()) chatCard.collapseNow();
+        if (card != null && card != c && card.isOpen()) card.collapseNow();
         card = c;
         final String app = c.appId;
+        recents.appUsed(app); // nav: the launcher's recents
+        if (c.item.type == org.relaychat.agent.apps.GridItem.Type.WIDGET) recents.widgetUsed(app, c.item.widget);
         onLane(new Runnable() {
             @Override
             public void run() {
@@ -660,6 +671,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     void screenOpened(RelayAppScreen s) {
         screens.add(s);
         final String app = s.appId;
+        recents.appUsed(app); // nav: the launcher's recents
         onLane(new Runnable() {
             @Override
             public void run() {

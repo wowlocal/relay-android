@@ -41,7 +41,7 @@ import java.util.ArrayList;
  * Saved Posts opens from Settings; Recent Mentions is the Mentions tab of the main tab bar ({@link RelayMainTabs},
  * iOS {@code MattermostPostListController(isTab:)}), live: a new post that mentions the user reloads it.
  */
-public class RelayPostListActivity extends UniversalFragment implements MainTabsActivity.TabFragmentDelegate, NotificationCenter.NotificationCenterDelegate {
+public class RelayPostListActivity extends UniversalFragment implements MainTabsActivity.TabFragmentDelegate, NotificationCenter.NotificationCenterDelegate, org.telegram.relay.nav.RelayActivityTab.Page {
 
     public static final int MODE_SAVED = 0;
     public static final int MODE_MENTIONS = 1;
@@ -53,6 +53,49 @@ public class RelayPostListActivity extends UniversalFragment implements MainTabs
     private boolean loading = true;
     private boolean reloadQueued;
     private String error;
+    /** Nav: the Activity tab hosting this page as its Mentions segment (null: the page on its own). */
+    private org.telegram.relay.nav.RelayActivityTab activityHost;
+    private android.widget.FrameLayout stripBox;
+    /** Nav (§2): mentions newer than their channel's last_viewed_at (dot), listed first. */
+    private final java.util.Set<MessageObject> unread = new java.util.HashSet<>();
+
+    @Override
+    public void setActivityHost(org.telegram.relay.nav.RelayActivityTab host) {
+        activityHost = host;
+    }
+
+    @Override
+    public void activityStripChanged() {
+        if (activityHost != null) {
+            activityHost.bindStrip(stripBox);
+            // The mention counters moved (a read on another device, a new mention): the unread marks follow.
+            if (!loading && applyUnread() && listView != null) listView.adapter.update(true);
+        }
+    }
+
+    /** Marks and orders the rows by unread (§2: rows newer than their channel's last_viewed_at first). True when changed. */
+    private boolean applyUnread() {
+        java.util.Set<MessageObject> now = new java.util.HashSet<>();
+        for (MessageObject m : messages) {
+            long viewed = org.telegram.relay.bridge.RelayMentions.lastViewedAt(currentAccount, m.getDialogId());
+            if (viewed >= 0 && m.messageOwner != null && m.messageOwner.date * 1000L > viewed) now.add(m);
+        }
+        boolean changed = !now.equals(unread);
+        unread.clear();
+        unread.addAll(now);
+        if (!unread.isEmpty()) {
+            java.util.ArrayList<MessageObject> first = new java.util.ArrayList<>();
+            java.util.ArrayList<MessageObject> rest = new java.util.ArrayList<>();
+            for (MessageObject m : messages) (unread.contains(m) ? first : rest).add(m);
+            first.addAll(rest);
+            if (!first.equals(messages)) {
+                messages.clear();
+                messages.addAll(first);
+                changed = true;
+            }
+        }
+        return changed;
+    }
 
     public RelayPostListActivity(int mode) {
         this(mode, false);
@@ -157,6 +200,9 @@ public class RelayPostListActivity extends UniversalFragment implements MainTabs
                 }
                 org.telegram.relay.RelayConfig.log("RelayA7b", "A7B list " + (mode == MODE_SAVED ? "saved" : "mentions") + " n=" + messages.size() + " items=[" + ids + "]");
             }
+            if (activityHost != null) {
+                applyUnread();
+            }
             if (listView != null) {
                 // A list at its top stays there: a new mention (live) shows instead of being inserted above the screen.
                 boolean atTop = listView.layoutManager == null || listView.layoutManager.findFirstVisibleItemPosition() <= 0;
@@ -220,6 +266,28 @@ public class RelayPostListActivity extends UniversalFragment implements MainTabs
             // A main tab: no back button; the list is sectioned on the page background, like the Settings tab.
             setHasOwnBackground(true);
             simpleActionBar.setBackButtonDrawable(null);
+            if (activityHost != null) {
+                // Nav (Activity tab §2): the page's header is "Activity" with the segment strip under it.
+                simpleActionBar.setTitle(getString(R.string.RelayActivityTab));
+                stripBox = activityHost.attachStrip(this, contentView, getBaseSimpleGlass());
+                listView.addItemDecoration(new androidx.recyclerview.widget.RecyclerView.ItemDecoration() {
+                    private final android.graphics.Paint dot = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+                    @Override
+                    public void onDrawOver(@androidx.annotation.NonNull android.graphics.Canvas c, @androidx.annotation.NonNull androidx.recyclerview.widget.RecyclerView parent, @androidx.annotation.NonNull androidx.recyclerview.widget.RecyclerView.State state) {
+                        if (unread.isEmpty()) return;
+                        dot.setColor(org.telegram.ui.ActionBar.Theme.getColor(org.telegram.ui.ActionBar.Theme.key_chats_unreadCounter));
+                        for (int i = 0; i < parent.getChildCount(); i++) {
+                            View child = parent.getChildAt(i);
+                            int pos = parent.getChildAdapterPosition(child);
+                            UItem item = pos >= 0 ? listView.adapter.getItem(pos) : null;
+                            if (item != null && item.object instanceof MessageObject && unread.contains(item.object)) {
+                                c.drawCircle(child.getLeft() + dp(7), child.getTop() + child.getHeight() / 2f, dp(4), dot);
+                            }
+                        }
+                    }
+                });
+            }
             listView.setSections();
             listView.setSectionsDrawBackground(true);
             listView.adapter.setApplyBackground(false);
@@ -232,7 +300,9 @@ public class RelayPostListActivity extends UniversalFragment implements MainTabs
     @Override
     public void onInsets(int left, int top, int right, int bottom) {
         if (isTab && listView != null) {
-            BaseFragmentSimpleGlass.setListViewParams(listView, top, bottom, ActionBar.getCurrentActionBarHeight(), dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS));
+            int strip = activityHost != null ? dp(org.telegram.relay.nav.RelayActivityTab.STRIP_DP) : 0;
+            BaseFragmentSimpleGlass.setListViewParams(listView, top, bottom, ActionBar.getCurrentActionBarHeight() + strip, dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS));
+            org.telegram.relay.nav.RelayActivityTab.layoutStrip(stripBox, top);
         }
     }
 
@@ -242,6 +312,13 @@ public class RelayPostListActivity extends UniversalFragment implements MainTabs
         for (int i = 0; i < messages.size(); i++) {
             MessageObject object = messages.get(i);
             out.append(i > 0 ? "," : "").append(RelayFinding.debugPostId(currentAccount, object.getDialogId(), object.getId()));
+        }
+        out.append("\nmentions_unread\t");
+        int u = 0;
+        for (MessageObject object : messages) {
+            if (unread.contains(object)) {
+                out.append(u++ > 0 ? "," : "").append(RelayFinding.debugPostId(currentAccount, object.getDialogId(), object.getId()));
+            }
         }
         out.append("\nloading\t").append(loading).append('\n');
         int first = -1;

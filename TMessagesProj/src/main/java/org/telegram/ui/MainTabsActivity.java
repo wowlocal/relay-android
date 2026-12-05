@@ -95,29 +95,25 @@ import me.vkryl.android.animator.FactorAnimator;
 
 public class MainTabsActivity extends ViewPagerActivity implements NotificationCenter.NotificationCenterDelegate, FactorAnimator.Target {
 
-    // Relay: Chats · Threads · Mentions · Apps · Settings · Profile. Threads takes the Contacts slot, Mentions comes after
-    // it, Apps (bot apps, docs/relay/AGENT-BROWSER.md §4.12, D12) before Settings.
-    public static final int TABS_COUNT = org.telegram.relay.RelayConfig.ENABLED ? 6 : 4;
+    // Relay (nav, docs relay-nav-activity-hub.md §1, §7): Chats · Activity · Settings · Profile + the round Apps button.
+    // The pages: Chats, Activity (Threads · Mentions, in the Contacts slot), Apps (a page drawn as the button at the end of
+    // the bar, RelayNavBar), Settings, Profile.
+    public static final int TABS_COUNT = org.telegram.relay.RelayConfig.ENABLED ? 5 : 4;
     private static final int POSITION_CHATS = 0;
-    private static final int POSITION_CONTACTS = 1; // Relay: Threads
-    private static final int POSITION_CALLS_OR_SETTINGS = org.telegram.relay.RelayConfig.ENABLED ? 4 : 2; // Relay
-    private static final int POSITION_PROFILE = org.telegram.relay.RelayConfig.ENABLED ? 5 : 3; // Relay
-    private static final int POSITION_RELAY_MENTIONS = 2; // Relay
-    private static final int POSITION_RELAY_APPS = 3; // Relay
+    private static final int POSITION_CONTACTS = 1; // Relay: Activity
+    private static final int POSITION_CALLS_OR_SETTINGS = org.telegram.relay.RelayConfig.ENABLED ? 3 : 2; // Relay
+    private static final int POSITION_PROFILE = org.telegram.relay.RelayConfig.ENABLED ? 4 : 3; // Relay
+    private static final int POSITION_RELAY_APPS = 2; // Relay: the Apps button's page
 
     private static final int INDEX_CHATS = 0;
     private static final int INDEX_CONTACTS = 1;
     private static final int INDEX_SETTINGS = 2;
     private static final int INDEX_CALLS = 3;
     private static final int INDEX_PROFILE = 4;
-    private static final int INDEX_RELAY_MENTIONS = 5; // Relay
-    private static final int INDEX_RELAY_APPS = 6; // Relay
 
     private static int indexToPosition(int index) {
         if (org.telegram.relay.RelayConfig.ENABLED) { // Relay
             switch (index) {
-                case INDEX_RELAY_MENTIONS: return POSITION_RELAY_MENTIONS;
-                case INDEX_RELAY_APPS: return POSITION_RELAY_APPS;
                 case INDEX_SETTINGS:
                 case INDEX_CALLS: return POSITION_CALLS_OR_SETTINGS;
                 case INDEX_PROFILE: return POSITION_PROFILE;
@@ -305,6 +301,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         super.onResume();
         blur3_updateColors();
         checkContactsTabBadge();
+        if (org.telegram.relay.RelayConfig.ENABLED) {
+            org.telegram.relay.bridge.RelayMentions.refreshSoon(currentAccount, 500); // Relay: read elsewhere while away
+        }
         checkUnreadCount(true);
 
         showAccountChangeHint();
@@ -312,7 +311,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     private void checkContactsTabBadge() {
         if (org.telegram.relay.RelayConfig.ENABLED) {
-            org.telegram.relay.ui.RelayMainTabs.updateThreadsBadge(tabs != null ? tabs[INDEX_CONTACTS] : null, currentAccount, true); // Relay
+            org.telegram.relay.nav.RelayActivityTab.updateTabBadge(tabs != null ? tabs[INDEX_CONTACTS] : null, currentAccount, true); // Relay: threads + mentions
             return;
         }
         if (tabsView != null && tabs[INDEX_CONTACTS] != null) {
@@ -344,15 +343,13 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         tabsView = new MainTabsLayout(context, resourceProvider);
         tabsView.setClipChildren(false);
         tabsView.setPadding(dp(DialogsActivity.MAIN_TABS_MARGIN + 4), dp(DialogsActivity.MAIN_TABS_MARGIN + 4), dp(DialogsActivity.MAIN_TABS_MARGIN + 4), dp(DialogsActivity.MAIN_TABS_MARGIN + 4));
-        // Relay: six tabs get the width of a 375 dp phone (Telegram: 328 dp for four or five).
-        tabsView.setMaxWidth(dp((org.telegram.relay.RelayConfig.ENABLED ? 375 : 328) + DialogsActivity.MAIN_TABS_MARGIN * 2));
+        // Relay: the bar's max width comes from RelayNavBar (min(328 dp, width - the Apps button - margins)).
+        tabsView.setMaxWidth(dp(328 + DialogsActivity.MAIN_TABS_MARGIN * 2));
 
-        tabs = new GlassTabView[org.telegram.relay.RelayConfig.ENABLED ? 7 : 5]; // Relay: + Mentions, Apps
+        tabs = new GlassTabView[5];
         tabs[INDEX_CHATS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CHATS, R.string.MainTabsChats);
-        if (org.telegram.relay.RelayConfig.ENABLED) { // Relay: Threads and Mentions instead of Contacts
-            tabs[INDEX_CONTACTS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.RELAY_THREADS, R.string.RelayThreads);
-            tabs[INDEX_RELAY_MENTIONS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.RELAY_MENTIONS, R.string.RelayMentionsTab);
-            tabs[INDEX_RELAY_APPS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.RELAY_APPS, R.string.RelayAppsTab);
+        if (org.telegram.relay.RelayConfig.ENABLED) { // Relay: Activity (Threads · Mentions) instead of Contacts
+            tabs[INDEX_CONTACTS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.RELAY_ACTIVITY, R.string.RelayActivityTab);
         } else {
             tabs[INDEX_CONTACTS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CONTACTS, R.string.MainTabsContacts);
         }
@@ -371,15 +368,17 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         tabsView.addTabToIgnoreClick(tabs[INDEX_PROFILE]);
         tabsView.addTabToIgnoreClick(tabs[INDEX_CALLS]);
 
-        final int[] relayOrder = org.telegram.relay.RelayConfig.ENABLED ? new int[]{INDEX_CHATS, INDEX_CONTACTS, INDEX_RELAY_MENTIONS, INDEX_RELAY_APPS, INDEX_SETTINGS, INDEX_CALLS, INDEX_PROFILE} : null; // Relay
         for (int i = 0; i < tabs.length; i++) {
-            final int index = relayOrder != null ? relayOrder[i] : i; // Relay: the tabs in their bar order
+            final int index = i;
             final GlassTabView view = tabs[index];
 
             final int position = indexToPosition(index);
             tabs[index].setOnClickListener(v -> {
                 if (viewPager.isManualScrolling() || viewPager.isTouch()) {
                     return;
+                }
+                if (org.telegram.relay.RelayConfig.ENABLED && position == POSITION_CONTACTS && viewPager.getCurrentPosition() != position) {
+                    org.telegram.relay.nav.RelayActivityTab.willSelectFromTabBar(fragmentsArr.get(position) != null ? fragmentsArr.get(position).fragment : null); // Relay: the segment with unread
                 }
 
                 if (viewPager.getCurrentPosition() == position) {
@@ -427,9 +426,45 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
         contentView.addView(fadeView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 0, Gravity.BOTTOM));
 
-        tabsViewWrapper = new FrameLayout(context);
+        if (org.telegram.relay.RelayConfig.ENABLED) {
+            // Relay (nav §1): the Apps page as a round glass button at the end of the bar.
+            relayAppsButton = new org.telegram.relay.nav.RelayAppsButton(context, resourceProvider);
+            final BlurredBackgroundDrawable buttonGlass = iBlur3FactoryGlass.create(relayAppsButton, BlurredBackgroundProviderImpl.mainTabs(resourceProvider));
+            buttonGlass.setRadius(dp(DialogsActivity.MAIN_TABS_HEIGHT / 2f));
+            buttonGlass.setPadding(dp(DialogsActivity.MAIN_TABS_MARGIN - 0.334f));
+            relayAppsButton.setBackground(buttonGlass);
+            relayAppsButtonBackground = buttonGlass;
+            relayAppsButton.setListener(new org.telegram.relay.nav.RelayAppsButton.Listener() {
+                @Override
+                public void onTap(org.telegram.relay.nav.RelayAppsButton button) {
+                    if (viewPager.isManualScrolling() || viewPager.isTouch()) {
+                        return;
+                    }
+                    if (viewPager.getCurrentPosition() == POSITION_RELAY_APPS) {
+                        final BaseFragment fragment = getCurrentVisibleFragment();
+                        if (fragment instanceof MainTabsActivity.TabFragmentDelegate) {
+                            ((MainTabsActivity.TabFragmentDelegate) fragment).onParentScrollToTop();
+                        }
+                        return;
+                    }
+                    relayShowApps();
+                }
+
+                @Override
+                public void onLongPress(org.telegram.relay.nav.RelayAppsButton button) {
+                    org.telegram.relay.agent.RelayAppsLauncher.show(MainTabsActivity.this, button, org.telegram.relay.agent.RelayAppsLauncher.FROM_BUTTON);
+                }
+            });
+            relayAppsButton.setTabSelected(viewPager.getCurrentPosition() == POSITION_RELAY_APPS, false);
+            tabsViewWrapper = new org.telegram.relay.nav.RelayNavBar(context, tabsView, relayAppsButton);
+        } else {
+            tabsViewWrapper = new FrameLayout(context);
+        }
         tabsViewWrapper.setOnClickListener(v -> {});
         tabsViewWrapper.addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        if (relayAppsButton != null) {
+            tabsViewWrapper.addView(relayAppsButton, LayoutHelper.createFrame(org.telegram.relay.nav.RelayNavBar.BUTTON_DP, org.telegram.relay.nav.RelayNavBar.BUTTON_DP, Gravity.BOTTOM | Gravity.RIGHT));
+        }
         tabsViewWrapper.setClipToPadding(false);
         contentView.addView(tabsViewWrapper, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
 
@@ -445,7 +480,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         checkUnreadCount(false);
         checkContactsTabBadge(); // Relay: the Threads badge
         if (org.telegram.relay.RelayConfig.ENABLED) {
-            org.telegram.relay.agent.RelayAppsTabs.updateBadge(tabs[INDEX_RELAY_APPS], currentAccount, false); // Relay: New / Updated apps
+            org.telegram.relay.agent.RelayAppsTabs.updateBadge(relayAppsButton, currentAccount, false); // Relay: New / Updated apps
+            org.telegram.relay.bridge.RelayMentions.refreshSoon(currentAccount, 300); // Relay: the Activity tab's Mentions
         }
         return contentView;
     }
@@ -833,6 +869,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     @Override
     public boolean onBackPressed(boolean invoked) {
+        if (org.telegram.relay.RelayConfig.ENABLED && org.telegram.relay.hub.RelayHubPanel.closeIfOpen(contentView, invoked)) {
+            return false; // Relay (nav §5.1): Back closes the Hub panel first
+        }
         final boolean result = super.onBackPressed(invoked);
         if (result) {
             final int startPosition = getStartPosition();
@@ -863,9 +902,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         if (org.telegram.relay.RelayConfig.ENABLED && position == POSITION_RELAY_APPS) {
             return org.telegram.relay.agent.RelayAppsTab.createTab(); // Relay: bot apps
         }
-        if (org.telegram.relay.RelayConfig.ENABLED && (position == POSITION_CONTACTS || position == POSITION_RELAY_MENTIONS)) {
-            // Relay: the Threads tab follows the chat list's selected team folder.
-            return org.telegram.relay.ui.RelayMainTabs.createTab(position == POSITION_CONTACTS, () -> dialogsActivity != null ? dialogsActivity.relaySelectedFilterId() : 0);
+        if (org.telegram.relay.RelayConfig.ENABLED && position == POSITION_CONTACTS) {
+            // Relay: Activity (Threads · Mentions); Threads follows the chat list's selected team folder.
+            return org.telegram.relay.nav.RelayActivityTab.create(() -> dialogsActivity != null ? dialogsActivity.relaySelectedFilterId() : 0);
         }
         if (position == POSITION_CONTACTS) {
             Bundle args = new Bundle();
@@ -916,6 +955,51 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         return viewPager != null && viewPager.getCurrentPosition() == POSITION_RELAY_APPS;
     }
 
+    // Relay (nav): the round Apps button (debug state, the launcher's anchor) and its glass.
+    private org.telegram.relay.nav.RelayAppsButton relayAppsButton;
+    private BlurredBackgroundDrawable relayAppsButtonBackground;
+
+    public org.telegram.relay.nav.RelayAppsButton relayAppsButton() {
+        return relayAppsButton;
+    }
+
+    /** Relay (nav, debug remote `tab`): selects a page as its tab's tap would: chats, activity, apps, settings, profile. */
+    public boolean relaySelectTab(String name) {
+        if (viewPager == null || tabs == null) return false;
+        final int position;
+        switch (name == null ? "" : name) {
+            case "chats": position = POSITION_CHATS; break;
+            case "activity": position = POSITION_CONTACTS; break;
+            case "apps": position = POSITION_RELAY_APPS; break;
+            case "settings": position = POSITION_CALLS_OR_SETTINGS; break;
+            case "profile": position = POSITION_PROFILE; break;
+            default: return false;
+        }
+        if (position == POSITION_CONTACTS && viewPager.getCurrentPosition() != position) {
+            org.telegram.relay.nav.RelayActivityTab.willSelectFromTabBar(fragmentsArr.get(position) != null ? fragmentsArr.get(position).fragment : null);
+        }
+        selectTab(position, true);
+        viewPager.scrollToPosition(position);
+        return true;
+    }
+
+    /** Relay (nav, debug state): the visible page's name. */
+    public String relayPageName() {
+        if (viewPager == null) return "-";
+        final int p = viewPager.getCurrentPosition();
+        if (p == POSITION_CHATS) return "chats";
+        if (p == POSITION_CONTACTS) return "activity";
+        if (p == POSITION_RELAY_APPS) return "apps";
+        if (p == POSITION_CALLS_OR_SETTINGS) return "settings";
+        if (p == POSITION_PROFILE) return "profile";
+        return String.valueOf(p);
+    }
+
+    /** Relay (nav): the content view (the Hub panel goes over the pages and the bar). */
+    public FrameLayout relayContentView() {
+        return contentView;
+    }
+
     /* */
 
     public GlassTabView[] tabs;
@@ -924,6 +1008,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         for (int a = 0; a < tabs.length; a++) {
             GlassTabView tab = tabs[a];
             tab.setSelected(indexToPosition(a) == position, animated);
+        }
+        if (relayAppsButton != null) {
+            relayAppsButton.setTabSelected(position == POSITION_RELAY_APPS, animated); // Relay: the Apps button
         }
     }
 
@@ -1036,6 +1123,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id == NotificationCenter.notificationsCountUpdated || id == NotificationCenter.updateInterfaces) {
             checkUnreadCount(fragmentView != null && fragmentView.isAttachedToWindow());
+            if (org.telegram.relay.RelayConfig.ENABLED && id == NotificationCenter.notificationsCountUpdated) {
+                org.telegram.relay.bridge.RelayMentions.refreshSoon(currentAccount, 1500); // Relay: the Activity tab's Mentions follow the counters
+            }
             if (id == NotificationCenter.updateInterfaces && tabs != null && tabs[INDEX_PROFILE] != null) {
                 // Polish 2b: the own picture arrives after the first sync; show it instead of the initials.
                 final TLRPC.User self = getMessagesController().getUser(getUserConfig().getClientUserId());
@@ -1104,6 +1194,13 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         }
     };
 
+    // Relay (nav): the Activity tab's badge follows the channel mentions too.
+    private final org.telegram.relay.bridge.RelayMentions.Listener relayMentionsListener = account -> {
+        if (account == currentAccount) {
+            checkContactsTabBadge();
+        }
+    };
+
     private NotificationCenter.ObserversGroup observersGroup;
     private long shownProfilePhotoId = -1;
 
@@ -1125,8 +1222,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         if (org.telegram.relay.RelayConfig.ENABLED) { // Relay
             org.telegram.relay.bridge.RelayThreads.addListener(relayThreadsListener);
             org.telegram.relay.bridge.RelayThreads.prefetch(currentAccount);
+            org.telegram.relay.bridge.RelayMentions.addListener(relayMentionsListener);
             relayAppsWatch = org.telegram.relay.agent.RelayAppsTabs.watch(() -> {
-                if (tabs != null) org.telegram.relay.agent.RelayAppsTabs.updateBadge(tabs[INDEX_RELAY_APPS], currentAccount, true);
+                if (tabs != null) org.telegram.relay.agent.RelayAppsTabs.updateBadge(relayAppsButton, currentAccount, true);
             });
         }
 
@@ -1143,6 +1241,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             observersGroup = null;
         }
         org.telegram.relay.bridge.RelayThreads.removeListener(relayThreadsListener); // Relay
+        org.telegram.relay.bridge.RelayMentions.removeListener(relayMentionsListener); // Relay
         org.telegram.relay.agent.RelayAppsTabs.unwatch(relayAppsWatch); // Relay
 
         super.onFragmentDestroy();
@@ -1188,6 +1287,11 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         tabsView.setEnabled(factor > 1);
         tabsView.setAlpha(factor);
         tabsView.setVisibility(factor > 0 ? View.VISIBLE : View.GONE);
+        if (relayAppsButton != null) {
+            relayAppsButton.setAlpha(factor); // Relay: the Apps button goes with the bar
+            relayAppsButton.setVisibility(factor > 0 ? View.VISIBLE : View.GONE);
+            relayAppsButton.setEnabled(factor >= 1);
+        }
     }
 
     private void checkUi_callTabVisible(boolean callTabsVisible, boolean animated) {
@@ -1369,6 +1473,10 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         blur3_updateFadeColors();
         if (tabsViewBackground != null) {
             tabsViewBackground.updateColors();
+        }
+        if (relayAppsButtonBackground != null) {
+            relayAppsButtonBackground.updateColors(); // Relay
+            relayAppsButton.invalidate();
         }
         blur3_invalidateBlur();
         if (fadeView != null) {

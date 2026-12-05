@@ -27,6 +27,20 @@ public final class RelayAppsTabs {
         }
     }
 
+    /** Nav (docs relay-nav-activity-hub.md §1): the same badge on the round Apps button at the end of the bar. */
+    public static void updateBadge(org.telegram.relay.nav.RelayAppsButton button, int account, boolean animated) {
+        if (button == null) {
+            return;
+        }
+        RelayAgentCoordinator c = RelayAgentCoordinator.of(account);
+        int n = c != null ? c.apps.sync.badgeCount() : 0;
+        String badge = n > 0 ? (n > 99 ? "99+" : String.valueOf(n)) : null;
+        button.setBadge(badge);
+        if (account >= 0 && account < shown.length) {
+            shown[account] = badge != null ? badge : "";
+        }
+    }
+
     /** The badge as last shown (debug state). */
     static String shownBadge(int account) {
         return account >= 0 && account < shown.length && shown[account] != null ? shown[account] : "";

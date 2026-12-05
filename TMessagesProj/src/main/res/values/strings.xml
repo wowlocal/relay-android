@@ -11835,6 +11835,26 @@
     <!-- Tab bar: Chats · Threads · Mentions · Settings · Profile -->
     <string name="RelayMentionsTab">Mentions</string>
     <string name="RelayAppsTab">Apps</string>
+    <string name="RelayActivityTab">Activity</string>
+    <string name="RelayActivityTabUnread">Activity, %1$s unread</string>
+    <string name="RelayActivityThreads">Threads</string>
+    <string name="RelayActivityMentions">Mentions</string>
+    <string name="RelayActivityTeam">Team</string>
+    <string name="RelayAppsButtonBadge">Apps, %1$s new or updated</string>
+    <string name="RelayLauncherHub">Hub</string>
+    <string name="RelayLauncherAllApps">All Apps</string>
+    <string name="RelayComposerApps">Apps</string>
+    <string name="RelayHubTitle">Hub</string>
+    <string name="RelayHubEmpty">Nothing here yet. Bots put small live widgets here: a status, a number, a delivery.</string>
+    <string name="RelayHubMoveToTop">Move to Top</string>
+    <string name="RelayHubSize">Size</string>
+    <string name="RelayHubSizeSmall">Small</string>
+    <string name="RelayHubSizeWide">Wide</string>
+    <string name="RelayHubOpenChat">Open Chat with %1$s</string>
+    <string name="RelayHubRemove">Remove</string>
+    <string name="RelayHubMute">Mute %1$s</string>
+    <string name="RelayHubMutedFooter">%1$s muted</string>
+    <string name="RelayHubUnmute">Unmute</string>
     <string name="RelayThreadsOff">Replies show in their channels because collapsed reply threads are off for your account.</string>
     <string name="RelayThreadsLoading">Loading threads…</string>
     <string name="RelayThreadsTabUnread">%1$s, %2$s unread</string>

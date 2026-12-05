@@ -60,7 +60,7 @@ import java.util.List;
  * text, reply count, new replies and mentions; tapping opens the thread, a long press offers Mark as Read and
  * Unfollow. Updates live through {@link RelayThreads.Listener}. With collapsed reply threads off it says so (as iOS).
  */
-public class RelayThreadsActivity extends BaseFragment implements RelayThreads.Listener, MainTabsActivity.TabFragmentDelegate {
+public class RelayThreadsActivity extends BaseFragment implements RelayThreads.Listener, MainTabsActivity.TabFragmentDelegate, org.telegram.relay.nav.RelayActivityTab.Page {
     private static final String TAG = "RelayThreads";
 
     private final List<RelayThreads.TeamInfo> teams = new ArrayList<>();
@@ -81,9 +81,24 @@ public class RelayThreadsActivity extends BaseFragment implements RelayThreads.L
     private boolean loading;
     private boolean loaded;
     private boolean reloadQueued;
+    /** Nav: the Activity tab hosting this page as its Threads segment (null: the page on its own). */
+    private org.telegram.relay.nav.RelayActivityTab activityHost;
+    private FrameLayout stripBox;
+    private View teamItem;
+    private static final int TEAM_ITEM = 31;
 
     public RelayThreadsActivity(Bundle args) {
         super(args);
+    }
+
+    @Override
+    public void setActivityHost(org.telegram.relay.nav.RelayActivityTab host) {
+        activityHost = host;
+    }
+
+    @Override
+    public void activityStripChanged() {
+        if (activityHost != null) activityHost.bindStrip(stripBox);
     }
 
     /** The Threads tab: the chat list's selected folder, whose team the list opens on each time it shows. */
@@ -137,15 +152,23 @@ public class RelayThreadsActivity extends BaseFragment implements RelayThreads.L
     public View createView(Context context) {
         setHasOwnBackground(true);
         simpleActionBar.setBackButtonDrawable(hasMainTabs ? null : new BackDrawable(false));
-        simpleActionBar.setTitle(LocaleController.getString(R.string.RelayThreads));
+        simpleActionBar.setTitle(LocaleController.getString(activityHost != null ? R.string.RelayActivityTab : R.string.RelayThreads));
         simpleActionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
             @Override
             public void onItemClick(int id) {
                 if (id == -1 && !hasMainTabs) {
                     finishFragment();
+                } else if (id == TEAM_ITEM) {
+                    showTeamMenu();
                 }
             }
         });
+        if (activityHost != null) {
+            // Nav (Activity tab §2): the team switch is a menu button in the header, for any team count.
+            teamItem = simpleActionBar.createMenu().addItem(TEAM_ITEM, R.drawable.msg_groups);
+            teamItem.setContentDescription(LocaleController.getString(R.string.RelayActivityTeam));
+            teamItem.setVisibility(View.GONE);
+        }
 
         contentView = new SizeNotifierFrameLayout(context);
         ThemeBind.backgroundColor(contentView, Theme.key_windowBackgroundGray, resourceProvider);
@@ -209,6 +232,9 @@ public class RelayThreadsActivity extends BaseFragment implements RelayThreads.L
             .setRadius(dp(18)));
         tabsContainer.setVisibility(View.GONE);
         contentView.addView(tabsContainer, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, -4, 0, -4, 0));
+        if (activityHost != null) {
+            stripBox = activityHost.attachStrip(this, contentView, getBaseSimpleGlass());
+        }
 
         fragmentView = contentView;
         if (hasMainTabs) {
@@ -227,7 +253,7 @@ public class RelayThreadsActivity extends BaseFragment implements RelayThreads.L
     }
 
     private boolean tabsVisible() {
-        return teams.size() > 1;
+        return activityHost == null && teams.size() > 1;
     }
 
     private void updateLayoutParams() {
@@ -236,11 +262,12 @@ public class RelayThreadsActivity extends BaseFragment implements RelayThreads.L
         }
         final int insetTop = mSystemInsets.top;
         final int insetBottom = mSystemInsets.bottom;
-        final int tabsHeight = tabsVisible() ? dp(42) : 0;
+        final int tabsHeight = activityHost != null ? dp(org.telegram.relay.nav.RelayActivityTab.STRIP_DP) : tabsVisible() ? dp(42) : 0;
+        org.telegram.relay.nav.RelayActivityTab.layoutStrip(stripBox, insetTop);
         BaseFragmentSimpleGlass.setListViewParams(listView, insetTop, insetBottom, ActionBar.getCurrentActionBarHeight() + tabsHeight, additionNavigationBarHeight);
         tabsContainer.setTranslationY(BaseFragmentSimpleGlass.getPillGlassTop(insetTop) - dp(9.66f));
         ViewGroup.LayoutParams lp = listTopOverlay.getLayoutParams();
-        lp.height = insetTop + ActionBar.getCurrentActionBarHeight() + simpleActionBar.getExtraHeight() + (tabsVisible() ? dp(44) : 0);
+        lp.height = insetTop + ActionBar.getCurrentActionBarHeight() + simpleActionBar.getExtraHeight() + (activityHost != null ? dp(org.telegram.relay.nav.RelayActivityTab.STRIP_DP + 2) : tabsVisible() ? dp(44) : 0);
         listTopOverlay.setLayoutParams(lp);
         emptyView.setPadding(dp(32), insetTop + ActionBar.getCurrentActionBarHeight() + tabsHeight, dp(32), insetBottom + additionNavigationBarHeight);
     }
@@ -311,7 +338,34 @@ public class RelayThreadsActivity extends BaseFragment implements RelayThreads.L
         }
         tabsView.finishAddingTabs();
         tabsContainer.setVisibility(tabsVisible() ? View.VISIBLE : View.GONE);
+        if (teamItem != null) {
+            teamItem.setVisibility(teams.isEmpty() ? View.GONE : View.VISIBLE);
+        }
         updateLayoutParams();
+    }
+
+    /** Nav (Activity tab): the team switch's menu: the account's teams, the selected one checked. */
+    private void showTeamMenu() {
+        if (teamItem == null || teams.isEmpty() || getParentActivity() == null) {
+            return;
+        }
+        org.telegram.ui.Components.ItemOptions o = org.telegram.ui.Components.ItemOptions.makeOptions(this, teamItem);
+        for (RelayThreads.TeamInfo team : teams) {
+            final String id = team.id;
+            o.add(id.equals(teamId) ? R.drawable.msg_select : 0, team.title, () -> selectTeam(id));
+        }
+        o.setGravity(Gravity.RIGHT);
+        o.show();
+    }
+
+    /** Nav (debug remote `segment`): the team switch's button, for a real tap. */
+    public View debugTeamItem() {
+        return teamItem;
+    }
+
+    /** Nav (debug remote): selects a team as the team menu would. */
+    public void debugSelectTeam(String id) {
+        selectTeam(id);
     }
 
     private void syncTabs(boolean animated) {
