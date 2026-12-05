@@ -103,7 +103,7 @@ public final class RelevanceSpec {
     /** The first problem, or null. */
     static String check(Map<String, Object> m) {
         Object v = m.get("v");
-        if (v != null && !(Relex.isNum(v) && Relex.num(v) == Relex.IR_VERSION)) {
+        if (!(Relex.isNum(v) && Relex.num(v) == Relex.IR_VERSION)) {
             return "ir_version: IR v" + Relex.text(v) + "; this device runs v" + Relex.IR_VERSION;
         }
         List<Object> rules = Relex.asList(m.get("rules"));

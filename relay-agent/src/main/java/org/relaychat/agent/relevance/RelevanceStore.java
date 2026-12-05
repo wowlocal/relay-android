@@ -93,7 +93,8 @@ public final class RelevanceStore {
     public RelevanceStore(FileStore files, String account, String device, Clock clock) {
         this.files = files;
         this.root = "relay-apps/" + account;
-        this.device = device;
+        // "bot" and "server" are reserved by the server (SPEC.md §7): never post as either.
+        this.device = "bot".equals(device) || "server".equals(device) || device == null || device.isEmpty() ? "device-" + device : device;
         this.clock = clock;
         JsonObject o = Util.parseObject(files.read(root + "/relevance-outbox.json"));
         if (o != null && o.has("items") && o.get("items").isJsonArray()) {

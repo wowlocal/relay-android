@@ -171,8 +171,15 @@ public final class Relex {
         if (e.isJsonPrimitive()) {
             JsonPrimitive p = e.getAsJsonPrimitive();
             if (p.isBoolean()) return p.getAsBoolean();
-            if (p.isNumber()) return Double.parseDouble(p.getAsString());
-            return p.getAsString();
+            if (p.isNumber()) {
+                double d = Double.parseDouble(p.getAsString());
+                return Double.isInfinite(d) || Double.isNaN(d) ? null : (Object) d; // too large for a double: null
+            }
+            String str = p.getAsString();
+            // Gson's lenient reader can hand a very long number literal over as an unquoted string (depending on where
+            // it falls in its read buffer). A number literal too large for a double is that number: null (SPEC.md §3).
+            if (str.length() > 308 && NUMBER.matcher(str).matches() && Double.isInfinite(Double.parseDouble(str))) return null;
+            return str;
         }
         if (e.isJsonArray()) {
             JsonArray a = e.getAsJsonArray();
@@ -451,6 +458,7 @@ public final class Relex {
         return n < 10 ? "0" + n : Long.toString(n);
     }
 
+    static final Pattern NUMBER = Pattern.compile("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?");
     static final Pattern CLOCK = Pattern.compile("([0-9]{1,2}):([0-9]{2})");
     static final Pattern MD = Pattern.compile("(?:([0-9]{4})-)?([0-9]{2})-([0-9]{2})");
     static final Pattern DATE = Pattern.compile("([0-9]{4})-([0-9]{2})-([0-9]{2})(?:T([0-9]{2}):([0-9]{2}))?");
@@ -953,10 +961,12 @@ public final class Relex {
         return Math.sqrt(t / (xs.size() - 1));
     }
 
+    /** The first whole ms after a moving x meets level ({@code now + 1} when it meets it now); INF when it never will. */
     static double crossing(R x, double level, Env E) {
         if (x.s == 0) return INF;
         double t = E.now - (num(x.v) - level) / x.s;
-        return t > E.now ? Math.floor(t) + 1 : INF;
+        if (t > E.now) return Math.floor(t) + 1;
+        return t == E.now ? E.now + 1 : INF;
     }
 
     /** The horizon of floor(x·p + shift) for a moving x: its next step. */
@@ -981,7 +991,8 @@ public final class Relex {
         Double val = fin(cv + (cl - av) * k);
         double h = hAll, s = 0;
         if (x.s != 0) {
-            if (lo < xv && xv < hi) {
+            // Inside, or on an edge and moving into the range: it moves with x until the edge it moves toward.
+            if ((lo < xv && xv < hi) || (xv == lo && x.s > 0) || (xv == hi && x.s < 0)) {
                 s = x.s * k;
                 h = Math.min(h, crossing(x, x.s > 0 ? hi : lo, E));
             } else {
@@ -1042,7 +1053,10 @@ public final class Relex {
                 double local = daysFromCivil(Long.parseLong(m.group(1)), Long.parseLong(m.group(2)), Long.parseLong(m.group(3))) * D
                         + (m.group(4) != null ? Integer.parseInt(m.group(4)) : 0) * H + (m.group(5) != null ? Integer.parseInt(m.group(5)) : 0) * M;
                 double t = local - L.off;
-                return new R((t - now) / D, -1 / D, hAll);
+                // Computed with today's offset: a daylight-saving change within the next day moves it.
+                double nd = L.dayStart + D, h = hAll;
+                if (E.zone.zone != null && E.zone.offset(nd) != L.off) h = Math.min(h, E.zone.transition(now, nd));
+                return new R((t - now) / D, -1 / D, h);
             }
             case "since": {
                 List<Map<String, Object>> es = eventsOf(E, v0);
@@ -1118,11 +1132,11 @@ public final class Relex {
                 if (op.equals("stock")) return new R(t.level, t.slope, th);
                 if (t.perDay == null || t.perDay == 0) return K(null, th);
                 double ms = t.level / (t.perDay / D);
-                if (op.equals("runout_in")) {
-                    Double v = fin(ms);
-                    return v == null ? K(null, th) : new R(v, t.slope != 0 ? -1 : 0, th);
-                }
-                return K(fin(now + ms), th);
+                double slopeIn = t.slope != 0 ? -1 : 0;
+                Double v = fin(op.equals("runout_in") ? ms : now + ms);
+                if (v == null) return K(null, th);
+                // runout_at = now + runout_in: fixed while draining at its rate, moving with now under use events.
+                return new R(v, op.equals("runout_in") ? slopeIn : 1 + slopeIn, th);
             }
             case "age": {
                 Object u = v0 instanceof String ? obj("dataUpdated", E).get(v0) : null;
@@ -1176,8 +1190,10 @@ public final class Relex {
             }
             case "abs": {
                 if (!isNum(v0)) return K(null, hAll);
-                double s0 = args[0].s;
-                return new R(Math.abs(num(v0)), num(v0) >= 0 ? s0 : -s0, s0 != 0 ? Math.min(hAll, crossing(args[0], 0, E)) : hAll);
+                double s0 = args[0].s, x0 = num(v0);
+                boolean up = x0 > 0 || (x0 == 0 && s0 >= 0); // at 0 it leaves upward whichever way x moves
+                double h = s0 != 0 && x0 != 0 ? Math.min(hAll, crossing(args[0], 0, E)) : hAll;
+                return new R(Math.abs(x0), up ? s0 : -s0, h);
             }
             case "round": {
                 if (!isNum(v0)) return K(null, hAll);
@@ -1371,7 +1387,7 @@ public final class Relex {
     public static Verdict evaluate(Map<String, Object> compiled, Map<String, Object> ctx) {
         if (compiled == null) return none();
         if (asList(compiled.get("rules")) == null) return failOpen("bad_spec: the spec is not a compiled relevance spec");
-        Object ver = compiled.containsKey("v") ? compiled.get("v") : (Object) (double) IR_VERSION;
+        Object ver = compiled.get("v");
         if (!(isNum(ver) && num(ver) == IR_VERSION)) return failOpen("ir_version: the spec is IR version " + text(ver) + "; this evaluator runs " + IR_VERSION);
         Env E;
         try {
@@ -1425,21 +1441,21 @@ public final class Relex {
             priority = roundHalfUp(priority);
             out.less = levels;
         }
+        // An event already in the log but after now (a device clock a little ahead) counts from its t.
+        for (Map<String, Object> e : E.events) if (num(e.get("t")) > E.now) h = Math.min(h, num(e.get("t")));
         Double until = snoozeUntil(E);
-        if (until != null) {
+        if (Boolean.TRUE.equals(person.get("pinned"))) { // the pin beats the person's hide and a snooze; the rule's reason stays
+            show = true;
+            by = "pin";
+        } else if (Boolean.TRUE.equals(person.get("hidden"))) {
+            show = false;
+            by = "person";
+            reason = "You hid it";
+        } else if (until != null) {
             show = false;
             by = "snooze";
             h = Math.min(h, until);
             reason = "You asked to be reminded later";
-        }
-        if (Boolean.TRUE.equals(person.get("hidden"))) {
-            show = false;
-            by = "person";
-            reason = "You hid it";
-        }
-        if (Boolean.TRUE.equals(person.get("pinned"))) {
-            show = true;
-            by = "pin";
         }
         String rid = r.get("id") instanceof String ? (String) r.get("id") : "otherwise";
         Object size = r.get("size");
