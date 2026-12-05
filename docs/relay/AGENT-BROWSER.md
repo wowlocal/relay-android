@@ -3098,3 +3098,23 @@ per app with the person's choice first, `layouts` per bot in the app list, Move 
   **39/39** (screenshots `layout-01..09-*.png`). The card's own frame probe on the emulator's 60 Hz display: open 35–36
   frames / ~600 ms (incl. the gate), 0–2 frames over 1.5×; close 24 frames / ~400 ms, 0–1 over. `dumpsys gfxinfo
   framestats` works but the emulator's GPU numbers (p50 29 ms) say nothing about a phone: measure on a 120 Hz device.
+
+### 22.1 A screen per device (plugin 0.12.1; iOS `docs/relay-apps-layout.md` §2b)
+
+- **Device report:** `form` (tablet when the smallest side of the device's *largest* display,
+  `WindowManager.getMaximumWindowMetrics`, is 600 dp or more, so a foldable does not flip when folded; the
+  configuration's smallest width before Android 11), `size_class` (regular when the Apps tab is 600 dp or wider),
+  `screen {w, h}` (portrait dp), `model` (`Build.MODEL`). `tiles` stay in the stored order (as iOS: the bot may PUT what it
+  reads back).
+- **Revisions:** per bot the most specific one that applies (`device:<own id>`, the form, all) is the effective one
+  (`LayoutState.effective`), applied once above `applied_revs[bot]` with the usual deferral. `tiles_kept` applies only
+  `open_modes` and `widgets_first` and records the rev (the person's changed flag stays). The revision's `open_modes` are
+  a layer after the person's choice and before the record; a new, different mode drops the person's choice, a cleared
+  one does not. `widgets_first` shows widgets first, then icons (`LayoutState.displayItems`).
+- **Tablet grid** (as iOS `RelayAppsGridMetrics`): 1 block of 4 columns under 700 dp of content, then one block more per
+  360 dp (8, 12, 16 columns), each block at most 600 dp wide, the grid centred; a floor keeps a column at least an icon
+  wide (never reached from 700 dp). **The card** at 700 dp and wider: centred, 560 dp wide below a 1060 dp window and 640
+  from 1060, at most 800 tall, centred vertically when the space between the bars is at least 700, else pinned above
+  the tab bar as on a phone.
+- Tests: `AppsPerDeviceTest`. Smoke `--layout` 12–16 (device report, the other form's revision not applied, the device's
+  own applied, per-device open modes, widgets first, generate).

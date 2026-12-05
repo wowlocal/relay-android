@@ -104,10 +104,41 @@ public final class AppSync {
     /** The plugin has no layout report route (before 0.12.0): no more reports this session. */
     private boolean reportUnsupported;
     private String deviceId = "";
+    /** The device's screen as it reports it ("A screen per device"); the form picks the revisions that apply here. */
+    private DeviceInfo deviceInfo = new DeviceInfo(BotLayout.PHONE, "compact", 0, 0, "");
+
+    /** {@code form} (phone / tablet), {@code size_class} (compact / regular, the Apps tab's width), the portrait screen in dp, the model. */
+    public static final class DeviceInfo {
+        public final String form;
+        public final String sizeClass;
+        public final int screenW;
+        public final int screenH;
+        public final String model;
+
+        public DeviceInfo(String form, String sizeClass, int screenW, int screenH, String model) {
+            this.form = BotLayout.TABLET.equals(form) ? BotLayout.TABLET : BotLayout.PHONE;
+            this.sizeClass = "regular".equals(sizeClass) ? "regular" : "compact";
+            this.screenW = screenW;
+            this.screenH = screenH;
+            this.model = model != null ? Util.prefix(model.trim(), 40) : "";
+        }
+
+        /** Android: a tablet when the smallest width is 600 dp or more; the tab regular at 600 dp or more. */
+        public static DeviceInfo of(int smallestWidthDp, int tabWidthDp, int screenWDp, int screenHDp, String model) {
+            return new DeviceInfo(smallestWidthDp >= 600 ? BotLayout.TABLET : BotLayout.PHONE, tabWidthDp >= 600 ? "regular" : "compact",
+                    Math.min(screenWDp, screenHDp), Math.max(screenWDp, screenHDp), model);
+        }
+
+        boolean same(DeviceInfo o) {
+            return o != null && form.equals(o.form) && sizeClass.equals(o.sizeClass) && screenW == o.screenW && screenH == o.screenH && model.equals(o.model);
+        }
+    }
     private int reportsSent;
     /** The body the plugin took last: an unchanged tab is not reported again. */
     private String lastReported;
     public static final long REPORT_DELAY_MS = 2_000;
+    /** The list, with the bots' per-device layout revisions ({@code layout_targets=1}, plugin 0.12.1). */
+    public static final String LIST_PATH = "v1/apps?layout_targets=1";
 
     private final Object pullLock = new Object();
     private boolean pulling;
@@ -134,6 +165,25 @@ public final class AppSync {
     public synchronized void setReporting(ReloadPolicy.Scheduler scheduler, String deviceId) {
         this.reportScheduler = scheduler;
         this.deviceId = deviceId != null ? deviceId : "";
+    }
+
+    /**
+     * The device's screen (the host's, on start and when the Apps tab's width changes). A new form can make other
+     * revisions apply; any change is reported.
+     */
+    public void setDeviceInfo(DeviceInfo info) {
+        boolean formChanged;
+        synchronized (this) {
+            if (info == null || info.same(deviceInfo)) return;
+            formChanged = !info.form.equals(deviceInfo.form);
+            deviceInfo = info;
+            scheduleReportLocked();
+        }
+        if (formChanged) applyBotLayoutIfReady();
+    }
+
+    public synchronized DeviceInfo deviceInfo() {
+        return deviceInfo;
     }
 
     /** Saves the layout and schedules the report (under the lock). */
@@ -397,11 +447,13 @@ public final class AppSync {
                 ids.add(a.id);
                 if (a.headVersion() != null) heads.put(a.id, a.headVersion());
             }
-            List<BotLayout> ready = layout.applicable(botLayouts, heads);
+            List<BotLayout> ready = layout.applicable(botLayouts, heads, deviceId, deviceInfo.form);
             if (ready.isEmpty()) return false;
             for (BotLayout l : ready) {
                 layout.apply(l, ids);
-                applied.add("layout " + Util.prefix(l.bot, 6) + " rev " + l.rev + " applied (" + l.tiles.size() + " shown, " + l.hidden.size() + " hidden)");
+                applied.add("layout " + Util.prefix(l.bot, 6) + " rev " + l.rev + " (" + l.target + (l.tilesKept ? ", tiles kept" : "") + ") applied ("
+                        + l.tiles.size() + " shown, " + l.hidden.size() + " hidden, " + l.openModes.size() + " open modes"
+                        + (l.widgetsFirst != null ? ", widgets_first " + l.widgetsFirst : "") + ")");
             }
             writeLayoutLocked();
         }
@@ -415,6 +467,13 @@ public final class AppSync {
         JsonObject o = new JsonObject();
         o.addProperty("device", deviceId);
         o.addProperty("platform", "android");
+        o.addProperty("form", deviceInfo.form);
+        o.addProperty("size_class", deviceInfo.sizeClass);
+        JsonObject screen = new JsonObject();
+        screen.addProperty("w", deviceInfo.screenW);
+        screen.addProperty("h", deviceInfo.screenH);
+        o.add("screen", screen);
+        o.addProperty("model", deviceInfo.model);
         JsonObject revs = new JsonObject();
         for (Map.Entry<String, Integer> e : layout.appliedLayoutRevs.entrySet()) revs.addProperty(e.getKey(), e.getValue());
         o.add("applied_revs", revs);
@@ -560,7 +619,9 @@ public final class AppSync {
 
     private void pullOnce(String reason) {
         long started = clock.elapsedMs();
-        PluginTransport.Response r = transport.request("GET", "v1/apps", null, REQUEST_TIMEOUT_MS);
+        // layout_targets=1: this build applies per-device revisions (an older build would apply every target's: without
+        // the parameter the plugin sends only target-all revisions).
+        PluginTransport.Response r = transport.request("GET", LIST_PATH, null, REQUEST_TIMEOUT_MS);
         AppSummary.Listed listed = r != null && r.status == 200 ? AppSummary.decodeListAndLayouts(r.body) : null;
         List<AppSummary> list = listed != null ? listed.apps : null;
         if (list == null) {
@@ -828,6 +889,8 @@ public final class AppSync {
             a.addProperty("openMode", layout.openMode(app.id, false));
             a.addProperty("iconOpenMode", layout.openMode(app.id, true));
             a.addProperty("manifestOpenMode", m != null && m.openMode != null ? m.openMode : "");
+            String revisionMode = layout.layoutOpenMode.get(app.id);
+            a.addProperty("layoutOpenMode", revisionMode != null ? revisionMode : "");
             String botMode = layout.botOpenMode.get(app.id);
             a.addProperty("botOpenMode", botMode != null ? botMode : "");
             String modeChoice = layout.openModeChoice.get(app.id);
@@ -859,9 +922,29 @@ public final class AppSync {
             b.addProperty("applied", applied != null ? applied : 0);
             b.addProperty("tiles", bl.tiles.size());
             b.addProperty("hidden", bl.hidden.size());
+            b.addProperty("target", bl.target);
+            b.addProperty("tilesKept", bl.tilesKept);
+            b.addProperty("generated", bl.generated);
+            b.addProperty("openModes", bl.openModes.size());
             layouts.add(b);
         }
         o.add("botLayouts", layouts);
+        // Per bot, the revision that applies to this device ("A screen per device").
+        JsonObject effective = new JsonObject();
+        for (BotLayout bl : LayoutState.effective(botLayouts, deviceId, deviceInfo.form)) effective.addProperty(bl.bot, bl.rev);
+        o.add("effectiveRevs", effective);
+        JsonObject device = new JsonObject();
+        device.addProperty("id", deviceId);
+        device.addProperty("form", deviceInfo.form);
+        device.addProperty("sizeClass", deviceInfo.sizeClass);
+        device.addProperty("screenW", deviceInfo.screenW);
+        device.addProperty("screenH", deviceInfo.screenH);
+        device.addProperty("model", deviceInfo.model);
+        o.add("device", device);
+        o.addProperty("widgetsFirst", layout.widgetsFirst);
+        JsonArray shown = new JsonArray();
+        for (GridItem item : layout.displayItems()) shown.add(item.debugName());
+        o.add("shownLayout", shown);
         o.addProperty("layoutChanged", layout.changedSinceLayout());
         JsonObject by = new JsonObject();
         for (Map.Entry<String, Boolean> e : layout.changedSinceLayouts.entrySet()) by.addProperty(e.getKey(), e.getValue());

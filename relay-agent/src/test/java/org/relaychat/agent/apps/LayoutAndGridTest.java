@@ -115,8 +115,19 @@ public class LayoutAndGridTest {
         float[] glassL = phone.glassSize(AppManifest.Size.L);
         assertEquals(362f, glassL[0], 0.001);
         assertEquals(436f, glassL[1], 0.001); // the whole 4×4 slot (no name under widgets)
-        assertEquals(8, new GridPacker.Metrics(700.5f).columns);
-        assertEquals(4, new GridPacker.Metrics(700f).columns);
+        // As iOS: 1 block of 4 under 700 dp of content, then one more per 360 dp (8 to 1060, 12 to 1420, then 16);
+        // each block at most 600 wide, so a wide grid is centred.
+        assertEquals(4, new GridPacker.Metrics(699.5f).columns);
+        assertEquals(8, new GridPacker.Metrics(700f).columns);
+        assertEquals(70f, new GridPacker.Metrics(700f).columnWidth, 0.001);
+        assertEquals(8, new GridPacker.Metrics(1059f).columns);
+        assertEquals(12, new GridPacker.Metrics(1060f).columns);
+        assertEquals(16, new GridPacker.Metrics(1420f).columns);
+        assertEquals(16, new GridPacker.Metrics(3000f).columns);
+        GridPacker.Metrics huge = new GridPacker.Metrics(3000f);
+        assertEquals(4 * 600f + 3 * 20f, huge.width, 0.001);
+        float[] centred = huge.frame(new GridPacker.Placement(0, 0, 1, 1), 3040f);
+        assertEquals(Math.floor((3040f - huge.spanWidth(16)) / 2f), centred[0], 0.5);
         float[] f = phone.frame(new GridPacker.Placement(2, 1, 2, 2), 402);
         assertEquals(20f + 2 * 95.5f, f[0], 0.001);
         assertEquals(113f, f[1], 0.001);

@@ -1238,11 +1238,98 @@ def layout(r):
         gone = wait_for(lambda: not card_up(), 4)
         r.check("11. open (app_open's path) on an app whose card is up promotes the card", bool(st) and gone and (st or {}).get("screens") == 1, {"screens": (st or {}).get("screens"), "cardGone": gone})
         close_app(app_id)
+        layout_targets(r, x, d, a, app_id, body2, bot, wait_for, layout_now, tiles, card, card_up, close_app)
     finally:
         x.remote("card-slow", factor="1", motion="auto")
+        # Back to a plain arrangement for the person: a revision for all devices removes the per-device ones.
+        try:
+            reset = dict(body2)
+            reset.update({"target": "all", "widgets_first": False})
+            bot("PUT", "/v1/layout", reset)
+        except Exception:
+            pass
         status, _ = x.api("DELETE", f"/{app_id}")
         gone = wait_for(lambda: not any(app_id in i for i in layout_now()), 10)
         r.check("11. delete smoke-cards: every tile is gone", status == 200 and gone, status)
         if pulse_id:
             x.api("DELETE", f"/{pulse_id}")
     return r.finish("layout")
+
+
+def layout_targets(r, x, d, a, app_id, body, bot, wait_for, layout_now, tiles, card, card_up, close_app):
+    """--layout 12-16 (docs relay-apps-layout.md §2b, plugin 0.12.1): a screen per device.
+      12. the device reports its screen (form, size class, portrait dp, model); a revision for the other form is not applied
+      13. a revision for this device (device:<own id>) is applied: its order
+      14. per-device open_modes only (tiles kept): the widget opens full screen, the arrangement stays
+      15. widgets_first: the tab shows widgets first, then icons
+      16. POST /v1/layout/generate for this device: a generated revision is applied"""
+    st = x.state()
+    dev = st.get("device") or {}
+    dev_id, form = dev.get("id"), dev.get("form")
+    other = "tablet" if form == "phone" else "phone"
+    r.check("12. state.device: id, form, size class, portrait screen, model", dev_id and form in ("phone", "tablet") and dev.get("sizeClass") in ("compact", "regular")
+            and 0 < dev.get("screenW", 0) <= dev.get("screenH", 0) and dev.get("model"), dev)
+    time.sleep(3.0)
+    status, got = bot("GET", f"/v1/layout?user_id={a.user}")
+    mine = next((d_ for d_ in (got.get("devices") or []) if d_.get("device") == dev_id), {})
+    r.check("12. the bot sees this device's form, size class, screen and model", mine.get("form") == form and mine.get("size_class") == dev.get("sizeClass")
+            and (mine.get("screen") or {}).get("w") == dev.get("screenW") and mine.get("model") == dev.get("model"), str(mine)[:300])
+
+    def put(target, **extra):
+        b = dict(body)
+        b["target"] = target
+        b.update(extra)
+        for k in [k for k, v in extra.items() if v is None]:
+            b.pop(k, None)
+        return bot("PUT", "/v1/layout", b)
+
+    before = layout_now()
+    reordered = [body["tiles"][2], body["tiles"][0], body["tiles"][1]] + body["tiles"][3:]
+    status, res = put(other, tiles=reordered)
+    rev_other = (res.get("layout") or {}).get("rev")
+    r.check(f"12. PUT a revision for the other form ({other})", status == 200 and rev_other, {"status": status, "res": str(res)[:300]})
+    time.sleep(5.0)
+    st = x.state()
+    eff = st.get("effectiveRevs") or {}
+    r.check(f"12. …it is not applied here (the order stays, not the effective revision)", layout_now()[:3] == before[:3] and rev_other not in eff.values(),
+            {"before": before[:3], "now": layout_now()[:3], "effective": eff})
+    # 13
+    status, res = put("device:" + dev_id, tiles=reordered)
+    rev_mine = (res.get("layout") or {}).get("rev")
+    want = [f"app:{app_id}", "browser", f"widget:{app_id}/b:s"]
+    lay = wait_for(lambda: (lambda l: l if l[:3] == want else None)(layout_now()), 12) or layout_now()
+    st = x.state()
+    r.check("13. a revision for this device (device:<own id>) is applied: its order, the effective revision",
+            status == 200 and lay[:3] == want and rev_mine in (st.get("effectiveRevs") or {}).values(), {"status": status, "layout": lay[:4], "effective": st.get("effectiveRevs")})
+    r.shot("layout-13-device.png", "A revision for this device: its own order", "layout")
+    # 14
+    b = {"user_id": a.user, "channel_id": a.channel, "target": "device:" + dev_id, "open_modes": {app_id: "fullscreen"}}
+    status, res = bot("PUT", "/v1/layout", b)
+    m = wait_for(lambda: (lambda mm: mm if mm.get("layoutOpenMode") == "fullscreen" else None)((x.state().get("manifests") or {}).get(app_id, {})), 12) or {}
+    r.check("14. per-device open_modes only (tiles kept): the open mode on this device, the arrangement stays",
+            status == 200 and m.get("openMode") == "fullscreen" and layout_now()[:3] == want, {"status": status, "m": m, "layout": layout_now()[:3], "res": str(res)[:200]})
+    x.remote("tab-scroll", y="0")
+    time.sleep(1.0)
+    f = tiles().get(f"widget:{app_id}/b:s")
+    if f:
+        d.tap(f["cx"], f["cy"])
+    st = wait_for(lambda: (lambda s_: s_ if s_.get("top") == "RelayAppScreen" else None)(x.state()), 8)
+    r.check("14. …a widget tap opens the app full screen", bool(st) and not card_up(), (st or {}).get("url"))
+    close_app(app_id)
+    # 15
+    b = {"user_id": a.user, "channel_id": a.channel, "target": "device:" + dev_id, "open_modes": {app_id: "expand"}, "widgets_first": True}
+    status, res = bot("PUT", "/v1/layout", b)
+    st = wait_for(lambda: (lambda s_: s_ if s_.get("widgetsFirst") is True else None)(x.state()), 12) or x.state()
+    shown = st.get("shownLayout", [])
+    first_icon = next((i for i, n in enumerate(shown) if not n.startswith("widget:")), len(shown))
+    r.check("15. widgets_first: the tab shows every widget first, then the icons", status == 200 and st.get("widgetsFirst") is True
+            and all(n.startswith("widget:") for n in shown[:first_icon]) and not any(n.startswith("widget:") for n in shown[first_icon:]),
+            {"status": status, "shown": shown[:8]})
+    x.remote("tab-scroll", y="0")
+    time.sleep(1.5)
+    r.shot("layout-15-widgets-first.png", "widgets_first: widgets first, then icons", "layout")
+    # 16
+    status, res = bot("POST", "/v1/layout/generate", {"user_id": a.user, "channel_id": a.channel, "target": "device:" + dev_id})
+    rev_gen = (res.get("layout") or {}).get("rev") or res.get("rev")
+    gen = wait_for(lambda: next((l_ for l_ in x.state().get("botLayouts", []) if l_.get("generated") and l_.get("applied") == l_.get("rev")), None), 12)
+    r.check("16. POST /v1/layout/generate for this device: a generated revision, applied here", status == 200 and gen, {"status": status, "res": str(res)[:300], "gen": gen, "rev": rev_gen})
