@@ -1841,6 +1841,11 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                             if (!isSavedDialog && user != null && user.self && !message.isOutOwner()) {
                                 triedMessageName = AndroidUtilities.escape(getMessageNameString());
                             }
+                            // Relay bot topics: a bot forum's row names the topic of its newest message ("Trip to Rome: …").
+                            final String relayTopicName = isDialogCell && !isTopic ? org.telegram.relay.bridge.RelayBotTopics.dialogTopicName(currentAccount, user, message) : null;
+                            if (relayTopicName != null) {
+                                triedMessageName = AndroidUtilities.escape(relayTopicName);
+                            }
                             if (
                                 isSavedDialog && user != null && !user.self && message != null && message.isOutOwner() ||
                                 triedMessageName != null ||

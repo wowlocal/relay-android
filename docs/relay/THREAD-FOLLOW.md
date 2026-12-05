@@ -47,6 +47,9 @@ differs. Read the iOS document for the why (Hermes on the wire, the Fable review
 - TalkBack: "Thread with Vitalik" when the thread opens, "Vitalik replied" when the answer arrives in the open thread.
 - All timing uses the device's receive time, never `create_at`.
 
+Bot topics (`docs/relay/BOT-TOPICS.md`): in a DM shown as a bot forum nothing auto-opens and no footer is drawn; the
+mirrored typing shows in the topic's header and on its tab instead.
+
 ## Where it lives
 
 | iOS | Android |

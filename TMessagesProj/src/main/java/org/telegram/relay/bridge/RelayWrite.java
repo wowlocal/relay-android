@@ -239,7 +239,7 @@ final class RelayWrite {
         if (!(replyTo instanceof TLRPC.TL_inputReplyToMessage)) {
             return "";
         }
-        int id = replyTo.reply_to_msg_id != 0 ? replyTo.reply_to_msg_id : replyTo.top_msg_id;
+        int id = org.telegram.relay.mattermost.agents.BotTopics.targetLocalId(replyTo.reply_to_msg_id, replyTo.top_msg_id, 0);
         if (id == 0) {
             return "";
         }
@@ -369,6 +369,10 @@ final class RelayWrite {
             res.updates.add(u);
         }
         fill(res, live.refs(channel, users));
+        RelayBotTopics.of(account).invalidatePage(channel.id);
+        if (!post.isReply() && account.session.userId.equals(post.userId)) {
+            RelayBotTopics.of(account).ownRootSent(channel, post, randomIdOfPart); // bot topics: a send from "New Chat" is a new topic
+        }
         return res;
     }
 
@@ -397,6 +401,10 @@ final class RelayWrite {
                 return peerInvalid();
             }
             String root = rootFor(channel.id, r.reply_to);
+            if (RelayBotTopics.debugFailNextSend) {
+                RelayBotTopics.debugFailNextSend = false;
+                throw new IllegalStateException("debug: this send fails (DEBUG_AGENT op=bot-topics fail-next-send)");
+            }
             Post post = createPost(channel.id, markdown(r.message, r.entities), root, null, null, r.random_id);
             RelayConfig.log(TAG, "sent " + post.id + " to " + channel.name + (root.isEmpty() ? "" : " in thread " + root));
             TLObject answer = sent(channel, post, single(r.random_id));
@@ -453,6 +461,34 @@ final class RelayWrite {
                 return res;
             }
             return delete(channel, r.id);
+        });
+    }
+
+    /**
+     * Bot topics: deleting a topic deletes its root post (Mattermost then deletes the thread; the replies leave through
+     * the live {@code post_deleted} events). Through the write queue like every delete; only a forum DM's own topic.
+     */
+    TLObject deleteTopicHistory(org.telegram.tgnet.tl.TL_forum.TL_messages_deleteTopicHistory r) {
+        return enqueue("deleteTopicHistory", job -> {
+            TLRPC.TL_messages_affectedHistory res = new TLRPC.TL_messages_affectedHistory();
+            res.pts = account.db().pts(RelayDatabase.BOX_COMMON);
+            res.pts_count = 0;
+            res.offset = 0;
+            Channel channel = channelOf(r.peer);
+            if (channel == null || !RelayBotTopics.of(account).isForum(channel)) {
+                return res;
+            }
+            RelayHistory.Unit unit = path.history.unitAt(channel.id, r.top_msg_id);
+            if (unit == null || unit.layout.post.isReply()) {
+                return res;
+            }
+            TLObject deleted = delete(channel, Collections.singletonList(r.top_msg_id));
+            if (deleted instanceof TLRPC.TL_messages_affectedMessages) {
+                res.pts = ((TLRPC.TL_messages_affectedMessages) deleted).pts;
+                res.pts_count = ((TLRPC.TL_messages_affectedMessages) deleted).pts_count;
+            }
+            RelayConfig.log(TAG, "deleted topic " + unit.layout.post.id + " (" + r.top_msg_id + ")");
+            return res;
         });
     }
 
@@ -928,6 +964,13 @@ final class RelayWrite {
                 return peerInvalid();
             }
             String root = rootFor(to.id, r.reply_to);
+            int topicTarget = org.telegram.relay.mattermost.agents.BotTopics.targetLocalId(0, 0, r.top_msg_id);
+            if (root.isEmpty() && topicTarget != 0) {
+                // Bot topics (and Telegram's topics in general): a forward into a topic names it in top_msg_id only.
+                TLRPC.TL_inputReplyToMessage inTopic = new TLRPC.TL_inputReplyToMessage();
+                inTopic.reply_to_msg_id = topicTarget;
+                root = rootFor(to.id, inTopic);
+            }
             TLRPC.TL_updates res = new TLRPC.TL_updates();
             List<String> users = new ArrayList<>();
             Set<String> done = new LinkedHashSet<>();

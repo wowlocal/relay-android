@@ -269,6 +269,7 @@ public final class RelayAccount {
         boolean self = mmUserId.equals(session.userId);
         TLRPC.TL_user u = RelayUsers.toTlUser(user, userTlId(mmUserId), self, avatarPhotoId(user), status(mmUserId));
         org.telegram.relay.bridge.RelayProfile.applyEmojiStatus(this, user, u); // A7c: custom status → emoji status
+        org.telegram.relay.bridge.RelayBotTopics.decorate(this, user, u); // bot topics: the bot forum flags of a forum DM's bot
         return u;
     }
 
