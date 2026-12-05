@@ -211,7 +211,7 @@ public class AppSyncTest {
         AppSync slow = new AppSync(new org.relaychat.agent.wire.PluginTransport() {
             @Override
             public Response request(String method, String path, byte[] body, int timeoutMs) {
-                if (path.equals("v1/apps")) {
+                if (path.startsWith("v1/apps") && !path.startsWith("v1/apps/")) {
                     synchronized (lists) {
                         lists[0]++;
                     }

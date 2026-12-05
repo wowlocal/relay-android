@@ -15,6 +15,12 @@ public final class CardGeometry {
     public static final float MARGIN = 12f;
     public static final float MAX_WIDTH = 560f;
     public static final float CORNER_RADIUS = 28f;
+    /** From this width (a tablet) the card is centred, at most {@link #CENTRED_MAX_WIDTH} × {@link #CENTRED_MAX_HEIGHT}. */
+    public static final float CENTRED_FROM = 700f;
+    public static final float CENTRED_MAX_WIDTH = 640f;
+    /** From this window width the centred card may be {@link #CENTRED_MAX_WIDTH} wide (560 below). */
+    public static final float WIDE_WINDOW = 1060f;
+    public static final float CENTRED_MAX_HEIGHT = 800f;
     /** The default height: this share of the space between the bars. */
     public static final float DEFAULT_SHARE = 0.72f;
     /** The top band of the card a swipe starts in anywhere (the grabber). */
@@ -31,6 +37,18 @@ public final class CardGeometry {
      * {@code cardHeight} the manifest's (null: the default).
      */
     public static float[] restRect(float width, float height, float top, float bottom, float sideInset, Double cardHeight) {
+        if (width >= CENTRED_FROM) {
+            // A tablet's width (iOS restRect): centred, at most 640 wide (560 below 1060) and 800 tall; centred
+            // vertically when the space between the bars is at least 700, else pinned above the bottom bar as on a phone.
+            float minY = top + MARGIN;
+            float maxY = height - bottom - MARGIN;
+            float space = Math.max(120f, maxY - minY);
+            float w = Math.min(width >= WIDE_WINDOW ? CENTRED_MAX_WIDTH : MAX_WIDTH, width - sideInset * 2f);
+            float wanted = cardHeight != null ? cardHeight.floatValue() : Math.round(space * DEFAULT_SHARE);
+            float h = Math.min(Math.min(space, CENTRED_MAX_HEIGHT), Math.max(Math.min(200f, space), wanted));
+            float y = space >= 700f ? minY + (float) Math.floor((space - h) / 2f) : maxY - h;
+            return new float[]{(float) Math.floor((width - w) / 2f), y, w, h};
+        }
         float w = Math.max(100f, Math.min(MAX_WIDTH, width - sideInset * 2f));
         float minY = top + MARGIN;
         float maxY = height - bottom - MARGIN;

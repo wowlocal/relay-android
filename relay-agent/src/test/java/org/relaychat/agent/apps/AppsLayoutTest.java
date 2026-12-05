@@ -635,9 +635,25 @@ public class AppsLayoutTest {
         assertEquals(300f, CardGeometry.restRect(402, 874, 116, 83, 20, 300.0)[3], 0.001);
         assertEquals(116f + 12f, CardGeometry.restRect(402, 874, 116, 83, 20, 900.0)[1], 0.001);
         // Wide: at most 560, centred.
+        // Below 700: at most 560, centred horizontally, at the bottom.
+        float[] mid = CardGeometry.restRect(690, 900, 70, 60, 20, null);
+        assertEquals(560f, mid[2], 0.001);
+        assertEquals(345f, mid[0] + mid[2] / 2f, 0.001);
+        assertEquals(900f - 60f - 12f, mid[1] + mid[3], 0.001);
+        // A tablet (700 and wider, as iOS): centred, 560 wide below a 1060 window, 640 from 1060; centred vertically
+        // only when the space is at least 700, else pinned above the bottom bar; at most 800 tall.
         float[] wide = CardGeometry.restRect(1024, 768, 70, 60, 20, null);
         assertEquals(560f, wide[2], 0.001);
         assertEquals(512f, wide[0] + wide[2] / 2f, 0.001);
+        assertEquals(768f - 60f - 12f, wide[1] + wide[3], 0.001); // space 614 < 700: pinned
+        float[] big = CardGeometry.restRect(1366, 1024, 70, 60, 20, null);
+        assertEquals(640f, big[2], 0.001);
+        float space = 1024f - 60f - 12f - (70f + 12f);
+        assertEquals(Math.round(space * 0.72f), big[3], 0.001);
+        assertEquals(70f + 12f + (float) Math.floor((space - big[3]) / 2f), big[1], 0.001);
+        float[] tall = CardGeometry.restRect(1024, 1366, 70, 60, 20, null);
+        assertEquals(800f, tall[3], 0.001);
+        assertEquals(800f, CardGeometry.restRect(1024, 1366, 70, 60, 20, 900.0)[3], 0.001);
         // The keyboard is a taller bottom: the card rises above it.
         float[] up = CardGeometry.restRect(402, 874, 116, 340, 20, null);
         assertEquals(874f - 340f - 12f, up[1] + up[3], 0.001);

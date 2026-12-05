@@ -88,14 +88,70 @@ public final class BotLayout {
     public final List<Tile> hidden;
     /** Its apps when it was set (a revision waits until each of them on this device has its head read). */
     public final List<String> apps;
+    /**
+     * The devices it is for (plugin 0.12.1, "A screen per device"): {@code all} (also "" and absent), {@code phone},
+     * {@code tablet} or {@code device:<id>}.
+     */
+    public final String target;
+    /** {@code {app: expand|fullscreen}}: the open modes on the devices it applies to (empty: none). */
+    public final java.util.Map<String, String> openModes;
+    /** {@code widgets_first}: widgets first, then icons (null: absent, unchanged). */
+    public final Boolean widgetsFirst;
+    /** The plugin made it (a new tablet's screen), not the bot. */
+    public final boolean generated;
+    /**
+     * An open-modes-only revision: a device that applied its {@link #baseRev} (or later) keeps its arrangement and takes
+     * only {@code open_modes} and {@code widgets_first}; one below it applies the tiles it carries (the replaced
+     * revision's).
+     */
+    public final boolean tilesKept;
+    /** For {@code tiles_kept}: the rev of the revision whose tiles it carries (0: absent). */
+    public final int baseRev;
+
+    public static final String ALL = "all", PHONE = "phone", TABLET = "tablet", DEVICE = "device:";
 
     public BotLayout(int rev, String bot, long setAt, List<Tile> tiles, List<Tile> hidden, List<String> apps) {
+        this(rev, bot, setAt, tiles, hidden, apps, ALL, null, null, false, false, 0);
+    }
+
+    public BotLayout(int rev, String bot, long setAt, List<Tile> tiles, List<Tile> hidden, List<String> apps, String target,
+                     java.util.Map<String, String> openModes, Boolean widgetsFirst, boolean generated, boolean tilesKept) {
+        this(rev, bot, setAt, tiles, hidden, apps, target, openModes, widgetsFirst, generated, tilesKept, 0);
+    }
+
+    public BotLayout(int rev, String bot, long setAt, List<Tile> tiles, List<Tile> hidden, List<String> apps, String target,
+                     java.util.Map<String, String> openModes, Boolean widgetsFirst, boolean generated, boolean tilesKept, int baseRev) {
+        this.baseRev = baseRev;
         this.rev = rev;
         this.bot = bot;
         this.setAt = setAt;
         this.tiles = Collections.unmodifiableList(new ArrayList<Tile>(tiles));
         this.hidden = Collections.unmodifiableList(new ArrayList<Tile>(hidden));
         this.apps = Collections.unmodifiableList(new ArrayList<String>(apps));
+        this.target = target == null || target.isEmpty() ? ALL : target;
+        java.util.TreeMap<String, String> modes = new java.util.TreeMap<String, String>();
+        if (openModes != null) {
+            for (java.util.Map.Entry<String, String> e : openModes.entrySet()) {
+                String m = AppManifest.openMode(e.getValue());
+                if (m != null) modes.put(e.getKey(), m);
+            }
+        }
+        this.openModes = Collections.unmodifiableMap(modes);
+        this.widgetsFirst = widgetsFirst;
+        this.generated = generated;
+        this.tilesKept = tilesKept;
+    }
+
+    /**
+     * How specifically it applies to a device ({@code deviceId}, {@code form}: phone or tablet): 3 for its own
+     * {@code device:<id>}, 2 for its form, 1 for all; 0: not for this device (another device, the other form, a target
+     * this build does not know).
+     */
+    public int specificity(String deviceId, String form) {
+        if (ALL.equals(target)) return 1;
+        if (target.startsWith(DEVICE)) return deviceId != null && target.equals(DEVICE + deviceId) ? 3 : 0;
+        if (PHONE.equals(target) || TABLET.equals(target)) return target.equals(form) ? 2 : 0;
+        return 0;
     }
 
     /** One layout of the list; null when it is not one this build can read (no numeric rev, no bot, no tiles list). */
@@ -115,7 +171,17 @@ public final class BotLayout {
                 if (v.isJsonPrimitive() && v.getAsJsonPrimitive().isString()) apps.add(v.getAsString());
             }
         }
-        return new BotLayout(rev.getAsInt(), bot, Util.num(o, "set_at", 0), tiles, hidden != null ? hidden : new ArrayList<Tile>(), apps);
+        java.util.Map<String, String> modes = new java.util.TreeMap<String, String>();
+        JsonElement m = o.get("open_modes");
+        if (m != null && m.isJsonObject()) {
+            for (java.util.Map.Entry<String, JsonElement> me : m.getAsJsonObject().entrySet()) {
+                String mode = me.getValue().isJsonPrimitive() && me.getValue().getAsJsonPrimitive().isString() ? AppManifest.openMode(me.getValue().getAsString()) : null;
+                if (mode != null) modes.put(me.getKey(), mode);
+            }
+        }
+        return new BotLayout(rev.getAsInt(), bot, Util.num(o, "set_at", 0), tiles, hidden != null ? hidden : new ArrayList<Tile>(), apps,
+                Util.str(o, "target"), modes, AppManifest.jsonBool(o.get("widgets_first")), Util.bool(o, "generated", false), Util.bool(o, "tiles_kept", false),
+                (int) Util.num(o, "base_rev", 0));
     }
 
     /** {@code layouts} of the list: the ones this build can read (none from an older plugin). */
@@ -154,6 +220,16 @@ public final class BotLayout {
         JsonArray a = new JsonArray();
         for (String app : apps) a.add(app);
         o.add("apps", a);
+        o.addProperty("target", target);
+        if (!openModes.isEmpty()) {
+            JsonObject m = new JsonObject();
+            for (java.util.Map.Entry<String, String> e : openModes.entrySet()) m.addProperty(e.getKey(), e.getValue());
+            o.add("open_modes", m);
+        }
+        if (widgetsFirst != null) o.addProperty("widgets_first", widgetsFirst);
+        if (generated) o.addProperty("generated", true);
+        if (tilesKept) o.addProperty("tiles_kept", true);
+        if (baseRev > 0) o.addProperty("base_rev", baseRev);
         return o;
     }
 

@@ -690,6 +690,8 @@ final class RelayAppsDebug {
             m.addProperty("openMode", layout.openMode(app, false));
             m.addProperty("iconOpenMode", layout.openMode(app, true));
             m.addProperty("manifestOpenMode", e.getValue().openMode != null ? e.getValue().openMode : "");
+            String revision = layout.layoutOpenMode.get(app);
+            m.addProperty("layoutOpenMode", revision != null ? revision : "");
             String bot = layout.botOpenMode.get(app);
             m.addProperty("botOpenMode", bot != null ? bot : "");
             String choice = layout.openModeChoice.get(app);

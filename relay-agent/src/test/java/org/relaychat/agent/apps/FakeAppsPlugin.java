@@ -41,6 +41,8 @@ public final class FakeAppsPlugin implements PluginTransport {
     final List<JsonObject> reports = new ArrayList<JsonObject>();
     /** An older plugin: no layout report route (404). */
     volatile boolean noLayoutRoute;
+    /** The list requests' query strings ("" for none), in order. */
+    final List<String> listQueries = Collections.synchronizedList(new ArrayList<String>());
     /** No answer while true (offline). */
     public volatile boolean offline;
     long now = 1_000;
@@ -100,7 +102,8 @@ public final class FakeAppsPlugin implements PluginTransport {
         if (offline) {
             return null;
         }
-        if (method.equals("GET") && path.equals("v1/apps")) {
+        if (method.equals("GET") && (path.equals("v1/apps") || path.startsWith("v1/apps?"))) {
+            listQueries.add(path.contains("?") ? path.substring(path.indexOf('?') + 1) : "");
             JsonArray list = new JsonArray();
             for (App a : apps.values()) {
                 if (a.deleted) continue;

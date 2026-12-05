@@ -112,6 +112,13 @@ public final class LayoutState {
     public final TreeMap<String, String> openModeChoice = new TreeMap<String, String>();
     /** The bot's app records' {@code open_mode} as the last list said (set only); a changed value drops the choice. */
     public final TreeMap<String, String> botOpenMode = new TreeMap<String, String>();
+    /**
+     * The open modes of the layout revisions applied on this device ({@link BotLayout#openModes}; "A screen per
+     * device"): after the person's choice, before the bot's record.
+     */
+    public final TreeMap<String, String> layoutOpenMode = new TreeMap<String, String>();
+    /** The applied revision said {@code widgets_first}: the tab shows widgets first, then icons ({@link #displayItems}). */
+    public boolean widgetsFirst;
     /** Per bot, the layout revision this device applied last ({@link BotLayout#rev}). */
     public final TreeMap<String, Integer> appliedLayoutRevs = new TreeMap<String, Integer>();
     /**
@@ -155,6 +162,7 @@ public final class LayoutState {
         manifests.keySet().retainAll(ids);
         iconChoice.keySet().retainAll(ids);
         openModeChoice.keySet().retainAll(ids);
+        layoutOpenMode.keySet().retainAll(ids);
         // The bot's record: a show_icon or open_mode that changed since the last list is the bot's newer instruction,
         // so the choice on this device for that app (the person's, or a layout's) goes (docs relay-apps-layout.md).
         TreeMap<String, Boolean> nextShowIcon = new TreeMap<String, Boolean>();
@@ -487,6 +495,8 @@ public final class LayoutState {
     public String openMode(String app, boolean icon) {
         String choice = openModeChoice.get(app);
         if (choice != null) return choice;
+        String revision = layoutOpenMode.get(app);
+        if (revision != null) return revision;
         String bot = botOpenMode.get(app);
         if (bot != null) return bot;
         AppWidgets w = manifests.get(app);
@@ -559,8 +569,29 @@ public final class LayoutState {
      * head's manifest read (else its widgets would be unknown and skipped).
      */
     public List<BotLayout> applicable(List<BotLayout> layouts, Map<String, String> heads) {
-        List<BotLayout> out = new ArrayList<BotLayout>();
+        return applicable(layouts, heads, null, null);
+    }
+
+    /**
+     * Per bot, the effective revision for this device: the most specific one that applies to it ({@code device:<id>},
+     * then its {@code form}, then all; a newer rev breaks a tie), as {@link #applicable(List, Map)} then filters it.
+     */
+    public static List<BotLayout> effective(List<BotLayout> layouts, String deviceId, String form) {
+        Map<String, BotLayout> best = new java.util.LinkedHashMap<String, BotLayout>();
         for (BotLayout layout : layouts) {
+            int spec = layout.specificity(deviceId, form);
+            if (spec == 0) continue;
+            BotLayout have = best.get(layout.bot);
+            int haveSpec = have != null ? have.specificity(deviceId, form) : 0;
+            if (have == null || spec > haveSpec || (spec == haveSpec && layout.rev > have.rev)) best.put(layout.bot, layout);
+        }
+        return new ArrayList<BotLayout>(best.values());
+    }
+
+    /** As {@link #applicable(List, Map)}, of each bot's effective revision for this device ({@link #effective}). */
+    public List<BotLayout> applicable(List<BotLayout> layouts, Map<String, String> heads, String deviceId, String form) {
+        List<BotLayout> out = new ArrayList<BotLayout>();
+        for (BotLayout layout : effective(layouts, deviceId, form)) {
             Integer applied = appliedLayoutRevs.get(layout.bot);
             if (layout.rev <= (applied != null ? applied : 0)) continue;
             boolean ready = true;
@@ -591,6 +622,16 @@ public final class LayoutState {
      * does not declare is its default. {@code apps}: the apps on the device.
      */
     public void apply(BotLayout layout, java.util.Set<String> apps) {
+        // The revision's open modes and widgets_first (also an open-modes-only revision's).
+        applyOpenModes(layout);
+        if (layout.widgetsFirst != null) widgetsFirst = layout.widgetsFirst;
+        Integer applied = appliedLayoutRevs.get(layout.bot);
+        if (layout.tilesKept && (applied != null ? applied : 0) >= layout.baseRev) {
+            // Open modes only: the arrangement stays as it is, and so does whether the person changed it. (A device
+            // that has not applied the revision it is based on applies the tiles it carries, as any revision's.)
+            appliedLayoutRevs.put(layout.bot, layout.rev);
+            return;
+        }
         List<GridItem> named = new ArrayList<GridItem>();
         for (BotLayout.Tile tile : layout.tiles) {
             GridItem item = gridItem(tile, apps);
@@ -646,6 +687,44 @@ public final class LayoutState {
         changedSinceLayouts.put(layout.bot, false);
     }
 
+    /**
+     * The revision's {@code open_modes} become the layer for the bot's apps (its {@code apps} and the apps it names): a
+     * mode it does not give is cleared (the person's choice stays). A new mode that differs from the layer's drops the
+     * person's choice for that app (as with the record).
+     */
+    private void applyOpenModes(BotLayout layout) {
+        TreeSet<String> ruled = new TreeSet<String>(layout.apps);
+        ruled.addAll(layout.openModes.keySet());
+        for (String app : ruled) {
+            String before = layoutOpenMode.get(app), after = layout.openModes.get(app);
+            if (before == null ? after == null : before.equals(after)) continue;
+            if (after == null) {
+                // Cleared: the record's mode again; the person's choice stays (only a new mode drops it).
+                layoutOpenMode.remove(app);
+            } else {
+                layoutOpenMode.put(app, after);
+                openModeChoice.remove(app);
+            }
+        }
+    }
+
+    /**
+     * The tab's order as shown: the items, or with {@link #widgetsFirst} the widgets first and then the icons (the
+     * Browser among them), each group in its order.
+     */
+    public List<GridItem> displayItems() {
+        return displayOrder(items, widgetsFirst);
+    }
+
+    public static List<GridItem> displayOrder(List<GridItem> items, boolean widgetsFirst) {
+        List<GridItem> out = new ArrayList<GridItem>(items);
+        if (!widgetsFirst) return out;
+        out.clear();
+        for (GridItem i : items) if (i.type == GridItem.Type.WIDGET) out.add(i);
+        for (GridItem i : items) if (i.type != GridItem.Type.WIDGET) out.add(i);
+        return out;
+    }
+
     private GridItem gridItem(BotLayout.Tile tile, java.util.Set<String> apps) {
         if ("browser".equals(tile.tile)) return GridItem.BROWSER;
         if (tile.app == null || !apps.contains(tile.app)) return null;
@@ -671,6 +750,7 @@ public final class LayoutState {
 
     /** The tab as the device reports it to the bots ({@code PUT /v1/layout/device}). */
     public List<BotLayout.Tile> reportTiles() {
+        // The stored order (as iOS): the bot reads it back and may PUT it again; widgets_first is how it is shown.
         List<BotLayout.Tile> out = new ArrayList<BotLayout.Tile>();
         for (GridItem item : items) {
             switch (item.type) {
@@ -727,6 +807,8 @@ public final class LayoutState {
         // Open modes and the bots' layouts (docs relay-apps-layout.md; absent in older files).
         if (!openModeChoice.isEmpty()) o.add("openModeChoice", strings(openModeChoice));
         if (!botOpenMode.isEmpty()) o.add("botOpenMode", strings(botOpenMode));
+        if (!layoutOpenMode.isEmpty()) o.add("layoutOpenMode", strings(layoutOpenMode));
+        if (widgetsFirst) o.addProperty("widgetsFirst", true);
         if (!appliedLayoutRevs.isEmpty()) {
             JsonObject revs = new JsonObject();
             for (Map.Entry<String, Integer> e : appliedLayoutRevs.entrySet()) revs.addProperty(e.getKey(), e.getValue());
@@ -805,6 +887,8 @@ public final class LayoutState {
         bools(o.get("botShowIcon"), state.botShowIcon);
         modes(o.get("openModeChoice"), state.openModeChoice);
         modes(o.get("botOpenMode"), state.botOpenMode);
+        modes(o.get("layoutOpenMode"), state.layoutOpenMode);
+        state.widgetsFirst = Util.bool(o, "widgetsFirst", false);
         JsonElement revs = o.get("appliedLayoutRevs");
         if (revs != null && revs.isJsonObject()) {
             for (Map.Entry<String, JsonElement> e : revs.getAsJsonObject().entrySet()) {

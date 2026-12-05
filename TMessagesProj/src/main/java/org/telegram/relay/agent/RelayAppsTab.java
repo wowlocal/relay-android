@@ -192,6 +192,9 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
                     public void run() {
                         backdropKey = "";
                         refresh();
+                        // The device's screen and the tab's width class, as the bots see them.
+                        RelayApps apps = apps();
+                        if (apps != null) apps.reportDeviceInfo(Math.round(w / AndroidUtilities.density));
                     }
                 });
             }
@@ -396,7 +399,8 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         if (simpleActionBar != null) simpleActionBar.setBackgroundColor(bg);
         if (apps != null) apps.widgets.setTheme(RelayApps.widgetTheme());
         final LayoutState layout = apps != null ? apps.sync.layout() : null;
-        List<GridItem> list = benchItems != null ? new ArrayList<GridItem>(benchItems) : layout != null ? layout.items : new ArrayList<GridItem>();
+        // The shown order: widgets first when the applied revision says so (docs relay-apps-layout.md §2b).
+        List<GridItem> list = benchItems != null ? new ArrayList<GridItem>(benchItems) : layout != null ? layout.displayItems() : new ArrayList<GridItem>();
         if (!list.contains(GridItem.BROWSER)) list.add(0, GridItem.BROWSER);
         boolean backdropChanged = updateBackdrop(apps, list, bg);
         long now = System.currentTimeMillis();

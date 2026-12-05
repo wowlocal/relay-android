@@ -206,6 +206,44 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 };
             }
         }, owner.session.deviceId());
+        reportDeviceInfo(0);
+    }
+
+    /**
+     * The device's screen for the bots' per-device layouts (docs relay-apps-layout.md §2b): a tablet when the smallest
+     * width is 600 dp or more, the Apps tab's width class ({@code tabWidthDp}; 0: the screen's width), the portrait
+     * screen in dp, the model. Any thread.
+     */
+    /**
+     * The form's measure: the smallest side (dp) of the device's largest display (the window's maximum bounds), so a
+     * foldable stays a tablet when it is folded; the configuration's smallest width before Android 11.
+     */
+    static int largestDisplaySmallestWidthDp(android.content.res.Configuration c) {
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            try {
+                android.content.Context ctx = LaunchActivity.instance != null ? LaunchActivity.instance : ApplicationLoader.applicationContext;
+                android.view.WindowManager wm = ctx.getSystemService(android.view.WindowManager.class);
+                android.graphics.Rect b = wm.getMaximumWindowMetrics().getBounds();
+                float density = ctx.getResources().getDisplayMetrics().density;
+                int smallest = Math.round(Math.min(b.width(), b.height()) / density);
+                if (smallest > 0) return Math.max(smallest, c.smallestScreenWidthDp);
+            } catch (RuntimeException ignore) {
+                // a context without a display: the configuration's
+            }
+        }
+        return c.smallestScreenWidthDp;
+    }
+
+    void reportDeviceInfo(int tabWidthDp) {
+        android.content.res.Configuration c = ApplicationLoader.applicationContext.getResources().getConfiguration();
+        final AppSync.DeviceInfo info = AppSync.DeviceInfo.of(largestDisplaySmallestWidthDp(c), tabWidthDp > 0 ? tabWidthDp : c.screenWidthDp,
+                c.screenWidthDp, c.screenHeightDp, android.os.Build.MODEL);
+        onLane(new Runnable() {
+            @Override
+            public void run() {
+                sync.setDeviceInfo(info);
+            }
+        });
     }
 
     static String safe(String userId) {
