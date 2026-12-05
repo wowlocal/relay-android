@@ -54,7 +54,9 @@ public final class RelevancePerson {
     /** target → {level, t}. */
     private final Map<String, long[]> less = new LinkedHashMap<String, long[]>();
     private boolean dirty;
-    private Listener listener;
+    private volatile Listener listener;
+    /** Changes made under the lock, told after it. */
+    private final List<String> pending = new ArrayList<String>();
 
     public RelevancePerson(FileStore files, String account, Clock clock, TimeZone zone) {
         this.files = files;
@@ -144,10 +146,23 @@ public final class RelevancePerson {
         return o;
     }
 
+    /** Under the lock: saved now, told after the lock is released ({@link #fire}). */
     private void changed(String target) {
         save();
+        pending.add(target);
+    }
+
+    /** Tells the listener, never while holding this object's lock (see {@link RelevanceStore}). */
+    private void fire() {
+        if (Thread.holdsLock(this)) return;
+        List<String> todo;
+        synchronized (this) {
+            if (pending.isEmpty()) return;
+            todo = new ArrayList<String>(pending);
+            pending.clear();
+        }
         Listener l = listener;
-        if (l != null) l.changed(target);
+        if (l != null) for (String t : todo) l.changed(t);
     }
 
     // ---------- pins (per device) ----------
@@ -162,27 +177,45 @@ public final class RelevancePerson {
     }
 
     /** Always Show on {@code surface}; on the Hub at {@code index} of the pinned list (-1 or past the end: last; 0: Move to Top). */
-    public synchronized void pin(String surface, String target, int index) {
-        LinkedHashMap<String, Long> m = pinsOf(surface);
-        Long at = m.remove(target);
-        List<Map.Entry<String, Long>> entries = new ArrayList<Map.Entry<String, Long>>(m.entrySet());
-        LinkedHashMap<String, Long> out = new LinkedHashMap<String, Long>();
-        int i = index < 0 || index > entries.size() ? entries.size() : index;
-        for (int k = 0; k < entries.size(); k++) {
-            if (k == i) out.put(target, at != null ? at : clock.wallMs());
-            out.put(entries.get(k).getKey(), entries.get(k).getValue());
+    public void pin(String surface, String target, int index) {
+        try {
+            synchronized (this) {
+                LinkedHashMap<String, Long> m = pinsOf(surface);
+                Long at = m.remove(target);
+                List<Map.Entry<String, Long>> entries = new ArrayList<Map.Entry<String, Long>>(m.entrySet());
+                LinkedHashMap<String, Long> out = new LinkedHashMap<String, Long>();
+                int i = index < 0 || index > entries.size() ? entries.size() : index;
+                for (int k = 0; k < entries.size(); k++) {
+                    if (k == i) out.put(target, at != null ? at : clock.wallMs());
+                    out.put(entries.get(k).getKey(), entries.get(k).getValue());
+                }
+                if (!out.containsKey(target)) out.put(target, at != null ? at : clock.wallMs());
+                pins.put(surface, out);
+                changed(target);
+            }
+        } finally {
+            fire();
         }
-        if (!out.containsKey(target)) out.put(target, at != null ? at : clock.wallMs());
-        pins.put(surface, out);
-        changed(target);
     }
 
-    public synchronized void pin(String surface, String target) {
-        pin(surface, target, -1);
+    public void pin(String surface, String target) {
+        try {
+            synchronized (this) {
+                pin(surface, target, -1);
+            }
+        } finally {
+            fire();
+        }
     }
 
-    public synchronized void unpin(String surface, String target) {
-        if (pinsOf(surface).remove(target) != null) changed(target);
+    public void unpin(String surface, String target) {
+        try {
+            synchronized (this) {
+                if (pinsOf(surface).remove(target) != null) changed(target);
+            }
+        } finally {
+            fire();
+        }
     }
 
     public synchronized boolean pinned(String surface, String target) {
@@ -197,9 +230,15 @@ public final class RelevancePerson {
     // ---------- show now (per device) ----------
 
     /** Show Now: back until the next local midnight on this device. */
-    public synchronized void showNow(String target) {
-        shownNow.put(target, nextMidnight(clock.wallMs()));
-        changed(target);
+    public void showNow(String target) {
+        try {
+            synchronized (this) {
+                shownNow.put(target, nextMidnight(clock.wallMs()));
+                changed(target);
+            }
+        } finally {
+            fire();
+        }
     }
 
     /** The end of a Show Now in force at {@code now}; null when none. */
@@ -228,18 +267,30 @@ public final class RelevancePerson {
     // ---------- snooze (synced) ----------
 
     /** Hide for now until {@code untilMs} (synced). The engine also logs a {@code snooze} event for an app's widget. */
-    public synchronized void snooze(String target, long untilMs) {
-        snoozes.put(target, new long[]{untilMs, stamp(snoozes.get(target))});
-        dirty = true;
-        changed(target);
+    public void snooze(String target, long untilMs) {
+        try {
+            synchronized (this) {
+                snoozes.put(target, new long[]{untilMs, stamp(snoozes.get(target))});
+                dirty = true;
+                changed(target);
+            }
+        } finally {
+            fire();
+        }
     }
 
     /** End Snooze. */
-    public synchronized void endSnooze(String target) {
-        if (!snoozes.containsKey(target)) return;
-        snoozes.put(target, new long[]{0, stamp(snoozes.get(target))});
-        dirty = true;
-        changed(target);
+    public void endSnooze(String target) {
+        try {
+            synchronized (this) {
+                if (!snoozes.containsKey(target)) return;
+                snoozes.put(target, new long[]{0, stamp(snoozes.get(target))});
+                dirty = true;
+                changed(target);
+            }
+        } finally {
+            fire();
+        }
     }
 
     /** The end of a snooze in force at {@code now}; null when none. */
@@ -263,19 +314,31 @@ public final class RelevancePerson {
     // ---------- show less (synced) ----------
 
     /** One more level of Show Less Like This (at most three). Returns the new level. */
-    public synchronized int showLess(String target) {
-        int level = (int) Math.min(MAX_LESS, lessLevel(target) + 1);
-        less.put(target, new long[]{level, stamp(less.get(target))});
-        dirty = true;
-        changed(target);
-        return level;
+    public int showLess(String target) {
+        try {
+            synchronized (this) {
+                int level = (int) Math.min(MAX_LESS, lessLevel(target) + 1);
+                less.put(target, new long[]{level, stamp(less.get(target))});
+                dirty = true;
+                changed(target);
+                return level;
+            }
+        } finally {
+            fire();
+        }
     }
 
-    public synchronized void resetLess(String target) {
-        if (lessLevel(target) == 0) return;
-        less.put(target, new long[]{0, stamp(less.get(target))});
-        dirty = true;
-        changed(target);
+    public void resetLess(String target) {
+        try {
+            synchronized (this) {
+                if (lessLevel(target) == 0) return;
+                less.put(target, new long[]{0, stamp(less.get(target))});
+                dirty = true;
+                changed(target);
+            }
+        } finally {
+            fire();
+        }
     }
 
     public synchronized int lessLevel(String target) {
@@ -339,38 +402,43 @@ public final class RelevancePerson {
      * {snoozed_until?, show_less?, t, device}}}}): per target and field, the later {@code t} wins; a field absent from
      * the record keeps its value.
      */
-    public synchronized void merge(JsonObject person) {
-        if (person == null) return;
-        JsonElement targets = person.get("targets");
-        if (targets == null || !targets.isJsonObject()) return;
-        List<String> touched = new ArrayList<String>();
-        for (Map.Entry<String, JsonElement> en : targets.getAsJsonObject().entrySet()) {
-            if (!en.getValue().isJsonObject()) continue;
-            JsonObject in = en.getValue().getAsJsonObject();
-            long t = Util.num(in, "t", 0);
-            boolean any = false;
-            if (in.has("snoozed_until")) {
-                long[] old = snoozes.get(en.getKey());
-                if (old == null || t > old[1]) {
-                    JsonElement u = in.get("snoozed_until");
-                    long until = u != null && u.isJsonPrimitive() && u.getAsJsonPrimitive().isNumber() ? u.getAsLong() : 0;
-                    snoozes.put(en.getKey(), new long[]{until, t});
-                    any = true;
+    public void merge(JsonObject person) {
+        try {
+            synchronized (this) {
+                if (person == null) return;
+                JsonElement targets = person.get("targets");
+                if (targets == null || !targets.isJsonObject()) return;
+                List<String> touched = new ArrayList<String>();
+                for (Map.Entry<String, JsonElement> en : targets.getAsJsonObject().entrySet()) {
+                    if (!en.getValue().isJsonObject()) continue;
+                    JsonObject in = en.getValue().getAsJsonObject();
+                    long t = Util.num(in, "t", 0);
+                    boolean any = false;
+                    if (in.has("snoozed_until")) {
+                        long[] old = snoozes.get(en.getKey());
+                        if (old == null || t > old[1]) {
+                            JsonElement u = in.get("snoozed_until");
+                            long until = u != null && u.isJsonPrimitive() && u.getAsJsonPrimitive().isNumber() ? u.getAsLong() : 0;
+                            snoozes.put(en.getKey(), new long[]{until, t});
+                            any = true;
+                        }
+                    }
+                    if (in.has("show_less")) {
+                        long[] old = less.get(en.getKey());
+                        if (old == null || t > old[1]) {
+                            less.put(en.getKey(), new long[]{Math.max(0, Math.min(MAX_LESS, Util.num(in, "show_less", 0))), t});
+                            any = true;
+                        }
+                    }
+                    if (any) touched.add(en.getKey());
                 }
+                if (touched.isEmpty()) return;
+                save();
+                pending.addAll(touched);
             }
-            if (in.has("show_less")) {
-                long[] old = less.get(en.getKey());
-                if (old == null || t > old[1]) {
-                    less.put(en.getKey(), new long[]{Math.max(0, Math.min(MAX_LESS, Util.num(in, "show_less", 0))), t});
-                    any = true;
-                }
-            }
-            if (any) touched.add(en.getKey());
+        } finally {
+            fire();
         }
-        if (touched.isEmpty()) return;
-        save();
-        Listener l = listener;
-        if (l != null) for (String t : touched) l.changed(t);
     }
 
     /**
@@ -378,30 +446,35 @@ public final class RelevancePerson {
      * and cleared targets out of reads, a synced choice about a plugin target the record no longer lists is cleared here
      * too, unless a change of this device's still waits to be sent.
      */
-    public synchronized void mergeFull(JsonObject person) {
-        if (person == null) return;
-        merge(person);
-        if (dirty) return;
-        JsonElement targets = person.get("targets");
-        java.util.Set<String> listed = targets != null && targets.isJsonObject() ? targets.getAsJsonObject().keySet() : new java.util.HashSet<String>();
-        List<String> touched = new ArrayList<String>();
-        long now = clock.wallMs();
-        for (Map.Entry<String, long[]> en : snoozes.entrySet()) {
-            if (en.getValue()[0] > now && !listed.contains(en.getKey()) && RelevanceSync.syncable(en.getKey())) {
-                en.getValue()[0] = 0;
-                touched.add(en.getKey());
+    public void mergeFull(JsonObject person) {
+        try {
+            synchronized (this) {
+                if (person == null) return;
+                merge(person);
+                if (dirty) return;
+                JsonElement targets = person.get("targets");
+                java.util.Set<String> listed = targets != null && targets.isJsonObject() ? targets.getAsJsonObject().keySet() : new java.util.HashSet<String>();
+                List<String> touched = new ArrayList<String>();
+                long now = clock.wallMs();
+                for (Map.Entry<String, long[]> en : snoozes.entrySet()) {
+                    if (en.getValue()[0] > now && !listed.contains(en.getKey()) && RelevanceSync.syncable(en.getKey())) {
+                        en.getValue()[0] = 0;
+                        touched.add(en.getKey());
+                    }
+                }
+                for (Map.Entry<String, long[]> en : less.entrySet()) {
+                    if (en.getValue()[0] > 0 && !listed.contains(en.getKey()) && RelevanceSync.syncable(en.getKey())) {
+                        en.getValue()[0] = 0;
+                        if (!touched.contains(en.getKey())) touched.add(en.getKey());
+                    }
+                }
+                if (touched.isEmpty()) return;
+                save();
+                pending.addAll(touched);
             }
+        } finally {
+            fire();
         }
-        for (Map.Entry<String, long[]> en : less.entrySet()) {
-            if (en.getValue()[0] > 0 && !listed.contains(en.getKey()) && RelevanceSync.syncable(en.getKey())) {
-                en.getValue()[0] = 0;
-                if (!touched.contains(en.getKey())) touched.add(en.getKey());
-            }
-        }
-        if (touched.isEmpty()) return;
-        save();
-        Listener l = listener;
-        if (l != null) for (String t : touched) l.changed(t);
     }
 
     /** The device report's {@code pins}: every pinned target of both surfaces, without repeats. */

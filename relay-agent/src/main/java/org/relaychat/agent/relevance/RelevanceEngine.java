@@ -651,7 +651,15 @@ public final class RelevanceEngine {
     // ---------- triggers and the timer ----------
 
     private void inputsChanged(String app) {
+        generation++;
         reevaluateWatched(app, false);
+    }
+
+    /** Moves on every input change (store, person, specs, Hub records, device): readers of cached answers compare it. */
+    private volatile long generation;
+
+    public long generation() {
+        return generation;
     }
 
     /** Evaluates the watched targets again (those of {@code app}, or all) and reports changed verdicts. */

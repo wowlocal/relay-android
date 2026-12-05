@@ -77,7 +77,9 @@ public final class RelevanceStore {
     /** Store-wide, so an app's rev never repeats (not even after {@link #clear}). */
     private long revSeq;
     private TimeZone zone = TimeZone.getDefault();
-    private Listener listener;
+    private volatile Listener listener;
+    /** Changes made under the lock, told after it ({@link #fire}). */
+    private final List<String[]> pending = new ArrayList<String[]>();
 
     private static final class AppLog {
         final TreeMap<String, JsonObject> events = new TreeMap<String, JsonObject>();
@@ -193,12 +195,29 @@ public final class RelevanceStore {
         files.write(root + "/relevance-counters.json", Util.toBytes(o));
     }
 
+    /** Under the lock: the inputs moved; the listener hears it after the lock is released ({@link #fire}). */
     private void changed(String app, AppLog l, String kind) {
         l.rev = ++revSeq;
         if (kind.equals("events") || kind.equals("engagement") || kind.equals("counters")) l.plainEvents = null;
         if (kind.equals("state")) l.plainState = null;
+        pending.add(new String[]{app, kind});
+    }
+
+    /**
+     * Tells the listener what changed, never while holding this store's lock (the engine's listener takes the engine's
+     * lock, and the engine reads the store under it: notifying under the lock would order the locks both ways). A call
+     * nested in a locked one leaves it to the outer call.
+     */
+    private void fire() {
+        if (Thread.holdsLock(this)) return;
+        List<String[]> todo;
+        synchronized (this) {
+            if (pending.isEmpty()) return;
+            todo = new ArrayList<String[]>(pending);
+            pending.clear();
+        }
         Listener li = listener;
-        if (li != null) li.changed(app, kind);
+        if (li != null) for (String[] x : todo) li.changed(x[0], x[1]);
     }
 
     static final Comparator<JsonObject> ORDER = new Comparator<JsonObject>() {
@@ -264,40 +283,58 @@ public final class RelevanceStore {
      * Appends a local event (a page's {@code relay.event}, a task's lifecycle, the person's snooze or dismiss): into
      * the log at once and into the outbox. Null when refused: an empty type, or props over 256 bytes.
      */
-    public synchronized JsonObject append(String app, String type, String widget, JsonObject props) {
-        return append(app, type, widget, props, clock.wallMs());
+    public JsonObject append(String app, String type, String widget, JsonObject props) {
+        try {
+            synchronized (this) {
+                return append(app, type, widget, props, clock.wallMs());
+            }
+        } finally {
+            fire();
+        }
     }
 
     /** {@link #append} at a given time (clamped to now + 5 minutes). */
-    public synchronized JsonObject append(String app, String type, String widget, JsonObject props, long t) {
-        if (app == null || type == null || type.isEmpty()) return null;
-        if (props != null && Util.toBytes(props).length > MAX_PROPS_BYTES) return null;
-        long now = clock.wallMs();
-        JsonObject e = new JsonObject();
-        e.addProperty("id", newId());
-        e.addProperty("t", Math.min(t, now + FUTURE_SLACK_MS));
-        e.addProperty("type", type);
-        if (widget != null && !widget.isEmpty()) e.addProperty("widget", widget);
-        if (props != null && props.size() > 0) e.add("props", props.deepCopy());
-        e.addProperty("device", device);
-        AppLog l = log(app);
-        l.events.put(Util.str(e, "id"), e);
-        trim(l);
-        saveEvents(app, l);
-        JsonObject item = new JsonObject();
-        item.addProperty("kind", "event");
-        item.addProperty("id", Util.str(e, "id"));
-        item.addProperty("app", app);
-        item.add("event", e.deepCopy());
-        outbox.add(item);
-        saveOutbox();
-        changed(app, l, "events");
-        return e.deepCopy();
+    public JsonObject append(String app, String type, String widget, JsonObject props, long t) {
+        try {
+            synchronized (this) {
+                if (app == null || type == null || type.isEmpty()) return null;
+                if (props != null && Util.toBytes(props).length > MAX_PROPS_BYTES) return null;
+                long now = clock.wallMs();
+                JsonObject e = new JsonObject();
+                e.addProperty("id", newId());
+                e.addProperty("t", Math.min(t, now + FUTURE_SLACK_MS));
+                e.addProperty("type", type);
+                if (widget != null && !widget.isEmpty()) e.addProperty("widget", widget);
+                if (props != null && props.size() > 0) e.add("props", props.deepCopy());
+                e.addProperty("device", device);
+                AppLog l = log(app);
+                l.events.put(Util.str(e, "id"), e);
+                trim(l);
+                saveEvents(app, l);
+                JsonObject item = new JsonObject();
+                item.addProperty("kind", "event");
+                item.addProperty("id", Util.str(e, "id"));
+                item.addProperty("app", app);
+                item.add("event", e.deepCopy());
+                outbox.add(item);
+                saveOutbox();
+                changed(app, l, "events");
+                return e.deepCopy();
+            }
+        } finally {
+            fire();
+        }
     }
 
     /** {@link #mergeEvents(String, JsonArray, long, boolean)} without a reset. */
-    public synchronized int mergeEvents(String app, JsonArray events, long seq) {
-        return mergeEvents(app, events, seq, false);
+    public int mergeEvents(String app, JsonArray events, long seq) {
+        try {
+            synchronized (this) {
+                return mergeEvents(app, events, seq, false);
+            }
+        } finally {
+            fire();
+        }
     }
 
     /**
@@ -306,39 +343,45 @@ public final class RelevanceStore {
      * the server's ring, so the answer is the whole log and replaces the local copy (events still waiting in the outbox
      * stay). Returns how many events were new or changed.
      */
-    public synchronized int mergeEvents(String app, JsonArray events, long seq, boolean reset) {
-        AppLog l = log(app);
-        int n = 0;
-        if (reset) {
-            List<String> keep = new ArrayList<String>();
-            if (events != null) for (JsonElement el : events) if (el.isJsonObject() && Util.str(el.getAsJsonObject(), "id") != null) keep.add(Util.str(el.getAsJsonObject(), "id"));
-            for (JsonObject o : outbox) if ("event".equals(Util.str(o, "kind")) && app.equals(Util.str(o, "app"))) keep.add(Util.str(o, "id"));
-            for (String id : new ArrayList<String>(l.events.keySet())) {
-                if (!keep.contains(id)) {
-                    l.events.remove(id);
-                    n++;
+    public int mergeEvents(String app, JsonArray events, long seq, boolean reset) {
+        try {
+            synchronized (this) {
+                AppLog l = log(app);
+                int n = 0;
+                if (reset) {
+                    List<String> keep = new ArrayList<String>();
+                    if (events != null) for (JsonElement el : events) if (el.isJsonObject() && Util.str(el.getAsJsonObject(), "id") != null) keep.add(Util.str(el.getAsJsonObject(), "id"));
+                    for (JsonObject o : outbox) if ("event".equals(Util.str(o, "kind")) && app.equals(Util.str(o, "app"))) keep.add(Util.str(o, "id"));
+                    for (String id : new ArrayList<String>(l.events.keySet())) {
+                        if (!keep.contains(id)) {
+                            l.events.remove(id);
+                            n++;
+                        }
+                    }
+                    l.seq = seq;
                 }
+                if (events != null) {
+                    for (JsonElement el : events) {
+                        if (!el.isJsonObject()) continue;
+                        JsonObject e = el.getAsJsonObject();
+                        String id = Util.str(e, "id");
+                        if (id == null || Util.str(e, "type") == null || Double.isNaN(t(e))) continue;
+                        JsonObject old = l.events.get(id);
+                        if (old != null && old.equals(e)) continue;
+                        l.events.put(id, e.deepCopy());
+                        n++;
+                    }
+                }
+                boolean trimmed = trim(l);
+                boolean seqMoved = seq > l.seq || reset;
+                if (seqMoved) l.seq = seq;
+                if (n > 0 || trimmed || seqMoved) saveEvents(app, l);
+                if (n > 0 || trimmed) changed(app, l, "events");
+                return n;
             }
-            l.seq = seq;
+        } finally {
+            fire();
         }
-        if (events != null) {
-            for (JsonElement el : events) {
-                if (!el.isJsonObject()) continue;
-                JsonObject e = el.getAsJsonObject();
-                String id = Util.str(e, "id");
-                if (id == null || Util.str(e, "type") == null || Double.isNaN(t(e))) continue;
-                JsonObject old = l.events.get(id);
-                if (old != null && old.equals(e)) continue;
-                l.events.put(id, e.deepCopy());
-                n++;
-            }
-        }
-        boolean trimmed = trim(l);
-        boolean seqMoved = seq > l.seq || reset;
-        if (seqMoved) l.seq = seq;
-        if (n > 0 || trimmed || seqMoved) saveEvents(app, l);
-        if (n > 0 || trimmed) changed(app, l, "events");
-        return n;
     }
 
     /** The last server sequence merged (for {@code ?after=}). */
@@ -382,46 +425,58 @@ public final class RelevanceStore {
      * Writes a key of the app's synced state ({@code relay.state.set}; null deletes): null when written,
      * {@code "too_large"} when the value is over 4 KB or the app's state would be over 32 KB.
      */
-    public synchronized String putState(String app, String key, JsonElement value) {
-        if (app == null || key == null || key.isEmpty()) return "bad_key";
-        JsonElement v = value != null ? value : JsonNull.INSTANCE;
-        if (Util.toBytes(v).length > MAX_KEY_BYTES) return "too_large";
-        AppLog l = log(app);
-        int total = 0;
-        for (Map.Entry<String, JsonObject> en : l.state.entrySet()) {
-            if (en.getKey().equals(key)) continue;
-            JsonElement ev = en.getValue().get("value");
-            if (ev != null && !ev.isJsonNull()) total += Util.toBytes(ev).length + Util.utf8(en.getKey()).length;
+    public String putState(String app, String key, JsonElement value) {
+        try {
+            synchronized (this) {
+                if (app == null || key == null || key.isEmpty()) return "bad_key";
+                JsonElement v = value != null ? value : JsonNull.INSTANCE;
+                if (Util.toBytes(v).length > MAX_KEY_BYTES) return "too_large";
+                AppLog l = log(app);
+                int total = 0;
+                for (Map.Entry<String, JsonObject> en : l.state.entrySet()) {
+                    if (en.getKey().equals(key)) continue;
+                    JsonElement ev = en.getValue().get("value");
+                    if (ev != null && !ev.isJsonNull()) total += Util.toBytes(ev).length + Util.utf8(en.getKey()).length;
+                }
+                if (!v.isJsonNull() && total + Util.toBytes(v).length + Util.utf8(key).length > MAX_STATE_BYTES) return "too_large";
+                long now = clock.wallMs();
+                JsonObject old = l.state.get(key);
+                long t = old != null ? Math.max(now, Util.num(old, "t", 0) + 1) : now; // a local write is always the newest here
+                JsonObject entry = new JsonObject();
+                entry.add("value", v.deepCopy());
+                entry.addProperty("t", t);
+                entry.addProperty("device", device);
+                l.state.put(key, entry);
+                saveState(app, l);
+                String id = "state:" + app + ":" + key;
+                for (int i = outbox.size() - 1; i >= 0; i--) if (id.equals(Util.str(outbox.get(i), "id"))) outbox.remove(i);
+                JsonObject item = new JsonObject();
+                item.addProperty("kind", "state");
+                item.addProperty("id", id);
+                item.addProperty("app", app);
+                item.addProperty("key", key);
+                item.add("value", v.deepCopy());
+                item.addProperty("t", t);
+                item.addProperty("device", device);
+                outbox.add(item);
+                saveOutbox();
+                changed(app, l, "state");
+                return null;
+            }
+        } finally {
+            fire();
         }
-        if (!v.isJsonNull() && total + Util.toBytes(v).length + Util.utf8(key).length > MAX_STATE_BYTES) return "too_large";
-        long now = clock.wallMs();
-        JsonObject old = l.state.get(key);
-        long t = old != null ? Math.max(now, Util.num(old, "t", 0) + 1) : now; // a local write is always the newest here
-        JsonObject entry = new JsonObject();
-        entry.add("value", v.deepCopy());
-        entry.addProperty("t", t);
-        entry.addProperty("device", device);
-        l.state.put(key, entry);
-        saveState(app, l);
-        String id = "state:" + app + ":" + key;
-        for (int i = outbox.size() - 1; i >= 0; i--) if (id.equals(Util.str(outbox.get(i), "id"))) outbox.remove(i);
-        JsonObject item = new JsonObject();
-        item.addProperty("kind", "state");
-        item.addProperty("id", id);
-        item.addProperty("app", app);
-        item.addProperty("key", key);
-        item.add("value", v.deepCopy());
-        item.addProperty("t", t);
-        item.addProperty("device", device);
-        outbox.add(item);
-        saveOutbox();
-        changed(app, l, "state");
-        return null;
     }
 
     /** {@link #mergeState(String, JsonObject, String)} without an etag. */
-    public synchronized int mergeState(String app, JsonObject items) {
-        return mergeState(app, items, null);
+    public int mergeState(String app, JsonObject items) {
+        try {
+            synchronized (this) {
+                return mergeState(app, items, null);
+            }
+        } finally {
+            fire();
+        }
     }
 
     /**
@@ -429,32 +484,38 @@ public final class RelevanceStore {
      * PUT's {@code item}): per key the newer by (t, device) wins (a tie goes to the larger device id), so writes from
      * two devices settle the same everywhere. Returns how many keys changed.
      */
-    public synchronized int mergeState(String app, JsonObject server, String etag) {
-        if (server == null) return 0;
-        AppLog l = log(app);
-        if (etag != null && !etag.equals(l.stateEtag)) {
-            l.stateEtag = etag;
-            saveState(app, l);
+    public int mergeState(String app, JsonObject server, String etag) {
+        try {
+            synchronized (this) {
+                if (server == null) return 0;
+                AppLog l = log(app);
+                if (etag != null && !etag.equals(l.stateEtag)) {
+                    l.stateEtag = etag;
+                    saveState(app, l);
+                }
+                int n = 0;
+                for (Map.Entry<String, JsonElement> en : server.entrySet()) {
+                    if (!en.getValue().isJsonObject()) continue;
+                    JsonObject in = en.getValue().getAsJsonObject();
+                    JsonObject old = l.state.get(en.getKey());
+                    if (old != null && !newer(in, old)) continue;
+                    JsonObject entry = new JsonObject();
+                    entry.add("value", in.has("value") ? in.get("value").deepCopy() : JsonNull.INSTANCE);
+                    entry.addProperty("t", Util.num(in, "t", 0));
+                    entry.addProperty("device", Util.str(in, "device") != null ? Util.str(in, "device") : "");
+                    if (old != null && old.equals(entry)) continue;
+                    l.state.put(en.getKey(), entry);
+                    n++;
+                }
+                if (n > 0) {
+                    saveState(app, l);
+                    changed(app, l, "state");
+                }
+                return n;
+            }
+        } finally {
+            fire();
         }
-        int n = 0;
-        for (Map.Entry<String, JsonElement> en : server.entrySet()) {
-            if (!en.getValue().isJsonObject()) continue;
-            JsonObject in = en.getValue().getAsJsonObject();
-            JsonObject old = l.state.get(en.getKey());
-            if (old != null && !newer(in, old)) continue;
-            JsonObject entry = new JsonObject();
-            entry.add("value", in.has("value") ? in.get("value").deepCopy() : JsonNull.INSTANCE);
-            entry.addProperty("t", Util.num(in, "t", 0));
-            entry.addProperty("device", Util.str(in, "device") != null ? Util.str(in, "device") : "");
-            if (old != null && old.equals(entry)) continue;
-            l.state.put(en.getKey(), entry);
-            n++;
-        }
-        if (n > 0) {
-            saveState(app, l);
-            changed(app, l, "state");
-        }
-        return n;
     }
 
     static boolean newer(JsonObject a, JsonObject b) {
@@ -485,13 +546,25 @@ public final class RelevanceStore {
     // ---------- engagement ----------
 
     /** A tile of the app's widget was on screen for a second (once per appearance; the host decides). */
-    public synchronized void recordSeen(String app, String widget) {
-        recordEngagement(app, widget, "shown");
+    public void recordSeen(String app, String widget) {
+        try {
+            synchronized (this) {
+                recordEngagement(app, widget, "shown");
+            }
+        } finally {
+            fire();
+        }
     }
 
     /** The person used the widget: {@code tap}, {@code open} or {@code action}. */
-    public synchronized void recordUsed(String app, String widget, String kind) {
-        recordEngagement(app, widget, "tap".equals(kind) || "action".equals(kind) ? kind : "open");
+    public void recordUsed(String app, String widget, String kind) {
+        try {
+            synchronized (this) {
+                recordEngagement(app, widget, "tap".equals(kind) || "action".equals(kind) ? kind : "open");
+            }
+        } finally {
+            fire();
+        }
     }
 
     private void recordEngagement(String app, String widget, String type) {
@@ -517,10 +590,16 @@ public final class RelevanceStore {
     }
 
     /** The device's zone: counters are kept by local date (SPEC.md §7). */
-    public synchronized void setZone(TimeZone zone) {
-        if (zone == null || zone.getID().equals(this.zone.getID())) return;
-        this.zone = zone;
-        for (String app : new ArrayList<String>(apps.keySet())) changed(app, log(app), "counters");
+    public void setZone(TimeZone zone) {
+        try {
+            synchronized (this) {
+                if (zone == null || zone.getID().equals(this.zone.getID())) return;
+                this.zone = zone;
+                for (String app : new ArrayList<String>(apps.keySet())) changed(app, log(app), "counters");
+            }
+        } finally {
+            fire();
+        }
     }
 
     private String localDate(long t) {
@@ -605,33 +684,39 @@ public final class RelevanceStore {
      * The other devices' counters ({@code GET /v1/relevance} {@code devices: [{device, counters}]}). Each device's
      * record replaces its previous one; this device's own is ignored; a device no longer listed is dropped.
      */
-    public synchronized void mergeCounters(JsonArray devices) {
-        if (devices == null) return;
-        JsonObject next = new JsonObject();
-        for (JsonElement el : devices) {
-            if (!el.isJsonObject()) continue;
-            JsonObject d = el.getAsJsonObject();
-            // GET /v1/relevance lists {device: {id, name, form, platform, tz}, counters, …}; a bare id reads the same.
-            String id = Util.str(d, "device");
-            if (id == null && d.get("device") != null && d.get("device").isJsonObject()) id = Util.str(d.getAsJsonObject("device"), "id");
-            JsonElement c = d.get("counters");
-            if (id == null || id.equals(device) || c == null || !c.isJsonObject()) continue;
-            next.add(id, c.deepCopy());
-        }
-        if (next.equals(remoteCounters)) return;
-        List<String> touched = new ArrayList<String>();
-        for (JsonObject side : new JsonObject[]{remoteCounters, next}) {
-            for (Map.Entry<String, JsonElement> dev : side.entrySet()) {
-                if (!dev.getValue().isJsonObject()) continue;
-                for (String key : dev.getValue().getAsJsonObject().keySet()) {
-                    String app = appOf(key);
-                    if (app != null && !touched.contains(app)) touched.add(app);
+    public void mergeCounters(JsonArray devices) {
+        try {
+            synchronized (this) {
+                if (devices == null) return;
+                JsonObject next = new JsonObject();
+                for (JsonElement el : devices) {
+                    if (!el.isJsonObject()) continue;
+                    JsonObject d = el.getAsJsonObject();
+                    // GET /v1/relevance lists {device: {id, name, form, platform, tz}, counters, …}; a bare id reads the same.
+                    String id = Util.str(d, "device");
+                    if (id == null && d.get("device") != null && d.get("device").isJsonObject()) id = Util.str(d.getAsJsonObject("device"), "id");
+                    JsonElement c = d.get("counters");
+                    if (id == null || id.equals(device) || c == null || !c.isJsonObject()) continue;
+                    next.add(id, c.deepCopy());
                 }
+                if (next.equals(remoteCounters)) return;
+                List<String> touched = new ArrayList<String>();
+                for (JsonObject side : new JsonObject[]{remoteCounters, next}) {
+                    for (Map.Entry<String, JsonElement> dev : side.entrySet()) {
+                        if (!dev.getValue().isJsonObject()) continue;
+                        for (String key : dev.getValue().getAsJsonObject().keySet()) {
+                            String app = appOf(key);
+                            if (app != null && !touched.contains(app)) touched.add(app);
+                        }
+                    }
+                }
+                remoteCounters = next;
+                saveCounters();
+                for (String app : touched) changed(app, log(app), "counters");
             }
+        } finally {
+            fire();
         }
-        remoteCounters = next;
-        saveCounters();
-        for (String app : touched) changed(app, log(app), "counters");
     }
 
     /** The app of a target key ({@code widget:<app>/<widget>}, {@code app:<app>}); null for others. */
@@ -721,13 +806,19 @@ public final class RelevanceStore {
     // ---------- reset ----------
 
     /** Reset Data for one app (design §7.5): its log, state and engagement, and what of it waits in the outbox. */
-    public synchronized void clear(String app) {
-        files.delete(dir(app));
-        apps.remove(app);
-        for (int i = outbox.size() - 1; i >= 0; i--) if (app.equals(Util.str(outbox.get(i), "app"))) outbox.remove(i);
-        saveOutbox();
-        AppLog l = log(app);
-        changed(app, l, "events");
-        changed(app, l, "state");
+    public void clear(String app) {
+        try {
+            synchronized (this) {
+                files.delete(dir(app));
+                apps.remove(app);
+                for (int i = outbox.size() - 1; i >= 0; i--) if (app.equals(Util.str(outbox.get(i), "app"))) outbox.remove(i);
+                saveOutbox();
+                AppLog l = log(app);
+                changed(app, l, "events");
+                changed(app, l, "state");
+            }
+        } finally {
+            fire();
+        }
     }
 }
