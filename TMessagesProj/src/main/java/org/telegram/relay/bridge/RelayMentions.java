@@ -28,6 +28,7 @@ public final class RelayMentions {
     private static final int[] totals = new int[16];
     private static final boolean[] known = new boolean[16];
     private static final Runnable[] pending = new Runnable[16];
+    private static final Runnable[] trailing = new Runnable[16];
     /** Per account: dialog id → the channel's last_viewed_at (ms), from the last computation (the Mentions rows' unread). */
     @SuppressWarnings("unchecked")
     private static final java.util.Map<Long, Long>[] viewed = new java.util.Map[16];
@@ -68,6 +69,11 @@ public final class RelayMentions {
         Runnable r = () -> {
             pending[account] = null;
             compute(account);
+            // Once more a little later: the sidebar snapshot may predate the event (it is reused for up to 5 s).
+            if (trailing[account] != null) AndroidUtilities.cancelRunOnUIThread(trailing[account]);
+            final Runnable again = () -> compute(account);
+            trailing[account] = again;
+            AndroidUtilities.runOnUIThread(again, 6_000);
         };
         pending[account] = r;
         AndroidUtilities.runOnUIThread(r, Math.max(0, delayMs));

@@ -77,6 +77,17 @@ class Nav:
     def state(self):
         return self.remote("state").get("extra") or {}
 
+    def home(self):
+        """Back to the main tabs on Chats (closes what is pushed over them)."""
+        for _ in range(5):
+            st = self.state()
+            if st.get("top") == "MainTabsActivity":
+                break
+            self.back()
+            time.sleep(1.0)
+        self.remote("tab", name="chats")
+        time.sleep(1.0)
+
     def hub(self, op="hub-state", **extras):
         return (self.remote(op, **extras).get("extra") or {}).get("hub") or {}
 
@@ -159,7 +170,7 @@ class HubBot:
         cmd = [sys.executable, self.script, "--url", self.base, "--token", self.token, "--user", self.person, "--channel", "dm"] + list(args)
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         try:
-            return json.loads(res.stdout.strip().splitlines()[-1]) if res.stdout.strip() else {"ok": False, "error": res.stderr[-300:]}
+            return json.loads(res.stdout) if res.stdout.strip() else {"ok": False, "error": res.stderr[-300:]}
         except ValueError:
             return {"ok": False, "error": res.stdout[-300:] + res.stderr[-300:]}
 
@@ -213,6 +224,7 @@ def main(argv=None):
             s, mention = other.call("POST", "/api/v4/posts", {"channel_id": a.channel, "message": PROBE + " @%s look" % a.person})
             seeded.append((other, mention.get("id")))
             after = wait_for(lambda: (lambda x: x if x.get("mentions", 0) > before.get("mentions", 0) and x.get("unreadThreads", 0) > 0 else None)(nav.state().get("activity") or {}), 40)
+            time.sleep(9)  # the heads-up notification of the mention covers the header (and the strip) for a few seconds
             check.ok("a channel mention and a thread reply raise the counts", bool(after), json.dumps({"before": before, "after": after}))
             after = after or {}
             want = after.get("unreadThreads", 0) + after.get("mentions", 0)
@@ -279,8 +291,7 @@ def main(argv=None):
             nav.shot("05-composer", "An ordinary chat: the composer's Apps icon and its launcher", "composer")
             nav.back()
             time.sleep(0.6)
-            nav.back()
-            time.sleep(1.0)
+            nav.home()
 
         # MARK: 5. The bot's DM: the Apps pill.
         if "5" not in skip and a.bot_dm:
@@ -306,8 +317,7 @@ def main(argv=None):
                 nav.back()
                 time.sleep(1.2)
                 check.ok("Back collapses the chat's card", not (((nav.state().get("composer") or {}).get("card") or {}).get("up")))
-            nav.remote("tab", name="chats")
-            time.sleep(1.0)
+            nav.home()
 
         # MARK: 6. The Hub.
         if "6" not in skip:
@@ -315,15 +325,16 @@ def main(argv=None):
                 check.ok("the Hub bot is available (token, tools/relay-hub-bot.py)", False, a.hub_bot)
             else:
                 bot = HubBot(a.hub_bot, base, bot_token, a.person)
-                for slug in ("nav-smoke-a", "nav-smoke-b"):
-                    bot.run("remove", "--slug", slug)
-                r = bot.run("post", "--slug", "nav-smoke-a", "--title", "Build", "--template", "stat", "--sizes", "s,m",
+                # Fresh slugs per run: the person's Remove keeps a tombstone for 7 days (409 removed_by_person).
+                run = uuid.uuid4().hex[:4]
+                slug_a, slug_b = "nav-a-" + run, "nav-b-" + run
+                r = bot.run("post", "--slug", slug_a, "--title", "Build", "--template", "stat", "--sizes", "s,m",
                             "--fields", json.dumps({"title": "CI main", "value": 42, "unit": "tests", "delta": 3, "tone": "ok", "spark": [38, 40, 39, 42]}))
                 check.ok("the bot posts a stat widget", r.get("ok"), json.dumps(r)[:300])
-                wid = (r.get("widget") or {}).get("id") or ""
+                wid = r.get("id") or (r.get("widget") or {}).get("id") or ""
                 hub = wait_for(lambda: (lambda h: h if wid and wid in (h.get("widgets") or []) else None)(nav.state().get("hub") or {}), 20) or {}
                 check.ok("the person's Hub has it (hub_changed → pull)", wid in (hub.get("widgets") or []) and hub.get("enabled"), json.dumps(hub)[:300])
-                hint = nav.state().get("hint") or {}
+                hint = wait_for(lambda: (lambda h: h if h.get("visible") and h.get("unseen") else None)(nav.state().get("hint") or {}), 10) or (nav.state().get("hint") or {})
                 check.ok("the chat list's hint shows the bot (and the dot)", hint.get("visible") and hint.get("unseen"), json.dumps(hint))
                 w, h = nav.screen()
                 nav.remote("tab", name="chats")
@@ -336,13 +347,13 @@ def main(argv=None):
                 check.ok("a real pull on the chat list opens the panel with the tile", panel.get("open") and wid in ids, json.dumps(panel)[:400])
                 nav.shot("07-hub", "The Hub after a pull: the stat tile", "hub")
                 rev0 = next((t.get("dataRev") for t in panel.get("tiles") or [] if t.get("id") == wid), 0)
-                r = bot.run("update", "--slug", "nav-smoke-a", "--fields", json.dumps({"value": 43}))
+                r = bot.run("update", "--slug", slug_a, "--fields", json.dumps({"value": 43}))
                 check.ok("the bot updates its data", r.get("ok"), json.dumps(r)[:200])
                 tile = wait_for(lambda: next((t for t in (nav.hub().get("panel") or {}).get("tiles") or [] if t.get("id") == wid and t.get("dataRev", 0) > rev0), None), 15) or {}
                 check.ok("the tile follows the update (inline data)", "43" in tile.get("description", ""), json.dumps(tile)[:300])
-                r = bot.run("post", "--slug", "nav-smoke-b", "--title", "Deploy", "--template", "progress",
+                r = bot.run("post", "--slug", slug_b, "--title", "Deploy", "--template", "progress",
                             "--fields", json.dumps({"title": "Deploy", "steps": ["Build", "Test", "Ship"], "current": 1, "eta": "5 min"}))
-                wid_b = (r.get("widget") or {}).get("id") or ""
+                wid_b = r.get("id") or (r.get("widget") or {}).get("id") or ""
                 order = wait_for(lambda: (lambda ids: ids if wid_b in ids else None)([t.get("id") for t in (nav.hub().get("panel") or {}).get("tiles") or []]), 15) or []
                 check.ok("a new widget goes on top", order[:1] == [wid_b], str(order))
                 nav.shot("08-hub-new", "The Hub: the new progress widget on top", "hub")
@@ -368,7 +379,7 @@ def main(argv=None):
                 time.sleep(2.0)
                 listed = bot.run("list")
                 slugs = [x.get("slug") for x in listed.get("widgets") or []]
-                check.ok("Remove (a real tap): the bot's list no longer has it", "nav-smoke-b" not in slugs, json.dumps(listed)[:300])
+                check.ok("Remove (a real tap): the bot's list no longer has it", slug_b not in slugs, json.dumps(listed)[:300])
                 nav.remote("hub-menu", id=wid)
                 menu = (nav.hub().get("panel") or {}).get("menu") or {}
                 row = next((m for m in menu.get("rows") or [] if m.get("kind") == "mute" and (m.get("rect") or {}).get("w")), None)
@@ -388,7 +399,7 @@ def main(argv=None):
                     nav.remote("hub-unmute")
                 panel = wait_for(lambda: (lambda p: p if wid in [t.get("id") for t in p.get("tiles") or []] else None)(nav.hub().get("panel") or {}), 15) or {}
                 check.ok("Unmute (a real tap on the footer) brings the widget back", wid in [t.get("id") for t in panel.get("tiles") or []], json.dumps(panel)[:300])
-                r = bot.run("remove", "--slug", "nav-smoke-a")
+                r = bot.run("remove", "--slug", slug_a)
                 gone = wait_for(lambda: (lambda h: h if wid not in (h.get("widgets") or []) else None)(nav.state().get("hub") or {}), 15)
                 check.ok("the bot removes its widget: gone from the Hub", bool(gone) and r.get("ok"), json.dumps(r)[:200])
                 nav.back()
@@ -402,7 +413,7 @@ def main(argv=None):
             with open(os.path.join(a.shots, "index.json"), "w") as f:
                 json.dump(nav.index, f, indent=1)
     print(check.summary())
-    return 0 if check.passed() else 1
+    return 0 if check.passed else 1
 
 
 if __name__ == "__main__":

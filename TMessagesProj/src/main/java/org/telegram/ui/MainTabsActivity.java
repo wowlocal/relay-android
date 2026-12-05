@@ -1135,6 +1135,10 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                     tabs[INDEX_PROFILE].updateUserAvatar(currentAccount);
                 }
             }
+        } else if (id == NotificationCenter.didReceiveNewMessages || id == NotificationCenter.messagesRead) {
+            if (org.telegram.relay.RelayConfig.ENABLED) {
+                org.telegram.relay.bridge.RelayMentions.refreshSoon(currentAccount, 1500); // Relay: a new message or a read moves the Mentions
+            }
         } else if (id == NotificationCenter.appUpdateLoading) {
             if (updateLayout != null) {
                 updateLayout.updateFileProgress(null);
@@ -1216,6 +1220,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             .add(NotificationCenter.callTabsVisibleToggled)
             .add(NotificationCenter.mainUserInfoChanged)
             .add(NotificationCenter.contactsPermissionBadgeCheck)
+            .add(NotificationCenter.didReceiveNewMessages) // Relay: the Activity tab's Mentions
+            .add(NotificationCenter.messagesRead)
             .addGlobal(NotificationCenter.appUpdateAvailable)
             .addGlobal(NotificationCenter.appUpdateLoading)
             .addGlobal(NotificationCenter.needSetDayNightTheme);
