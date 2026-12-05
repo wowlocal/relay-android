@@ -101,6 +101,12 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
     private GridItem morphHidden;
     /** Each tile's last rect on screen (window px), for a way back while the tab is not laid out. */
     private final Map<String, RectF> lastRects = new HashMap<String, RectF>();
+    /** The app expanded in place (docs relay-apps-layout.md), while it is up. */
+    private RelayAppCard card;
+    /** A tile's long-press menu is up (a bot's new layout waits). */
+    private boolean menuShown;
+    /** What the sync was last told: a card, a morph or a menu is up. */
+    private boolean layoutDeferred;
     /** A picture of a tile taken at touch-down (the morph's first frame). */
     private GridItem pictureItem;
     private Bitmap picture;
@@ -146,6 +152,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         org.telegram.messenger.NotificationCenter.getGlobalInstance().removeObserver(this, org.telegram.messenger.NotificationCenter.didSetNewTheme);
         shown = false;
         if (visible == this) visible = null;
+        if (card != null) card.collapseNow();
         RelayApps apps = apps();
         if (apps != null) {
             for (View v : views.values()) {
@@ -185,6 +192,9 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
                     public void run() {
                         backdropKey = "";
                         refresh();
+                        // The device's screen and the tab's width class, as the bots see them.
+                        RelayApps apps = apps();
+                        if (apps != null) apps.reportDeviceInfo(Math.round(w / AndroidUtilities.density));
                     }
                 });
             }
@@ -304,7 +314,8 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
             apps.widgets.setTabVisible(true);
         }
         refresh();
-        if (apps != null) apps.widgets.tabAppeared();
+        // While a card is up the widget pages behind it stay paused (their snapshots): they come back when it goes.
+        if (apps != null && card == null) apps.widgets.tabAppeared();
         AndroidUtilities.cancelRunOnUIThread(ageTick);
         AndroidUtilities.runOnUIThread(ageTick, 30_000);
     }
@@ -324,7 +335,22 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
 
     @Override
     public void onParentScrollToTop() {
+        // The Apps tab's item tapped again: a card collapses first.
+        if (card != null) {
+            card.collapse();
+            return;
+        }
         if (scrollView != null) scrollView.smoothScrollTo(0, 0);
+    }
+
+    @Override
+    public boolean onBackPressed(boolean invoked) {
+        // Back collapses the card.
+        if (card != null) {
+            if (invoked) card.collapse();
+            return false;
+        }
+        return super.onBackPressed(invoked);
     }
 
     @Override
@@ -372,7 +398,8 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         if (simpleActionBar != null) simpleActionBar.setBackgroundColor(bg);
         if (apps != null) apps.widgets.setTheme(RelayApps.widgetTheme());
         final LayoutState layout = apps != null ? apps.sync.layout() : null;
-        List<GridItem> list = benchItems != null ? new ArrayList<GridItem>(benchItems) : layout != null ? layout.items : new ArrayList<GridItem>();
+        // The shown order: widgets first when the applied revision says so (docs relay-apps-layout.md §2b).
+        List<GridItem> list = benchItems != null ? new ArrayList<GridItem>(benchItems) : layout != null ? layout.displayItems() : new ArrayList<GridItem>();
         if (!list.contains(GridItem.BROWSER)) list.add(0, GridItem.BROWSER);
         boolean backdropChanged = updateBackdrop(apps, list, bg);
         long now = System.currentTimeMillis();
@@ -567,7 +594,10 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
     private void touchDown(GridItem item, String path) {
         RelayApps apps = apps();
         if (apps == null || benchItems != null || item.app == null) return;
-        apps.prewarm(item.app, path);
+        if (card != null) return;
+        // An app that will expand in place is laid out at the card's size from the start.
+        boolean expands = AppManifest.OPEN_EXPAND.equals(apps.sync.openMode(item.app, item.type == GridItem.Type.APP));
+        apps.prewarm(item.app, path, expands ? cardPageSize(item.app) : null);
         capture(item, null);
     }
 
@@ -590,6 +620,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
     boolean openAppFrom(final GridItem item) {
         final RelayApps apps = apps();
         if (apps == null || item.app == null || benchItems != null || apps.sync.app(item.app) == null || !apps.sync.hasPage(item.app)) return false;
+        if (AppManifest.OPEN_EXPAND.equals(apps.sync.openMode(item.app, true)) && expand(apps, item, null)) return true;
         morphOpen(apps, item, null);
         return true;
     }
@@ -611,8 +642,100 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
             AppManifest.Widget spec = specOf(apps, item, apps.sync.layout());
             if (spec != null && !spec.opens) return false;
         }
+        // Open mode (docs relay-apps-layout.md): expand in place into a card, or the morph to full screen.
+        if (AppManifest.OPEN_EXPAND.equals(apps.sync.openMode(item.app, item.type == GridItem.Type.APP)) && expand(apps, item, path)) return true;
         morphOpen(apps, item, path);
         return true;
+    }
+
+    // MARK: The expanded card (docs relay-apps-layout.md)
+
+    /**
+     * Expands {@code item} in place into a card over the tab. False when it cannot (its tile is not on screen, the tab is
+     * not shown, a card is up for another tile): the app then opens full screen. True when this tile's card is up already.
+     */
+    private boolean expand(final RelayApps apps, final GridItem item, final String path) {
+        if (card != null) return card.item.equals(item);
+        final AppMorph.Source source = tileSource(item, false);
+        if (source == null || !shown || contentView == null || !contentView.isAttachedToWindow()) return false;
+        capture(item, new Runnable() {
+            @Override
+            public void run() {
+                if (card != null || !shown || contentView == null) return;
+                Bitmap pic = pictureItem != null && pictureItem.equals(item) ? picture : null;
+                AppMorph.Source s = new AppMorph.Source(source.rect, pic != null ? pic : source.picture, source.radius);
+                if (scrollView != null) scrollView.smoothScrollBy(0, 0); // a fling stops
+                RelayAppCard c = new RelayAppCard(RelayAppsTab.this, apps, item, path, s);
+                card = c;
+                // The widget pages behind the dim rest (their snapshots) while the card is up.
+                apps.widgets.setMorphing(true);
+                apps.widgets.tabWillLeaveWindow();
+                updateDeferral();
+                c.start(contentView);
+            }
+        });
+        return true;
+    }
+
+    RelayAppCard card() {
+        return card;
+    }
+
+    boolean isTabShown() {
+        return shown && contentView != null && contentView.isAttachedToWindow();
+    }
+
+    /** What the bars cover of the tab's content: {top (status bar + "Apps"), bottom (navigation + the tab bar)} px. */
+    int[] cardBars() {
+        return new int[]{mSystemInsets.top + ActionBar.getCurrentActionBarHeight(), mSystemInsets.bottom + additionNavigationBarHeight};
+    }
+
+    /** The card's page size for this tab now (px): the touch-down prewarms the page at it. */
+    int[] cardPageSize(String app) {
+        RelayApps apps = apps();
+        if (contentView == null || contentView.getWidth() == 0 || apps == null) return null;
+        return org.relaychat.agent.android.apps.AppCard.restSize(AndroidUtilities.density, contentView.getWidth(), contentView.getHeight(), cardBars(),
+                dp(20), apps.sync.cardHeight(app));
+    }
+
+    /** The card went (collapsed, or its page went full screen): the tab is the tab again. */
+    void cardGone(RelayAppCard c) {
+        if (card != c) return;
+        card = null;
+        RelayApps apps = apps();
+        if (apps != null) {
+            apps.widgets.setMorphing(false);
+            if (shown) apps.widgets.tabAppeared();
+        }
+        updateDeferral();
+    }
+
+    interface PictureCallback {
+        void done(Bitmap picture);
+    }
+
+    /** A picture of a window rect as it is on screen (PixelCopy; null below Android 8 or when it fails). */
+    void captureRect(RectF r, final PictureCallback then) {
+        final Rect rect = new Rect(Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom));
+        if (getParentActivity() == null || Build.VERSION.SDK_INT < 26 || rect.width() <= 0 || rect.height() <= 0) {
+            then.done(null);
+            return;
+        }
+        final Bitmap bitmap = Bitmap.createBitmap(rect.width(), rect.height(), Bitmap.Config.ARGB_8888);
+        try {
+            PixelCopy.request(getParentActivity().getWindow(), rect, bitmap, result -> then.done(result == PixelCopy.SUCCESS ? bitmap : null), main);
+        } catch (RuntimeException e) {
+            then.done(null);
+        }
+    }
+
+    /** A bot's new layout waits while a card, a morph or a tile's menu is up (docs relay-apps-layout.md). */
+    private void updateDeferral() {
+        final boolean deferred = card != null || morphHidden != null || menuShown;
+        if (deferred == layoutDeferred) return;
+        layoutDeferred = deferred;
+        final RelayApps apps = apps();
+        if (apps != null) apps.onLane(() -> apps.sync.setLayoutApplyDeferred(deferred));
     }
 
     private void morphOpen(final RelayApps apps, final GridItem item, final String path) {
@@ -687,7 +810,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         return r.bottom > top + r.height() * 0.25f && r.top < bottom - r.height() * 0.25f;
     }
 
-    private AppMorph.Source tileSource(GridItem item, boolean landing) {
+    AppMorph.Source tileSource(GridItem item, boolean landing) {
         RectF r = currentRect(item);
         if (r == null || !onScreen(r)) return null;
         RelayApps apps = apps();
@@ -704,11 +827,17 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         return new AppMorph.Source(r, pic, radius);
     }
 
-    private void setMorphHidden(GridItem item, boolean hidden) {
+    void setMorphHidden(GridItem item, boolean hidden) {
         morphHidden = hidden ? item : (item.equals(morphHidden) ? null : morphHidden);
         View v = viewOf(item);
         if (v instanceof WidgetCellView) ((WidgetCellView) v).tile.setMorphHidden(hidden);
         if (v instanceof AppTileView) ((AppTileView) v).setIconHidden(hidden);
+        updateDeferral();
+    }
+
+    /** The tile as the grid sees it (the morph's debug). */
+    JsonObject tileDebug(GridItem item) {
+        return tileFor(item).debug();
     }
 
     private AppMorph.Tile tileFor(final GridItem item) {
@@ -798,9 +927,46 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         if (layout.canHideIcon(appId)) {
             menu.add(org.telegram.messenger.R.drawable.msg_archive_hide, "Hide Icon", () -> apps.onLane(() -> apps.sync.setIconChoice(appId, false)));
         }
+        // Tap Opens ▸ (apps with a page) and Move to Top (docs relay-apps-layout.md).
+        if (layout.hasPage(appId)) tapOpensMenu(menu, apps, appId, true);
+        moveMenu(menu, apps, layout, GridItem.app(appId));
         appChildren(menu, apps, app);
+        showTileMenu(menu);
+    }
+
+    /** A tile's menu: a bot's new layout waits while it is up. */
+    private void showTileMenu(ItemOptions menu) {
         shownMenu = menu;
+        menuShown = true;
+        updateDeferral();
+        menu.setOnDismiss(() -> {
+            menuShown = false;
+            updateDeferral();
+        });
         menu.show();
+    }
+
+    /** Tap Opens ▸ Card / Full Screen: the person's choice for the app's tiles on this device; checked: the tile's mode now. */
+    private void tapOpensMenu(final ItemOptions menu, final RelayApps apps, final String appId, boolean icon) {
+        String mode = apps.sync.openMode(appId, icon);
+        final ItemOptions sub = menu.makeSwipeback();
+        sub.add(org.telegram.messenger.R.drawable.ic_ab_back, "Back", menu::closeSwipeback);
+        sub.addGap();
+        sub.addChecked(AppManifest.OPEN_EXPAND.equals(mode), "Card", () -> {
+            menu.dismiss();
+            apps.onLane(() -> apps.sync.setOpenMode(appId, AppManifest.OPEN_EXPAND));
+        });
+        sub.addChecked(AppManifest.OPEN_FULLSCREEN.equals(mode), "Full Screen", () -> {
+            menu.dismiss();
+            apps.onLane(() -> apps.sync.setOpenMode(appId, AppManifest.OPEN_FULLSCREEN));
+        });
+        menu.add(org.telegram.messenger.R.drawable.msg_expand, "Tap Opens", () -> menu.openSwipeback(sub));
+    }
+
+    /** Move to Top: the person's way to reorder (a bot's layout arranges the rest). The index is found when it runs. */
+    private void moveMenu(ItemOptions menu, final RelayApps apps, LayoutState layout, final GridItem item) {
+        if (!layout.canMoveToTop(item)) return;
+        menu.add(org.telegram.messenger.R.drawable.msg_go_up, "Move to Top", () -> apps.onLane(() -> apps.sync.moveToTop(item)));
     }
 
     void showWidgetMenu(WidgetCellView cell) {
@@ -829,14 +995,16 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
             }
             menu.add(org.telegram.messenger.R.drawable.msg_expand, "Size", () -> menu.openSwipeback(sub));
         }
+        // Tap Opens ▸ for a widget that opens its app; Move to Top (docs relay-apps-layout.md).
+        if (spec.opens) tapOpensMenu(menu, apps, item.app, false);
+        moveMenu(menu, apps, layout, item);
         menu.add(org.telegram.messenger.R.drawable.msg_remove, "Remove Widget", () -> apps.onLane(() -> apps.sync.removeWidget(item.app, item.widget)));
         if (iconHidden) {
             menu.add(org.telegram.messenger.R.drawable.msg_archive_show, "Show Icon", () -> apps.onLane(() -> apps.sync.setIconChoice(item.app, true)));
         }
         menu.addGap();
         appChildren(menu, apps, app);
-        shownMenu = menu;
-        menu.show();
+        showTileMenu(menu);
     }
 
     // MARK: The benchmark (DEBUG)
@@ -1005,6 +1173,58 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         return out;
     }
 
+    /**
+     * The card (debug remote {@code card-state}): up or not, its state, rects (window px), marks, the last open/close
+     * frame stats, the slow factor, whether the grid takes touches.
+     */
+    JsonObject debugCardState() {
+        JsonObject o = new JsonObject();
+        o.addProperty("up", card != null);
+        o.addProperty("units", "px (window)");
+        o.add("lastMarks", org.relaychat.agent.android.apps.AppCard.lastMarks);
+        synchronized (org.relaychat.agent.android.apps.AppCard.lastProbe) {
+            o.add("probe", org.relaychat.agent.android.apps.AppCard.lastProbe.deepCopy());
+        }
+        o.addProperty("slowFactor", org.relaychat.agent.android.apps.AppCard.slowFactor);
+        o.addProperty("forceMotion", org.relaychat.agent.android.apps.AppCard.forceMotion);
+        o.addProperty("scrollEnabled", card == null);
+        o.addProperty("layoutDeferred", layoutDeferred);
+        o.addProperty("tileHidden", morphHidden != null ? morphHidden.debugName() : "");
+        o.addProperty("highFrameRateHz", org.relaychat.agent.android.apps.HighFrameRate.lastRate);
+        android.view.Display d = contentView != null ? contentView.getDisplay() : null;
+        if (d != null) o.addProperty("displayHz", d.getRefreshRate());
+        if (card != null) o.add("card", card.debugState());
+        return o;
+    }
+
+    /** {@code card-collapse} (as a tap on the dim), {@code card-fullscreen} (⤢), {@code card-swipe fraction= release=}. */
+    boolean debugCard(String action, float fraction, boolean release) {
+        if (card == null) return false;
+        switch (action) {
+            case "collapse":
+                card.collapse();
+                return true;
+            case "fullscreen":
+                return card.goFullScreen();
+            case "swipe":
+                return card.view() != null && card.view().debugSwipe(fraction, release);
+            default:
+                return false;
+        }
+    }
+
+    /** Debug remote {@code move app= [widget=] to=}: as the person's reorder (to = index on the tab, 1 = after the Browser). */
+    boolean debugMove(String app, String widget, int to) {
+        RelayApps apps = apps();
+        if (apps == null) return false;
+        LayoutState layout = apps.sync.layout();
+        GridItem item = null;
+        for (GridItem i : layout.items) {
+            if (widget != null ? (app + "/" + widget).equals(i.widgetKey()) : i.equals(GridItem.app(app))) item = i;
+        }
+        return item != null && apps.sync.moveTile(item, to);
+    }
+
     /** Scrolls a tile into the middle of the screen (debug remote {@code reveal}). */
     boolean reveal(String item) {
         if (grid == null) return false;
@@ -1085,7 +1305,12 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
                 openItem(item, null);
                 return o;
             }
+            if (apps != null) {
+                String mode = apps.sync.openMode(app, item.type == GridItem.Type.APP);
+                o.addProperty("mode", AppManifest.OPEN_EXPAND.equals(mode) ? "card" : "fullscreen");
+            }
             o.addProperty("opened", openItem(item, path));
+            o.addProperty("card", card != null && card.item.equals(item));
             return o;
         }
         return null;

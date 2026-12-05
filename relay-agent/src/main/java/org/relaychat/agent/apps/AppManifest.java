@@ -35,9 +35,20 @@ public final class AppManifest {
     /**
      * Bumped when {@link #parse} reads more: the layout file's manifests read with an older parser are read again
      * ({@link LayoutState.AppWidgets#parser}; absent in older files = 0), so a head cached before keeps no stale spec.
-     * 1: {@code page}, {@code opens}. 2: {@code show_icon}. (iOS counts its own.)
+     * 1: {@code page}, {@code opens}. 2: {@code show_icon}. 3: {@code open_mode}, {@code card_height}. (iOS counts its own.)
      */
-    public static final int PARSER_REVISION = 2;
+    public static final int PARSER_REVISION = 3;
+    /** {@code "open_mode"}: a tap expands the tile in place into a card over the Apps tab (docs relay-apps-layout.md). */
+    public static final String OPEN_EXPAND = "expand";
+    /** {@code "open_mode"}: a tap opens the app full screen (the morph). */
+    public static final String OPEN_FULLSCREEN = "fullscreen";
+    public static final double CARD_HEIGHT_MIN = 240;
+    public static final double CARD_HEIGHT_MAX = 900;
+
+    /** The value itself when it is one of the two open modes, else null. */
+    public static String openMode(String value) {
+        return OPEN_EXPAND.equals(value) || OPEN_FULLSCREEN.equals(value) ? value : null;
+    }
     public static final AppManifest EMPTY = new AppManifest(Collections.<Widget>emptyList());
 
     /** A widget's size on the 4-column grid: S 2×2 cells, M 4×2, L 4×4 (as on the iOS home screen). */
@@ -164,6 +175,13 @@ public final class AppManifest {
     public final boolean page;
     /** {@code "show_icon"} (default true). False: no icon tile while one of the app's widgets is on the tab. */
     public final boolean showIcon;
+    /**
+     * {@code "open_mode"}: {@link #OPEN_EXPAND} or {@link #OPEN_FULLSCREEN}; null: by the tile (a widget expands, an icon
+     * opens full screen). An explicit {@code "expand"} is kept: it makes the icon expand too.
+     */
+    public final String openMode;
+    /** {@code "card_height"}: the expanded card's height in dp (240…900); null: the default (72% of the space). */
+    public final Double cardHeight;
 
     public AppManifest(List<Widget> widgets) {
         this(widgets, true);
@@ -174,9 +192,15 @@ public final class AppManifest {
     }
 
     public AppManifest(List<Widget> widgets, boolean page, boolean showIcon) {
+        this(widgets, page, showIcon, null, null);
+    }
+
+    public AppManifest(List<Widget> widgets, boolean page, boolean showIcon, String openMode, Double cardHeight) {
         this.widgets = Collections.unmodifiableList(new ArrayList<Widget>(widgets));
         this.page = page;
         this.showIcon = showIcon;
+        this.openMode = openMode(openMode);
+        this.cardHeight = cardHeight;
     }
 
     public Widget widget(String id) {
@@ -232,16 +256,34 @@ public final class AppManifest {
                 problems.add("show_icon must be true or false");
             }
         }
+        // open_mode (docs relay-apps-layout.md): "expand" or "fullscreen"; anything else: by the tile (a problem).
+        String openMode = null;
+        JsonElement rawOpenMode = root.getAsJsonObject().get("open_mode");
+        if (rawOpenMode != null) {
+            openMode = rawOpenMode.isJsonPrimitive() && rawOpenMode.getAsJsonPrimitive().isString() ? openMode(rawOpenMode.getAsString()) : null;
+            if (openMode == null) problems.add("open_mode must be \"expand\" or \"fullscreen\"");
+        }
+        // card_height: a number of dp from 240 to 900; anything else: the default card (a problem).
+        Double cardHeight = null;
+        JsonElement rawCardHeight = root.getAsJsonObject().get("card_height");
+        if (rawCardHeight != null) {
+            if (rawCardHeight.isJsonPrimitive() && rawCardHeight.getAsJsonPrimitive().isNumber()) {
+                double h = rawCardHeight.getAsDouble();
+                if (h >= CARD_HEIGHT_MIN && h <= CARD_HEIGHT_MAX) cardHeight = h;
+            }
+            if (cardHeight == null) problems.add("card_height must be a number of points from 240 to 900");
+        }
         JsonElement raw = root.getAsJsonObject().get("widgets");
         if (raw == null) {
             if (!page) problems.add("page: false needs at least one widget");
             if (!showIcon) problems.add("show_icon: false needs at least one widget");
-            return new Parsed(page && showIcon ? EMPTY : new AppManifest(Collections.<Widget>emptyList(), page, showIcon), problems);
+            boolean plain = page && showIcon && openMode == null && cardHeight == null;
+            return new Parsed(plain ? EMPTY : new AppManifest(Collections.<Widget>emptyList(), page, showIcon, openMode, cardHeight), problems);
         }
         if (!raw.isJsonArray()) {
             problems.add("widgets must be a list");
             if (!showIcon) problems.add("show_icon: false needs at least one widget");
-            return new Parsed(new AppManifest(Collections.<Widget>emptyList(), page, showIcon), problems);
+            return new Parsed(new AppManifest(Collections.<Widget>emptyList(), page, showIcon, openMode, cardHeight), problems);
         }
         JsonArray list = raw.getAsJsonArray();
         List<Widget> widgets = new ArrayList<Widget>();
@@ -334,7 +376,7 @@ public final class AppManifest {
             // Kept false (the debug state shows it); the tab shows the icon anyway while none of its widgets is there.
             problems.add("show_icon: false needs at least one widget");
         }
-        return new Parsed(new AppManifest(widgets, page, showIcon), problems);
+        return new Parsed(new AppManifest(widgets, page, showIcon, openMode, cardHeight), problems);
     }
 
     /** A JSON {@code true} / {@code false}, else null (a string "false" or a number is not one). */
@@ -345,11 +387,16 @@ public final class AppManifest {
     @Override
     public boolean equals(Object other) {
         return other instanceof AppManifest && ((AppManifest) other).widgets.equals(widgets) && ((AppManifest) other).page == page
-                && ((AppManifest) other).showIcon == showIcon;
+                && ((AppManifest) other).showIcon == showIcon && eq(((AppManifest) other).openMode, openMode)
+                && (cardHeight == null ? ((AppManifest) other).cardHeight == null : cardHeight.equals(((AppManifest) other).cardHeight));
     }
 
     @Override
     public int hashCode() {
         return widgets.hashCode() * 31 + (page ? 1 : 0) + (showIcon ? 2 : 0);
+    }
+
+    private static boolean eq(String a, String b) {
+        return a == null ? b == null : a.equals(b);
     }
 }

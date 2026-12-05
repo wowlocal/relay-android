@@ -66,4 +66,8 @@ final class RelayMain {
     static void postDelayed(Runnable r, long ms) {
         MAIN.postDelayed(r, ms);
     }
+
+    static void cancel(Runnable r) {
+        MAIN.removeCallbacks(r);
+    }
 }

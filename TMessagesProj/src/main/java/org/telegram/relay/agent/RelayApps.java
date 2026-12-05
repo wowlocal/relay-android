@@ -60,6 +60,8 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     private final ExecutorService lane;
     /** The app screens on the stack (main thread). */
     final List<RelayAppScreen> screens = new ArrayList<RelayAppScreen>();
+    /** The app expanded in place on the Apps tab (docs relay-apps-layout.md), while it owns its page (main thread). */
+    RelayAppCard card;
     /** Pages that reset an app's storage while it is not open (main thread). */
     private FrameLayout resetHolder;
     /** The latest pull's reason and when (debug). */
@@ -182,6 +184,63 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 return t;
             }
         });
+        // The tab's layout as the bots see it (docs relay-apps-layout.md): reported 2 s after a change, on the lane.
+        sync.setReporting(new org.relaychat.agent.apps.ReloadPolicy.Scheduler() {
+            @Override
+            public org.relaychat.agent.apps.ReloadPolicy.Cancellable schedule(final Runnable work, long delayMs) {
+                final Runnable onLane = new Runnable() {
+                    @Override
+                    public void run() {
+                        onLane(work);
+                    }
+                };
+                RelayMain.postDelayed(onLane, delayMs);
+                return new org.relaychat.agent.apps.ReloadPolicy.Cancellable() {
+                    @Override
+                    public void cancel() {
+                        RelayMain.cancel(onLane);
+                    }
+                };
+            }
+        }, owner.session.deviceId());
+        reportDeviceInfo(0);
+    }
+
+    /**
+     * The device's screen for the bots' per-device layouts (docs relay-apps-layout.md §2b): a tablet when the smallest
+     * width is 600 dp or more, the Apps tab's width class ({@code tabWidthDp}; 0: the screen's width), the portrait
+     * screen in dp, the model. Any thread.
+     */
+    /**
+     * The form's measure: the smallest side (dp) of the device's largest display (the window's maximum bounds), so a
+     * foldable stays a tablet when it is folded; the configuration's smallest width before Android 11.
+     */
+    static int largestDisplaySmallestWidthDp(android.content.res.Configuration c) {
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            try {
+                android.content.Context ctx = LaunchActivity.instance != null ? LaunchActivity.instance : ApplicationLoader.applicationContext;
+                android.view.WindowManager wm = ctx.getSystemService(android.view.WindowManager.class);
+                android.graphics.Rect b = wm.getMaximumWindowMetrics().getBounds();
+                float density = ctx.getResources().getDisplayMetrics().density;
+                int smallest = Math.round(Math.min(b.width(), b.height()) / density);
+                if (smallest > 0) return Math.max(smallest, c.smallestScreenWidthDp);
+            } catch (RuntimeException ignore) {
+                // a context without a display: the configuration's
+            }
+        }
+        return c.smallestScreenWidthDp;
+    }
+
+    void reportDeviceInfo(int tabWidthDp) {
+        android.content.res.Configuration c = ApplicationLoader.applicationContext.getResources().getConfiguration();
+        final AppSync.DeviceInfo info = AppSync.DeviceInfo.of(largestDisplaySmallestWidthDp(c), tabWidthDp > 0 ? tabWidthDp : c.screenWidthDp,
+                c.screenWidthDp, c.screenHeightDp, android.os.Build.MODEL);
+        onLane(new Runnable() {
+            @Override
+            public void run() {
+                sync.setDeviceInfo(info);
+            }
+        });
     }
 
     static String safe(String userId) {
@@ -203,6 +262,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
             @Override
             public void run() {
                 for (RelayAppScreen s : new ArrayList<RelayAppScreen>(screens)) s.closeScreen();
+                if (card != null) card.collapseNow();
                 widgets.tearDownAll();
                 dropPrewarmed();
                 if (resetHolder != null) {
@@ -296,6 +356,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 for (RelayAppScreen s : screens) {
                     if (s.appId.equals(app)) s.headChanged();
                 }
+                if (card != null && card.appId.equals(app)) card.headChanged();
                 widgets.headDidChange(app);
             }
         });
@@ -309,6 +370,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 for (RelayAppScreen s : screens) {
                     if (s.appId.equals(app)) s.dataChanged();
                 }
+                if (card != null && card.appId.equals(app)) card.dataChanged();
                 widgets.dataDidChange(app);
             }
         });
@@ -323,6 +385,8 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 for (RelayAppScreen s : new ArrayList<RelayAppScreen>(screens)) {
                     if (s.appId.equals(app)) s.closeScreen();
                 }
+                // Deleted (here, elsewhere, by the bot): its card goes at once.
+                if (card != null && card.appId.equals(app)) card.collapseNow();
                 return null;
             }
         }, null, 3_000);
@@ -350,8 +414,17 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 return screenOf(app);
             }
         }, null);
+        final AppWebPage inCard = open != null ? null : RelayMain.call(new Callable<AppWebPage>() {
+            @Override
+            public AppWebPage call() {
+                return card != null && card.appId.equals(app) && card.isOpen() ? card.page() : null;
+            }
+        }, null);
         JsonObject r;
-        if (open != null && open.page() != null) {
+        if (inCard != null) {
+            r = inCard.clearStorageInPage(10_000);
+            sync.noteFromHost("reset " + app + " in its card: " + (r != null ? r.toString() : "no answer"));
+        } else if (open != null && open.page() != null) {
             r = open.page().clearStorageInPage(10_000);
             sync.noteFromHost("reset " + app + " in page: " + (r != null ? r.toString() : "no answer"));
         } else {
@@ -437,6 +510,11 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         if (top != null && top.appId.equals(app) && path == null) {
             return top;
         }
+        if (morph == null && card != null && card.appId.equals(app) && card.isOpen()) {
+            // The app's card is up (the agent's app_open, the debug remote): it goes full screen, one view of the app.
+            card.goFullScreen();
+            return null;
+        }
         BaseFragment last = LaunchActivity.getLastFragment();
         if (last == null || sync.app(app) == null) {
             return null;
@@ -477,6 +555,14 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
 
     /** Makes the app's page off screen (the widgets' holder) so the tap's screen shows it at once. Main thread. */
     void prewarm(final String app, final String path) {
+        prewarm(app, path, null);
+    }
+
+    /**
+     * As {@link #prewarm(String, String)}, laid out at {@code size} px ({w, h}: an expanded card's, so its page never
+     * resizes while the card moves); null: the window's.
+     */
+    void prewarm(final String app, final String path, int[] size) {
         if (!sync.hasPage(app)) return;
         if (prewarmed != null && prewarmed.app.equals(app) && eq(prewarmed.path, path) && SystemClock.elapsedRealtime() - prewarmed.at < 3_000) return;
         dropPrewarmed();
@@ -494,7 +580,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
             resetHolder.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             content.addView(resetHolder, new FrameLayout.LayoutParams(1, 1));
         }
-        resetHolder.addView(page.webView(), new FrameLayout.LayoutParams(content.getWidth(), content.getHeight()));
+        resetHolder.addView(page.webView(), new FrameLayout.LayoutParams(size != null ? size[0] : content.getWidth(), size != null ? size[1] : content.getHeight()));
         page.load();
         final Prewarmed p = new Prewarmed(app, path, page, host);
         prewarmed = p;
@@ -545,6 +631,43 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         if (p == null || !p.app.equals(app) || !eq(p.path, path) || SystemClock.elapsedRealtime() - p.at > 3_000) return null;
         prewarmed = null;
         return p;
+    }
+
+    /** The card hands its page to the screen it goes full screen in (taken by {@link RelayAppScreen} as a prewarmed page). */
+    void handOff(Prewarmed p) {
+        dropPrewarmed();
+        prewarmed = p;
+    }
+
+    /** An app's card came up: it counts as the app being open (badges, the browsing context). Main thread. */
+    void cardOpened(RelayAppCard c) {
+        card = c;
+        final String app = c.appId;
+        onLane(new Runnable() {
+            @Override
+            public void run() {
+                sync.markSeen(app);
+            }
+        });
+        AppSummary a = sync.app(app);
+        owner.browsing.appUsed(app, a != null ? a.name : app, a != null ? a.botName() : "", true);
+    }
+
+    /**
+     * The card handed its page to a screen that has registered it ({@link #screenOpened}): the app stays open (its kept
+     * hidden pages, the browsing context), the card is just no longer its owner. Main thread.
+     */
+    void cardHandedOff(RelayAppCard c) {
+        if (card == c) card = null;
+    }
+
+    /** The card no longer owns its page and the app closes with it (collapsed). Main thread. */
+    void cardClosed(RelayAppCard c) {
+        if (card == c) card = null;
+        widgets.appClosed(c.appId);
+        if (screenOf(c.appId) == null) appNative.appClosed(c.appId);
+        AppSummary a = sync.app(c.appId);
+        owner.browsing.appUsed(c.appId, a != null ? a.name : c.appId, a != null ? a.botName() : "", false);
     }
 
     void dropPrewarmed() {
@@ -640,20 +763,38 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
             @Override
             public AgentHost.AppPage call() {
                 RelayAppScreen s = screenOf(appId);
-                return s != null ? s.agentPage : null;
+                if (s != null) return s.agentPage;
+                // The app's card counts as the app being open.
+                return card != null && card.appId.equals(appId) && card.isOpen() ? card.agentPage : null;
             }
         }, null);
     }
 
     @Override
     public AgentHost.AppPage show(final String appId) {
-        return RelayMain.call(new Callable<AgentHost.AppPage>() {
+        final boolean[] promoted = {false};
+        AgentHost.AppPage shown = RelayMain.call(new Callable<AgentHost.AppPage>() {
             @Override
             public AgentHost.AppPage call() {
+                promoted[0] = card != null && card.appId.equals(appId) && card.isOpen();
                 RelayAppScreen s = open(appId);
                 return s != null ? s.agentPage : null;
             }
         }, null, 5_000);
+        if (shown != null || !promoted[0]) return shown;
+        // The card is on its way to full screen (its picture, then the screen): its screen, once it is there.
+        long until = SystemClock.elapsedRealtime() + 3_000;
+        while (SystemClock.elapsedRealtime() < until) {
+            AgentHost.AppPage page = openScreen(appId);
+            if (page instanceof RelayAppScreen.AgentPage) return page;
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+        return openScreen(appId);
     }
 
     /** Where the app's widgets are on the tab: their size (shown in the tab). */

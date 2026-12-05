@@ -99,19 +99,35 @@ public final class GridPacker {
         public static final float ICON_SIZE = 60f;
         public static final float ICON_ROW_HEIGHT = 97f;
         public static final float ROW_GAP = 16f;
-        public static final float LABEL_HEIGHT = 22f;
-        /** Content wider than this gets 8 columns: two phone grids side by side, so S/M/L keep their shape. */
-        public static final float WIDE = 700f;
+        /** The widest a block of four columns gets (the tablet dashboard grid, iOS {@code maxBlockWidth}). */
+        public static final float MAX_BLOCK_WIDTH = 600f;
 
+        /** The grid's width (at most {@code blocks × 600} plus gutters), its columns and one column's width, in dp. */
         public final float width;
         public final int columns;
         public final float columnWidth;
 
-        /** {@code width}: the content width (the view's width less the side insets). */
+        /**
+         * {@code width}: the content width (the view's width less the side insets). As iOS {@code RelayAppsGridMetrics}:
+         * blocks of 4 columns side by side, one phone grid each, so S/M/L keep their shape: 4 columns under 700 dp, 8 to
+         * 1060, 12 to 1420, then 16; each block at most 600 dp wide, the grid centred ({@link #frame}).
+         */
         public Metrics(float width) {
-            this.width = width;
-            this.columns = width > WIDE ? 8 : 4;
-            this.columnWidth = (float) (Math.floor((width - GUTTER * (columns - 1)) / columns * 2.0) / 2.0);
+            int blocks = blocks(width);
+            this.width = Math.min(width, blocks * MAX_BLOCK_WIDTH + (blocks - 1) * GUTTER);
+            this.columns = blocks * 4;
+            this.columnWidth = (float) (Math.floor((this.width - GUTTER * (columns - 1)) / columns * 2.0) / 2.0);
+        }
+
+        /**
+         * Blocks of four columns for a content width: 1 below 700 dp, then one more per 360 dp, at most 4. A floor keeps
+         * a column at least an icon wide (never reached from 700 dp: 8 columns there are 70 dp).
+         */
+        public static int blocks(float width) {
+            if (width < 700f) return 1;
+            int b = Math.max(2, Math.min(4, (int) Math.floor((width + GUTTER) / 360f)));
+            while (b > 1 && (width - GUTTER * (b * 4 - 1)) / (b * 4) < ICON_SIZE) b--;
+            return b;
         }
 
         public float spanWidth(int columns) {
@@ -129,17 +145,13 @@ public final class GridPacker {
                     spanWidth(p.columns), rowsHeight(p.rows)};
         }
 
-        /** A widget's glass {width, height}: S square (2c+g), M as wide as the grid and as tall as S, L square at full width. */
+        /**
+         * A widget's glass {width, height}: its whole slot, with no name under it (docs relay-apps-layout.md): S 2 columns
+         * × 2 rows (171 × 210 on a 362 dp grid), M 4 × 2 (362 × 210), L 4 × 4 (362 × 436). The rows stay the icons' rows,
+         * so widgets and icons still pack together ("S + four icons").
+         */
         public float[] glassSize(AppManifest.Size size) {
-            float small = spanWidth(2);
-            switch (size) {
-                case S:
-                    return new float[]{small, small};
-                case M:
-                    return new float[]{spanWidth(4), small};
-                default:
-                    return new float[]{spanWidth(4), small * 2f + GUTTER};
-            }
+            return new float[]{spanWidth(size.columns), rowsHeight(size.rows)};
         }
 
         public static float cornerRadius(AppManifest.Size size) {

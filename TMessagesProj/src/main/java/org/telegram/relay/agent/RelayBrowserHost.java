@@ -219,6 +219,9 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
                     // A bot app on top of the stack (B4): the agent's tools act on it.
                     RelayAppScreen app = RelayApps.topScreen();
                     if (app != null && app.accountIndex == account) return app.agentPage;
+                    // A bot app expanded in place on the Apps tab in front: it counts as the app open.
+                    RelayAppCard card = app == null ? RelayAppCard.top(account) : null;
+                    if (card != null) return card.agentPage;
                 }
                 if (v == null) v = minimizedViewer();
                 return v != null ? new Page(v) : null;
@@ -698,6 +701,7 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
             public String call() {
                 if (page == null) return "none";
                 if (page instanceof RelayAppScreen.AgentPage) return "app";
+                if (page instanceof RelayAppCard.AgentPage) return "app-card";
                 ArticleViewer v = ((Page) page).viewer;
                 RelayAgentStage.Entry agent = RelayAgentStage.entryOf(v);
                 if (agent != null) {

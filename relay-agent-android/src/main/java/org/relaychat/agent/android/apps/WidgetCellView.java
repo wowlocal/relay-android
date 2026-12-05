@@ -5,7 +5,6 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -20,8 +19,9 @@ import org.relaychat.agent.apps.GridItem;
 import org.relaychat.agent.apps.GridPacker;
 
 /**
- * A widget on the Apps tab (iOS {@code RelayWidgetCell}): its glass tile at the top of its 2- or 4-row slot, the app's
- * name below, a NEW badge while the widget is fresh. A plain widget is tapped as a whole (its page takes no touches):
+ * A widget on the Apps tab (iOS {@code RelayWidgetCell}): its glass tile filling its 2- or 4-row slot, with no name
+ * under it (docs relay-apps-layout.md: the space goes to the widget; TalkBack still reads "<widget>, <app> widget"), a
+ * NEW badge on the glass's corner while the widget is fresh. A plain widget is tapped as a whole (its page takes no touches):
  * the cell's click opens the app, touch and hold is the menu, touch-down prewarms the app. An interactive widget's
  * touches go to its page (it opens the app itself for a tap outside its controls); touch and hold still opens the
  * menu, and a vertical pan still scrolls the tab (the scroll view takes it past the touch slop).
@@ -38,7 +38,6 @@ public final class WidgetCellView extends FrameLayout {
 
     public final GridItem item;
     public final WidgetTileView tile;
-    private final TextView name;
     private final TextView badge;
     private final float density;
     private float glassW, glassH;
@@ -71,14 +70,6 @@ public final class WidgetCellView extends FrameLayout {
         setClipToPadding(false);
         tile = new WidgetTileView(context);
         addView(tile);
-        name = new TextView(context);
-        name.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
-        name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        name.setGravity(Gravity.CENTER);
-        name.setSingleLine(true);
-        name.setEllipsize(TextUtils.TruncateAt.END);
-        name.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        addView(name);
         badge = new TextView(context);
         badge.setText("NEW");
         badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 9);
@@ -104,7 +95,7 @@ public final class WidgetCellView extends FrameLayout {
         this.listener = listener;
     }
 
-    /** The widget's look: glass size (px), its app's name, fresh or not, interactive or not. */
+    /** The widget's look: glass size (px; its whole slot), its app's name (for TalkBack), fresh or not, interactive or not. */
     public void configure(String appName, String widgetName, String placeholder, int textColor, float glassWidthPx, float glassHeightPx,
                           boolean fresh, boolean interactive) {
         this.glassW = glassWidthPx;
@@ -112,8 +103,6 @@ public final class WidgetCellView extends FrameLayout {
         this.interactive = interactive;
         tile.setCornerRadius(GridPacker.Metrics.cornerRadius(item.size) * density);
         tile.setPlaceholder(placeholder);
-        name.setText(appName);
-        name.setTextColor(textColor);
         badge.setVisibility(fresh ? VISIBLE : GONE);
         // A plain widget is one button (it opens the app); an interactive one leaves its page reachable.
         setContentDescription(widgetName + ", " + appName + " widget");
@@ -136,7 +125,6 @@ public final class WidgetCellView extends FrameLayout {
         int gw = glassW > 0 ? Math.round(glassW) : w;
         int gh = glassH > 0 ? Math.round(glassH) : w;
         tile.measure(MeasureSpec.makeMeasureSpec(gw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(gh, MeasureSpec.EXACTLY));
-        name.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(16), MeasureSpec.EXACTLY));
         badge.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), MeasureSpec.makeMeasureSpec(dp(16), MeasureSpec.EXACTLY));
         setMeasuredDimension(w, h);
     }
@@ -147,8 +135,6 @@ public final class WidgetCellView extends FrameLayout {
         int gw = tile.getMeasuredWidth();
         int left = (int) Math.floor((w - gw) / 2.0);
         tile.layout(left, 0, left + gw, tile.getMeasuredHeight());
-        int ny = tile.getMeasuredHeight() + dp(5);
-        name.layout(0, ny, w, ny + name.getMeasuredHeight());
         int bw = Math.max(dp(16), badge.getMeasuredWidth());
         int bx = left + gw - bw + dp(6);
         badge.layout(bx, -dp(6), bx + bw, -dp(6) + dp(16));
