@@ -112,9 +112,11 @@ final class RelayReadPath {
         TLRPC.Peer peer = directory.peer(channel);
         boolean dm = channel.isDirect();
         boolean collapsed = RelayThreads.collapses(account, channel, RelayThreadsHooks.collapsedThreads(account.account));
+        // Bot topics: a forum DM's messages carry their topic (reply_to.forum_topic), roots no "N Replies".
+        boolean forum = dm && collapsed && RelayBotTopics.of(account).isForum(channel);
         // DM threads + replier avatars: the latest repliers of the roots with replies (Telegram's recent_repliers).
         Map<String, List<String>> repliersByRoot = Collections.emptyMap();
-        if (collapsed && !replyCounts.isEmpty()) {
+        if (collapsed && !forum && !replyCounts.isEmpty()) {
             repliersByRoot = repliers.resolve(replyCounts.keySet(), http, history);
         }
         ArrayList<TLRPC.Message> result = new ArrayList<>(units.size());
@@ -126,10 +128,53 @@ final class RelayReadPath {
             if (latest != null) {
                 usersOut.addAll(latest);
             }
-            result.add(convert.message(unit.layout, unit.part, unit.localId, peer, dm, collapsed,
-                    rootId != null ? rootId : 0, replies != null ? replies : 0, latest, usersOut));
+            TLRPC.Message m = convert.message(unit.layout, unit.part, unit.localId, peer, dm, collapsed,
+                    rootId != null ? rootId : 0, forum || replies == null ? 0 : replies, latest, usersOut);
+            if (forum) {
+                topicHeader(channel, unit, m, rootId != null ? rootId : 0, replies != null && replies > 0);
+            }
+            result.add(m);
         }
         return result;
+    }
+
+    /**
+     * Bot topics: the topic header of a forum DM's message ({@code reply_to {forum_topic, reply_to_top_id}}): a reply
+     * is in its root's topic, a topic root (the person's top-level post, or one with replies) in its own; a bot's
+     * top-level post without replies stays outside topics ("New Chat" only).
+     */
+    private void topicHeader(Channel channel, RelayHistory.Unit unit, TLRPC.Message m, int rootLocalId, boolean hasReplies) {
+        if (m instanceof TLRPC.TL_messageService) {
+            return;
+        }
+        Post post = unit.layout.post;
+        int topic = 0;
+        if (post.isReply()) {
+            topic = rootLocalId;
+        } else {
+            boolean own = account.session.userId.equals(post.userId);
+            boolean replied = hasReplies || post.replyCount > 0 || RelayThreads.of(account).isFollowed(post.id);
+            if (org.telegram.relay.mattermost.agents.BotTopics.isTopicRoot(own, replied, post.isSystemMessage(), post.message)) {
+                topic = unit.part == 0 ? unit.localId : history.localIdOf(channel.id, post.id);
+            }
+        }
+        if (m.replies != null) {
+            m.replies = null;
+            m.flags &= ~TLObject.FLAG_23;
+        }
+        if (topic == 0) {
+            m.reply_to = null;
+            m.flags &= ~TLObject.FLAG_3;
+            return;
+        }
+        RelayBotTopics.of(account).rememberTitle(channel, post.isReply() ? history.cachedPost(post.rootId) : post, topic);
+        TLRPC.TL_messageReplyHeader header = new TLRPC.TL_messageReplyHeader();
+        header.forum_topic = true;
+        header.flags |= TLObject.FLAG_3;
+        header.reply_to_top_id = topic;
+        header.flags |= TLObject.FLAG_1;
+        m.reply_to = header;
+        m.flags |= TLObject.FLAG_3;
     }
 
     // MARK: - Dialogs (§4)
@@ -214,6 +259,14 @@ final class RelayReadPath {
             d.peer = directory.peer(channel);
             d.top_message = topUnit.localId;
             int unreadCount = RelayDirectory.unreadCount(snapshot, channel, member);
+            if (channel.isDirect() && RelayBotTopics.of(account).isForum(channel)) {
+                // Bot topics: unread roots (flat bot posts still badge) plus the topics' unread replies.
+                List<Integer> topicUnread = new ArrayList<>();
+                for (org.telegram.relay.mattermost.model.UserThread thread : RelayThreads.of(account).followedIn(channel.id).values()) {
+                    topicUnread.add((int) Math.min(Integer.MAX_VALUE, thread.unreadReplies));
+                }
+                unreadCount = org.telegram.relay.mattermost.agents.BotTopics.dialogUnread(unreadCount, topicUnread);
+            }
             int readInbox = newestUnit.localId;
             if (unreadCount > 0 && member != null) {
                 readInbox = 1;
@@ -279,7 +332,8 @@ final class RelayReadPath {
      */
     RelayHistory.Unit previewUnit(Channel channel, List<RelayHistory.Unit> newestFirst) {
         RelayHistory.Unit newest = newestFirst.get(0);
-        if (!RelayThreads.collapses(account, channel, RelayThreadsHooks.collapsedThreads(account.account))) {
+        if (!RelayThreads.collapses(account, channel, RelayThreadsHooks.collapsedThreads(account.account))
+                || RelayBotTopics.of(account).isForum(channel)) { // bot topics: the newest message of any kind
             return newest;
         }
         for (RelayHistory.Unit unit : newestFirst) {
@@ -583,7 +637,8 @@ final class RelayReadPath {
         Channel channel = directory.channel(channelId);
         long started = System.currentTimeMillis();
         // A7a: collapsed reply threads hide replies from a main history (megagroups and DMs); load type 4 (jump to date).
-        boolean rootsOnly = RelayThreads.collapses(account, channel, directory.any().collapsedThreads);
+        boolean rootsOnly = RelayThreads.collapses(account, channel, directory.any().collapsedThreads)
+                && !RelayBotTopics.of(account).isForum(channel); // bot topics: "New Chat" is the whole DM
         List<RelayHistory.Unit> units = req.offset_date != 0 && req.offset_id == 0
                 ? RelayJumpDate.window(this, channel, req.offset_date, req.add_offset, req.limit, req.max_id, req.min_id, rootsOnly)
                 : history.window(channelId, req.offset_id, req.add_offset, req.limit, req.max_id, req.min_id, rootsOnly);

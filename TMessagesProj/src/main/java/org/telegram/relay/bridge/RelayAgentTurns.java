@@ -299,6 +299,12 @@ final class RelayAgentTurns {
             json.addProperty(entry.getKey(), entry.getValue().raw);
         }
         account.db().putKv(KV_STYLES, json.toString());
+        RelayBotTopics.of(account).reevaluate(null); // bot topics: a bot learned to answer in threads becomes a forum
+    }
+
+    /** Bot topics: a forum DM shows the turn in its topic (tab and header); nothing opens, no footer on the root. */
+    private boolean isForum(Channel channel) {
+        return channel != null && RelayBotTopics.of(account).isForum(channel);
     }
 
     private void apply(List<Effect> effects, Channel channel) {
@@ -311,8 +317,8 @@ final class RelayAgentTurns {
                     break;
                 case OPEN_THREAD: {
                     int root = path.history.localIdOf(channel.id, effect.rootPostId);
-                    if (root == 0) {
-                        break;
+                    if (root == 0 || isForum(channel)) {
+                        break; // bot topics: the person is in the topic already (or "New Chat" moves into it)
                     }
                     boolean afterSend = effect.trigger == AgentTurns.OpenTrigger.SENT;
                     RelayConfig.log(TAG, "agent: open the thread of " + effect.rootPostId + " (" + (afterSend ? "sent" : "first reply") + ")");
@@ -322,7 +328,7 @@ final class RelayAgentTurns {
                 case ANSWERED_FLAT: {
                     int root = path.history.localIdOf(channel.id, effect.rootPostId);
                     if (root == 0) {
-                        break;
+                        break; // bot topics too (iOS): a forum bot answering flat says so ("replied in the chat")
                     }
                     RelayThreadFollow.answeredInChat(account.account, dialogId, root, path.history.localIdOf(channel.id, effect.answerPostId));
                     break;
@@ -419,7 +425,7 @@ final class RelayAgentTurns {
             if (previous != null && previous.root != root) {
                 writeState(channel, previous.dialogId, previous.root, null);
             }
-            FooterState state = footer == null ? null : footer == AgentTurns.Footer.REPLYING ? FooterState.REPLYING : FooterState.NO_REPLY;
+            FooterState state = footer == null || isForum(channel) ? null : footer == AgentTurns.Footer.REPLYING ? FooterState.REPLYING : FooterState.NO_REPLY;
             if (writeState(channel, dialogId, root, state)) {
                 RelayConfig.log(TAG, "agent: " + turn.rootPostId + " " + phase + " -> footer " + state);
             }

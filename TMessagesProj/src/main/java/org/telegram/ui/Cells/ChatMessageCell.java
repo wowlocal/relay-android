@@ -10408,7 +10408,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             //    askBotForumBottomPadding = 0;
             //}
 
-            if (firstInChat && isAllChats && isSideMenued && (isForum || isMonoForum) && (currentPosition == null || (currentPosition.flags & MessageObject.POSITION_FLAG_TOP) != 0)) {
+            if (firstInChat && isAllChats && isSideMenued && (isForum || isMonoForum || isBotForum && org.telegram.relay.RelayConfig.ENABLED /* Relay bot topics: topic headers in "New Chat" */) && (currentPosition == null || (currentPosition.flags & MessageObject.POSITION_FLAG_TOP) != 0)) {
                 topicSeparatorTopPadding = dp(33);
                 if (topicSeparator == null) {
                     topicSeparator = new TopicSeparator(currentAccount, this, resourcesProvider, true);

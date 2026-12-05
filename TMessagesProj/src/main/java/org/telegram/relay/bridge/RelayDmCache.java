@@ -66,6 +66,7 @@ final class RelayDmCache {
                     db.executeFast("UPDATE media_counts_v2 SET old = 1 WHERE uid = " + did).stepThis().dispose();
                     db.executeFast("DELETE FROM messages_topics WHERE uid = " + did).stepThis().dispose();
                     db.executeFast("DELETE FROM messages_holes_topics WHERE uid = " + did).stepThis().dispose();
+                    db.executeFast("DELETE FROM topics WHERE did = " + did).stepThis().dispose(); // bot topics: records follow the history
                 } catch (Exception e) {
                     RelayConfig.logError(TAG, "DM cache reset " + did, e);
                 } finally {

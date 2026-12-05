@@ -214,6 +214,42 @@ public final class RelayThreads {
         return units;
     }
 
+    /** Bot topics: the person follows the thread of this root (its unread replies count). */
+    boolean isFollowed(String rootId) {
+        return followed.containsKey(rootId);
+    }
+
+    /** Bot topics: the followed threads rooted in a channel, by root post id (a copy; loads the list once if needed). */
+    Map<String, UserThread> followedIn(String channelId) {
+        if (!followedLoaded) {
+            try {
+                refreshFollowed();
+            } catch (Throwable t) {
+                RelayConfig.logError(TAG, "followed threads", t);
+            }
+        }
+        Map<String, UserThread> out = new LinkedHashMap<>();
+        synchronized (followed) {
+            for (UserThread thread : followed.values()) {
+                if (thread.post != null && channelId.equals(thread.post.channelId) && thread.deleteAt == 0) {
+                    out.put(thread.id, thread);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Bot topics: a thread's messages (root and replies) with local ids, ascending (the thread cached briefly). */
+    List<RelayHistory.Unit> threadUnits(String channelId, String rootId) throws Exception {
+        ThreadData data = thread(rootId, false);
+        List<RelayHistory.Unit> out = new ArrayList<>();
+        if (data.root != null) {
+            out.addAll(path.history.assignIds(channelId, RelayHistory.oldestFirst(Collections.singletonList(data.root))));
+        }
+        out.addAll(mapThread(channelId, data));
+        return out;
+    }
+
     String teamOf(Channel channel) throws MattermostException {
         if (channel != null && channel.teamId != null && !channel.teamId.isEmpty()) {
             return channel.teamId;
@@ -306,8 +342,16 @@ public final class RelayThreads {
             return empty;
         }
         long started = System.currentTimeMillis();
-        List<RelayHistory.Unit> ascending = mapThread(channelId, thread(root.id, false));
-        List<RelayHistory.Unit> list = new ArrayList<>(ascending);
+        ThreadData data = thread(root.id, false);
+        List<RelayHistory.Unit> ascending = mapThread(channelId, data);
+        List<RelayHistory.Unit> list = new ArrayList<>();
+        if (RelayBotTopics.of(account).isForum(channel)) {
+            // Bot topics: a topic view shows its root as its first message (Telegram adds no starter message to a
+            // topic, and a message is in a topic by its reply header, which the root carries too).
+            Post rootPost = data.root != null ? data.root : root;
+            list.addAll(path.history.assignIds(channelId, RelayHistory.oldestFirst(Collections.singletonList(rootPost))));
+        }
+        list.addAll(ascending);
         Collections.reverse(list); // L: newest first
         int p = 0;
         if (req.offset_id != 0) {
@@ -440,6 +484,7 @@ public final class RelayThreads {
                             : event.type == WebSocketEventType.POST_EDITED ? event.getEditedPost() : event.getDeletedPost();
                     if (post != null) {
                         invalidate(post.isReply() ? post.rootId : post.id);
+                        RelayBotTopics.of(account).invalidatePage(post.channelId); // bot topics: the DM's page changed
                         if (post.isReply() && event.type == WebSocketEventType.POST_DELETED) {
                             path.repliers.forget(post.rootId); // the server's participants again
                         }
@@ -461,6 +506,7 @@ public final class RelayThreads {
                         }
                         followed.put(thread.id, thread);
                         recomputeTotals(true);
+                        RelayBotTopics.of(account).onThreadState(thread); // bot topics: the topic's tab and badge follow
                     }
                     break;
                 }
@@ -481,6 +527,7 @@ public final class RelayThreads {
                             thread.lastViewedAt = change.timestamp;
                         }
                         recomputeTotals(true);
+                        RelayBotTopics.of(account).onThreadState(thread); // bot topics: read elsewhere → the tab and badge
                     }
                     break;
                 }

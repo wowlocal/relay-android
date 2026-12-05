@@ -419,7 +419,6 @@ public class BotForumHelper extends BaseController {
         if (!UserObject.isBotForumWithEditableTopics(user)) {
             return true;
         }
-
         final long[] messageIds = new long[messages.size()];
         for (int a = 0; a < messages.size(); a++) {
             messageIds[a] = messages.get(a).getId();
@@ -439,6 +438,63 @@ public class BotForumHelper extends BaseController {
         }
 
         final String messageText = TlUtils.getMessageFromSendMessageRequest(req);
+        final MessagesStorage.IntCallback sendInTopic = topicId -> {
+            if (topicId <= 0) {
+                // topic creation failed: send as is instead of binding to an invalid topic
+                sendWithoutTopic.add(req);
+                AndroidUtilities.runOnUIThread(send);
+                return;
+            }
+            if (req instanceof TLRPC.TL_messages_forwardMessages) {
+                TLRPC.TL_messages_forwardMessages request = (TLRPC.TL_messages_forwardMessages) req;
+                request.top_msg_id = topicId;
+                request.flags |= 512;
+            } else {
+                final TLRPC.TL_inputReplyToMessage fixedReplyTo = new TLRPC.TL_inputReplyToMessage();
+                fixedReplyTo.reply_to_msg_id = topicId;
+                TlUtils.setInputReplyToFromSendMessageRequest(req, fixedReplyTo);
+            }
+
+            getMessagesStorage().getStorageQueue().postRunnable(() -> {
+                for (long messageId : messageIds) {
+                    getMessagesStorage().updateMessageTopicId(dialogId, messageId, topicId);
+                }
+                AndroidUtilities.runOnUIThread(send);
+            });
+        };
+
+        if (org.telegram.relay.bridge.RelayBotTopics.sendsTopicsAsRoots()) {
+            // Relay bot topics: no createForumTopic (Mattermost has no empty thread and a provisional id cannot be
+            // mapped): the first message goes out as a new top-level post and the bridge completes the topic with its
+            // id (relayRootDone, matched by the root's random ids). Sends from "New Chat" while that root is in flight
+            // wait and go out as replies in the new topic (iOS: waitingForNewTopic); if the root fails they are sent
+            // again and the first of them becomes the root. A retried root never waits for itself. Slash commands go
+            // out top-level at once and never become topics.
+            if (messageText != null && messageText.startsWith("/")) {
+                return true;
+            }
+            final java.util.HashSet<Long> randomIds = new java.util.HashSet<>();
+            final java.util.HashSet<Integer> localIds = new java.util.HashSet<>();
+            for (MessageObject m : messages) {
+                if (m != null && m.messageOwner != null) {
+                    randomIds.add(m.messageOwner.random_id);
+                    localIds.add(m.getId());
+                }
+            }
+            final RelayRoot inFlight = relayRoots.get(dialogId);
+            if (inFlight != null && !java.util.Collections.disjoint(inFlight.randomIds, randomIds)) {
+                return true; // the root itself, retried
+            }
+            if (inFlight != null) {
+                inFlight.waiting.add(new RelayWaiting(sendInTopic, send));
+                return false;
+            }
+            final RelayRoot root = new RelayRoot(randomIds, localIds);
+            relayRoots.put(dialogId, root);
+            AndroidUtilities.runOnUIThread(this::relayObserveSendErrors);
+            return true;
+        }
+
         final long randomId = messageRandomId != 0 ? (~messageRandomId) : (getSendMessagesHelper().getNextRandomId());
 
         final String topicName;
@@ -572,6 +628,83 @@ public class BotForumHelper extends BaseController {
                 new BotForumTopicCreateNotification(dialogId, topicId)
             );
         });
+    }
+
+    // Relay bot topics: the root in flight per bot forum and the sends waiting for its topic.
+    private static final class RelayWaiting {
+        final MessagesStorage.IntCallback inTopic;
+        final Runnable send;
+
+        RelayWaiting(MessagesStorage.IntCallback inTopic, Runnable send) {
+            this.inTopic = inTopic;
+            this.send = send;
+        }
+    }
+
+    private static final class RelayRoot {
+        final java.util.Set<Long> randomIds;
+        final java.util.Set<Integer> localIds;
+        final List<RelayWaiting> waiting = new ArrayList<>();
+
+        RelayRoot(java.util.Set<Long> randomIds, java.util.Set<Integer> localIds) {
+            this.randomIds = randomIds;
+            this.localIds = localIds;
+        }
+    }
+
+    private final LongSparseArray<RelayRoot> relayRoots = new LongSparseArray<>();
+    private NotificationCenter.NotificationCenterDelegate relaySendErrors;
+
+    /**
+     * Relay bot topics (UI thread): the bridge confirmed a root sent from "New Chat" ({@code topicId} > 0) or the post
+     * did not become a topic (≤ 0). Only the root with these random ids ends its wait: waiting sends go into its topic,
+     * or (no topic) are sent again, the first of them as the next root.
+     */
+    public void relayRootDone(long dialogId, long[] rootRandomIds, int topicId) {
+        final RelayRoot root = relayRoots.get(dialogId);
+        if (root == null || rootRandomIds == null) {
+            return;
+        }
+        boolean match = false;
+        for (long id : rootRandomIds) {
+            match |= root.randomIds.contains(id);
+        }
+        if (!match) {
+            return;
+        }
+        relayRelease(dialogId, root, topicId);
+    }
+
+    private void relayRelease(long dialogId, RelayRoot root, int topicId) {
+        relayRoots.remove(dialogId);
+        for (RelayWaiting w : root.waiting) {
+            if (topicId > 0) {
+                w.inTopic.run(topicId);
+            } else {
+                AndroidUtilities.runOnUIThread(w.send); // re-enters beforeSendingFinalRequest: the first becomes the root
+            }
+        }
+    }
+
+    /** Relay bot topics: a root whose send fails releases its waiting sends (UI thread, registered once). */
+    private void relayObserveSendErrors() {
+        if (relaySendErrors != null) {
+            return;
+        }
+        relaySendErrors = (id, account, args) -> {
+            if (id != NotificationCenter.messageSendError || args.length == 0 || !(args[0] instanceof Integer)) {
+                return;
+            }
+            final int failed = (Integer) args[0];
+            for (int i = relayRoots.size() - 1; i >= 0; i--) {
+                final RelayRoot root = relayRoots.valueAt(i);
+                if (root.localIds.contains(failed)) {
+                    FileLog.d("[BotForum] relay root " + failed + " of " + relayRoots.keyAt(i) + " failed: its waiting sends go out again");
+                    relayRelease(relayRoots.keyAt(i), root, -1);
+                }
+            }
+        };
+        getNotificationCenter().addObserver(relaySendErrors, NotificationCenter.messageSendError);
     }
 
     private void performSendBotTopicCreateComplete(final long dialogId, final int topicId) {

@@ -74,7 +74,15 @@ public class TopicSeparator {
     }
 
     public long topicId;
+    private MessageObject lastMessageObject;
+
+    /** Relay bot topics: reads the topic's title again (a rename or the bot's title), for a header already laid out. */
+    public boolean refresh() {
+        return lastMessageObject != null && update(lastMessageObject);
+    }
+
     public boolean update(MessageObject messageObject) {
+        lastMessageObject = messageObject;
         if (emojiImage != null) {
             emojiImage.removeView(cell);
             emojiImage = null;
