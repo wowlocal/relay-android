@@ -495,6 +495,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         views.putAll(kept);
         order.clear();
         order.addAll(next);
+        grid.setFront(relevanceFront(items));
         grid.setTiles(items, next);
         if (!toDisplay.isEmpty() && apps != null) {
             final List<WidgetCellView> cells = toDisplay;
@@ -625,6 +626,21 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
                 refresh();
             });
         });
+    }
+
+    /**
+     * The grid's front (design §2.5): up to and including the last promoted tile, so no icon is packed ahead of a promoted
+     * tile; 0 when nothing is promoted (plain packing).
+     */
+    private int relevanceFront(List<GridItem> items) {
+        org.relaychat.agent.relevance.RelevanceAccount.AppsTab plan = relevancePlan;
+        if (plan == null || benchItems != null) return 0;
+        int front = 0;
+        for (int i = 0; i < items.size(); i++) {
+            org.relaychat.agent.relevance.RelevanceCompose.AppsTile t = plan.tiles.get(org.relaychat.agent.relevance.RelevanceAccount.key(items.get(i)));
+            if (t != null && t.promoted) front = i + 1;
+        }
+        return front;
     }
 
     /** The stored layout's item for a shown one (layout actions: Move to Top, Size). */
