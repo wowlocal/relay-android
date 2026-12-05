@@ -120,6 +120,10 @@ public final class RelayAgentDebug {
         if (op.equals("bot-topics")) {
             // Bot topics (docs/relay/BOT-TOPICS.md): the debug override. --es mode auto|on|off (absent: state only),
             // --es bot <username or user id> for one bot (else every bot DM).
+            if (intent.getStringExtra("fail-rename") != null) {
+                org.telegram.relay.bridge.RelayBotTopics.debugFailRename = "1".equals(intent.getStringExtra("fail-rename"));
+                extra.addProperty("failRename", org.telegram.relay.bridge.RelayBotTopics.debugFailRename);
+            }
             extra.add("state", org.telegram.relay.bridge.RelayBotTopics.debugSetOverride(account, intent.getStringExtra("bot"), intent.getStringExtra("mode")));
             return true;
         }

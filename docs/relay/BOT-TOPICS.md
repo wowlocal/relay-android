@@ -56,6 +56,12 @@ Upstream files touched (each line marked `Relay bot topics`): `BotForumHelper`, 
   `reply_to`; every bridge lookup is by local id and the allocator cannot reserve one, so the Relay branch skips
   `createForumTopic`: the message goes out top-level, the bridge answers it with its topic header and then completes
   the topic with the root's real id (the open "New Chat" view moves into it, as upstream after creation).
+- **Sends while the root is in flight**: a second send from "New Chat" before the bridge confirmed the first root waits
+  (`BotForumHelper` keeps it with upstream's pending-topic callbacks) and goes out as a reply in the new topic once
+  `ownRootSent` reports the root (`relayRootSent`); unconfirmed after 60 s, the waiting sends go out as they are.
+  Slash commands never wait.
+- **A failed rename** (plugin `PUT` fails or the server is unreachable) sends the stored title back
+  (`updateEditForumTopic`), so the typed title does not stick. Debug: `--es fail-rename 1` on `op=bot-topics`.
 - **Roots carry their own topic header** (MUST 2): Android keys topic membership on `reply_to.forum_topic`, so roots
   get `{forum_topic, reply_to_top_id = own id}` (no `reply_to_msg_id`, so no quote is drawn), `getReplies` includes the
   root, and the CRT hooks (`hidesReplies`, `notCountedAsUnread`, `filterMainHistory`, …) are off for bot forums. The

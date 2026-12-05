@@ -780,7 +780,7 @@ public final class RelayBotTopics {
         UserThread thread = RelayThreads.of(account).followedIn(channel.id).get(root.id);
         List<RelayHistory.Unit> units = RelayThreads.of(account).threadUnits(channel.id, root.id);
         boolean hasReplies = thread != null || units.size() > new RelayConvert.Layout(root).parts;
-        if (!BotTopics.isTopicRoot(own, hasReplies, root.isSystemMessage())) {
+        if (!BotTopics.isTopicRoot(own, hasReplies, root.isSystemMessage()) || own && BotTopics.isSlashCommand(root.message)) {
             return null;
         }
         return topic(channel, root, units, thread);
@@ -798,10 +798,21 @@ public final class RelayBotTopics {
         }
         String rootId = unit.layout.post.id;
         String title = req.title == null ? "" : req.title.trim();
-        MattermostClient.PluginResponse r = account.client.pluginRaw("PUT", PLUGIN, "v2/topics/" + rootId,
-                BotTopics.titleBody(title).getBytes(StandardCharsets.UTF_8), 10_000);
+        MattermostClient.PluginResponse r;
+        try {
+            if (debugFailRename) {
+                throw new IllegalStateException("debug: rename fails (DEBUG_AGENT op=bot-topics fail-rename)");
+            }
+            r = account.client.pluginRaw("PUT", PLUGIN, "v2/topics/" + rootId,
+                    BotTopics.titleBody(title).getBytes(StandardCharsets.UTF_8), 10_000);
+        } catch (Throwable t) {
+            RelayConfig.logError(TAG, "rename " + rootId, t);
+            emitTitle(channel, rootId); // the stored title goes back
+            return RelayTl.error(400, "TOPIC_TITLE_FAILED");
+        }
         if (!r.isSuccessful()) {
             RelayConfig.log(TAG, "rename " + rootId + ": HTTP " + r.statusCode + " " + r.body);
+            emitTitle(channel, rootId); // the client applied the typed title already: the stored one goes back (iOS)
             return RelayTl.error(400, "TOPIC_TITLE_FAILED");
         }
         if (title.isEmpty()) {
@@ -887,6 +898,8 @@ public final class RelayBotTopics {
                 mc.getTopicsController().onTopicCreated(dialogId, t, true);
                 NotificationCenter.getInstance(account.account).postNotificationName(NotificationCenter.botForumTopicDidCreate,
                         new org.telegram.messenger.BotForumHelper.BotForumTopicCreateNotification(dialogId, t.id));
+                // Sends typed in "New Chat" while this root was in flight go out as replies in its topic now.
+                org.telegram.messenger.BotForumHelper.getInstance(account.account).relayRootSent(dialogId, t.id);
             }, 350);
         } catch (Throwable t) {
             RelayConfig.logError(TAG, "topic of " + post.id, t);
@@ -978,6 +991,9 @@ public final class RelayBotTopics {
     public static boolean canDeleteTopic(int account, long dialogId, TLRPC.TL_forumTopic topic) {
         return isBotForumDialog(account, dialogId) && topic != null && topic.my;
     }
+
+    /** Debug ({@code DEBUG_AGENT op=bot-topics --es fail-rename 1}): renames fail as if the server were unreachable. */
+    public static volatile boolean debugFailRename;
 
     /** Topic titles the bridge handed out, for the chat list row before the client has loaded the topics. */
     private static final Map<String, String> uiTitles = new ConcurrentHashMap<>();

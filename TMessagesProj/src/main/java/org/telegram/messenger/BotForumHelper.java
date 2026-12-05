@@ -419,12 +419,6 @@ public class BotForumHelper extends BaseController {
         if (!UserObject.isBotForumWithEditableTopics(user)) {
             return true;
         }
-        if (org.telegram.relay.bridge.RelayBotTopics.sendsTopicsAsRoots()) {
-            // Relay bot topics: no createForumTopic (Mattermost has no empty thread and a provisional id cannot be
-            // mapped): the message goes out as a new top-level post and the bridge completes the topic with its id.
-            return true;
-        }
-
         final long[] messageIds = new long[messages.size()];
         for (int a = 0; a < messages.size(); a++) {
             messageIds[a] = messages.get(a).getId();
@@ -444,6 +438,57 @@ public class BotForumHelper extends BaseController {
         }
 
         final String messageText = TlUtils.getMessageFromSendMessageRequest(req);
+        final MessagesStorage.IntCallback sendInTopic = topicId -> {
+            if (topicId <= 0) {
+                // topic creation failed: send as is instead of binding to an invalid topic
+                sendWithoutTopic.add(req);
+                AndroidUtilities.runOnUIThread(send);
+                return;
+            }
+            if (req instanceof TLRPC.TL_messages_forwardMessages) {
+                TLRPC.TL_messages_forwardMessages request = (TLRPC.TL_messages_forwardMessages) req;
+                request.top_msg_id = topicId;
+                request.flags |= 512;
+            } else {
+                final TLRPC.TL_inputReplyToMessage fixedReplyTo = new TLRPC.TL_inputReplyToMessage();
+                fixedReplyTo.reply_to_msg_id = topicId;
+                TlUtils.setInputReplyToFromSendMessageRequest(req, fixedReplyTo);
+            }
+
+            getMessagesStorage().getStorageQueue().postRunnable(() -> {
+                for (long messageId : messageIds) {
+                    getMessagesStorage().updateMessageTopicId(dialogId, messageId, topicId);
+                }
+                AndroidUtilities.runOnUIThread(send);
+            });
+        };
+
+        if (org.telegram.relay.bridge.RelayBotTopics.sendsTopicsAsRoots()) {
+            // Relay bot topics: no createForumTopic (Mattermost has no empty thread and a provisional id cannot be
+            // mapped): the first message goes out as a new top-level post and the bridge completes the topic with its
+            // id (relayRootSent). Sends from "New Chat" while that root is in flight wait and go out as replies in the
+            // new topic (iOS: waitingForNewTopic). Slash commands go out top-level at once and never become topics.
+            if (messageText != null && messageText.startsWith("/")) {
+                return true;
+            }
+            final List<MessagesStorage.IntCallback> waiting = pendingBotTopics.get(dialogId);
+            if (waiting == null) {
+                pendingBotTopics.put(dialogId, new ArrayList<>());
+                final Object token = new Object();
+                relayRootTokens.put(dialogId, token);
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (relayRootTokens.get(dialogId) == token) {
+                        FileLog.d("[BotForum] relay root of " + dialogId + " not confirmed: waiting sends go out as they are");
+                        relayRootTokens.remove(dialogId);
+                        performSendBotTopicCreateComplete(dialogId, -1);
+                    }
+                }, RELAY_ROOT_TIMEOUT_MS);
+                return true;
+            }
+            waiting.add(sendInTopic);
+            return false;
+        }
+
         final long randomId = messageRandomId != 0 ? (~messageRandomId) : (getSendMessagesHelper().getNextRandomId());
 
         final String topicName;
@@ -577,6 +622,16 @@ public class BotForumHelper extends BaseController {
                 new BotForumTopicCreateNotification(dialogId, topicId)
             );
         });
+    }
+
+    // Relay bot topics: the root in flight per bot forum (its wait ends with the confirmed topic or the timeout).
+    private final LongSparseArray<Object> relayRootTokens = new LongSparseArray<>();
+    private static final long RELAY_ROOT_TIMEOUT_MS = 60_000;
+
+    /** Relay bot topics: the bridge confirmed the root of a send from "New Chat" (UI thread): waiting sends follow it. */
+    public void relayRootSent(long dialogId, int topicId) {
+        relayRootTokens.remove(dialogId);
+        performSendBotTopicCreateComplete(dialogId, topicId);
     }
 
     private void performSendBotTopicCreateComplete(final long dialogId, final int topicId) {
