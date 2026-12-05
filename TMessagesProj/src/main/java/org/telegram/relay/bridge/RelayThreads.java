@@ -505,6 +505,7 @@ public final class RelayThreads {
                         }
                         followed.put(thread.id, thread);
                         recomputeTotals(true);
+                        RelayBotTopics.of(account).onThreadState(thread); // bot topics: the topic's tab and badge follow
                     }
                     break;
                 }
@@ -525,6 +526,7 @@ public final class RelayThreads {
                             thread.lastViewedAt = change.timestamp;
                         }
                         recomputeTotals(true);
+                        RelayBotTopics.of(account).onThreadState(thread); // bot topics: read elsewhere → the tab and badge
                     }
                     break;
                 }

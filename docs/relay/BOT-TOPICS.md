@@ -67,8 +67,8 @@ Upstream files touched (each line marked `Relay bot topics`): `BotForumHelper`, 
 - **Badge**: Telegram's forum rule (cleared when every topic is read, never lowered by reading one) is replaced by
   Σ topics + unread posts outside topics, counted from the client's topic records.
 - **Opening the DM** lands in "New Chat" (Android upstream), with "Continue last thread"; iOS lands in the latest topic.
-- **Read anchor**: a topic never viewed reads up to the message before its root (`BotTopics.readState`); the iOS test
-  file expects the root's own id there while the iOS code computes root − 1 (see the report to the lead).
+- **Read anchor**: a topic never viewed reads up to its root (the root counts as read, unread starts after it; never
+  ≤ 1), as iOS.
 
 ## Debug override (debug builds)
 
@@ -100,9 +100,14 @@ forces the flat `agent-browser` DM into a forum and back; human DM unchanged; a 
 buttons render in a topic; a forced renumber in the forum DM reloads the topics. Screenshots:
 `~/relay-builds/bot-topics-shots/android/` (outside the repository).
 
+## Live updates
+
+- A title change (rename here, or the plugin's `topic_title` event) redraws the "New Chat" headers on screen
+  (`TopicSeparator.refresh` from `ChatActivity` on `topicsDidLoaded`).
+- Mattermost's `thread_updated` / `thread_read_changed` for a followed thread of a forum DM set the topic's read mark and
+  unread count (`RelayBotTopics.onThreadState` → `MessagesStorage.updateRepliesMaxReadId`, forward only), so a read on
+  another device clears the tab and lowers the chat list badge at once.
+
 ## Known gaps
 
-- A title change does not redraw "New Chat" headers already laid out (they update when the cell binds again).
-- Cross-device reads of a topic (`thread_read_changed` from another client) update the bridge's counts and the next
-  topic load, not the open tabs live.
 - Typing for a turn is attributed to the newest turn only (as iOS); two topics working at once show one.

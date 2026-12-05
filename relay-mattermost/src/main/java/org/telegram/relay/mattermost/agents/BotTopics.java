@@ -274,8 +274,9 @@ public final class BotTopics {
         if (unread == 0) {
             maxRead = maxKnown;
         } else if (maxRead == 0 && !sorted.isEmpty()) {
-            // Nothing read yet (a bot's topic seen for the first time): open at its first message.
-            maxRead = Math.max(0, sorted.get(0).localId - 1);
+            // Nothing read yet (a bot's topic seen for the first time): the root counts as read (never ≤ 1, which
+            // would open the oldest message), unread starts after it (iOS, Fable review).
+            maxRead = sorted.get(0).localId;
         }
         return new ReadState(unread, maxRead, maxKnown, maxKnown);
     }

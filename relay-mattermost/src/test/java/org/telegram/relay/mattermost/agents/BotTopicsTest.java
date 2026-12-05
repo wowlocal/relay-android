@@ -95,10 +95,10 @@ public class BotTopicsTest {
         assertEquals(3, BotTopics.readState(Arrays.asList(root, a1), 1500L, 3L).incomingUnreadCount);
         // All read: the read id is the newest message.
         assertEquals(132, BotTopics.readState(Arrays.asList(root, a1, a2), 5000L, 0L).maxIncomingReadId);
-        // A bot's topic never viewed: the read id is just before its root (never ≤ 1, which would open the oldest message).
+        // A bot's topic never viewed: the read id is its root (never ≤ 1, which would open the oldest message).
         Message botRoot = new Message(200, 4000, true);
         Message botReply = new Message(216, 4100, true);
-        assertEquals(new ReadState(2, 199, 216, 216), BotTopics.readState(Arrays.asList(botRoot, botReply), 0L, null));
+        assertEquals(new ReadState(2, 200, 216, 216), BotTopics.readState(Arrays.asList(botRoot, botReply), 0L, null));
         // Own follow-up after the last view is not unread.
         Message own = new Message(148, 4000, false);
         assertEquals(0, BotTopics.readState(Arrays.asList(root, a1, own), 2500L, null).incomingUnreadCount);

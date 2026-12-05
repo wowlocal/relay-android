@@ -25117,6 +25117,9 @@ public class ChatActivity extends BaseFragment implements
                 canApplyBoosts = (ChannelBoostsController.CanApplyBoost) args[1];
             }
         } else if (id == NotificationCenter.topicsDidLoaded) {
+            if (!isTopic && args.length > 0 && args[0] instanceof Long && (Long) args[0] == -dialog_id && org.telegram.relay.bridge.RelayBotTopics.isBotForumDialog(currentAccount, dialog_id)) {
+                relayRefreshTopicHeaders(); // Relay bot topics: a renamed topic's headers in "New Chat" redraw at once
+            }
             if (getMessagesController().isMonoForumWithManageRights(dialog_id)) {
                 if (avatarContainer != null) {
                     avatarContainer.updateSubtitle();
@@ -25459,6 +25462,27 @@ public class ChatActivity extends BaseFragment implements
                     .createSimpleBulletin(R.raw.contact_check, getString(R.string.JoinedGroup))
                     .show(true);
             }
+        }
+    }
+
+    /** Relay bot topics: the topic headers on screen read their topic's title again. */
+    private void relayRefreshTopicHeaders() {
+        if (chatListView == null) {
+            return;
+        }
+        for (int i = 0; i < chatListView.getChildCount(); i++) {
+            View child = chatListView.getChildAt(i);
+            if (child instanceof ChatMessageCell && ((ChatMessageCell) child).topicSeparator != null) {
+                ((ChatMessageCell) child).topicSeparator.refresh();
+                child.invalidate();
+            } else if (child instanceof ChatActionCell && ((ChatActionCell) child).topicSeparator != null) {
+                ((ChatActionCell) child).topicSeparator.refresh();
+                child.invalidate();
+            }
+        }
+        if (floatingTopicSeparator != null) {
+            floatingTopicSeparator.separator.refresh();
+            floatingTopicSeparator.invalidate();
         }
     }
 

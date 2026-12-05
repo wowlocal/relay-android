@@ -920,6 +920,44 @@ public final class RelayBotTopics {
         RelayConfig.log(TAG, "renumber in " + channel.id + ": topics reloaded");
     }
 
+    /**
+     * Mattermost's {@code thread_updated} / {@code thread_read_changed} for a followed thread (bridge executor): a topic
+     * of a forum DM takes the server's read state ({@code last_viewed_at}, {@code unread_replies}) live, so a read on
+     * another device clears its tab and the chat list badge without reopening. The client applies it only forward
+     * ({@code MessagesStorage.updateRepliesMaxReadId} ignores an older read mark).
+     */
+    void onThreadState(UserThread thread) {
+        if (thread == null || thread.post == null || thread.post.channelId == null) {
+            return;
+        }
+        try {
+            Channel channel = path.directory.channel(thread.post.channelId);
+            if (channel == null || !isForum(channel)) {
+                return;
+            }
+            int topicId = path.history.localIdOf(channel.id, thread.id);
+            if (topicId == 0) {
+                return;
+            }
+            List<BotTopics.Message> messages = new ArrayList<>();
+            for (RelayHistory.Unit unit : RelayThreads.of(account).threadUnits(channel.id, thread.id)) {
+                if (unit.localId != 0) {
+                    Post post = unit.layout.post;
+                    messages.add(new BotTopics.Message(unit.localId, post.createAt, !account.session.userId.equals(post.userId), unit.part > 0));
+                }
+            }
+            if (messages.isEmpty()) {
+                return;
+            }
+            BotTopics.ReadState read = BotTopics.readState(messages, thread.lastViewedAt, thread.unreadReplies);
+            long dialogId = path.directory.dialogId(channel);
+            MessagesStorage.getInstance(account.account).updateRepliesMaxReadId(-dialogId, topicId, read.maxIncomingReadId, read.incomingUnreadCount, true);
+            RelayConfig.log(TAG, "topic " + topicId + " read state from the server: " + read);
+        } catch (Throwable t) {
+            RelayConfig.logError(TAG, "thread state of " + thread.id, t);
+        }
+    }
+
     // MARK: - Client side (UI / storage threads; no network)
 
     /** True when the dialog is a Relay bot forum (the user's flags, as Telegram's own checks read them). */
