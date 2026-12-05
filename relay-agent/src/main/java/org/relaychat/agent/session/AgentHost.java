@@ -580,6 +580,42 @@ public final class AgentHost {
         default boolean hasPage(String appId) {
             return true;
         }
+
+        /**
+         * {@code widget_snapshot} (docs/relay-widget-snapshot.md): the app's widgets ({@code widget} null: every one)
+         * rendered offscreen at their tile size ({@code size} null: placed, else default) in each theme of {@code darks},
+         * as one PNG with each render's report; null when this host cannot (the session answers unsupported).
+         */
+        default Snapshot widgetSnapshot(String appId, String widget, String size, boolean[] darks, long timeoutMs) {
+            return null;
+        }
+
+        /** {@code app_snapshot}: the app's page in a fresh offscreen page at the window's size; null when this host cannot. */
+        default Snapshot appSnapshot(String appId, String path, boolean[] darks, boolean full, long timeoutMs) {
+            return null;
+        }
+    }
+
+    /** An offscreen snapshot: the PNG (null when nothing rendered) and the report (with error/detail on a refusal). */
+    public static final class Snapshot {
+        public final byte[] png;
+        public final int width;
+        public final int height;
+        public final com.google.gson.JsonObject report;
+
+        public Snapshot(byte[] png, int width, int height, com.google.gson.JsonObject report) {
+            this.png = png;
+            this.width = width;
+            this.height = height;
+            this.report = report != null ? report : new com.google.gson.JsonObject();
+        }
+
+        public static Snapshot refused(String error, String detail) {
+            com.google.gson.JsonObject r = new com.google.gson.JsonObject();
+            r.addProperty("error", error);
+            r.addProperty("detail", detail);
+            return new Snapshot(null, 0, 0, r);
+        }
     }
 
     /** The app's state, for what may be claimed now. */

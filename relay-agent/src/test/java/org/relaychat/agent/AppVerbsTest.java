@@ -71,7 +71,7 @@ public class AppVerbsTest {
     }
 
     /** The account's apps: one app of the fake plugin's bot, one of another bot. */
-    static final class Apps implements AgentHost.Apps {
+    static class Apps implements AgentHost.Apps {
         final Fakes.Screens screens;
         volatile String head = "v1";
         volatile AppScreen open;

@@ -1357,6 +1357,394 @@ public final class WidgetHost {
         return jpeg.toByteArray();
     }
 
+    // MARK: Offscreen snapshots (docs/relay-widget-snapshot.md)
+
+    /** One picture and its report (a widget at one size and theme, or a page in one theme). */
+    public static final class Shot {
+        public final Bitmap image;
+        public final int widthDp, heightDp;
+        public final JsonObject report;
+
+        Shot(Bitmap image, int widthDp, int heightDp, JsonObject report) {
+            this.image = image;
+            this.widthDp = widthDp;
+            this.heightDp = heightDp;
+            this.report = report;
+        }
+    }
+
+    /**
+     * The page's native helpers in a snapshot (iOS {@code RelayAppPage.snapshotMode}): {@code relay.browse} and
+     * {@code relay.agent} (except status and tools) answer {@code snapshot}, so a load nobody sees never wakes the bot,
+     * spends its model or shows the person a sign-in; {@code relay.fetch} goes through.
+     */
+    AppWebPage.NativeHandler snapshotHandler() {
+        final AppWebPage.NativeHandler inner = env.nativeHandler();
+        return new AppWebPage.NativeHandler() {
+            @Override
+            public void request(AppWebPage.NativeCall call) {
+                if (refusedInSnapshot(call.op, call.message)) {
+                    JsonObject out = new JsonObject();
+                    out.addProperty("ok", false);
+                    out.addProperty("error", "snapshot");
+                    String what = call.op.equals("agent") ? "relay.agent" : "relay.browse";
+                    out.addProperty("message", what + " does not run in a snapshot (a bot's offscreen look at the app)");
+                    out.addProperty("detail", what + " does not run in a snapshot");
+                    call.answer(out, null, null);
+                    return;
+                }
+                if (inner != null) inner.request(call);
+            }
+        };
+    }
+
+    static boolean refusedInSnapshot(String op, JsonObject message) {
+        if (op.startsWith("browse")) return true;
+        if (!op.equals("agent")) return false;
+        JsonObject request = message != null && message.has("request") && message.get("request").isJsonObject() ? message.getAsJsonObject("request") : null;
+        String inner = request != null ? Util.str(request, "op") : null;
+        return !"status".equals(inner) && !"tools".equals(inner);
+    }
+
+    /** One widget for a bot: a fresh page (never the tile's) in the window-sized back holder, waited ready and settled. Not on main. */
+    public Shot snapshotWidget(final String app, final AppManifest.Widget spec, final AppManifest.Size size, final WidgetTheme theme, long timeoutMs) {
+        long started = SystemClock.elapsedRealtime();
+        final int[] px = env.glassSize(size);
+        final float density = env.context().getResources().getDisplayMetrics().density;
+        final JsonObject report = new JsonObject();
+        report.addProperty("id", spec.id);
+        report.addProperty("name", spec.name);
+        report.addProperty("size", size.wire);
+        report.addProperty("theme", theme.dark ? "dark" : "light");
+        report.addProperty("rendered_by", "offscreen");
+        final AppRouter.Source source = env.source(app);
+        if (source == null || source.headSnapshot(app) == null) {
+            report.addProperty("rendered", false);
+            report.addProperty("reason", "the app's version is not on the device");
+            return new Shot(null, Math.round(px[0] / density), Math.round(px[1] / density), report);
+        }
+        final java.util.concurrent.atomic.AtomicReference<WidgetReports.Ready> readyRef = new java.util.concurrent.atomic.AtomicReference<WidgetReports.Ready>();
+        final java.util.concurrent.atomic.AtomicBoolean abandoned = new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicReference<AppWebPage> made = new java.util.concurrent.atomic.AtomicReference<AppWebPage>();
+        final AppWebPage page = onMain(new Callable<AppWebPage>() {
+            @Override
+            public AppWebPage call() {
+                FrameLayout h = backHolder();
+                if (h == null || abandoned.get()) return null;
+                AppWebPage p = AppWebPage.createWidget(env.context(), app, env.account(), source, spec, size, theme, null, new AppWebPage.WidgetListener() {
+                    @Override
+                    public void onReady(WidgetReports.Ready r) {
+                        WidgetReports.Ready had = readyRef.get();
+                        if (had == null || "signal".equals(r.how)) readyRef.set(r);
+                    }
+
+                    @Override
+                    public void onOpen(String path) {
+                    }
+
+                    @Override
+                    public void onUsed() {
+                    }
+                });
+                p.setNativeHandler(snapshotHandler());
+                blockFocus(p.webView());
+                h.addView(p.webView(), new FrameLayout.LayoutParams(px[0], px[1]));
+                made.set(p);
+                p.load();
+                return p;
+            }
+        }, null, 5_000);
+        if (page == null) {
+            abandoned.set(true);
+            destroyLater(made);
+            report.addProperty("rendered", false);
+            report.addProperty("reason", "no window to render in (Relay is not in front)");
+            return new Shot(null, Math.round(px[0] / density), Math.round(px[1] / density), report);
+        }
+        Bitmap image = null;
+        AppWebPage.LoadReport load = null;
+        try {
+            load = page.waitForLoad(null, timeoutMs);
+            long end = started + timeoutMs;
+            while (SystemClock.elapsedRealtime() < end) {
+                WidgetReports.Ready r = readyRef.get();
+                if (r != null && ("signal".equals(r.how) || SystemClock.elapsedRealtime() - started > 1_500)) break;
+                sleep(40);
+            }
+            sleep(150);
+            image = onMain(new Callable<Bitmap>() {
+                @Override
+                public Bitmap call() {
+                    return draw(page.webView(), px[0], px[1]);
+                }
+            }, null, 5_000);
+        } finally {
+            destroyLater(made);
+        }
+        final WidgetReports.Ready[] ready = {readyRef.get()};
+        if (load != null) report.addProperty("load_ms", load.durationMs());
+        String[] lines = page.consoleLines();
+        JsonArray errors = new JsonArray(), console = new JsonArray();
+        for (String l : lines) if (l.startsWith("error:") || l.startsWith("uncaught:") || l.startsWith("unhandledrejection:")) errors.add(l);
+        for (int i = Math.max(0, lines.length - 12); i < lines.length; i++) console.add(lines[i]);
+        report.add("errors", errors);
+        report.add("console", console);
+        WidgetReports.Ready r = ready[0];
+        if (r != null) {
+            report.addProperty("rendered", image != null);
+            report.addProperty("ready", r.how);
+            report.addProperty("ready_ms", r.ms);
+            report.add("overflow", r.overflow());
+            report.addProperty("background", WidgetReports.background(r.background, r.htmlBackground));
+        } else {
+            report.addProperty("rendered", image != null);
+            report.addProperty("ready", "timeout");
+            report.addProperty("reason", load == null ? "the page did not load within " + timeoutMs + " ms" : "never ready within " + timeoutMs + " ms");
+        }
+        if (image != null && looksBlank(image)) report.addProperty("blank", true);
+        report.addProperty("total_ms", SystemClock.elapsedRealtime() - started);
+        note("snapshot " + app + "/" + spec.id + "@" + size.wire + " " + (theme.dark ? "dark" : "light") + ": " + (r != null ? r.how : "timeout"));
+        return new Shot(image, Math.round(px[0] / density), Math.round(px[1] / density), report);
+    }
+
+    /** The app's page for a bot: a fresh page (never the person's open app) at the back holder's size. Not on main. */
+    public Shot snapshotPage(final String app, final String path, final boolean dark, final boolean full, long timeoutMs) {
+        long started = SystemClock.elapsedRealtime();
+        final float density = env.context().getResources().getDisplayMetrics().density;
+        final JsonObject report = new JsonObject();
+        report.addProperty("theme", dark ? "dark" : "light");
+        report.addProperty("path", path);
+        report.addProperty("rendered_by", "offscreen");
+        final AppRouter.Source source = env.source(app);
+        if (source == null || source.headSnapshot(app) == null) {
+            report.addProperty("rendered", false);
+            report.addProperty("reason", "the app's version is not on the device");
+            return new Shot(null, 0, 0, report);
+        }
+        final int[] size = new int[2];
+        final java.util.concurrent.atomic.AtomicBoolean abandoned = new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicReference<AppWebPage> made = new java.util.concurrent.atomic.AtomicReference<AppWebPage>();
+        final AppWebPage page = onMain(new Callable<AppWebPage>() {
+            @Override
+            public AppWebPage call() {
+                FrameLayout h = backHolder();
+                ViewGroup host = env.hostView();
+                if (h == null || host == null || abandoned.get()) return null;
+                size[0] = Math.max(1, host.getWidth());
+                size[1] = Math.max(1, host.getHeight());
+                AppWebPage p = AppWebPage.create(env.context(), app, env.account(), source, dark, AppWebPage.Purpose.SHOW, null);
+                p.setNativeHandler(snapshotHandler());
+                p.setStartPath(path);
+                blockFocus(p.webView());
+                h.addView(p.webView(), new FrameLayout.LayoutParams(size[0], size[1]));
+                made.set(p);
+                p.load();
+                return p;
+            }
+        }, null, 5_000);
+        if (page == null) {
+            abandoned.set(true);
+            destroyLater(made);
+            report.addProperty("rendered", false);
+            report.addProperty("reason", "no window to render in (Relay is not in front)");
+            return new Shot(null, 0, 0, report);
+        }
+        try {
+            return pageShot(page, report, size, density, dark, full, timeoutMs, started);
+        } finally {
+            destroyLater(made);
+        }
+    }
+
+    private Shot pageShot(final AppWebPage page, JsonObject report, final int[] size, float density, boolean dark, boolean full, long timeoutMs, long started) {
+        AppWebPage.LoadReport load = page.waitForLoad(null, timeoutMs);
+        sleep(600);
+        final String[] info = {null};
+        onMain(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                page.webView().evaluateJavascript("(function(){var b=document.body;return JSON.stringify({title:document.title||'',text:(b?b.innerText:'').slice(0,4000),height:Math.max(document.documentElement.scrollHeight,b?b.scrollHeight:0)})})()", new ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String value) {
+                        info[0] = value;
+                    }
+                });
+                return true;
+            }
+        }, false, 2_000);
+        long until = SystemClock.elapsedRealtime() + 2_000;
+        while (info[0] == null && SystemClock.elapsedRealtime() < until) sleep(30);
+        JsonObject parsed = new JsonObject();
+        try {
+            String json = info[0] != null ? com.google.gson.JsonParser.parseString(info[0]).getAsString() : "{}";
+            parsed = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+        } catch (RuntimeException ignore) {
+            // no info: the picture still says it
+        }
+        int contentCss = parsed.has("height") ? parsed.get("height").getAsInt() : 0;
+        final int shotHeight = full && contentCss * density > size[1] ? Math.min(Math.round(contentCss * density), Math.round(2400 * density)) : size[1];
+        if (shotHeight != size[1]) {
+            onMain(new Callable<Boolean>() {
+                @Override
+                public Boolean call() {
+                    page.webView().setLayoutParams(new FrameLayout.LayoutParams(size[0], shotHeight));
+                    return true;
+                }
+            }, false, 2_000);
+            sleep(300);
+            report.addProperty("truncated", contentCss > 2400);
+        }
+        Bitmap image = onMain(new Callable<Bitmap>() {
+            @Override
+            public Bitmap call() {
+                return draw(page.webView(), size[0], shotHeight);
+            }
+        }, null, 5_000);
+        report.addProperty("rendered", image != null);
+        if (load != null) report.addProperty("load_ms", load.durationMs());
+        else report.addProperty("reason", "the page did not finish loading within " + timeoutMs + " ms");
+        report.addProperty("title", parsed.has("title") ? parsed.get("title").getAsString() : "");
+        report.addProperty("text", parsed.has("text") ? parsed.get("text").getAsString() : "");
+        report.addProperty("content_height", contentCss);
+        report.addProperty("full_page", full);
+        String[] lines = page.consoleLines();
+        JsonArray errors = new JsonArray(), console = new JsonArray();
+        for (String l : lines) if (l.startsWith("error:") || l.startsWith("uncaught:") || l.startsWith("unhandledrejection:")) errors.add(l);
+        for (int i = Math.max(0, lines.length - 12); i < lines.length; i++) console.add(lines[i]);
+        report.add("errors", errors);
+        report.add("console", console);
+        if (image != null && looksBlank(image)) report.addProperty("blank", true);
+        report.addProperty("total_ms", SystemClock.elapsedRealtime() - started);
+        return new Shot(image, Math.round(size[0] / density), Math.round(shotHeight / density), report);
+    }
+
+    /** A snapshot page never takes focus: a page that focuses an input on load must not take the person's keys. */
+    private static void blockFocus(WebView w) {
+        w.setFocusable(false);
+        w.setFocusableInTouchMode(false);
+        if (w instanceof ViewGroup) ((ViewGroup) w).setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+    }
+
+    /** Destroys a snapshot page on main (also one made after its caller gave up waiting); destroy is idempotent. */
+    private static void destroyLater(final java.util.concurrent.atomic.AtomicReference<AppWebPage> made) {
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                AppWebPage p = made.get();
+                if (p == null) {
+                    // Made after this ran (the create step was still queued): try once more shortly.
+                    new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            AppWebPage late = made.getAndSet(null);
+                            if (late != null) late.destroy();
+                        }
+                    }, 2_000);
+                    return;
+                }
+                made.set(null);
+                p.destroy();
+            }
+        });
+    }
+
+    /** One flat colour (all transparent included): nothing was painted, or only a background. */
+    static boolean looksBlank(Bitmap image) {
+        Bitmap small = Bitmap.createScaledBitmap(image, 24, 24, true);
+        int[] low = {255, 255, 255, 255}, high = {0, 0, 0, 0};
+        for (int y = 0; y < 24; y++) {
+            for (int x = 0; x < 24; x++) {
+                int c = small.getPixel(x, y);
+                int[] v = {Color.alpha(c), Color.red(c), Color.green(c), Color.blue(c)};
+                for (int i = 0; i < 4; i++) {
+                    low[i] = Math.min(low[i], v[i]);
+                    high[i] = Math.max(high[i], v[i]);
+                }
+            }
+        }
+        for (int i = 0; i < 4; i++) if (high[i] - low[i] > 6) return false;
+        return true;
+    }
+
+    /**
+     * The sheet (iOS {@code RelaySnapshotSheet.compose}): a column per theme over Relay-like backdrops, each picture on
+     * its card (glass for widgets, a phone outline for pages) with its label; PNG, the long edge at most maxPx.
+     */
+    public byte[] composeSheet(List<List<Shot>> columns, boolean[] darks, boolean pages, int maxPx, int[] outSize) {
+        final float density = env.context().getResources().getDisplayMetrics().density;
+        float pad = 16, title = 26, label = 24;
+        float width = 0, height = 0;
+        for (List<Shot> col : columns) {
+            float w = 0, h = pad + title;
+            for (Shot s : col) {
+                w = Math.max(w, s.widthDp);
+                h += s.heightDp + label + pad / 2;
+            }
+            width += w + pad * 2;
+            height = Math.max(height, h + pad / 2);
+        }
+        float scale = Math.min(density, maxPx / Math.max(1f, Math.max(width, height)));
+        Bitmap sheet = Bitmap.createBitmap(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)), Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(sheet);
+        c.scale(scale, scale);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+        float left = 0;
+        for (int col = 0; col < columns.size(); col++) {
+            boolean dark = darks[col];
+            float colWidth = 0;
+            for (Shot s : columns.get(col)) colWidth = Math.max(colWidth, s.widthDp);
+            colWidth += pad * 2;
+            int[] colors = dark ? new int[]{0xFF1A1F38, 0xFF33193D} : new int[]{0xFFDBEBFF, 0xFFFAE0ED};
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFF000000);
+            p.setShader(new LinearGradient(left, 0, left + colWidth, height, colors[0], colors[1], Shader.TileMode.CLAMP));
+            c.drawRect(left, 0, left + colWidth, height, p);
+            p.setShader(null);
+            text.setTypeface(Typeface.DEFAULT_BOLD);
+            text.setTextSize(13);
+            text.setColor(dark ? 0xFFE0E0E0 : 0xFF262626);
+            c.drawText(dark ? "Dark" : "Light", left + pad, 19, text);
+            float y = pad + title - 8;
+            for (Shot s : columns.get(col)) {
+                RectF frame = new RectF(left + pad, y, left + pad + s.widthDp, y + s.heightDp);
+                float radius = pages ? 18 : ("s".equals(Util.str(s.report, "size")) ? 22 : 24);
+                if (!pages) {
+                    p.setStyle(Paint.Style.FILL);
+                    p.setColor(dark ? 0x1AFFFFFF : 0x8CFFFFFF);
+                    c.drawRoundRect(frame, radius, radius, p);
+                }
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(0.5f);
+                p.setColor(dark ? 0x2EFFFFFF : 0x40000000);
+                c.drawRoundRect(frame, radius, radius, p);
+                p.setStyle(Paint.Style.FILL);
+                if (s.image != null) {
+                    c.save();
+                    android.graphics.Path clip = new android.graphics.Path();
+                    clip.addRoundRect(frame, radius, radius, android.graphics.Path.Direction.CW);
+                    c.clipPath(clip);
+                    c.drawBitmap(s.image, null, frame, null);
+                    c.restore();
+                }
+                text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                text.setTextSize(12);
+                text.setColor(dark ? 0xFFD9D9D9 : 0xFF333333);
+                String name = pages ? Util.str(s.report, "path") : Util.str(s.report, "name") + " · " + String.valueOf(Util.str(s.report, "size")).toUpperCase(Locale.ROOT);
+                c.drawText(name != null ? name : "", frame.left, frame.bottom + 17, text);
+                y += s.heightDp + label + pad / 2;
+            }
+            left += colWidth;
+        }
+        ByteArrayOutputStream png = new ByteArrayOutputStream();
+        sheet.compress(Bitmap.CompressFormat.PNG, 100, png);
+        if (outSize != null) {
+            outSize[0] = sheet.getWidth();
+            outSize[1] = sheet.getHeight();
+        }
+        return png.toByteArray();
+    }
+
     // MARK: Debug
 
     public JsonObject debugState() {
