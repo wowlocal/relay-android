@@ -374,8 +374,8 @@ public final class RelayAppScreen extends BaseFragment {
         if (apps == null || capsule == null) return;
         AppSummary app = apps.sync.app(appId);
         String bot = app != null ? app.botName() : "the bot";
-        menu = ItemOptions.makeOptions(this, capsule)
-                .addText(menuTitle(), 13)
+        menu = RelayAppTasksHost.addMenuItem(ItemOptions.makeOptions(this, capsule)
+                .addText(menuTitle(), 13), apps, appId)
                 .add(org.telegram.messenger.R.drawable.msg_discussion, "Ask " + bot, new Runnable() {
                     @Override
                     public void run() {

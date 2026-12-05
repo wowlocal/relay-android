@@ -1403,7 +1403,9 @@ public final class WidgetHost {
         if (!op.equals("agent")) return false;
         JsonObject request = message != null && message.has("request") && message.get("request").isJsonObject() ? message.getAsJsonObject("request") : null;
         String inner = request != null ? Util.str(request, "op") : null;
-        return !"status".equals(inner) && !"tools".equals(inner);
+        // App tasks: a snapshot may read them, never start, cancel or open one.
+        return !"status".equals(inner) && !"tools".equals(inner) && !"task_status".equals(inner)
+                && !"task_list".equals(inner) && !"task_policy".equals(inner);
     }
 
     /** One widget for a bot: a fresh page (never the tile's) in the window-sized back holder, waited ready and settled. Not on main. */

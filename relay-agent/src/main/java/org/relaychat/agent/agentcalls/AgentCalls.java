@@ -61,6 +61,8 @@ public final class AgentCalls {
     /** Where a cancel is posted (it never holds up the page's answer). */
     private final Executor background;
     private final Map<String, Integer> stats = new HashMap<String, Integer>();
+    /** App tasks ({@link AppTasks}); null: the ops answer unsupported. */
+    private volatile AppTasks tasks;
     private final List<String> log = new ArrayList<String>();
 
     public AgentCalls(PluginTransport transport, Clock clock, ResultCache cache, TellOutbox outbox, Executor background) {
@@ -69,6 +71,14 @@ public final class AgentCalls {
         this.cache = cache;
         this.outbox = outbox;
         this.background = background;
+    }
+
+    public void setTasks(AppTasks tasks) {
+        this.tasks = tasks;
+    }
+
+    public AppTasks tasks() {
+        return tasks;
     }
 
     public ResultCache cache() {
@@ -96,6 +106,19 @@ public final class AgentCalls {
             case "call":
             case "ask":
                 return call(appId, op, descriptor, cancel != null ? cancel : NEVER);
+            case "task":
+            case "task_status":
+            case "task_list":
+            case "task_cancel":
+            case "task_open":
+            case "task_policy": {
+                AppTasks t = tasks;
+                if (t == null) return AgentAnswer.failure(200, "unsupported", "app tasks are not available here");
+                count(op);
+                AgentAnswer a = t.respond(appId, op, descriptor);
+                note(op + " " + appId + ": " + (a.ok() ? "ok" : a.error()));
+                return a;
+            }
             default:
                 return AgentAnswer.failure(400, AgentAnswer.BAD_ARGS, "relay.agent: unknown operation " + op);
         }
