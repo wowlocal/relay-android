@@ -85,7 +85,7 @@ public class RelevancePersonTest {
         assertEquals(T0, w.get("t").getAsLong());
         p.endSnooze("hub:weather");
         assertNull(p.snoozedUntil("hub:weather", T0));
-        assertTrue(p.syncPayload().getAsJsonObject("targets").getAsJsonObject("hub:weather").get("snoozed_until").getAsLong() == 0);
+        assertTrue(p.syncPayload().getAsJsonObject("targets").getAsJsonObject("hub:weather").get("snoozed_until").isJsonNull());
         p.synced(sent); // what was sent is no longer current: still dirty
         assertTrue(p.dirty());
         p.synced(p.syncPayload());
@@ -134,6 +134,10 @@ public class RelevancePersonTest {
         assertEquals(Long.valueOf(T0 + 5000), p.snoozedUntil("hub:c", T0)); // another device's snooze arrives
         assertEquals(3, p.lessLevel("hub:b"));                               // a later Show Less from elsewhere
         assertEquals(Arrays.asList("hub:c", "hub:b"), told);
+        // A 0 from an older plugin reads as no snooze.
+        p.merge(JsonParser.parseString("{\"targets\":{\"hub:c\":{\"snoozed_until\":0,\"t\":" + (T0 + 25) + "}}}").getAsJsonObject());
+        assertNull(p.snoozedUntil("hub:c", T0));
+        p.merge(JsonParser.parseString("{\"targets\":{\"hub:c\":{\"snoozed_until\":" + (T0 + 5000) + ",\"t\":" + (T0 + 26) + "}}}").getAsJsonObject());
         // A null snooze from a later write ends it here too.
         p.merge(JsonParser.parseString("{\"targets\":{\"hub:c\":{\"snoozed_until\":null,\"t\":" + (T0 + 30) + "}}}").getAsJsonObject());
         assertNull(p.snoozedUntil("hub:c", T0));

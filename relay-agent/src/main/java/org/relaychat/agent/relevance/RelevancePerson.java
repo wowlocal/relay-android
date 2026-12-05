@@ -297,7 +297,7 @@ public final class RelevancePerson {
 
     /**
      * {@code {targets: {"<target>": {snoozed_until: ms | null, show_less: 0..3, t}}}} for {@code PUT
-     * /v1/relevance/person} (SPEC.md §7; the transport adds {@code device}). An ended snooze is sent as 0.
+     * /v1/relevance/person} (SPEC.md §7; the transport adds {@code device}). An ended snooze is sent as null.
      */
     public synchronized JsonObject syncPayload() {
         JsonObject targets = new JsonObject();
@@ -308,8 +308,9 @@ public final class RelevancePerson {
             long t = 0;
             long[] s = snoozes.get(k);
             if (s != null) {
-                // An ended snooze is sent as 0 (an instant already past): plugins before 90846655db ignore null.
-                o.addProperty("snoozed_until", Math.max(0, s[0]));
+                // An ended snooze is sent as null (SPEC.md §7: null clears it); a 0 read back also means none.
+                if (s[0] > 0) o.addProperty("snoozed_until", s[0]);
+                else o.add("snoozed_until", com.google.gson.JsonNull.INSTANCE);
                 t = Math.max(t, s[1]);
             }
             long[] l = less.get(k);
