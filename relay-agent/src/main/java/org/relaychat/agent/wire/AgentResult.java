@@ -27,6 +27,8 @@ public final class AgentResult {
     public String observation;
     public List<String> blockers = new ArrayList<String>();
     public byte[] imageJpeg;
+    /** The picture's type when it is not a JPEG (an offscreen snapshot's PNG). */
+    public String imageMime;
     public String note;
     /** One action's own fields (phase, handover_id, taken_over, …), merged into the JSON. */
     public JsonObject extra = new JsonObject();
@@ -60,7 +62,7 @@ public final class AgentResult {
         }
         if (imageJpeg != null) {
             o.addProperty("image_base64", Base64.encode(imageJpeg));
-            o.addProperty("image_mime", "image/jpeg");
+            o.addProperty("image_mime", imageMime != null ? imageMime : "image/jpeg");
         }
         if (note != null) o.addProperty("note", note);
         for (Map.Entry<String, JsonElement> e : extra.entrySet()) {

@@ -3015,3 +3015,23 @@ as a new item at the top).
 - After "only a widget that opens the app keeps the icon away" (the smoke now removes the opening widget first,
   leaving one that says `"opens": false`, and checks the icon is back): JVM 297 tests, 0 failed; lint and the APK
   built; on emulator-5554 `--icon-hidden` **26/26**, `--widget-only` 24/24.
+
+## Offscreen widget and app snapshots (2026-12-05)
+
+The iOS contract is `docs/relay-widget-snapshot.md` in the iOS repo (server plugin `org.relaychat.browser` 0.11.0,
+Hermes `relay_browser` 0.18.0). Bots looked at their widgets by `app_open` + screenshot, which put the app full screen
+on the person's phone; they now ask the device for an offscreen picture instead.
+
+- `widget_snapshot {app, widget?, size?, theme?, version?}` and `app_snapshot {app, path?, theme?, full?, version?}`:
+  claimed at once (`AgentSession.SNAPSHOTS`, no claim deferral, no task page, no queue, no permission), run on the
+  text lane (`runSnapshot`), only for the app's own bot. `RelayApps.widgetSnapshot` / `appSnapshot` render fresh pages
+  in `WidgetHost`'s window-sized back holder (alpha 0.01, behind the activity's views; the person's tiles and open app
+  are not touched), wait for ready (signal, or auto after 1.5 s) or the load, draw them (`WebView.draw`) and compose one
+  PNG (`WidgetHost.composeSheet`: a column per theme, glass cards or a phone outline). `AgentResult.imageMime` says
+  `image/png`.
+- Snapshot mode: the pages' `relay.browse` and `relay.agent` (except `status` and `tools`) answer `snapshot`
+  (`WidgetHost.snapshotHandler`), so a load nobody sees never wakes the bot or shows a sign-in.
+- The ack's `features` gain `widget_snapshot` and `app_snapshot`; not `chat_widget_snapshot` (no Telegram-format chat
+  widgets on Android): the plugin gives that one to the person's iPhone, else it ends `unsupported` and Hermes renders
+  it on the bot's Mac.
+- Tests: `SnapshotVerbsTest` (5).

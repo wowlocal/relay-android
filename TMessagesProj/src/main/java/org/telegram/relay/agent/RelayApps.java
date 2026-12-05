@@ -700,6 +700,83 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         return widgets.contactSheet(appId, snapshot.manifest().widgets, placedWidgets(appId), themes);
     }
 
+    // MARK: Offscreen snapshots (docs/relay-widget-snapshot.md)
+
+    /** The current theme when it is the wanted one, else the other with the same accent. */
+    private org.relaychat.agent.android.apps.WidgetTheme snapshotTheme(boolean dark) {
+        org.relaychat.agent.android.apps.WidgetTheme mine = RelayMain.call(new Callable<org.relaychat.agent.android.apps.WidgetTheme>() {
+            @Override
+            public org.relaychat.agent.android.apps.WidgetTheme call() {
+                return widgetTheme();
+            }
+        }, org.relaychat.agent.android.apps.WidgetTheme.fallback(dark));
+        return mine.dark == dark ? mine : mine.other();
+    }
+
+    @Override
+    public AgentHost.Snapshot widgetSnapshot(String appId, String widget, String size, boolean[] darks, long timeoutMs) {
+        AppSnapshot snapshot = sync.headSnapshot(appId);
+        if (snapshot == null) return AgentHost.Snapshot.refused("version_not_cached", "the device has no version of " + appId + " yet");
+        java.util.List<AppManifest.Widget> specs = new java.util.ArrayList<AppManifest.Widget>();
+        for (AppManifest.Widget w : snapshot.manifest().widgets) {
+            if (widget == null || widget.isEmpty() || w.id.equalsIgnoreCase(widget)) specs.add(w);
+        }
+        if (snapshot.manifest().widgets.isEmpty()) return AgentHost.Snapshot.refused("no_widgets", appId + " declares no widgets (relay.json \"widgets\")");
+        if (specs.isEmpty()) return AgentHost.Snapshot.refused("bad_args", appId + " has no widget " + widget);
+        AppManifest.Size wanted = AppManifest.Size.of(size);
+        java.util.Map<String, AppManifest.Size> placed = placedWidgets(appId);
+        java.util.List<java.util.List<org.relaychat.agent.android.apps.WidgetHost.Shot>> columns = new java.util.ArrayList<java.util.List<org.relaychat.agent.android.apps.WidgetHost.Shot>>();
+        JsonArray reports = new JsonArray();
+        for (boolean dark : darks) {
+            org.relaychat.agent.android.apps.WidgetTheme theme = snapshotTheme(dark);
+            java.util.List<org.relaychat.agent.android.apps.WidgetHost.Shot> cells = new java.util.ArrayList<org.relaychat.agent.android.apps.WidgetHost.Shot>();
+            for (AppManifest.Widget spec : specs) {
+                AppManifest.Size chosen = wanted != null ? wanted : placed.containsKey(spec.id) ? placed.get(spec.id) : spec.defaultSize;
+                if (wanted != null && !spec.sizes.contains(wanted)) {
+                    return AgentHost.Snapshot.refused("bad_args", "widget " + spec.id + " does not have size " + wanted.wire);
+                }
+                org.relaychat.agent.android.apps.WidgetHost.Shot shot = widgets.snapshotWidget(appId, spec, chosen, theme, timeoutMs);
+                shot.report.addProperty("shown_in_tab", placed.containsKey(spec.id));
+                if (placed.containsKey(spec.id)) shot.report.addProperty("placed_size", placed.get(spec.id).wire);
+                reports.add(shot.report);
+                cells.add(shot);
+            }
+            columns.add(cells);
+        }
+        int[] px = new int[2];
+        byte[] png = widgets.composeSheet(columns, darks, false, 1800, px);
+        JsonObject report = new JsonObject();
+        report.add("widgets", reports);
+        return new AgentHost.Snapshot(png, px[0], px[1], report);
+    }
+
+    @Override
+    public AgentHost.Snapshot appSnapshot(String appId, String path, boolean[] darks, boolean full, long timeoutMs) {
+        if (sync.headSnapshot(appId) == null) return AgentHost.Snapshot.refused("version_not_cached", "the device has no version of " + appId + " yet");
+        java.util.List<java.util.List<org.relaychat.agent.android.apps.WidgetHost.Shot>> columns = new java.util.ArrayList<java.util.List<org.relaychat.agent.android.apps.WidgetHost.Shot>>();
+        JsonObject page = null;
+        JsonArray errors = new JsonArray();
+        for (boolean dark : darks) {
+            org.relaychat.agent.android.apps.WidgetHost.Shot shot = widgets.snapshotPage(appId, path, dark, full, timeoutMs);
+            if (page == null) page = shot.report;
+            if (shot.report.has("errors")) for (com.google.gson.JsonElement e : shot.report.getAsJsonArray("errors")) if (!errors.contains(e)) errors.add(e);
+            java.util.List<org.relaychat.agent.android.apps.WidgetHost.Shot> cells = new java.util.ArrayList<org.relaychat.agent.android.apps.WidgetHost.Shot>();
+            cells.add(shot);
+            columns.add(cells);
+        }
+        if (page != null && darks.length > 1) {
+            page.addProperty("theme", "both");
+            page.add("errors", errors);
+        }
+        boolean rendered = page != null && page.has("rendered") && page.get("rendered").getAsBoolean();
+        int[] px = new int[2];
+        byte[] png = rendered ? widgets.composeSheet(columns, darks, true, 1600, px) : null;
+        JsonObject report = new JsonObject();
+        report.add("page", page);
+        if (page != null && page.has("title")) report.addProperty("title", page.get("title").getAsString());
+        return new AgentHost.Snapshot(png, px[0], px[1], report);
+    }
+
     @Override
     public boolean hasPage(String appId) {
         // The head this device has (app_open may just have fetched it), else what the layout read.

@@ -102,7 +102,7 @@ public class TaskTest {
         assertEquals("A's page never got B's snapshot", aCalls, d.screens.taskPages.get(FakePlugin.BOT + "/a").runtime.calls.size());
         assertTrue(result(wait, 6_000).get("ok").getAsBoolean());
         // The ack says what the device supports while offscreen is on.
-        assertTrue(plugin.ackBodies.toString(), plugin.ackBodies.get(0).contains("\"features\":[\"tasks\"]"));
+        assertTrue(plugin.ackBodies.toString(), plugin.ackBodies.get(0).contains("\"features\":[\"tasks\",\"widget_snapshot\",\"app_snapshot\"]"));
     }
 
     @Test
