@@ -319,7 +319,7 @@ final class RelayConvert {
         // Requests reach the bot through the plugin (RelayWidgetQueries) when the bot allowed them; a forward never
         // shows a widget, so no copy can ask.
         JsonElement allow = w.get("allow_queries");
-        media.can_query = allow != null && allow.isJsonPrimitive() && allow.getAsBoolean();
+        media.can_query = allow != null && allow.isJsonPrimitive() && allow.getAsJsonPrimitive().isBoolean() && allow.getAsBoolean();
         return media;
     }
 

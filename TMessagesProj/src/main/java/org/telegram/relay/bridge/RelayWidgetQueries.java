@@ -12,6 +12,7 @@ import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.UUID;
 
 /**
@@ -28,8 +29,9 @@ import java.util.UUID;
 final class RelayWidgetQueries {
     private static final String TAG = "RelayWidgetQueries";
     private static final String PLUGIN = "org.relaychat.browser";
-    /** Telegram's limit for a widget request (the widget's own timer ends it at 15 s too). */
-    private static final long DEADLINE_MS = 15_000;
+    /** How long the client keeps asking: past the server's 15 s record (it answers expired itself), within
+     *  WidgetMedia's own 30 s limit; transport failures and 5xx are retried with the same id, as iOS does. */
+    private static final long DEADLINE_MS = 25_000;
 
     private RelayWidgetQueries() {
     }
@@ -60,29 +62,51 @@ final class RelayWidgetQueries {
     private static TLObject run(RelayAccount account, String postId, String data, RelayBridge.Deferred deferred) {
         long deadline = System.currentTimeMillis() + DEADLINE_MS;
         String id = UUID.randomUUID().toString();
-        try {
-            JsonObject body = new JsonObject();
-            body.addProperty("id", id);
-            body.addProperty("post_id", postId);
-            body.addProperty("data", data);
-            MattermostClient.PluginResponse res = account.client.pluginRaw("POST", PLUGIN, "v2/widget-queries?wait=14",
-                    body.toString().getBytes(StandardCharsets.UTF_8), (int) DEADLINE_MS + 2000);
-            while (true) {
-                TLObject answer = view(res);
-                if (answer != null) {
-                    return answer;
-                }
-                long left = deadline - System.currentTimeMillis();
-                if (left < 500 || deferred.isCancelled()) {
-                    return RelayTl.error(400, "WIDGET_RESPONSE_TIMEOUT");
-                }
-                int wait = (int) Math.max(1, Math.min(14, left / 1000));
-                res = account.client.pluginRaw("GET", PLUGIN, "v2/widget-queries/" + id + "?wait=" + wait, null, wait * 1000 + 3000);
+        JsonObject body = new JsonObject();
+        body.addProperty("id", id);
+        body.addProperty("post_id", postId);
+        body.addProperty("data", data);
+        byte[] json = body.toString().getBytes(StandardCharsets.UTF_8);
+        boolean accepted = false; // the plugin has the request: from now on only GET it
+        while (true) {
+            long left = deadline - System.currentTimeMillis();
+            if (left < 500 || deferred.isCancelled()) {
+                return RelayTl.error(400, "WIDGET_RESPONSE_TIMEOUT");
             }
-        } catch (Exception e) {
-            RelayConfig.log(TAG, "widget query on " + postId + " failed: " + e.getMessage());
-            return RelayTl.error(400, "WIDGET_QUERY_FAILED");
+            int wait = (int) Math.max(1, Math.min(14, left / 1000 - 1));
+            MattermostClient.PluginResponse res;
+            try {
+                res = accepted
+                        ? account.client.pluginRaw("GET", PLUGIN, "v2/widget-queries/" + id + "?wait=" + wait, null, wait * 1000 + 4000)
+                        : account.client.pluginRaw("POST", PLUGIN, "v2/widget-queries?wait=" + wait, json, wait * 1000 + 4000);
+            } catch (Exception e) {
+                RelayConfig.log(TAG, "widget query on " + postId + ": " + e.getMessage() + ", retrying");
+                pause(deferred);
+                continue;
+            }
+            if (res.statusCode >= 500 && !(res.statusCode == 503 && "agent_unavailable".equals(errorOf(res)))) {
+                pause(deferred); // a proxy or store hiccup: the same id again
+                continue;
+            }
+            TLObject answer = view(res);
+            if (answer != null) {
+                return answer;
+            }
+            accepted = true;
         }
+    }
+
+    private static void pause(RelayBridge.Deferred deferred) {
+        try {
+            Thread.sleep(deferred.isCancelled() ? 0 : 1000);
+        } catch (InterruptedException ignore) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static String errorOf(MattermostClient.PluginResponse res) {
+        JsonObject json = parse(res.body);
+        return json != null ? string(json, "error") : null;
     }
 
     /** The plugin's answer as the TL answer or error; null while the request is still pending (202). */
@@ -109,7 +133,7 @@ final class RelayWidgetQueries {
         if ("timeout".equals(error) || "agent_unavailable".equals(error)) {
             return RelayTl.error(400, "WIDGET_RESPONSE_TIMEOUT");
         }
-        return RelayTl.error(400, "WIDGET_QUERY_" + (error != null && error.matches("[a-z_]{1,40}") ? error.toUpperCase() : "FAILED"));
+        return RelayTl.error(400, "WIDGET_QUERY_" + (error != null && error.matches("[a-z_]{1,40}") ? error.toUpperCase(Locale.ROOT) : "FAILED"));
     }
 
     private static JsonObject parse(String body) {
