@@ -939,7 +939,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     // MARK: Offscreen snapshots (docs/relay-widget-snapshot.md)
 
     /** The current theme when it is the wanted one, else the other with the same accent. */
-    private org.relaychat.agent.android.apps.WidgetTheme snapshotTheme(boolean dark) {
+    org.relaychat.agent.android.apps.WidgetTheme snapshotTheme(boolean dark) {
         org.relaychat.agent.android.apps.WidgetTheme mine = RelayMain.call(new Callable<org.relaychat.agent.android.apps.WidgetTheme>() {
             @Override
             public org.relaychat.agent.android.apps.WidgetTheme call() {
@@ -951,6 +951,22 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
 
     @Override
     public AgentHost.Snapshot widgetSnapshot(String appId, String widget, String size, boolean[] darks, long timeoutMs) {
+        return widgetSnapshot(appId, widget, size, darks, null, timeoutMs);
+    }
+
+    /** {@code widget_snapshot} with {@code face} (relevance SPEC.md §8): that face's relay.widget.relevance, evaluated now. */
+    @Override
+    public AgentHost.Snapshot widgetSnapshot(String appId, String widget, String size, boolean[] darks, String face, long timeoutMs) {
+        JsonObject faceRelevance = null;
+        if (face != null) {
+            if (widget == null || widget.isEmpty()) return AgentHost.Snapshot.refused("bad_args", "face needs widget");
+            try {
+                faceRelevance = relevance.faceRelevance(appId, widget, face);
+            } catch (RuntimeException e) {
+                faceRelevance = null;
+            }
+            if (faceRelevance == null) return AgentHost.Snapshot.refused("bad_args", "widget " + widget + "'s relevance has no face " + face);
+        }
         AppSnapshot snapshot = sync.headSnapshot(appId);
         if (snapshot == null) return AgentHost.Snapshot.refused("version_not_cached", "the device has no version of " + appId + " yet");
         java.util.List<AppManifest.Widget> specs = new java.util.ArrayList<AppManifest.Widget>();
@@ -971,7 +987,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 if (wanted != null && !spec.sizes.contains(wanted)) {
                     return AgentHost.Snapshot.refused("bad_args", "widget " + spec.id + " does not have size " + wanted.wire);
                 }
-                org.relaychat.agent.android.apps.WidgetHost.Shot shot = widgets.snapshotWidget(appId, spec, chosen, theme, timeoutMs);
+                org.relaychat.agent.android.apps.WidgetHost.Shot shot = widgets.snapshotWidget(appId, spec, chosen, theme, timeoutMs, faceRelevance);
                 shot.report.addProperty("shown_in_tab", placed.containsKey(spec.id));
                 if (placed.containsKey(spec.id)) shot.report.addProperty("placed_size", placed.get(spec.id).wire);
                 reports.add(shot.report);
@@ -984,6 +1000,52 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         JsonObject report = new JsonObject();
         report.add("widgets", reports);
         return new AgentHost.Snapshot(png, px[0], px[1], report);
+    }
+
+    @Override
+    public boolean supportsRelevance() {
+        return true;
+    }
+
+    /** {@code relevance_explain} (relevance SPEC.md §8): evaluated in memory; nothing written. The session's lane. */
+    @Override
+    public JsonObject relevanceExplain(JsonObject args) {
+        return relevance.explainCommand(args, relevanceSurfaces());
+    }
+
+    /** {@code relevance_snapshot} (relevance SPEC.md §8): composed in memory and drawn offscreen; nothing written or shown. */
+    @Override
+    public AgentHost.Snapshot relevanceSnapshot(JsonObject args, long timeoutMs) {
+        return RelayRelevanceSnapshot.render(this, args, timeoutMs);
+    }
+
+    /** The tab's layout as shown, every app's bot and name, the live Hub widgets in the person's order, this device. */
+    org.relaychat.agent.relevance.RelevanceAccount.Surfaces relevanceSurfaces() {
+        org.relaychat.agent.relevance.RelevanceAccount.Surfaces s = new org.relaychat.agent.relevance.RelevanceAccount.Surfaces();
+        org.relaychat.agent.apps.LayoutState layout = sync.layout();
+        s.layout = layout.displayItems();
+        for (AppSummary a : sync.apps()) {
+            s.bots.put(a.id, a.botUserId != null ? a.botUserId : a.id);
+            s.names.put(a.id, a.name);
+            s.widgets.put(a.id, layout.widgets(a.id));
+        }
+        s.tablet = largestDisplaySmallestWidthDp(ApplicationLoader.applicationContext.getResources().getConfiguration()) >= 600;
+        org.telegram.relay.hub.RelayHub hub = org.telegram.relay.hub.RelayHub.of(account);
+        if (hub != null) {
+            long now = relevance.clock.wallMs();
+            java.util.List<org.relaychat.agent.hub.HubWidget> live = new java.util.ArrayList<org.relaychat.agent.hub.HubWidget>();
+            for (org.relaychat.agent.hub.HubWidget w : hub.store.widgets()) if (!w.muted && !w.expired(now)) live.add(w);
+            org.relaychat.agent.hub.HubLayout hl = hub.store.layout();
+            for (org.relaychat.agent.hub.HubLayout.Tile t : hl.arrange(live, now, org.relaychat.agent.hub.WidgetRelevance.DEFAULT)) {
+                org.relaychat.agent.hub.HubWidget w = t.widget;
+                String personSize = hl.sizeOverride(w.id);
+                if (personSize != null && !w.allowsSize(personSize)) personSize = null;
+                s.hub.add(new org.relaychat.agent.relevance.RelevanceAccount.HubEntry(w.bot, w.slug, w.title, w.sizes, w.size, personSize));
+            }
+        }
+        JsonObject report = relevance.engine.deviceReport(android.os.Build.MODEL);
+        if (report.has("device")) s.device = report.getAsJsonObject("device");
+        return s;
     }
 
     @Override

@@ -95,6 +95,10 @@ public final class Relex {
         public int less;
         /** Why it failed open ({@code by: "error"}); else null. */
         public String error;
+        /** With {@code ctx.trace: true}: every rule looked at ({@code {rule, do, matched, value, until}} or {@code {rule, do, error, code}}). */
+        public JsonArray traceRules;
+        /** With {@code ctx.trace: true}: the lets evaluated on the way ({@code {value, until}} or {@code {error, code}}). */
+        public JsonObject traceLets;
 
         public Verdict copy() {
             Verdict v = new Verdict();
@@ -483,6 +487,7 @@ public final class Relex {
         int steps;
         Map<String, RelevanceTrack.Result> tracks = new HashMap<String, RelevanceTrack.Result>();
         Map<String, R> letCache = new HashMap<String, R>();
+        JsonObject traceLets;
         List<String> letStack = new ArrayList<String>();
         Parts local;
     }
@@ -857,7 +862,22 @@ public final class Relex {
             if (!E.letCache.containsKey(name)) {
                 E.letStack.add(name);
                 try {
-                    E.letCache.put(name, evalNode(E.lets.get(name), E));
+                    R r = evalNode(E.lets.get(name), E);
+                    E.letCache.put(name, r);
+                    if (E.traceLets != null && !E.traceLets.has(name)) {
+                        JsonObject t = new JsonObject();
+                        t.add("value", toJson(r.v));
+                        t.add("until", toJson(ceilMs(r.h)));
+                        E.traceLets.add(name, t);
+                    }
+                } catch (RelexError ex) {
+                    if (E.traceLets != null && !E.traceLets.has(name)) {
+                        JsonObject t = new JsonObject();
+                        t.addProperty("error", ex.getMessage());
+                        t.addProperty("code", ex.code);
+                        E.traceLets.add(name, t);
+                    }
+                    throw ex;
                 } finally {
                     E.letStack.remove(E.letStack.size() - 1);
                 }
@@ -1396,17 +1416,38 @@ public final class Relex {
             return failOpen(e.code + ": " + e.getMessage());
         }
         Verdict out = new Verdict();
+        boolean trace = Boolean.TRUE.equals(ctx.get("trace"));
+        if (trace) {
+            out.traceRules = new JsonArray();
+            out.traceLets = E.traceLets = new JsonObject();
+        }
         double h = INF;
         Map<String, Object> hit = null;
         for (Object ro : asList(compiled.get("rules"))) {
             Map<String, Object> r = asMap(ro);
             if (r == null) continue;
+            JsonObject step = null;
+            if (trace) {
+                step = new JsonObject();
+                step.add("rule", toJson(r.get("id")));
+                step.addProperty("do", "hide".equals(r.get("do")) ? "hide" : "show");
+                out.traceRules.add(step);
+            }
             R res;
             try {
                 res = r.get("when") == null ? K(Boolean.FALSE) : evalNode(r.get("when"), E);
             } catch (RelexError ex) {
                 out.skipped.add(r.get("id") + ": " + ex.code);
+                if (step != null) {
+                    step.addProperty("error", ex.getMessage());
+                    step.addProperty("code", ex.code);
+                }
                 continue;
+            }
+            if (step != null) {
+                step.addProperty("matched", truthy(res.v));
+                step.add("value", toJson(res.v));
+                step.add("until", toJson(ceilMs(res.h)));
             }
             h = Math.min(h, res.h);
             if (truthy(res.v)) {

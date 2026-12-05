@@ -253,6 +253,12 @@ public final class RelevancePerson {
         return u;
     }
 
+    /** The end of a Show Now in force at {@code now}, without forgetting an ended one (a pure read, SPEC.md §8). */
+    public synchronized Long shownNowEnd(String target, long now) {
+        Long u = shownNow.get(target);
+        return u != null && u > now ? u : null;
+    }
+
     long nextMidnight(long now) {
         Calendar c = Calendar.getInstance(zone);
         c.setTimeInMillis(now);

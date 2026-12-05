@@ -1425,10 +1425,39 @@ public final class WidgetHost {
      * spends its model or shows the person a sign-in; {@code relay.fetch} goes through.
      */
     AppWebPage.NativeHandler snapshotHandler() {
+        return snapshotHandler(null);
+    }
+
+    /**
+     * {@link #snapshotHandler()} with relevance sandboxed (relevance SPEC.md §8): a snapshot page never writes the app's
+     * log, state or the person's choices ({@code relay.event}, {@code relay.state.set}, {@code relay.widget.snooze /
+     * dismiss / done} answer ok and do nothing); {@code relay.widget.relevance} is {@code relevance} when given (a face,
+     * a verdict at another time), else the live one.
+     */
+    AppWebPage.NativeHandler snapshotHandler(final JsonObject relevance) {
         final AppWebPage.NativeHandler inner = env.nativeHandler();
         return new AppWebPage.NativeHandler() {
             @Override
             public void request(AppWebPage.NativeCall call) {
+                if (call.op.equals("relevance")) {
+                    JsonObject request = call.message != null && call.message.has("request") && call.message.get("request").isJsonObject()
+                            ? call.message.getAsJsonObject("request") : new JsonObject();
+                    String op = Util.str(request, "op");
+                    if ("widget.relevance".equals(op) && relevance != null) {
+                        JsonObject out = new JsonObject();
+                        out.addProperty("ok", true);
+                        out.add("value", relevance.deepCopy());
+                        call.answer(out, null, null);
+                        return;
+                    }
+                    if (!"widget.relevance".equals(op) && !"state.get".equals(op) && !"state.all".equals(op)) {
+                        JsonObject out = new JsonObject();
+                        out.addProperty("ok", true);
+                        out.add("value", com.google.gson.JsonNull.INSTANCE);
+                        call.answer(out, null, null); // nothing a snapshot does is written
+                        return;
+                    }
+                }
                 if (refusedInSnapshot(call.op, call.message)) {
                     JsonObject out = new JsonObject();
                     out.addProperty("ok", false);
@@ -1454,6 +1483,12 @@ public final class WidgetHost {
 
     /** One widget for a bot: a fresh page (never the tile's) in the window-sized back holder, waited ready and settled. Not on main. */
     public Shot snapshotWidget(final String app, final AppManifest.Widget spec, final AppManifest.Size size, final WidgetTheme theme, long timeoutMs) {
+        return snapshotWidget(app, spec, size, theme, timeoutMs, null);
+    }
+
+    /** {@link #snapshotWidget} with {@code relay.widget.relevance} set to {@code relevance} (a face, a verdict at a time). */
+    public Shot snapshotWidget(final String app, final AppManifest.Widget spec, final AppManifest.Size size, final WidgetTheme theme, long timeoutMs,
+                               final JsonObject relevance) {
         long started = SystemClock.elapsedRealtime();
         final int[] px = env.glassSize(size);
         final float density = env.context().getResources().getDisplayMetrics().density;
@@ -1492,7 +1527,7 @@ public final class WidgetHost {
                     public void onUsed() {
                     }
                 });
-                p.setNativeHandler(snapshotHandler());
+                p.setNativeHandler(snapshotHandler(relevance));
                 blockFocus(p.webView());
                 h.addView(p.webView(), new FrameLayout.LayoutParams(px[0], px[1]));
                 made.set(p);

@@ -42,6 +42,8 @@ public final class RelevanceSpec {
     public final Group group;
     /** Widget ids named by {@code visible("…")} literals (dependency order). */
     public final List<String> visibleRefs;
+    /** The lock entry's {@code hash} (16 hex, what Hermes and the bot see); null when the spec did not come from a lock. */
+    public String lockHash;
 
     /** {@code {id, pick, max, order}} (design §2.3). */
     public static final class Group {
@@ -262,9 +264,17 @@ public final class RelevanceSpec {
         private static RelevanceSpec parse(JsonElement entry, JsonElement lockV) {
             // SPEC.md §7: each entry is {hash, spec}; a bare compiled spec reads the same.
             JsonElement spec = entry;
+            String lockHash = null;
             if (entry != null && entry.isJsonObject() && entry.getAsJsonObject().has("spec") && !entry.getAsJsonObject().has("rules")) {
                 spec = entry.getAsJsonObject().get("spec");
+                lockHash = Util.str(entry.getAsJsonObject(), "hash");
             }
+            RelevanceSpec parsed = parseEntry(spec, lockV);
+            parsed.lockHash = lockHash;
+            return parsed;
+        }
+
+        private static RelevanceSpec parseEntry(JsonElement spec, JsonElement lockV) {
             // A spec without its own "v" inherits the lock's.
             if (spec != null && spec.isJsonObject() && !spec.getAsJsonObject().has("v") && lockV != null) {
                 JsonObject copy = spec.getAsJsonObject().deepCopy();

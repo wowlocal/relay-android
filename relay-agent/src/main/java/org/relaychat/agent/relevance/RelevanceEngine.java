@@ -374,6 +374,13 @@ public final class RelevanceEngine {
             }
         }
         // Groups over the batch (the pre-group verdicts are what is cached).
+        Map<String, Relex.Verdict> grouped = groups(ordered, raw, surface);
+        Map<String, Relex.Verdict> out = new LinkedHashMap<String, Relex.Verdict>();
+        for (Target t : targets) out.put(t.key, personal(t, grouped.get(t.key), surface, now, false));
+        return out;
+    }
+
+    private Map<String, Relex.Verdict> groups(List<Target> ordered, Map<String, Relex.Verdict> raw, String surface) {
         List<RelevanceCompose.GroupMember> members = new ArrayList<RelevanceCompose.GroupMember>();
         for (Target t : ordered) {
             RelevanceSpec spec = specOf(t);
@@ -382,10 +389,57 @@ public final class RelevanceEngine {
                         person.pinned(surface, t.key)));
             }
         }
-        Map<String, Relex.Verdict> grouped = members.isEmpty() ? raw : RelevanceCompose.groups(members, raw);
+        return members.isEmpty() ? raw : RelevanceCompose.groups(members, raw);
+    }
+
+    /**
+     * SPEC.md §8: the targets' verdicts as they would be at {@code at} with the real inputs plus {@code with} (events
+     * added, data, state and Hub data replaced), the person's choices and this device's pins. Nothing is cached, watched,
+     * mirrored, reported or told; nothing is written. {@code traceKey}: the target whose rules and lets are traced
+     * ({@link Relex.Verdict#traceRules}); null: none.
+     */
+    public synchronized Map<String, Relex.Verdict> evaluateWith(List<Target> targets, String surface, long at, RelevanceWith with, String traceKey) {
+        RelevanceWith w = with != null ? with : RelevanceWith.NONE;
+        List<Target> ordered = dependencyOrder(targets);
+        Map<String, Relex.Verdict> raw = new LinkedHashMap<String, Relex.Verdict>();
+        Map<String, Object> visibleMap = new LinkedHashMap<String, Object>();
+        for (Target t : ordered) {
+            RelevanceSpec spec = specOf(t);
+            Relex.Verdict v;
+            if (spec == null) {
+                v = Relex.none();
+            } else if (!spec.runnable()) {
+                v = Relex.failOpen(spec.error);
+            } else {
+                Map<String, Object> ctx = context(t, surface, at, visibleMap, w);
+                if (t.key.equals(traceKey)) ctx.put("trace", Boolean.TRUE);
+                try {
+                    v = Relex.evaluate(spec.ir, ctx);
+                } catch (RuntimeException e) {
+                    v = Relex.failOpen("evaluate: " + e);
+                }
+            }
+            raw.put(t.key, v);
+            if (t.app != null && t.widget != null) {
+                Map<String, Object> vm = new LinkedHashMap<String, Object>();
+                vm.put("show", v.show);
+                visibleMap.put(t.app + "/" + t.widget, vm);
+            }
+        }
+        Map<String, Relex.Verdict> grouped = groups(ordered, raw, surface);
         Map<String, Relex.Verdict> out = new LinkedHashMap<String, Relex.Verdict>();
-        for (Target t : targets) out.put(t.key, personal(t, grouped.get(t.key), surface, now));
+        for (Target t : targets) out.put(t.key, personal(t, grouped.get(t.key), surface, at, true));
         return out;
+    }
+
+    /** A substitute compiled spec evaluated on the target's real inputs at {@code at} (widget_snapshot's face). */
+    public synchronized Relex.Verdict evaluateSpec(Target t, Map<String, Object> compiled, String surface, long at) {
+        return Relex.evaluate(compiled, context(t, surface, at, new LinkedHashMap<String, Object>(), RelevanceWith.NONE));
+    }
+
+    /** The spec a target runs (null: none): for explain's {@code spec} field. */
+    public synchronized RelevanceSpec spec(Target t) {
+        return specOf(t);
     }
 
     private static boolean same(Relex.Verdict a, Relex.Verdict b) {
@@ -397,7 +451,7 @@ public final class RelevanceEngine {
     }
 
     /** The person's synced snooze and this device's Show Now, over the rules and the group. */
-    private Relex.Verdict personal(Target t, Relex.Verdict v, String surface, long now) {
+    private Relex.Verdict personal(Target t, Relex.Verdict v, String surface, long now, boolean pure) {
         if ("pin".equals(v.by)) return v;
         Long snoozed = person.snoozedUntil(t.key, now);
         if (snoozed != null) {
@@ -409,7 +463,7 @@ public final class RelevanceEngine {
             return s;
         }
         if (!v.show && ("rule".equals(v.by) || "group".equals(v.by))) {
-            Long shown = person.shownNowUntil(t.key, now);
+            Long shown = pure ? person.shownNowEnd(t.key, now) : person.shownNowUntil(t.key, now);
             if (shown != null) {
                 Relex.Verdict s = v.copy();
                 s.show = true;
@@ -478,7 +532,7 @@ public final class RelevanceEngine {
     private Relex.Verdict rules(Target t, RelevanceSpec spec, String surface, long now, Map<String, Object> visibleMap) {
         if (spec == null) return Relex.none();
         if (!spec.runnable()) return Relex.failOpen(spec.error);
-        Map<String, Object> ctx = context(t, surface, now, visibleMap);
+        Map<String, Object> ctx = context(t, surface, now, visibleMap, RelevanceWith.NONE);
         try {
             return Relex.evaluate(spec.ir, ctx);
         } catch (RuntimeException e) {
@@ -486,21 +540,22 @@ public final class RelevanceEngine {
         }
     }
 
-    Map<String, Object> context(Target t, String surface, long now, Map<String, Object> visibleMap) {
+    Map<String, Object> context(Target t, String surface, long now, Map<String, Object> visibleMap, RelevanceWith w) {
         Map<String, Object> ctx = base(now, surface);
         if (t.app != null) {
-            Object[] d = plain(t.app);
+            Object[] d = w.data(t.app, plain(t.app));
             ctx.put("data", d[0]);
             ctx.put("dataUpdated", d[1]);
-            ctx.put("state", store.state(t.app));
-            ctx.put("events", store.events(t.app));
+            ctx.put("state", w.state(t.app, store.state(t.app)));
+            ctx.put("events", w.events(t.app, store.events(t.app)));
             ctx.put("app", t.app);
         } else if (t.key.startsWith("hub:")) {
             HubSpec h = hubSpecs.get(t.key.substring(4));
-            if (h != null && h.data != null && h.data.isJsonObject()) {
-                ctx.put("data", Relex.fromJson(h.data));
+            JsonElement data = w.hubData(t.key.substring(4), h != null ? h.data : null);
+            if (data != null && data.isJsonObject()) {
+                ctx.put("data", Relex.fromJson(data));
                 Map<String, Object> upd = new LinkedHashMap<String, Object>();
-                for (String k : h.data.getAsJsonObject().keySet()) upd.put(k, (double) h.updatedAt);
+                for (String k : data.getAsJsonObject().keySet()) upd.put(k, (double) (h != null && data == h.data ? h.updatedAt : now));
                 ctx.put("dataUpdated", upd);
             }
         }
@@ -557,16 +612,20 @@ public final class RelevanceEngine {
      * {@code data} = {@code {<slug>: that Hub widget's data}} over the bot's widgets. A bot whose scenes cannot be read,
      * or whose {@code otherwise} is "all", is absent (its widgets compose as without scenes).
      */
-    public synchronized Map<String, RelevanceCompose.ActiveScene> activeScenes() {
+    public Map<String, RelevanceCompose.ActiveScene> activeScenes() {
+        return activeScenes(clock.wallMs(), RelevanceWith.NONE);
+    }
+
+    /** {@link #activeScenes()} at {@code now} with hypothetical Hub data (SPEC.md §8). */
+    public synchronized Map<String, RelevanceCompose.ActiveScene> activeScenes(long now, RelevanceWith w) {
         Map<String, RelevanceCompose.ActiveScene> out = new LinkedHashMap<String, RelevanceCompose.ActiveScene>();
-        long now = clock.wallMs();
         for (Map.Entry<String, RelevanceSpec.Scenes> en : scenes.entrySet()) {
             RelevanceSpec.Scenes s = en.getValue();
             if (s.error != null) continue;
             Map<String, Object> ctx = base(now, "hub");
             Map<String, Object> data = new LinkedHashMap<String, Object>();
             for (Map.Entry<String, HubSpec> h : hubSpecs.entrySet()) {
-                if (en.getKey().equals(h.getValue().bot)) data.put(h.getValue().slug, Relex.fromJson(h.getValue().data));
+                if (en.getKey().equals(h.getValue().bot)) data.put(h.getValue().slug, Relex.fromJson(w.hubData(h.getKey(), h.getValue().data)));
             }
             ctx.put("data", data);
             Relex.SceneOutcome o = Relex.evaluateScenes(s.compiled, ctx);
