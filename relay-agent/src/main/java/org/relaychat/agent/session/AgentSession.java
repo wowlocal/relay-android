@@ -117,6 +117,8 @@ public final class AgentSession implements PluginEvents.Listener {
     static final Set<String> READ_ONLY = new HashSet<String>(Arrays.asList("snapshot", "status", "extract", "screenshot", "console", "page_text", "close"));
     /** What a device in the background (or not showing this account) still claims (§8.9). */
     static final Set<String> BACKGROUND = new HashSet<String>(Arrays.asList("page_text", "app_report"));
+    /** Offscreen snapshots (docs/relay-widget-snapshot.md): claimed at once, no task page, no queue, nothing shown. */
+    static final Set<String> SNAPSHOTS = new HashSet<String>(Arrays.asList("widget_snapshot", "app_snapshot", "chat_widget_snapshot"));
 
     public static final String CONSENT_DETAIL = "It will open pages, read them and tap and type on them in Relay's browser. Its page reads leave out what you type into password fields. You can take the page over or stop it at any time.";
 
@@ -914,7 +916,7 @@ public final class AgentSession implements PluginEvents.Listener {
         // that holds the task's page wins it (several devices of one person).
         // Never for page_text and status (they need no task page: the person's browser, the task list).
         final boolean defer = !command.task.isEmpty() && !command.action.equals("open") && !command.action.equals("navigate")
-                && !command.action.equals("page_text") && !command.action.equals("status")
+                && !command.action.equals("page_text") && !command.action.equals("status") && !SNAPSHOTS.contains(command.action)
                 && !holdsPage(command.taskKey());
         claimsInFlight++;
         try {
@@ -928,6 +930,93 @@ public final class AgentSession implements PluginEvents.Listener {
         } catch (RuntimeException e) {
             claimsInFlight--;
         }
+    }
+
+    /** light / dark / both (the default) → the themes to render; null for anything else. */
+    public static boolean[] snapshotThemes(String value) {
+        String v = value == null ? "both" : value.trim().toLowerCase(java.util.Locale.ROOT);
+        if (v.equals("light")) return new boolean[]{false};
+        if (v.equals("dark")) return new boolean[]{true};
+        if (v.equals("both") || v.isEmpty()) return new boolean[]{false, true};
+        return null;
+    }
+
+    /**
+     * {@code widget_snapshot {app, widget?, size?, theme?, version?}} and {@code app_snapshot {app, path?, theme?, full?,
+     * version?}} (iOS {@code AgentBrowserSession.runSnapshot}); {@code chat_widget_snapshot} is unsupported here. Only the
+     * app's own bot. A lane thread.
+     */
+    AgentResult runSnapshot(AgentCommand command) {
+        long started = clock.elapsedMs();
+        AgentResult result = snapshotResult(command);
+        result.extra.addProperty("rendered_on", "phone");
+        JsonObject device = new JsonObject();
+        device.addProperty("model", "Android");
+        result.extra.add("device", device);
+        result.extra.addProperty("total_ms", clock.elapsedMs() - started);
+        return result;
+    }
+
+    private AgentResult snapshotResult(AgentCommand command) {
+        if (command.action.equals("chat_widget_snapshot")) {
+            return AgentResult.failure("unsupported", "this device (Relay for Android) does not run Telegram-format chat widgets");
+        }
+        String raw = command.string("app");
+        String appId = raw != null ? raw.trim().toLowerCase(java.util.Locale.ROOT) : "";
+        if (appId.isEmpty()) return AgentResult.failure("bad_args", command.action + " needs app (the app id)");
+        AgentHost.Apps a = apps;
+        if (a == null) return AgentResult.failure("unsupported", "this Relay has no bot apps");
+        if (a.botOf(appId) == null) a.pull(command.action + " " + appId);
+        String bot = a.botOf(appId);
+        if (bot == null) return AgentResult.failure("app_not_found", "the device has no app " + appId + " (deleted, or not this person's)");
+        if (!bot.equals(command.botUserId)) return AgentResult.failure("not_your_app", appId + " was made by another bot");
+        String version = command.string("version");
+        if (version != null && !version.isEmpty()) a.ensureVersion(appId, version);
+        String cached = a.cachedVersion(appId);
+        if (cached == null || cached.isEmpty()) return AgentResult.failure("version_not_cached", "the device has no version of " + appId + " yet");
+        boolean[] darks = snapshotThemes(command.string("theme"));
+        if (darks == null) return AgentResult.failure("bad_args", "theme is light, dark or both");
+        AgentHost.Snapshot shot;
+        if (command.action.equals("app_snapshot")) {
+            if (!a.hasPage(appId)) return AgentResult.failure("no_page", appId + " is a widget-only app (relay.json page: false): widget_snapshot shows its widgets");
+            String path = command.string("path");
+            if (path == null || path.isEmpty()) path = "/";
+            if (!path.startsWith("/")) path = "/" + path;
+            Boolean full = command.bool("full");
+            shot = a.appSnapshot(appId, path, darks, full != null && full, 8_000);
+        } else {
+            String size = command.string("size");
+            if (size != null && !size.isEmpty() && !size.matches("[sml]")) return AgentResult.failure("bad_args", "size is s, m or l");
+            shot = a.widgetSnapshot(appId, command.string("widget"), size == null || size.isEmpty() ? null : size, darks, 5_000);
+        }
+        if (shot == null) return AgentResult.failure("unsupported", "this Relay cannot render " + command.action);
+        if (shot.report.has("error")) {
+            return AgentResult.failure(shot.report.get("error").getAsString(), shot.report.has("detail") ? shot.report.get("detail").getAsString() : command.action + " failed");
+        }
+        boolean ok = shot.png != null;
+        if (ok && shot.report.has("widgets")) {
+            // As iOS: ok when at least one widget rendered (the picture still comes back with the reasons).
+            boolean any = false;
+            for (com.google.gson.JsonElement w : shot.report.getAsJsonArray("widgets")) {
+                if (w.isJsonObject() && w.getAsJsonObject().has("rendered") && w.getAsJsonObject().get("rendered").getAsBoolean()) any = true;
+            }
+            ok = any;
+        }
+        AgentResult result = ok ? AgentResult.ok("rendered " + appId + " offscreen (nothing shown on the person's screen)")
+                : AgentResult.failure("not_rendered", "nothing rendered");
+        if (shot.png != null) {
+            result.imageJpeg = shot.png;
+            result.imageMime = "image/png";
+            JsonArray size = new JsonArray();
+            size.add(shot.width);
+            size.add(shot.height);
+            result.extra.add("image_size", size);
+        }
+        for (Map.Entry<String, com.google.gson.JsonElement> e : shot.report.entrySet()) result.extra.add(e.getKey(), e.getValue());
+        if (shot.report.has("widgets")) result.outcome += "; " + describeWidgets(shot.report.getAsJsonArray("widgets"));
+        result.extra.addProperty("app", appId);
+        result.extra.addProperty("version", cached);
+        return result;
     }
 
     /** Session thread: this device holds a live page of the task. */
@@ -1036,6 +1125,12 @@ public final class AgentSession implements PluginEvents.Listener {
             features.add("tasks");
             body.add("features", features);
         }
+        // Offscreen snapshots (docs/relay-widget-snapshot.md): plugin 0.11.0 refuses them to a device that does not
+        // list them. No chat widgets on Android (chat_widget_snapshot goes to the person's iPhone or the bot's Mac).
+        JsonArray features = body.has("features") ? body.getAsJsonArray("features") : new JsonArray();
+        features.add("widget_snapshot");
+        features.add("app_snapshot");
+        body.add("features", features);
         byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
         long started = clock.elapsedMs();
         long delay = timing.ackFirstDelayMs;
@@ -1111,6 +1206,34 @@ public final class AgentSession implements PluginEvents.Listener {
                             public void run() {
                                 note("page_text " + command.botUsername + ": " + (result.ok ? result.extraString("source") : result.error));
                                 deliver(pageTextResult(command, result), command);
+                            }
+                        });
+                    }
+                });
+            } catch (RuntimeException ignore) {
+                // shut down
+            }
+            return;
+        }
+        if (SNAPSHOTS.contains(command.action)) {
+            // A bot's offscreen look at its app or widgets: no prompt, no queue, no task page; on its own lane.
+            store.setPhase(CommandStore.Phase.EXECUTING, command);
+            try {
+                textLane.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        AgentResult r;
+                        try {
+                            r = runSnapshot(command);
+                        } catch (Throwable t) {
+                            r = AgentResult.failure("action_failed", "the device failed to render the snapshot: " + t);
+                        }
+                        final AgentResult result = r;
+                        post(new Runnable() {
+                            @Override
+                            public void run() {
+                                note("snapshot " + command.action + " " + command.botUsername + ": " + (result.ok ? "ok" : result.error));
+                                deliver(result, command);
                             }
                         });
                     }
