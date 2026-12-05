@@ -21,6 +21,20 @@ import java.util.Map;
 public final class RelevanceSync {
     public static final int BATCH = 50;
     public static final int TIMEOUT_MS = 20_000;
+    /** The plugin's target keys (server/relevance.go): anything else is refused with 400, so it stays on this device. */
+    public static final java.util.regex.Pattern TARGET = java.util.regex.Pattern.compile(
+            "^(widget:[a-z0-9-]{1,40}/[A-Za-z0-9_-]{1,40}|app:[a-z0-9-]{1,40}|hub:[a-z0-9]{26}\\.[a-z0-9-]{1,30})$");
+
+    public static boolean syncable(String target) {
+        return target != null && TARGET.matcher(target).matches();
+    }
+
+    /** The members of an object whose keys are plugin targets. */
+    static JsonObject targetsOnly(JsonElement o) {
+        JsonObject out = new JsonObject();
+        if (o != null && o.isJsonObject()) for (Map.Entry<String, JsonElement> en : o.getAsJsonObject().entrySet()) if (syncable(en.getKey())) out.add(en.getKey(), en.getValue());
+        return out;
+    }
 
     private final PluginTransport transport;
     private final RelevanceStore store;
@@ -178,9 +192,15 @@ public final class RelevanceSync {
     public boolean pushPerson() {
         if (!person.dirty()) return true;
         JsonObject sent = person.syncPayload();
-        JsonObject body = sent.deepCopy();
+        JsonObject body = new JsonObject();
         body.addProperty("device", store.device());
+        body.add("targets", targetsOnly(sent.get("targets")));
         PluginTransport.Response r = call("PUT", "v1/relevance/person", body);
+        if (r != null && r.status == 400) {
+            note("person: 400 " + r.text());
+            person.synced(sent); // never accepted as it is: do not loop on it
+            return true;
+        }
         if (!ok(r)) return false;
         person.synced(sent);
         JsonElement p = r.json().get("person");
@@ -197,7 +217,7 @@ public final class RelevanceSync {
         if (!ok(r)) return false;
         JsonObject o = r.json();
         JsonElement p = o.get("person");
-        if (p != null && p.isJsonObject()) person.merge(p.getAsJsonObject());
+        if (p != null && p.isJsonObject()) person.mergeFull(p.getAsJsonObject());
         JsonElement devices = o.get("devices");
         if (devices != null && devices.isJsonArray()) store.mergeCounters(devices.getAsJsonArray());
         boolean all = true;
@@ -243,11 +263,18 @@ public final class RelevanceSync {
      */
     public boolean pushReport(String deviceName, boolean force) {
         JsonObject report = engine.deviceReport(deviceName);
+        report.add("verdicts", targetsOnly(report.get("verdicts")));
+        report.add("shown_now", targetsOnly(report.get("shown_now")));
+        if (report.has("counters")) report.add("counters", targetsOnly(report.get("counters")));
+        JsonArray pins = new JsonArray();
+        for (JsonElement p : report.getAsJsonArray("pins")) if (p.isJsonPrimitive() && syncable(p.getAsString())) pins.add(p);
+        report.add("pins", pins);
         String text = Util.toJson(report);
         synchronized (this) {
             if (!force && text.equals(lastReport)) return true;
         }
         PluginTransport.Response r = call("PUT", "v1/relevance/device", report);
+        if (r != null && r.status == 400) note("report: 400 " + r.text());
         if (!ok(r)) return false;
         synchronized (this) {
             lastReport = text;

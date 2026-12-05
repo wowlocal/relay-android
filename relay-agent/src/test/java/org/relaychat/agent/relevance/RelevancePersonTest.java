@@ -85,7 +85,7 @@ public class RelevancePersonTest {
         assertEquals(T0, w.get("t").getAsLong());
         p.endSnooze("hub:weather");
         assertNull(p.snoozedUntil("hub:weather", T0));
-        assertTrue(p.syncPayload().getAsJsonObject("targets").getAsJsonObject("hub:weather").get("snoozed_until").isJsonNull());
+        assertTrue(p.syncPayload().getAsJsonObject("targets").getAsJsonObject("hub:weather").get("snoozed_until").getAsLong() == 0);
         p.synced(sent); // what was sent is no longer current: still dirty
         assertTrue(p.dirty());
         p.synced(p.syncPayload());

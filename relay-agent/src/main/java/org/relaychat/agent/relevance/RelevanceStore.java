@@ -611,7 +611,9 @@ public final class RelevanceStore {
         for (JsonElement el : devices) {
             if (!el.isJsonObject()) continue;
             JsonObject d = el.getAsJsonObject();
+            // GET /v1/relevance lists {device: {id, name, form, platform, tz}, counters, …}; a bare id reads the same.
             String id = Util.str(d, "device");
+            if (id == null && d.get("device") != null && d.get("device").isJsonObject()) id = Util.str(d.getAsJsonObject("device"), "id");
             JsonElement c = d.get("counters");
             if (id == null || id.equals(device) || c == null || !c.isJsonObject()) continue;
             next.add(id, c.deepCopy());

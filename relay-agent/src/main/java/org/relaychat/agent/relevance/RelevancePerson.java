@@ -297,7 +297,7 @@ public final class RelevancePerson {
 
     /**
      * {@code {targets: {"<target>": {snoozed_until: ms | null, show_less: 0..3, t}}}} for {@code PUT
-     * /v1/relevance/person} (SPEC.md §7; the transport adds {@code device}). An ended snooze is sent as null.
+     * /v1/relevance/person} (SPEC.md §7; the transport adds {@code device}). An ended snooze is sent as 0.
      */
     public synchronized JsonObject syncPayload() {
         JsonObject targets = new JsonObject();
@@ -308,8 +308,8 @@ public final class RelevancePerson {
             long t = 0;
             long[] s = snoozes.get(k);
             if (s != null) {
-                if (s[0] > 0) o.addProperty("snoozed_until", s[0]);
-                else o.add("snoozed_until", com.google.gson.JsonNull.INSTANCE);
+                // An ended snooze is sent as 0 (an instant already past): plugins before 90846655db ignore null.
+                o.addProperty("snoozed_until", Math.max(0, s[0]));
                 t = Math.max(t, s[1]);
             }
             long[] l = less.get(k);
@@ -365,6 +365,37 @@ public final class RelevancePerson {
                 }
             }
             if (any) touched.add(en.getKey());
+        }
+        if (touched.isEmpty()) return;
+        save();
+        Listener l = listener;
+        if (l != null) for (String t : touched) l.changed(t);
+    }
+
+    /**
+     * A full read ({@code GET /v1/relevance}'s {@code person}): {@link #merge}, and since the plugin leaves ended snoozes
+     * and cleared targets out of reads, a synced choice about a plugin target the record no longer lists is cleared here
+     * too, unless a change of this device's still waits to be sent.
+     */
+    public synchronized void mergeFull(JsonObject person) {
+        if (person == null) return;
+        merge(person);
+        if (dirty) return;
+        JsonElement targets = person.get("targets");
+        java.util.Set<String> listed = targets != null && targets.isJsonObject() ? targets.getAsJsonObject().keySet() : new java.util.HashSet<String>();
+        List<String> touched = new ArrayList<String>();
+        long now = clock.wallMs();
+        for (Map.Entry<String, long[]> en : snoozes.entrySet()) {
+            if (en.getValue()[0] > now && !listed.contains(en.getKey()) && RelevanceSync.syncable(en.getKey())) {
+                en.getValue()[0] = 0;
+                touched.add(en.getKey());
+            }
+        }
+        for (Map.Entry<String, long[]> en : less.entrySet()) {
+            if (en.getValue()[0] > 0 && !listed.contains(en.getKey()) && RelevanceSync.syncable(en.getKey())) {
+                en.getValue()[0] = 0;
+                if (!touched.contains(en.getKey())) touched.add(en.getKey());
+            }
         }
         if (touched.isEmpty()) return;
         save();

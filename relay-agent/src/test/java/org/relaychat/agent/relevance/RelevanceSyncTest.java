@@ -31,6 +31,7 @@ import static org.junit.Assert.assertTrue;
 /** The sync with a fake plugin that follows SPEC.md §7 (0.13.1), and the account's wiring to the apps cache. */
 public class RelevanceSyncTest {
     static final long T0 = 1_796_450_400_000L;
+    static final String BOT = "abcdefghijklmnopqrstuvwxyz";
     final ManualClock clock = new ManualClock(T0);
 
     /** The plugin's relevance routes, in memory: one app log per app, state, the person's record, device reports. */
@@ -222,25 +223,38 @@ public class RelevanceSyncTest {
     @Test
     public void personChoicesAndCountersSyncAcrossDevices() {
         RelevanceAccount phone = account("phone");
-        phone.engine.snooze(RelevanceEngine.Target.hub("bot1", "notes", "Notes", "s"), T0 + 3_600_000);
+        phone.engine.snooze(RelevanceEngine.Target.hub(BOT, "notes", "Notes", "s"), T0 + 3_600_000);
         phone.person.showLess("widget:coffee/buy");
         assertTrue(phone.sync("Pixel", "test"));
         assertFalse(phone.person.dirty());
-        JsonObject t = plugin.person.getAsJsonObject("targets").getAsJsonObject("hub:bot1.notes");
+        JsonObject t = plugin.person.getAsJsonObject("targets").getAsJsonObject("hub:" + BOT + ".notes");
         assertEquals(T0 + 3_600_000, t.get("snoozed_until").getAsLong());
         // A second device (another file store) reads them back.
         FileStore.Memory other = new FileStore.Memory();
         RelevanceAccount tablet = new RelevanceAccount(other, "acc", "tablet", clock, plugin, new AppCache(other, "acc"), TimeZone.getTimeZone("Europe/Moscow"));
         assertTrue(tablet.sync("Tab", "test"));
-        assertEquals(Long.valueOf(T0 + 3_600_000), tablet.person.snoozedUntil("hub:bot1.notes", T0));
+        assertEquals(Long.valueOf(T0 + 3_600_000), tablet.person.snoozedUntil("hub:" + BOT + ".notes", T0));
         assertEquals(1, tablet.person.lessLevel("widget:coffee/buy"));
+        // The phone ends the snooze; the plugin leaves cleared targets out of reads, and the tablet clears it too.
+        phone.engine.endSnooze(RelevanceEngine.Target.hub(BOT, "notes", "Notes", "s"));
+        assertTrue(phone.sync("Pixel", "test"));
+        plugin.person.getAsJsonObject("targets").remove("hub:" + BOT + ".notes");
+        assertTrue(tablet.sync("Tab", "test"));
+        assertNull(tablet.person.snoozedUntil("hub:" + BOT + ".notes", T0));
+        // A choice about something that is not a plugin target stays on the device and never blocks the rest.
+        phone.person.snooze("hub:not-a-bot.x", T0 + 1000);
+        assertTrue(phone.sync.pushPerson());
+        assertFalse(plugin.person.getAsJsonObject("targets").has("hub:not-a-bot.x"));
         // Counters: the phone's report carries them; the plugin lists them for the tablet.
         phone.store.recordSeen("coffee", "buy");
         clock.advance(RelevanceStore.COUNTERS_EVERY_MS);
         assertTrue(phone.sync("Pixel", "test"));
         JsonObject counters = plugin.reports.get(plugin.reports.size() - 1).getAsJsonObject("counters");
         JsonObject dev = new JsonObject();
-        dev.addProperty("device", "phone");
+        JsonObject id = new JsonObject();
+        id.addProperty("id", "phone");
+        id.addProperty("name", "Pixel");
+        dev.add("device", id); // as GET /v1/relevance lists it
         dev.add("counters", counters);
         plugin.otherDevices.add(dev);
         assertTrue(tablet.sync("Tab", "test"));
