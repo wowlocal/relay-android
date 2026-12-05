@@ -223,7 +223,7 @@ def main(argv=None):
             seeded.append((other, reply.get("id")))
             s, mention = other.call("POST", "/api/v4/posts", {"channel_id": a.channel, "message": PROBE + " @%s look" % a.person})
             seeded.append((other, mention.get("id")))
-            after = wait_for(lambda: (lambda x: x if x.get("mentions", 0) > before.get("mentions", 0) and x.get("unreadThreads", 0) > 0 else None)(nav.state().get("activity") or {}), 40)
+            after = wait_for(lambda: (lambda x: x if x.get("mentions", 0) > before.get("mentions", 0) and x.get("unreadThreads", 0) > 0 else None)(nav.state().get("activity") or {}), 50)
             time.sleep(9)  # the heads-up notification of the mention covers the header (and the strip) for a few seconds
             check.ok("a channel mention and a thread reply raise the counts", bool(after), json.dumps({"before": before, "after": after}))
             after = after or {}

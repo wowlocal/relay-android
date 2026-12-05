@@ -58,6 +58,8 @@ public class RelayPostListActivity extends UniversalFragment implements MainTabs
     private android.widget.FrameLayout stripBox;
     /** Nav (§2): mentions newer than their channel's last_viewed_at (dot), listed first. */
     private final java.util.Set<MessageObject> unread = new java.util.HashSet<>();
+    /** The rows as the server listed them (newest first). */
+    private final java.util.ArrayList<MessageObject> serverOrder = new java.util.ArrayList<>();
 
     @Override
     public void setActivityHost(org.telegram.relay.nav.RelayActivityTab host) {
@@ -76,23 +78,22 @@ public class RelayPostListActivity extends UniversalFragment implements MainTabs
     /** Marks and orders the rows by unread (§2: rows newer than their channel's last_viewed_at first). True when changed. */
     private boolean applyUnread() {
         java.util.Set<MessageObject> now = new java.util.HashSet<>();
-        for (MessageObject m : messages) {
+        for (MessageObject m : serverOrder) {
             long viewed = org.telegram.relay.bridge.RelayMentions.lastViewedAt(currentAccount, m.getDialogId());
             if (viewed >= 0 && m.messageOwner != null && m.messageOwner.date * 1000L > viewed) now.add(m);
         }
         boolean changed = !now.equals(unread);
         unread.clear();
         unread.addAll(now);
-        if (!unread.isEmpty()) {
-            java.util.ArrayList<MessageObject> first = new java.util.ArrayList<>();
-            java.util.ArrayList<MessageObject> rest = new java.util.ArrayList<>();
-            for (MessageObject m : messages) (unread.contains(m) ? first : rest).add(m);
-            first.addAll(rest);
-            if (!first.equals(messages)) {
-                messages.clear();
-                messages.addAll(first);
-                changed = true;
-            }
+        // Always from the server's order: unread first, then the rest (a row read since goes back to its place).
+        java.util.ArrayList<MessageObject> first = new java.util.ArrayList<>();
+        java.util.ArrayList<MessageObject> rest = new java.util.ArrayList<>();
+        for (MessageObject m : serverOrder) (unread.contains(m) ? first : rest).add(m);
+        first.addAll(rest);
+        if (!first.equals(messages)) {
+            messages.clear();
+            messages.addAll(first);
+            changed = true;
         }
         return changed;
     }
@@ -200,6 +201,8 @@ public class RelayPostListActivity extends UniversalFragment implements MainTabs
                 }
                 org.telegram.relay.RelayConfig.log("RelayA7b", "A7B list " + (mode == MODE_SAVED ? "saved" : "mentions") + " n=" + messages.size() + " items=[" + ids + "]");
             }
+            serverOrder.clear();
+            serverOrder.addAll(messages);
             if (activityHost != null) {
                 applyUnread();
             }

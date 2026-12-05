@@ -142,6 +142,8 @@ public class RelayHubTileView extends View {
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         avatar.onDetachedFromWindow();
+        AndroidUtilities.cancelRunOnUIThread(longPress);
+        down = false;
     }
 
     @Override

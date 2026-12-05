@@ -116,8 +116,25 @@ public final class HubLayout {
         lastMoveAt = Math.max(0, Util.num(o, "lastMoveAt", 0));
     }
 
+    /** Where the file is written; null: at once on the caller's thread (tests). The app gives a disk lane (main thread). */
+    private java.util.concurrent.Executor writer;
+
+    public synchronized void setWriter(java.util.concurrent.Executor writer) {
+        this.writer = writer;
+    }
+
     private void save() {
-        files.write(path, Util.toBytes(toJson()));
+        final byte[] bytes = Util.toBytes(toJson());
+        if (writer == null) {
+            files.write(path, bytes);
+            return;
+        }
+        writer.execute(new Runnable() {
+            @Override
+            public void run() {
+                files.write(path, bytes);
+            }
+        });
     }
 
     /** Move to Top: the id goes first among the moved, and above every widget seen so far. */

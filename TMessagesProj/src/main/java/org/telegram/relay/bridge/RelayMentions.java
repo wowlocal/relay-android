@@ -29,6 +29,7 @@ public final class RelayMentions {
     private static final boolean[] known = new boolean[16];
     private static final Runnable[] pending = new Runnable[16];
     private static final Runnable[] trailing = new Runnable[16];
+    private static final Runnable[] aged = new Runnable[16];
     /** Per account: dialog id → the channel's last_viewed_at (ms), from the last computation (the Mentions rows' unread). */
     @SuppressWarnings("unchecked")
     private static final java.util.Map<Long, Long>[] viewed = new java.util.Map[16];
@@ -58,10 +59,35 @@ public final class RelayMentions {
         return v != null ? v : -1;
     }
 
-    /** Recomputes in {@code delayMs} (the chat list's counters changed, the tab showed); one pending per account. UI thread. */
+    /** The sidebar snapshot may be this old for the count (a reload is 4 full calls): at most one per 30 s while messages flow. */
+    static final long MAX_AGE_MS = 30_000;
+
+    /**
+     * Recomputes in {@code delayMs} (a new message, the tab showed); one pending per account. The snapshot is reused
+     * for up to {@link #MAX_AGE_MS} (a read anywhere invalidates it, so reads are fresh), and a recompute follows once
+     * it has aged out, so a new mention counts within about 30 s. UI thread.
+     */
     public static void refreshSoon(final int account, long delayMs) {
+        refresh(account, delayMs, false);
+    }
+
+    /** A read here or on another device (channel_viewed): recomputed now and once more 6 s later (the server's counters settle). */
+    public static void refreshAfterRead(final int account) {
+        refresh(account, 1500, true);
+    }
+
+    private static void refresh(final int account, long delayMs, final boolean read) {
         if (!RelayConfig.ENABLED || account < 0 || account >= totals.length) {
             return;
+        }
+        if (read) {
+            if (trailing[account] != null) AndroidUtilities.cancelRunOnUIThread(trailing[account]);
+            final Runnable again = () -> {
+                trailing[account] = null;
+                compute(account);
+            };
+            trailing[account] = again;
+            AndroidUtilities.runOnUIThread(again, 6_000 + Math.max(0, delayMs));
         }
         if (pending[account] != null) {
             return;
@@ -69,11 +95,15 @@ public final class RelayMentions {
         Runnable r = () -> {
             pending[account] = null;
             compute(account);
-            // Once more a little later: the sidebar snapshot may predate the event (it is reused for up to 5 s).
-            if (trailing[account] != null) AndroidUtilities.cancelRunOnUIThread(trailing[account]);
-            final Runnable again = () -> compute(account);
-            trailing[account] = again;
-            AndroidUtilities.runOnUIThread(again, 6_000);
+            // The snapshot may predate this message: once more when it has aged out (one per account).
+            if (aged[account] == null) {
+                final Runnable later = () -> {
+                    aged[account] = null;
+                    compute(account);
+                };
+                aged[account] = later;
+                AndroidUtilities.runOnUIThread(later, MAX_AGE_MS + 1_000);
+            }
         };
         pending[account] = r;
         AndroidUtilities.runOnUIThread(r, Math.max(0, delayMs));
@@ -89,11 +119,12 @@ public final class RelayMentions {
             final java.util.Map<Long, Long> lastViewed = new java.util.HashMap<>();
             try {
                 RelayDirectory directory = RelayReadPath.of(relayAccount).directory;
-                RelayDirectory.Snapshot snapshot = directory.get(5_000);
+                RelayDirectory.Snapshot snapshot = directory.get(MAX_AGE_MS);
                 sum = MentionTotals.total(snapshot.channels.values(), snapshot.members, snapshot.collapsedThreads);
                 for (org.telegram.relay.mattermost.model.Channel channel : snapshot.channels.values()) {
                     org.telegram.relay.mattermost.model.ChannelMember member = snapshot.members.get(channel.id);
-                    long dialogId = member != null ? directory.dialogId(channel) : 0;
+                    // Only the channels that count (no DMs, no GMs): the Mentions rows' dots stay within the badge's N.
+                    long dialogId = member != null && !channel.isDirect() && !channel.isGroup() ? directory.dialogId(channel) : 0;
                     if (dialogId != 0) lastViewed.put(dialogId, member.lastViewedAt);
                 }
             } catch (Throwable t) {

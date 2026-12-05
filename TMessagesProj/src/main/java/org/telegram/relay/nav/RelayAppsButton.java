@@ -135,6 +135,12 @@ public class RelayAppsButton extends View {
     }
 
     @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        AndroidUtilities.cancelRunOnUIThread(longPress);
+    }
+
+    @Override
     public boolean performClick() {
         super.performClick();
         if (listener != null) listener.onTap(this);

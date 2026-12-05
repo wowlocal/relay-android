@@ -93,8 +93,15 @@ public final class RelayAppsLauncher {
     // MARK: The menus
 
     /** The launcher menu at {@code anchor} (the Apps button, the composer's Apps icon). */
-    public static boolean show(final BaseFragment fragment, View anchor, String from) {
+    public static boolean show(final BaseFragment fragment, final View anchor, final String from) {
         if (fragment == null || anchor == null || fragment.getParentActivity() == null) return false;
+        preparePeeks(apps(fragment.getCurrentAccount()), () -> {
+            if (fragment.getParentActivity() != null && anchor.isAttachedToWindow()) showNow(fragment, anchor, from);
+        });
+        return true;
+    }
+
+    private static void showNow(final BaseFragment fragment, View anchor, String from) {
         final RelayApps apps = apps(fragment.getCurrentAccount());
         dismiss();
         rows.clear();
@@ -131,7 +138,7 @@ public final class RelayAppsLauncher {
             }
         }
         if (any) o.addGap();
-        if (org.telegram.relay.hub.RelayHub.available(fragment.getCurrentAccount())) {
+        if (org.telegram.relay.hub.RelayHub.reachable(fragment.getCurrentAccount())) {
             o.add(R.drawable.msg_go_down, LocaleController.getString(R.string.RelayLauncherHub), () -> org.telegram.relay.hub.RelayHub.openPanel(fragment, "launcher"));
             noteLast(o, "hub", LocaleController.getString(R.string.RelayLauncherHub), null, null);
         }
@@ -141,17 +148,28 @@ public final class RelayAppsLauncher {
         shown = o;
         shownFrom = from;
         o.setOnDismiss(() -> {
-            if (shown == o) shown = null;
+            if (shown == o) {
+                shown = null;
+                rows.clear(); // the rows hold the menu's views (and the activity)
+            }
         });
         o.show();
-        return true;
     }
 
     /** The bot's menu at the Apps pill (a bot's DM). One app and no widgets: opens it at once. */
-    public static boolean showBot(final ChatActivity chat, final View anchor, String botUserId) {
+    public static boolean showBot(final ChatActivity chat, final View anchor, final String botUserId) {
         if (chat == null || anchor == null || chat.getParentActivity() == null) return false;
         final RelayApps apps = apps(chat.getCurrentAccount());
         if (apps == null) return false;
+        preparePeeks(apps, () -> {
+            if (chat.getParentActivity() != null && anchor.isAttachedToWindow()) showBotNow(chat, anchor, botUserId);
+        });
+        return true;
+    }
+
+    private static void showBotNow(final ChatActivity chat, final View anchor, String botUserId) {
+        final RelayApps apps = apps(chat.getCurrentAccount());
+        if (apps == null) return;
         List<AppSummary> bot = botApps(apps, botUserId);
         List<String[]> peeks = new ArrayList<>();
         LayoutState layout = apps.sync.layout();
@@ -169,7 +187,7 @@ public final class RelayAppsLauncher {
         }
         if (withPage.size() == 1 && peeks.isEmpty()) {
             open(chat, apps, withPage.get(0).id, null, anchor);
-            return true;
+            return;
         }
         dismiss();
         rows.clear();
@@ -185,10 +203,50 @@ public final class RelayAppsLauncher {
         shown = o;
         shownFrom = FROM_PILL;
         o.setOnDismiss(() -> {
-            if (shown == o) shown = null;
+            if (shown == o) {
+                shown = null;
+                rows.clear();
+            }
         });
         o.show();
-        return true;
+    }
+
+    private static final java.util.concurrent.ExecutorService DECODE = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "launcher-peeks");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /**
+     * The peeks' pictures off the main thread: the snapshots on disk of the candidate widgets (recent ones, then the
+     * tab's) that the live host has not in memory are decoded first; then {@code then} builds the menu (main thread).
+     */
+    private static void preparePeeks(RelayApps apps, Runnable then) {
+        if (apps == null) {
+            then.run();
+            return;
+        }
+        List<String[]> candidates = new ArrayList<>(apps.recents.widgets());
+        for (GridItem item : apps.sync.layout().items) {
+            if (candidates.size() >= 8) break;
+            if (item.type == GridItem.Type.WIDGET && !contains(candidates, item.app, item.widget)) candidates.add(new String[]{item.app, item.widget});
+        }
+        final List<File> files = new ArrayList<>();
+        for (String[] w : candidates) {
+            if (!opens(apps, w[0], w[1])) continue;
+            WidgetKey key = apps.widgets.find(w[0], w[1], null);
+            if (key != null && apps.widgets.snapshot(key) != null) continue;
+            File f = snapshotFile(apps, w[0], w[1]);
+            if (f != null && peeks.get(peekKey(f)) == null) files.add(f);
+        }
+        if (files.isEmpty()) {
+            then.run();
+            return;
+        }
+        DECODE.execute(() -> {
+            for (File f : files) decodePeek(f);
+            AndroidUtilities.runOnUIThread(then);
+        });
     }
 
     private static void style(ItemOptions o, BaseFragment fragment, boolean fromBar) {
@@ -303,23 +361,30 @@ public final class RelayAppsLauncher {
         WidgetKey key = apps.widgets.find(app, widget, null);
         Bitmap b = key != null ? apps.widgets.snapshot(key) : null;
         if (b != null) return b;
+        File png = snapshotFile(apps, app, widget);
+        return png != null ? peeks.get(peekKey(png)) : null; // decoded off the main thread (preparePeeks)
+    }
+
+    /** The widget's snapshot on disk (any size, the current theme), or null. */
+    static File snapshotFile(RelayApps apps, String app, String widget) {
         String theme = apps.widgets.theme() != null ? apps.widgets.theme().name() : "light";
         File dir = new File(new File(new File(new File(ApplicationLoader.applicationContext.getFilesDir(), "relay-apps"), RelayApps.safe(apps.userId)), app), "widgets");
         for (String size : new String[]{"s", "m", "l"}) {
             File png = new File(dir, widget + "-" + size + "-" + theme + ".png");
-            if (png.exists()) {
-                Bitmap d = decodePeek(png);
-                if (d != null) return d;
-            }
+            if (png.exists()) return png;
         }
         return null;
+    }
+
+    private static String peekKey(File png) {
+        return png.getPath() + "@" + png.lastModified();
     }
 
     /** Decoded peeks by file + mtime (a few, downsampled to the peek's width). */
     private static final android.util.LruCache<String, Bitmap> peeks = new android.util.LruCache<>(6);
 
     private static Bitmap decodePeek(File png) {
-        String key = png.getPath() + "@" + png.lastModified();
+        String key = peekKey(png);
         Bitmap cached = peeks.get(key);
         if (cached != null) return cached;
         BitmapFactory.Options bounds = new BitmapFactory.Options();
@@ -346,7 +411,7 @@ public final class RelayAppsLauncher {
         if (widget != null) {
             AppManifest.Widget spec = apps.sync.layout().widget(app, widget);
             if (spec != null && spec.open != null) path = spec.open;
-            apps.recents.widgetUsed(app, widget);
+            apps.noteWidgetUsed(app, widget);
         }
         boolean card = AppManifest.OPEN_EXPAND.equals(apps.sync.openMode(app, widget == null));
         if (card && from instanceof ChatActivity && RelayChatAppCard.open((ChatActivity) from, apps, app, widget, path, source)) return;
@@ -399,6 +464,7 @@ public final class RelayAppsLauncher {
     public static void dismiss() {
         ItemOptions o = shown;
         shown = null;
+        rows.clear();
         if (o != null) o.dismiss();
     }
 

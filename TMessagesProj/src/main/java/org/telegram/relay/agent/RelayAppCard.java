@@ -123,7 +123,16 @@ final class RelayAppCard implements AppCard.Host {
     private boolean fullScreenPending;
 
     RelayAppCard(RelayAppsTab tab, RelayApps apps, GridItem item, String path, AppMorph.Source source) {
-        this(new TabOwner(tab), tab, apps, item, path, source);
+        this(ownerOf(tab), tab, apps, item, path, source);
+    }
+
+    /**
+     * The tab's one owner (kept by the tab): the morph and the hand-off hold their owner only weakly, so a throwaway
+     * owner would be gone before the way back from full screen looks for the tile.
+     */
+    static Owner ownerOf(RelayAppsTab tab) {
+        if (!(tab.cardOwner instanceof TabOwner) || ((TabOwner) tab.cardOwner).tab != tab) tab.cardOwner = new TabOwner(tab);
+        return (Owner) tab.cardOwner;
     }
 
     /** A card hosted elsewhere (a chat, nav §4.2). */

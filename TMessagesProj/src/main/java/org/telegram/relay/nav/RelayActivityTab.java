@@ -77,7 +77,8 @@ public class RelayActivityTab extends BaseFragment implements MainTabsActivity.T
     private boolean pageResumed;
     private RectF parentGlass;
     private Runnable parentGlassCaptured;
-    private final List<RelayActivitySegments> strips = new ArrayList<>();
+    /** The pages' strips (weak: a page's views go with it); pruned as they go. */
+    private final List<java.lang.ref.WeakReference<RelayActivitySegments>> strips = new ArrayList<>();
     private static java.lang.ref.WeakReference<RelayActivityTab> visible;
 
     public RelayActivityTab(Bundle args) {
@@ -215,6 +216,15 @@ public class RelayActivityTab extends BaseFragment implements MainTabsActivity.T
         order.add(THREADS);
         order.add(MENTIONS);
         selected = lastSegment();
+        // The first showing (the first tap on Activity) follows the same rule as later taps: a segment with unread.
+        if (!hasUnread(currentAccount, selected)) {
+            for (String id : order) {
+                if (!id.equals(selected) && hasUnread(currentAccount, id)) {
+                    selected = id;
+                    break;
+                }
+            }
+        }
         RelayThreads.addListener(this);
         RelayMentions.addListener(this);
         return super.onFragmentCreate();
@@ -411,7 +421,11 @@ public class RelayActivityTab extends BaseFragment implements MainTabsActivity.T
                 .setPadding(dp(9.66f))
                 .setRadius(dp(18)));
         content.addView(box, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, -4, 0, -4, 0));
-        strips.add(strip);
+        for (java.util.Iterator<java.lang.ref.WeakReference<RelayActivitySegments>> it = strips.iterator(); it.hasNext(); ) {
+            RelayActivitySegments old = it.next().get();
+            if (old == null || old.getParent() == null) it.remove(); // gone with its page's views
+        }
+        strips.add(new java.lang.ref.WeakReference<>(strip));
         strip.setSegments(segments(), selected);
         return box;
     }
@@ -433,7 +447,12 @@ public class RelayActivityTab extends BaseFragment implements MainTabsActivity.T
     /** The visible strip (debug remote: segment rects for real taps). */
     @Nullable
     public RelayActivitySegments visibleStrip() {
-        for (RelayActivitySegments s : strips) {
+        for (java.util.Iterator<java.lang.ref.WeakReference<RelayActivitySegments>> it = strips.iterator(); it.hasNext(); ) {
+            RelayActivitySegments s = it.next().get();
+            if (s == null) {
+                it.remove();
+                continue;
+            }
             if (s.isAttachedToWindow() && s.isShown()) return s;
         }
         return null;

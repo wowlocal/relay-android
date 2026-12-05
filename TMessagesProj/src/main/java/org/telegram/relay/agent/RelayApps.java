@@ -606,7 +606,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     void openFromWidget(org.relaychat.agent.apps.WidgetKey key, String path) {
         AppManifest.Widget spec = sync.layout().widget(key.app, key.widget);
         if (spec != null && !spec.opens) return; // the host checked its own spec; the layout's is the newer one
-        recents.widgetUsed(key.app, key.widget); // nav: the launcher's recent widgets
+        noteWidgetUsed(key.app, key.widget); // nav: the launcher's recent widgets
         final String rApp = key.app, rWidget = key.widget;
         onLane(() -> relevance.store.recordUsed(rApp, rWidget, "open")); // relevance: a use of the widget
         RelayAppsTab tab = RelayAppsTab.visible;
@@ -717,6 +717,15 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         prewarmed = p;
     }
 
+    /** nav: the launcher's recents, written on the apps lane (a file write per use). */
+    void noteAppUsed(final String app) {
+        onLane(() -> recents.appUsed(app));
+    }
+
+    void noteWidgetUsed(final String app, final String widget) {
+        onLane(() -> recents.widgetUsed(app, widget));
+    }
+
     /** An app's card came up: it counts as the app being open (badges, the browsing context). Main thread. */
     void cardOpened(RelayAppCard c) {
         // nav: one card at a time (a chat's and the Apps tab's).
@@ -725,8 +734,8 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         if (card != null && card != c && card.isOpen()) card.collapseNow();
         card = c;
         final String app = c.appId;
-        recents.appUsed(app); // nav: the launcher's recents
-        if (c.item.type == org.relaychat.agent.apps.GridItem.Type.WIDGET) recents.widgetUsed(app, c.item.widget);
+        noteAppUsed(app); // nav: the launcher's recents
+        if (c.item.type == org.relaychat.agent.apps.GridItem.Type.WIDGET) noteWidgetUsed(app, c.item.widget);
         onLane(new Runnable() {
             @Override
             public void run() {
@@ -782,7 +791,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     void screenOpened(RelayAppScreen s) {
         screens.add(s);
         final String app = s.appId;
-        recents.appUsed(app); // nav: the launcher's recents
+        noteAppUsed(app); // nav: the launcher's recents
         onLane(new Runnable() {
             @Override
             public void run() {

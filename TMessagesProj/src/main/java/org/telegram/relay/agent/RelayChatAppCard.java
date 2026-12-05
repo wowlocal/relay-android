@@ -172,10 +172,14 @@ public final class RelayChatAppCard implements RelayAppCard.Owner {
         return c != null && c.getFragmentView() != null && c.getFragmentView().isAttachedToWindow();
     }
 
+    /** The last chat owner whose card went (kept: a full-screen app's way back still lands on its pill). */
+    private static RelayChatAppCard lastGone;
+
     @Override
     public void cardGone(RelayAppCard c) {
         View v = pill.get();
         if (v != null) v.setAlpha(1f);
         if (current == this) current = null;
+        lastGone = this; // holds the chat and the pill only weakly
     }
 }

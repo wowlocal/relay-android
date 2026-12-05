@@ -96,14 +96,14 @@ import me.vkryl.android.animator.FactorAnimator;
 public class MainTabsActivity extends ViewPagerActivity implements NotificationCenter.NotificationCenterDelegate, FactorAnimator.Target {
 
     // Relay (nav, docs relay-nav-activity-hub.md §1, §7): Chats · Activity · Settings · Profile + the round Apps button.
-    // The pages: Chats, Activity (Threads · Mentions, in the Contacts slot), Apps (a page drawn as the button at the end of
-    // the bar, RelayNavBar), Settings, Profile.
+    // The pages in the bar's order: Chats, Activity (Threads · Mentions, in the Contacts slot), Settings, Profile, and
+    // Apps last (a page drawn as the button at the end of the bar, RelayNavBar), so a swipe follows what the bar shows.
     public static final int TABS_COUNT = org.telegram.relay.RelayConfig.ENABLED ? 5 : 4;
     private static final int POSITION_CHATS = 0;
     private static final int POSITION_CONTACTS = 1; // Relay: Activity
-    private static final int POSITION_CALLS_OR_SETTINGS = org.telegram.relay.RelayConfig.ENABLED ? 3 : 2; // Relay
-    private static final int POSITION_PROFILE = org.telegram.relay.RelayConfig.ENABLED ? 4 : 3; // Relay
-    private static final int POSITION_RELAY_APPS = 2; // Relay: the Apps button's page
+    private static final int POSITION_CALLS_OR_SETTINGS = 2;
+    private static final int POSITION_PROFILE = 3;
+    private static final int POSITION_RELAY_APPS = 4; // Relay: the Apps button's page
 
     private static final int INDEX_CHATS = 0;
     private static final int INDEX_CONTACTS = 1;
@@ -1135,9 +1135,13 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                     tabs[INDEX_PROFILE].updateUserAvatar(currentAccount);
                 }
             }
-        } else if (id == NotificationCenter.didReceiveNewMessages || id == NotificationCenter.messagesRead) {
+        } else if (id == NotificationCenter.didReceiveNewMessages) {
             if (org.telegram.relay.RelayConfig.ENABLED) {
-                org.telegram.relay.bridge.RelayMentions.refreshSoon(currentAccount, 1500); // Relay: a new message or a read moves the Mentions
+                org.telegram.relay.bridge.RelayMentions.refreshSoon(currentAccount, 1500); // Relay: a new message may be a mention
+            }
+        } else if (id == NotificationCenter.messagesRead) {
+            if (org.telegram.relay.RelayConfig.ENABLED) {
+                org.telegram.relay.bridge.RelayMentions.refreshAfterRead(currentAccount); // Relay: read here or elsewhere
             }
         } else if (id == NotificationCenter.appUpdateLoading) {
             if (updateLayout != null) {

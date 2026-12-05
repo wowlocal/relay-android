@@ -31,7 +31,7 @@ public final class RelayHubPull {
     public boolean pull(BaseFragment host, View haptic, float px) {
         if (host == null || px <= 0) return false;
         if (panel == null) {
-            if (!RelayHub.available(host.getCurrentAccount())) return false;
+            if (!RelayHub.reachable(host.getCurrentAccount())) return false;
             FrameLayout container = RelayHub.containerFor(host);
             RelayHub hub = RelayHub.of(host.getCurrentAccount());
             if (container == null || hub == null) return false;
