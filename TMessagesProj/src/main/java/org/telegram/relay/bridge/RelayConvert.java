@@ -270,9 +270,8 @@ final class RelayConvert {
      * public_data?, chat_data?, allow_queries}} on a post written by a bot account is drawn natively as Telegram's
      * widget message ({@code messageMediaWidget}, Telegram-Android's own twidget renderer), the post's text as its
      * caption. The payload is the HTML zlib-compressed at level 9, as Telegram's server sends it. A state edit arrives
-     * as {@code post_edited} and converts again. Requests to the bot ({@code TelegramWidget.request}) are not wired
-     * on Android yet: {@code can_query} stays false, so a tap that asks the bot is refused at once and the widget says
-     * so (Relay's templates then point to answering in the chat). Null when the post carries no valid widget.
+     * as {@code post_edited} and converts again. With {@code allow_queries} the widget's requests reach the bot
+     * ({@code can_query}; RelayWidgetQueries). Null when the post carries no valid widget.
      */
     static TLRPC.TL_messageMediaWidget widgetMedia(Post post, RelayAccount account) {
         if (post.props == null || !post.props.has("relay_widget") || !post.props.get("relay_widget").isJsonObject()) {
@@ -317,7 +316,10 @@ final class RelayConvert {
             media.chat_data = chatData;
             media.flags |= TLObject.FLAG_4;
         }
-        media.can_query = false;
+        // Requests reach the bot through the plugin (RelayWidgetQueries) when the bot allowed them; a forward never
+        // shows a widget, so no copy can ask.
+        JsonElement allow = w.get("allow_queries");
+        media.can_query = allow != null && allow.isJsonPrimitive() && allow.getAsBoolean();
         return media;
     }
 
