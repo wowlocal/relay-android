@@ -60,6 +60,11 @@ public final class AppSummary {
      * not a JSON bool) leaves it to relay.json. The person's own choice on this device comes before it.
      */
     public final Boolean showIcon;
+    /**
+     * The bot's app record's {@code open_mode} ({@code PATCH /v1/apps/{id} {open_mode}}, plugin 0.12.0; docs
+     * relay-apps-layout.md): {@code expand} or {@code fullscreen}; null (absent, or another value): the manifest's.
+     */
+    public final String openMode;
     private final JsonObject raw;
 
     private AppSummary(JsonObject o) {
@@ -86,6 +91,7 @@ public final class AppSummary {
         dataEtag = Util.str(o, "data_etag");
         dataUpdatedAt = Util.num(o, "data_updated_at", 0);
         showIcon = AppManifest.jsonBool(o.get("show_icon"));
+        openMode = AppManifest.openMode(Util.str(o, "open_mode"));
     }
 
     /** One app object; null when it has no valid id. */
@@ -103,6 +109,26 @@ public final class AppSummary {
             return null;
         }
         return fromArray(o.getAsJsonArray("apps"));
+    }
+
+    /** The list and the bots' layouts of the tab that come with it (plugin 0.12.0; none before, or when no bot set one). */
+    public static final class Listed {
+        public final List<AppSummary> apps;
+        public final List<BotLayout> layouts;
+
+        Listed(List<AppSummary> apps, List<BotLayout> layouts) {
+            this.apps = apps;
+            this.layouts = layouts;
+        }
+    }
+
+    /** {@code {apps: [...], layouts?: [...]}}; null when the body has no apps list. Layouts this build cannot read are left out. */
+    public static Listed decodeListAndLayouts(byte[] body) {
+        JsonObject o = Util.parseObject(body);
+        if (o == null || o.get("apps") == null || !o.get("apps").isJsonArray()) {
+            return null;
+        }
+        return new Listed(fromArray(o.getAsJsonArray("apps")), BotLayout.listFromJson(o.get("layouts")));
     }
 
     public static List<AppSummary> fromArray(JsonArray a) {

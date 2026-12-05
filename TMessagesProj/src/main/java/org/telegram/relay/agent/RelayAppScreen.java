@@ -280,6 +280,8 @@ public final class RelayAppScreen extends BaseFragment {
                 public void run() {
                     apps.widgets.setMorphing(false);
                     callback.run();
+                    // An expanded card that went full screen: its dim goes now that the app covers the tab.
+                    morph.opened();
                     if (closeAfterOpen) {
                         closeAfterOpen = false;
                         // After the stack has ended its transition (the callback), in the next frame.
@@ -360,7 +362,10 @@ public final class RelayAppScreen extends BaseFragment {
     // MARK: The menu (⋯)
 
     String menuTitle() {
-        RelayApps apps = apps();
+        return menuTitle(apps(), appId, page);
+    }
+
+    static String menuTitle(RelayApps apps, String appId, AppWebPage page) {
         AppSummary app = apps != null ? apps.sync.app(appId) : null;
         StringBuilder title = new StringBuilder(app != null ? app.name : appId);
         String v = page != null ? page.pinnedVersion() : null;
@@ -372,37 +377,47 @@ public final class RelayAppScreen extends BaseFragment {
     void showMenu() {
         final RelayApps apps = apps();
         if (apps == null || capsule == null) return;
+        menu = appMenu(this, capsule, apps, appId, menuTitle(), new Runnable() {
+            @Override
+            public void run() {
+                if (page != null) page.reloadToHead();
+            }
+        }, null);
+        shownMenu = menu;
+        menu.show();
+    }
+
+    /**
+     * The ⋯ menu of an app's page (the screen's, and an expanded card's): Ask <bot>, Reload, Reset Data, Delete App, the
+     * version and the data's age as its title. {@code beforeLeaving}: run before Ask <bot> leaves (a card collapses).
+     */
+    static ItemOptions appMenu(final BaseFragment fragment, View anchor, final RelayApps apps, final String appId, String title, final Runnable reload,
+                               final Runnable beforeLeaving) {
         AppSummary app = apps.sync.app(appId);
         String bot = app != null ? app.botName() : "the bot";
-        menu = ItemOptions.makeOptions(this, capsule)
-                .addText(menuTitle(), 13)
+        return ItemOptions.makeOptions(fragment, anchor)
+                .addText(title, 13)
                 .add(org.telegram.messenger.R.drawable.msg_discussion, "Ask " + bot, new Runnable() {
                     @Override
                     public void run() {
+                        if (beforeLeaving != null) beforeLeaving.run();
                         apps.askBot(appId);
                     }
                 })
-                .add(org.telegram.messenger.R.drawable.msg_retry, "Reload", new Runnable() {
-                    @Override
-                    public void run() {
-                        if (page != null) page.reloadToHead();
-                    }
-                })
+                .add(org.telegram.messenger.R.drawable.msg_retry, "Reload", reload)
                 .add(org.telegram.messenger.R.drawable.msg_clear, "Reset Data", new Runnable() {
                     @Override
                     public void run() {
-                        confirmReset(RelayAppScreen.this, apps, appId);
+                        confirmReset(fragment, apps, appId);
                     }
                 })
                 .add(org.telegram.messenger.R.drawable.msg_delete, "Delete App", true, new Runnable() {
                     @Override
                     public void run() {
-                        confirmDelete(RelayAppScreen.this, apps, appId, true);
+                        confirmDelete(fragment, apps, appId, true);
                     }
                 })
                 .setGravity(Gravity.RIGHT);
-        shownMenu = menu;
-        menu.show();
     }
 
     /** "Reset <name>?" then the storage is cleared (the tile's menu and the screen's). */

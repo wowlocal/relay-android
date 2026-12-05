@@ -114,7 +114,7 @@ public class LayoutAndGridTest {
         assertEquals(210f, phone.rowsHeight(2), 0.001);
         float[] glassL = phone.glassSize(AppManifest.Size.L);
         assertEquals(362f, glassL[0], 0.001);
-        assertEquals(362f, glassL[1], 0.001);
+        assertEquals(436f, glassL[1], 0.001); // the whole 4×4 slot (no name under widgets)
         assertEquals(8, new GridPacker.Metrics(700.5f).columns);
         assertEquals(4, new GridPacker.Metrics(700f).columns);
         float[] f = phone.frame(new GridPacker.Placement(2, 1, 2, 2), 402);

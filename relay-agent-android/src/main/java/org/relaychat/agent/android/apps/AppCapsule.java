@@ -11,7 +11,9 @@ import android.widget.LinearLayout;
 /**
  * The app screen's corner capsule (iOS {@code RelayAppCapsule}): ⋯ (the menu) and ✕ (close), 88 × 34 dp, a translucent
  * pill with a hairline over the app's top-right corner. Two child buttons, so each has its own content description
- * ("More", "Close") for TalkBack and uiautomator.
+ * ("More", "Close") for TalkBack and uiautomator. In an expanded card (docs relay-apps-layout.md, {@link #setCard}) the
+ * second is ⤢ "Full Screen" (the card closes with a tap beside it, a swipe down or Back); its click is still
+ * {@link Listener#onClose}, which the card's owner routes to full screen.
  */
 public final class AppCapsule extends LinearLayout {
     public interface Listener {
@@ -75,6 +77,17 @@ public final class AppCapsule extends LinearLayout {
         invalidate();
     }
 
+    /** In a card: ⤢ "Full Screen" instead of ✕ "Close" (the same button, the same listener). */
+    public void setCard(boolean card) {
+        close.expand = card;
+        close.setContentDescription(card ? "Full Screen" : "Close");
+        close.invalidate();
+    }
+
+    public boolean isCard() {
+        return close.expand;
+    }
+
     /** The ⋯ and ✕ halves on screen (debug remote, real taps). */
     public Rect moreRect() {
         return screenRect(more);
@@ -120,6 +133,9 @@ public final class AppCapsule extends LinearLayout {
             }
         }
 
+        /** ⤢ (two arrows out to the corners) instead of ✕. */
+        boolean expand;
+
         void setColor(int color) {
             paint.setColor(color);
             invalidate();
@@ -131,6 +147,15 @@ public final class AppCapsule extends LinearLayout {
             if (dots) {
                 float r = 1.9f * density, gap = 6f * density;
                 for (int i = -1; i <= 1; i++) canvas.drawCircle(cx + i * gap, cy, r, paint);
+            } else if (expand) {
+                // Two arrows: to the top right and the bottom left.
+                float s = 6f * density, h = 3.5f * density, g = 1.2f * density;
+                canvas.drawLine(cx + g, cy - g, cx + s, cy - s, paint);
+                canvas.drawLine(cx + s, cy - s, cx + s - h, cy - s, paint);
+                canvas.drawLine(cx + s, cy - s, cx + s, cy - s + h, paint);
+                canvas.drawLine(cx - g, cy + g, cx - s, cy + s, paint);
+                canvas.drawLine(cx - s, cy + s, cx - s + h, cy + s, paint);
+                canvas.drawLine(cx - s, cy + s, cx - s, cy + s - h, paint);
             } else {
                 float s = 5.5f * density;
                 canvas.drawLine(cx - s, cy - s, cx + s, cy + s, paint);

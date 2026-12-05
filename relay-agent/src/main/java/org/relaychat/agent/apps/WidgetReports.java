@@ -204,8 +204,11 @@ public final class WidgetReports {
 
     /** A snapshot file's metadata ({@code <widget>-<size>-<theme>.json}): what it shows and when it was taken. */
     public static final class SnapshotMeta {
-        /** 2: taken in the tile, on screen, after the page settled (iOS {@code snapshotRevision}). */
-        public static final int REVISION = 2;
+        /**
+         * 2: taken in the tile, on screen, after the page settled (iOS {@code snapshotRevision}). 3: widgets fill their slot
+         * (no name under them), so pictures of the square tiles are not shown.
+         */
+        public static final int REVISION = 3;
         public final String version;
         public final String dataEtag;
         public final int width;

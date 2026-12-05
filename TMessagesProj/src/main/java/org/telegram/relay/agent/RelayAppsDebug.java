@@ -45,7 +45,13 @@ import java.util.concurrent.Callable;
  * {@code agent-cache-clear}; hidden app icons (§21): {@code icon app= value=hide|show|default} (the person's Hide Icon /
  * Show Icon, or no choice), {@code menu which=widget app= widget=} (a widget's menu), and {@code menu} answering the
  * shown menu's {@code titles}; {@code state.apps[]} has {@code showIcon}, {@code botShowIcon}, {@code iconChoice},
- * {@code iconHidden}, {@code iconOnTab}. Answers as {@code DEBUG_AGENT}: {@code files/relay-agent-<rid>.json}, logcat {@code DEBUG_APPS <op> ok rid=}.
+ * {@code iconHidden}, {@code iconOnTab}. The tab's layout (docs relay-apps-layout.md): {@code card-state} (the card: state, item,
+ * rest and tile rects in window px, marks, the last open/close frame stats), {@code card-collapse}, {@code card-fullscreen},
+ * {@code card-swipe fraction= release=0|1}, {@code card-slow factor= [motion=force|auto]}, {@code open-mode app=
+ * value=card|fullscreen|default}, {@code move app= [widget=] to=}, {@code layout-report [send=0]}; {@code tap} goes through
+ * the open mode (card or full screen); {@code state.manifests} have {@code openMode}, {@code iconOpenMode},
+ * {@code manifestOpenMode}, {@code botOpenMode}, {@code openModeChoice}, {@code cardHeight}; {@code state} has
+ * {@code botLayouts}, {@code layoutChanged}, {@code layoutChangedBy}, {@code layoutDeferred}, {@code card}. Answers as {@code DEBUG_AGENT}: {@code files/relay-agent-<rid>.json}, logcat {@code DEBUG_APPS <op> ok rid=}.
  */
 final class RelayAppsDebug {
     private RelayAppsDebug() {
@@ -85,6 +91,9 @@ final class RelayAppsDebug {
                         o.addProperty("tabShown", tabShown());
                         RelayAppsTab tab = RelayAppsTab.visible;
                         o.addProperty("offlineShown", tab != null && tab.statusShown());
+                        RelayAppCard card = tab != null ? tab.card() : null;
+                        o.addProperty("cardApp", card != null ? card.appId : "");
+                        if (card != null) o.add("card", card.debugState());
                         o.addProperty("dark", apps.isDark());
                         MainTabsActivity main = mainTabs();
                         o.add("tabLabels", RelayAppsTabs.labels(main != null ? main.tabs : null));
@@ -210,6 +219,11 @@ final class RelayAppsDebug {
                     @Override
                     public WebView call() {
                         RelayAppScreen s = app != null ? apps.screenOf(app) : RelayApps.topScreen();
+                        if (s == null && apps.card != null && apps.card.isOpen() && (app == null || apps.card.appId.equals(app))) {
+                            // The app expanded in place on the Apps tab.
+                            org.relaychat.agent.android.apps.AppWebPage p = apps.card.page();
+                            return p != null && !p.isDestroyed() ? p.webView() : null;
+                        }
                         return s != null && s.page() != null && !s.page().isDestroyed() ? s.page().webView() : null;
                     }
                 }, null);
@@ -351,6 +365,78 @@ final class RelayAppsDebug {
                 JsonArray names = new JsonArray();
                 for (String n : layout.debugNames()) names.add(n);
                 extra.add("layout", names);
+                return true;
+            }
+            // MARK: The Apps tab's layout (docs relay-apps-layout.md)
+            case "card-state": {
+                JsonObject st = RelayMain.call(new Callable<JsonObject>() {
+                    @Override
+                    public JsonObject call() {
+                        RelayAppsTab tab = RelayAppsTab.visible;
+                        return tab != null ? tab.debugCardState() : null;
+                    }
+                }, null);
+                if (st == null) return fail(out, "the Apps tab is not shown");
+                for (Map.Entry<String, JsonElement> e : st.entrySet()) extra.add(e.getKey(), e.getValue());
+                return true;
+            }
+            case "card-collapse":
+            case "card-fullscreen":
+            case "card-swipe": {
+                final String action = op.substring("card-".length());
+                final float fraction = parseFloat(intent.getStringExtra("fraction"), 0.5f);
+                final boolean release = !"0".equals(intent.getStringExtra("release"));
+                Boolean ok = RelayMain.call(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        RelayAppsTab tab = RelayAppsTab.visible;
+                        return tab != null && tab.debugCard(action, fraction, release);
+                    }
+                }, Boolean.FALSE);
+                return ok != null && ok ? true : fail(out, "no card is up (or it is not at rest)");
+            }
+            case "card-slow": {
+                float factor = Math.max(0.1f, Math.min(40f, parseFloat(intent.getStringExtra("factor"), 1f)));
+                org.relaychat.agent.android.apps.AppCard.slowFactor = factor;
+                String motion = intent.getStringExtra("motion");
+                if (motion != null) org.relaychat.agent.android.apps.AppCard.forceMotion = "1".equals(motion) || "force".equals(motion);
+                extra.addProperty("slowFactor", factor);
+                extra.addProperty("forceMotion", org.relaychat.agent.android.apps.AppCard.forceMotion);
+                return true;
+            }
+            case "open-mode": {
+                // The person's Tap Opens ▸ Card / Full Screen (as the menus), or no choice (default).
+                final String value = intent.getStringExtra("value");
+                if (app == null || !("card".equals(value) || "fullscreen".equals(value) || "default".equals(value))) {
+                    return fail(out, "app= and value=card|fullscreen|default are required");
+                }
+                if (apps.sync.app(app) == null) return fail(out, "no such app on this device: " + app);
+                apps.sync.setOpenMode(app, "card".equals(value) ? org.relaychat.agent.apps.AppManifest.OPEN_EXPAND
+                        : "fullscreen".equals(value) ? org.relaychat.agent.apps.AppManifest.OPEN_FULLSCREEN : null);
+                extra.addProperty("openMode", apps.sync.openMode(app, false));
+                extra.addProperty("iconOpenMode", apps.sync.openMode(app, true));
+                return true;
+            }
+            case "move": {
+                final String widget = intent.getStringExtra("widget");
+                final int to = (int) parseFloat(intent.getStringExtra("to"), 1f);
+                if (app == null) return fail(out, "app= [widget=] to= are required");
+                Boolean moved = RelayMain.call(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        RelayAppsTab tab = RelayAppsTab.visible;
+                        return tab != null && tab.debugMove(app, widget, to);
+                    }
+                }, Boolean.FALSE);
+                JsonArray names = new JsonArray();
+                for (String n : apps.sync.layout().debugNames()) names.add(n);
+                extra.add("layout", names);
+                return moved != null && moved ? true : fail(out, "no such tile, or it is there already");
+            }
+            case "layout-report": {
+                // What the device reports to the bots (PUT v1/layout/device), and send it now (send=0: only show it).
+                extra.add("body", apps.sync.layoutReportBody());
+                if (!"0".equals(intent.getStringExtra("send"))) extra.addProperty("sent", apps.sync.reportLayout());
                 return true;
             }
             case "confirm": {
@@ -599,6 +685,16 @@ final class RelayAppsDebug {
             m.addProperty("page", e.getValue().page);
             m.addProperty("showIcon", e.getValue().showIcon);
             m.addProperty("parser", e.getValue().parser);
+            // Open modes (docs relay-apps-layout.md): effective for a widget / the icon, and where each comes from.
+            String app = e.getKey();
+            m.addProperty("openMode", layout.openMode(app, false));
+            m.addProperty("iconOpenMode", layout.openMode(app, true));
+            m.addProperty("manifestOpenMode", e.getValue().openMode != null ? e.getValue().openMode : "");
+            String bot = layout.botOpenMode.get(app);
+            m.addProperty("botOpenMode", bot != null ? bot : "");
+            String choice = layout.openModeChoice.get(app);
+            m.addProperty("openModeChoice", choice != null ? choice : "");
+            m.addProperty("cardHeight", e.getValue().cardHeight != null ? e.getValue().cardHeight : 0);
             JsonArray list = new JsonArray();
             for (org.relaychat.agent.apps.AppManifest.Widget w : e.getValue().widgets) {
                 StringBuilder sizes = new StringBuilder();
@@ -639,6 +735,15 @@ final class RelayAppsDebug {
         static JsonObject get() {
             JsonObject s = org.relaychat.agent.android.apps.ScrollBenchmark.status;
             return s != null ? s.deepCopy() : new JsonObject();
+        }
+    }
+
+    private static float parseFloat(String s, float fallback) {
+        if (s == null) return fallback;
+        try {
+            return Float.parseFloat(s);
+        } catch (NumberFormatException e) {
+            return fallback;
         }
     }
 

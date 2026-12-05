@@ -94,6 +94,21 @@ public final class AppSync {
     private boolean lastSyncFailed;
     private final List<String> log = new ArrayList<String>();
 
+    /** The bots' layouts of the tab as the last pull saw them (docs relay-apps-layout.md), each applied once ready. */
+    private List<BotLayout> botLayouts = new ArrayList<BotLayout>();
+    /** While true (a card, a morph or a tile's menu is up) a new layout waits; set back to false, it applies. */
+    private boolean layoutApplyDeferred;
+    /** Runs the layout report 2 s after the last change (the host's apps lane); null: no reports (tests, the benchmark). */
+    private ReloadPolicy.Scheduler reportScheduler;
+    private ReloadPolicy.Cancellable reportWork;
+    /** The plugin has no layout report route (before 0.12.0): no more reports this session. */
+    private boolean reportUnsupported;
+    private String deviceId = "";
+    private int reportsSent;
+    /** The body the plugin took last: an unchanged tab is not reported again. */
+    private String lastReported;
+    public static final long REPORT_DELAY_MS = 2_000;
+
     private final Object pullLock = new Object();
     private boolean pulling;
     private boolean pullAgain;
@@ -110,6 +125,27 @@ public final class AppSync {
         if (updateLayoutLocked(new ArrayList<String[]>())) {
             cache.writeLayout(layout);
         }
+    }
+
+    /**
+     * Turns the layout report on ({@code PUT v1/layout/device}, 2 s after the last change of the tab): {@code scheduler}
+     * runs it on the apps lane; {@code deviceId}: the device's stable id (the agent browser's).
+     */
+    public synchronized void setReporting(ReloadPolicy.Scheduler scheduler, String deviceId) {
+        this.reportScheduler = scheduler;
+        this.deviceId = deviceId != null ? deviceId : "";
+    }
+
+    /** Saves the layout and schedules the report (under the lock). */
+    private void writeLayoutLocked() {
+        cache.writeLayout(layout);
+        scheduleReportLocked();
+    }
+
+    /** A change the person made on this device: kept until that bot's next revision, and the bots can see it. */
+    private void personChangedLocked() {
+        layout.markPersonChanged();
+        writeLayoutLocked();
     }
 
     // MARK: reading
@@ -202,7 +238,7 @@ public final class AppSync {
         boolean changed = false;
         synchronized (this) {
             if (layout.markSeen(id)) {
-                cache.writeLayout(layout);
+                writeLayoutLocked();
                 changed = true;
             }
             AppSummary app = app(id);
@@ -218,7 +254,7 @@ public final class AppSync {
     public void setWidgetSize(String app, String widget, AppManifest.Size size) {
         synchronized (this) {
             layout.setSize(app, widget, size);
-            cache.writeLayout(layout);
+            personChangedLocked();
         }
         listener.changed();
     }
@@ -226,7 +262,7 @@ public final class AppSync {
     public void removeWidget(String app, String widget) {
         synchronized (this) {
             layout.removeWidget(app, widget);
-            cache.writeLayout(layout);
+            personChangedLocked();
         }
         listener.widgetForgotten(app, widget);
         listener.changed();
@@ -235,7 +271,7 @@ public final class AppSync {
     public void showWidget(String app, String widget) {
         synchronized (this) {
             layout.showWidget(app, widget);
-            cache.writeLayout(layout);
+            personChangedLocked();
         }
         listener.changed();
     }
@@ -245,7 +281,7 @@ public final class AppSync {
         boolean any;
         synchronized (this) {
             any = layout.showAllWidgets(app);
-            if (any) cache.writeLayout(layout);
+            if (any) personChangedLocked();
         }
         if (any) listener.changed();
         return any;
@@ -264,7 +300,7 @@ public final class AppSync {
         boolean changed;
         synchronized (this) {
             changed = app(app) != null && layout.setIconChoice(app, shown);
-            if (changed) cache.writeLayout(layout);
+            if (changed) personChangedLocked();
         }
         if (changed) {
             note("icon " + app + ": " + (shown == null ? "default" : shown ? "show" : "hide"));
@@ -276,6 +312,162 @@ public final class AppSync {
     /** The app's icon is off the tab while one of its widgets is there (§21; widget-only apps too). */
     public synchronized boolean iconHidden(String app) {
         return layout.iconHidden(app);
+    }
+
+    /** Expand in place ({@link AppManifest#OPEN_EXPAND}) or full screen for one of the app's tiles (docs relay-apps-layout.md). */
+    public synchronized String openMode(String app, boolean icon) {
+        return layout.openMode(app, icon);
+    }
+
+    /** relay.json's {@code card_height} (dp) of the head this device read, or null. */
+    public synchronized Double cardHeight(String app) {
+        return layout.cardHeight(app);
+    }
+
+    /** The person's Tap Opens ▸ Card / Full Screen ({@code null}: the bot's and the manifest's again). */
+    public void setOpenMode(String app, String mode) {
+        boolean changed;
+        synchronized (this) {
+            changed = app(app) != null && layout.setOpenModeChoice(app, mode);
+            if (changed) personChangedLocked();
+        }
+        if (changed) {
+            note("open mode " + app + ": " + (mode == null ? "default" : mode));
+            listener.changed();
+        }
+    }
+
+    /** The person's Move to Top: the tile goes right after the Browser. False when it is first already, or not there. */
+    public boolean moveToTop(GridItem item) {
+        boolean moved;
+        synchronized (this) {
+            moved = layout.moveToTop(item);
+            if (moved) personChangedLocked();
+        }
+        if (moved) {
+            note("move " + item.debugName() + " to the top");
+            listener.changed();
+        }
+        return moved;
+    }
+
+    /** Moves the tile (a widget at any size) to index {@code to} of the tab (debug remote). False when it did not move. */
+    public boolean moveTile(GridItem item, int to) {
+        boolean moved;
+        synchronized (this) {
+            int from = layout.indexOf(item);
+            moved = from >= 0 && layout.move(from, Math.max(0, Math.min(layout.items.size() - 1, to)));
+            if (moved) personChangedLocked();
+        }
+        if (moved) listener.changed();
+        return moved;
+    }
+
+    // MARK: The bots' layouts (docs relay-apps-layout.md)
+
+    /** While a card, a morph or a tile's menu is up, a new layout waits; back to false, it applies (on the caller's thread). */
+    public void setLayoutApplyDeferred(boolean deferred) {
+        boolean was;
+        synchronized (this) {
+            was = layoutApplyDeferred;
+            layoutApplyDeferred = deferred;
+        }
+        if (was && !deferred) applyBotLayoutIfReady();
+    }
+
+    public synchronized boolean layoutApplyDeferred() {
+        return layoutApplyDeferred;
+    }
+
+    public synchronized List<BotLayout> botLayouts() {
+        return new ArrayList<BotLayout>(botLayouts);
+    }
+
+    /**
+     * Applies the bots' newer layout revisions (oldest first) once every app each is about has its head read here, unless
+     * something on the tab is up. True when any applied.
+     */
+    public boolean applyBotLayoutIfReady() {
+        List<String> applied = new ArrayList<String>();
+        synchronized (this) {
+            if (botLayouts.isEmpty() || layoutApplyDeferred) return false;
+            Map<String, String> heads = new HashMap<String, String>();
+            Set<String> ids = new HashSet<String>();
+            for (AppSummary a : apps) {
+                ids.add(a.id);
+                if (a.headVersion() != null) heads.put(a.id, a.headVersion());
+            }
+            List<BotLayout> ready = layout.applicable(botLayouts, heads);
+            if (ready.isEmpty()) return false;
+            for (BotLayout l : ready) {
+                layout.apply(l, ids);
+                applied.add("layout " + Util.prefix(l.bot, 6) + " rev " + l.rev + " applied (" + l.tiles.size() + " shown, " + l.hidden.size() + " hidden)");
+            }
+            writeLayoutLocked();
+        }
+        for (String line : applied) note(line);
+        listener.changed();
+        return true;
+    }
+
+    /** What the device reports ({@code PUT v1/layout/device}): its tab now, the revisions applied, whether the person changed it. */
+    public synchronized JsonObject layoutReportBody() {
+        JsonObject o = new JsonObject();
+        o.addProperty("device", deviceId);
+        o.addProperty("platform", "android");
+        JsonObject revs = new JsonObject();
+        for (Map.Entry<String, Integer> e : layout.appliedLayoutRevs.entrySet()) revs.addProperty(e.getKey(), e.getValue());
+        o.add("applied_revs", revs);
+        o.addProperty("changed", layout.changedSinceLayout());
+        JsonObject by = new JsonObject();
+        for (Map.Entry<String, Boolean> e : layout.changedSinceLayouts.entrySet()) by.addProperty(e.getKey(), e.getValue());
+        o.add("changed_by", by);
+        JsonArray tiles = new JsonArray();
+        for (BotLayout.Tile t : layout.reportTiles()) tiles.add(t.toJson());
+        o.add("tiles", tiles);
+        JsonObject modes = new JsonObject();
+        for (AppSummary a : apps) modes.addProperty(a.id, layout.openMode(a.id, false));
+        o.add("open_modes", modes);
+        return o;
+    }
+
+    private void scheduleReportLocked() {
+        if (reportScheduler == null || reportUnsupported) return;
+        if (reportWork != null) reportWork.cancel();
+        reportWork = reportScheduler.schedule(new Runnable() {
+            @Override
+            public void run() {
+                reportLayout();
+            }
+        }, REPORT_DELAY_MS);
+    }
+
+    /** Sends the report now (the apps lane). False when it was not taken (no plugin, an older one: 404 stops reports). */
+    public boolean reportLayout() {
+        JsonObject body;
+        synchronized (this) {
+            reportWork = null;
+            if (reportUnsupported) return false;
+            body = layoutReportBody();
+            if (Util.toJson(body).equals(lastReported)) return true;
+        }
+        PluginTransport.Response r = transport.request("PUT", "v1/layout/device", Util.toBytes(body), REQUEST_TIMEOUT_MS);
+        if (r != null && r.status == 404) {
+            synchronized (this) {
+                reportUnsupported = true;
+            }
+            note("layout report: the plugin has no layout route (before 0.12.0); no more reports");
+            return false;
+        }
+        boolean ok = r != null && r.status / 100 == 2;
+        synchronized (this) {
+            if (ok) {
+                reportsSent++;
+                lastReported = Util.toJson(body);
+            }
+        }
+        note("layout report: " + (r == null ? "no answer" : "HTTP " + r.status));
+        return ok;
     }
 
     /** Deletes the app on the server (for every device), then here: its cache and storage. False when refused. */
@@ -369,7 +561,8 @@ public final class AppSync {
     private void pullOnce(String reason) {
         long started = clock.elapsedMs();
         PluginTransport.Response r = transport.request("GET", "v1/apps", null, REQUEST_TIMEOUT_MS);
-        List<AppSummary> list = r != null && r.status == 200 ? AppSummary.decodeList(r.body) : null;
+        AppSummary.Listed listed = r != null && r.status == 200 ? AppSummary.decodeListAndLayouts(r.body) : null;
+        List<AppSummary> list = listed != null ? listed.apps : null;
         if (list == null) {
             synchronized (this) {
                 lastSyncFailed = true;
@@ -383,6 +576,7 @@ public final class AppSync {
             lastSyncFailed = false;
             lastSyncWallMs = clock.wallMs();
             previous = new ArrayList<AppSummary>(apps);
+            botLayouts = new ArrayList<BotLayout>(listed.layouts);
         }
         Plan plan = plan(list, previous, new CacheView() {
             @Override
@@ -414,6 +608,7 @@ public final class AppSync {
             listener.removed(id);
         }
         updateLayout();
+        applyBotLayoutIfReady();
         for (String id : plan.headChanged) listener.headChanged(id);
         for (String id : plan.dataChanged) listener.dataChanged(id);
         note("pull (" + reason + "): " + list.size() + " apps, " + fetched + " versions fetched, " + plan.removed.size()
@@ -529,7 +724,7 @@ public final class AppSync {
         boolean changed;
         synchronized (this) {
             changed = updateLayoutLocked(forgotten);
-            if (changed) cache.writeLayout(layout);
+            if (changed) writeLayoutLocked();
         }
         for (String[] w : forgotten) listener.widgetForgotten(w[0], w[1]);
         return changed;
@@ -551,7 +746,7 @@ public final class AppSync {
                 }
             }
             layout.manifests.put(app.id, new LayoutState.AppWidgets(head, widgets, snapshot.manifest().page, snapshot.manifest().showIcon,
-                    AppManifest.PARSER_REVISION));
+                    AppManifest.PARSER_REVISION, snapshot.manifest().openMode, snapshot.manifest().cardHeight));
         }
         List<AppSummary> newestFirst = new ArrayList<AppSummary>(apps);
         Collections.sort(newestFirst, new Comparator<AppSummary>() {
@@ -561,7 +756,7 @@ public final class AppSync {
             }
         });
         List<LayoutState.AppRef> refs = new ArrayList<LayoutState.AppRef>();
-        for (AppSummary a : newestFirst) refs.add(new LayoutState.AppRef(a.id, a.updatedAt, a.showIcon));
+        for (AppSummary a : newestFirst) refs.add(new LayoutState.AppRef(a.id, a.updatedAt, a.showIcon, a.openMode));
         String before = Util.toJson(layout.toJson());
         layout.reconcile(refs);
         return !before.equals(Util.toJson(layout.toJson()));
@@ -628,6 +823,16 @@ public final class AppSync {
             }
             a.addProperty("iconHidden", layout.iconHidden(app.id));
             a.addProperty("iconOnTab", layout.items.contains(GridItem.app(app.id)));
+            // Open modes (docs relay-apps-layout.md): effective for a widget / the icon, and where each comes from.
+            LayoutState.AppWidgets m = layout.manifests.get(app.id);
+            a.addProperty("openMode", layout.openMode(app.id, false));
+            a.addProperty("iconOpenMode", layout.openMode(app.id, true));
+            a.addProperty("manifestOpenMode", m != null && m.openMode != null ? m.openMode : "");
+            String botMode = layout.botOpenMode.get(app.id);
+            a.addProperty("botOpenMode", botMode != null ? botMode : "");
+            String modeChoice = layout.openModeChoice.get(app.id);
+            a.addProperty("openModeChoice", modeChoice != null ? modeChoice : "");
+            a.addProperty("cardHeight", m != null && m.cardHeight != null ? m.cardHeight : 0);
             list.add(a);
         }
         o.add("apps", list);
@@ -645,6 +850,25 @@ public final class AppSync {
         JsonArray fresh = new JsonArray();
         for (String k : layout.fresh) fresh.add(k);
         o.add("widgetsFresh", fresh);
+        JsonArray layouts = new JsonArray();
+        for (BotLayout bl : botLayouts) {
+            JsonObject b = new JsonObject();
+            b.addProperty("bot", bl.bot);
+            b.addProperty("rev", bl.rev);
+            Integer applied = layout.appliedLayoutRevs.get(bl.bot);
+            b.addProperty("applied", applied != null ? applied : 0);
+            b.addProperty("tiles", bl.tiles.size());
+            b.addProperty("hidden", bl.hidden.size());
+            layouts.add(b);
+        }
+        o.add("botLayouts", layouts);
+        o.addProperty("layoutChanged", layout.changedSinceLayout());
+        JsonObject by = new JsonObject();
+        for (Map.Entry<String, Boolean> e : layout.changedSinceLayouts.entrySet()) by.addProperty(e.getKey(), e.getValue());
+        o.add("layoutChangedBy", by);
+        o.addProperty("layoutDeferred", layoutApplyDeferred);
+        o.addProperty("reportUnsupported", reportUnsupported);
+        o.addProperty("reportsSent", reportsSent);
         return o;
     }
 

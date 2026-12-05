@@ -3035,3 +3035,66 @@ on the person's phone; they now ask the device for an offscreen picture instead.
   widgets on Android): the plugin gives that one to the person's iPhone, else it ends `unsupported` and Hermes renders
   it on the bot's Mac.
 - Tests: `SnapshotVerbsTest` (5).
+
+## 22. Apps tab layout: expand in place, the bot arranges the tab, no widget labels (2026-12-05)
+
+Branch `relay-apps-layout` (from `relay-agent-browser` at `fe52ef8d0`, `16e7f0f86` merged). The owner: a widget does
+not open full screen by default but expands in place as in his 120 fps demo (full screen stays possible), the agent can
+configure the tab (order and more), and widgets lose the name under them. The iOS design is `docs/relay-apps-layout.md`
+in the iOS repo (server plugin 0.12.0); where it disagrees, the lead's brief (after the design review) wins: open modes
+per app with the person's choice first, `layouts` per bot in the app list, Move to Top instead of a jiggle mode.
+
+- **No labels under widgets.** `GridPacker.Metrics.glassSize` is the whole slot (S 2 columns × 2 icon rows, M 4 × 2,
+  L 4 × 4: 171 × 210, 362 × 210, 362 × 436 dp on a 362 dp grid); `WidgetCellView` has no name label (TalkBack keeps
+  "<widget>, <app> widget", the NEW badge stays). Icons keep their name and age. `SnapshotMeta.REVISION` 3 drops the
+  square snapshots.
+- **Open mode** (`LayoutState.openMode(app, icon)`): the person's Tap Opens ▸ Card / Full Screen (`openModeChoice`) >
+  the bot's record (`open_mode` in the list, `botOpenMode`) > relay.json `"open_mode"` > by the tile (a widget expands,
+  an icon opens full screen). A record value that changes between pulls drops the person's choice; the same now holds
+  for `show_icon` (`setBotShowIcon`). relay.json `"card_height"` (240…900 dp) sets the card's height.
+  `AppManifest.PARSER_REVISION` 3.
+- **The card** (`relay-agent-android` `AppCard`, `RelayAppCard`, `CardGeometry`): an overlay over the Apps tab's
+  content (the "Apps" header dimmed, the tab bar above it): black dim 0.40 / 0.55, the card laid out at its rest rect
+  (grid width ≤ 560 dp centred, 12 dp above the tab bar, ≥ 12 dp under the header, `card_height` or 72% of the space;
+  above the keyboard) with the app's ordinary `AppWebPage` (prewarmed on touch-down at the card's size) and the capsule
+  (⋯, ⤢ Full Screen). One Choreographer clock moves only scale, translation, the outline (clip, radius), the picture's
+  scale and alpha and the dim: open 400 ms spring (damping 0.82, ~1% overshoot), close 360 ms cubic(0.2, 0, 0, 1); the
+  tile's picture cross-fades over the first 35% (or on the first load, 120 ms gate). Collapse: dim tap, Back, the Apps
+  tab item again, a swipe down (the grabber band; on the page only once its root scroller overscrolls at the top, so
+  inner scrollers keep their gestures; scrubbed, finish by position/velocity), into the
+  tile's current rect (scale + fade off screen). Full screen: ⤢, a swipe up on the band, or the agent's `app_open`
+  (an opening card is snapped to rest first) hands the same page to `RelayAppScreen` (as a prewarmed page) with the
+  existing morph from the card's rect; the morph holds the tab, the item and the card only weakly. The app stays open
+  through the hand-over (kept `relay.browse` pages survive). `HighFrameRate` also holds during `AppMorph`'s flights. Reduce motion (animator
+  scale 0): a cross-fade (`card-slow motion=force` animates anyway). `HighFrameRate` asks for the display's highest mode
+  (and the high frame-rate category on Android 15+) while it moves. The page hears `relay.presentation`,
+  `html.relay-card` and `relay:presentation` events. The card counts as the app open (head/data events, `openScreen`,
+  the agent's top page and cover, the browsing context); deleting the app closes it; another tab keeps it.
+- **The bots' layouts** (`BotLayout`, `LayoutState.applicable` / `apply`, `AppSync.applyBotLayoutIfReady`): the list's
+  `layouts` (one per bot, `rev`, `set_at`); a revision newer than the bot's applied one whose apps all have their head
+  read here is applied once, oldest first, as if the person arranged it (its tiles first, the Browser first unless
+  placed, the rest in order; hidden widgets removed, hidden icons hidden, an unreachable app keeps its icon after the
+  named tiles). Deferred while a card, a morph or a tile menu is up. Person changes after it set `changedSinceLayouts`
+  per bot. The report `PUT v1/layout/device` (2 s debounce; `device`, `platform: android`, `applied_revs`, `changed`,
+  `changed_by`, `tiles`, `open_modes`; 404 stops it for the session).
+- **Menus:** Tap Opens ▸ Card / Full Screen (icons of apps with a page, widgets that open), Move to Top (index found when
+  it runs).
+- **The top** (`LayoutState.topIndex`): right after the Browser while it is first, else index 0 (a bot placed the
+  Browser lower). Move to Top, new apps and widgets (reconcile), Show Widget / a fallback icon's tap, and an icon placed
+  with nowhere better go there, never mid-tab below the fold.
+- **Debug remote:** `card-state`, `card-collapse`, `card-fullscreen`, `card-swipe fraction= release=`, `card-slow factor=
+  [motion=]`, `open-mode app= value=`, `move app= [widget=] to=`, `layout-report [send=0]`; `tap` follows the open mode;
+  `state.manifests` and `state.apps` carry the open-mode fields, `state` has `botLayouts`, `layoutChanged`,
+  `layoutChangedBy`, `layoutDeferred`, `card`. Smoke: `--layout` (`relay_agent_widgets.layout`).
+- Tests: `AppsLayoutTest` (27): manifest, list decoding, precedence, record changes, apply, applicable, move, report,
+  old files, per-bot flags, the top when the Browser is not first, AppSync pull/apply/report/404/deferral, rest rect,
+  curves, slot sizes.
+- After the independent review (cancelled swipe keeps the tile hidden, the hand-over keeps the app open, weak morph
+  references, page-swipe by overscroll, `begin` guard, morph-started fallback, unchanged reports skipped): JVM 329/0,
+  lint clean, `--layout` 39/39 (step 6 now proves no reload: events `card`, `screen` and the same load count).
+- Results (2026-12-05): JVM **329 tests, 0 failed** (297 on `fe52ef8d0`; +5 `SnapshotVerbsTest` from the merged base, +27
+  `AppsLayoutTest`). `:relay-agent-android:lintDebug` clean; afatDebug APK built (build root
+  `~/relay-builds/relay-android-appslayout/build`). On emulator-5554 (bob, data kept, mmdev plugin 0.12.0): `--layout`
+  **39/39** (screenshots `layout-01..09-*.png`). The card's own frame probe on the emulator's 60 Hz display: open 35–36
+  frames / ~600 ms (incl. the gate), 0–2 frames over 1.5×; close 24 frames / ~400 ms, 0–1 over. `dumpsys gfxinfo
+  framestats` works but the emulator's GPU numbers (p50 29 ms) say nothing about a phone: measure on a 120 Hz device.

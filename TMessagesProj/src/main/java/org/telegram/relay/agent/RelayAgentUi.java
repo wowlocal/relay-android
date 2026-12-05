@@ -857,6 +857,10 @@ final class RelayAgentUi implements AgentHost.Ui {
                     // A bot app (B4): no bar, but the cover over its web view while a command runs.
                     container = ((RelayAppScreen.AgentPage) page).screen().webContainer();
                     if (container == null) return;
+                } else if (page instanceof RelayAppCard.AgentPage) {
+                    // A bot app expanded in place on the Apps tab: the cover over the card's web view.
+                    container = ((RelayAppCard.AgentPage) page).card().webContainer();
+                    if (container == null) return;
                 } else {
                     if (!(page instanceof RelayBrowserHost.Page)) return;
                     ArticleViewer viewer = ((RelayBrowserHost.Page) page).viewer;
@@ -886,6 +890,7 @@ final class RelayAgentUi implements AgentHost.Ui {
     /** The container a page's cover goes into (the web view container, or a bot app's). Main thread. */
     private static ViewGroup coverContainer(AgentHost.BrowserPage page) {
         if (page instanceof RelayAppScreen.AgentPage) return ((RelayAppScreen.AgentPage) page).screen().webContainer();
+        if (page instanceof RelayAppCard.AgentPage) return ((RelayAppCard.AgentPage) page).card().webContainer();
         if (!(page instanceof RelayBrowserHost.Page)) return null;
         ArticleViewer viewer = ((RelayBrowserHost.Page) page).viewer;
         if (viewer.pages == null || viewer.pages[0] == null || !viewer.pages[0].isWeb()) return null;

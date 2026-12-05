@@ -99,7 +99,6 @@ public final class GridPacker {
         public static final float ICON_SIZE = 60f;
         public static final float ICON_ROW_HEIGHT = 97f;
         public static final float ROW_GAP = 16f;
-        public static final float LABEL_HEIGHT = 22f;
         /** Content wider than this gets 8 columns: two phone grids side by side, so S/M/L keep their shape. */
         public static final float WIDE = 700f;
 
@@ -129,17 +128,13 @@ public final class GridPacker {
                     spanWidth(p.columns), rowsHeight(p.rows)};
         }
 
-        /** A widget's glass {width, height}: S square (2c+g), M as wide as the grid and as tall as S, L square at full width. */
+        /**
+         * A widget's glass {width, height}: its whole slot, with no name under it (docs relay-apps-layout.md): S 2 columns
+         * × 2 rows (171 × 210 on a 362 dp grid), M 4 × 2 (362 × 210), L 4 × 4 (362 × 436). The rows stay the icons' rows,
+         * so widgets and icons still pack together ("S + four icons").
+         */
         public float[] glassSize(AppManifest.Size size) {
-            float small = spanWidth(2);
-            switch (size) {
-                case S:
-                    return new float[]{small, small};
-                case M:
-                    return new float[]{spanWidth(4), small};
-                default:
-                    return new float[]{spanWidth(4), small * 2f + GUTTER};
-            }
+            return new float[]{spanWidth(size.columns), rowsHeight(size.rows)};
         }
 
         public static float cornerRadius(AppManifest.Size size) {

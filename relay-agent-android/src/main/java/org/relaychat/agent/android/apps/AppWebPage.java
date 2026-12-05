@@ -230,6 +230,11 @@ public final class AppWebPage {
     private WidgetTheme widgetTheme;
     private volatile WidgetListener widgetListener;
     private androidx.webkit.ScriptHandler widgetScript;
+    /** Where the page is shown (docs relay-apps-layout.md): {@code card} (expanded on the Apps tab) or {@code screen}. */
+    private volatile String presentation = "screen";
+    /** When the page's root scroller last overscrolled at its top (uptime ms; 0: never). */
+    private volatile long topOverscrollAt;
+    private androidx.webkit.ScriptHandler presentationScript;
     private volatile org.relaychat.agent.apps.WidgetReports.Ready widgetReady;
     private int answerSeq;
     private final Map<Integer, android.webkit.ValueCallback<String>> answers = new java.util.HashMap<Integer, android.webkit.ValueCallback<String>>();
@@ -348,7 +353,14 @@ public final class AppWebPage {
 
     @SuppressLint({"SetJavaScriptEnabled", "RequiresFeature"})
     private WebView makeWebView() {
-        WebView w = new WebView(themed(baseContext, dark));
+        WebView w = new WebView(themed(baseContext, dark)) {
+            @Override
+            protected void onOverScrolled(int scrollX, int scrollY, boolean clampedX, boolean clampedY) {
+                super.onOverScrolled(scrollX, scrollY, clampedX, clampedY);
+                // The root scroller hit its top: an expanded card may take the downward drag (docs relay-apps-layout.md).
+                if (clampedY && scrollY <= 0) topOverscrollAt = android.os.SystemClock.uptimeMillis();
+            }
+        };
         // The profile first: nothing else may be done with a WebView before it gets its profile.
         lastOnProfile = AppProfiles.apply(w, account);
         WebSettings s = w.getSettings();
@@ -411,6 +423,8 @@ public final class AppWebPage {
             if (widget) {
                 // After the bridge (scripts run in the order they were added).
                 widgetScript = WebViewCompat.addDocumentStartJavaScript(w, widgetScriptSource(), APP_ORIGINS);
+            } else if (purpose == Purpose.SHOW) {
+                presentationScript = WebViewCompat.addDocumentStartJavaScript(w, presentationSource(presentation, false), APP_ORIGINS);
             }
         } else {
             Log.w(TAG, "no document-start scripts: the bridge is added at page start (console of the first scripts lost)");
@@ -687,6 +701,54 @@ public final class AppWebPage {
         askWidget("settled", token, String.valueOf(timeoutMs), null);
     }
 
+    // MARK: Presentation (docs relay-apps-layout.md)
+
+    /**
+     * Tells the page where it is shown: {@code card} (expanded in place on the Apps tab) or {@code screen} (full
+     * screen): {@code relay.presentation}, {@code <html class="relay-card">}, and a {@code relay:presentation} event
+     * ({@code {detail: {presentation}}}) on every change and after each load. The same page moves from a card to the
+     * screen without a reload. Main thread.
+     */
+    @SuppressLint("RequiresFeature")
+    public void setPresentation(String value) {
+        if (destroyed || purpose != Purpose.SHOW || value == null) return;
+        boolean changed = !value.equals(presentation);
+        presentation = value;
+        if (!changed) return;
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            if (presentationScript != null) presentationScript.remove();
+            presentationScript = WebViewCompat.addDocumentStartJavaScript(webView, presentationSource(value, false), APP_ORIGINS);
+        }
+        if (loads() > 0) sendPresentation();
+    }
+
+    public String presentation() {
+        return presentation;
+    }
+
+    /** The page's root scroller overscrolled at its top (clamped) at or after {@code sinceUptimeMs}. */
+    public boolean overscrolledTopSince(long sinceUptimeMs) {
+        return topOverscrollAt >= sinceUptimeMs && topOverscrollAt > 0;
+    }
+
+    private void sendPresentation() {
+        if (destroyed || purpose != Purpose.SHOW) return;
+        webView.evaluateJavascript(presentationSource(presentation, true), null);
+    }
+
+    /**
+     * The script: at document start it sets the value and, once the document is parsed, the class (a class set before the
+     * parser reaches {@code <html>} would drop the page's own); later it toggles the class and sends the event.
+     */
+    static String presentationSource(String value, boolean event) {
+        String p = Util.toJson(new JsonPrimitive(value));
+        String cls = "function(){try{document.documentElement.classList.toggle('relay-card',p==='card')}catch(e){}}";
+        return "(function(p){try{var r=window.relay;if(!r){r={};window.relay=r}r.presentation=p}catch(e){}"
+                + (event ? "(" + cls + ")();try{window.dispatchEvent(new CustomEvent('relay:presentation',{detail:{presentation:p}}))}catch(e){}"
+                        : "try{document.addEventListener('DOMContentLoaded'," + cls + ")}catch(e){}")
+                + "})(" + p + "); 0";
+    }
+
     /** The theme changed: the CSS variables and {@code relay-dark} at once, and the document-start script for later loads. */
     public void updateWidgetTheme(WidgetTheme theme) {
         if (purpose != Purpose.WIDGET || theme.equals(widgetTheme) || destroyed) return;
@@ -748,6 +810,8 @@ public final class AppWebPage {
             lastLoad = report;
             lock.notifyAll();
         }
+        // Every load: the page hears where it is (a card, the screen) once it has run its scripts.
+        if (failed == null) sendPresentation();
         if (hostCallbacks != null) hostCallbacks.onLoad(report);
     }
 

@@ -27,12 +27,20 @@ public final class FakeAppsPlugin implements PluginTransport {
         boolean deleted;
         /** The record's show_icon (PATCH /v1/apps/{id}); null: not set, not listed. */
         Boolean showIcon;
+        /** The record's open_mode (PATCH /v1/apps/{id}, plugin 0.12.0); null: not set, not listed. */
+        String openMode;
         final Map<String, Map<String, String>> versions = new LinkedHashMap<String, Map<String, String>>();
         final Map<String, String> data = new LinkedHashMap<String, String>();
     }
 
     final Map<String, App> apps = new LinkedHashMap<String, App>();
     public final List<String> requests = Collections.synchronizedList(new ArrayList<String>());
+    /** The bots' layouts the list carries ({@code layouts}, plugin 0.12.0); empty: an older plugin (no key). */
+    final List<JsonObject> layouts = new ArrayList<JsonObject>();
+    /** The devices' layout reports ({@code PUT v1/layout/device}), newest last. */
+    final List<JsonObject> reports = new ArrayList<JsonObject>();
+    /** An older plugin: no layout report route (404). */
+    volatile boolean noLayoutRoute;
     /** No answer while true (offline). */
     public volatile boolean offline;
     long now = 1_000;
@@ -112,12 +120,23 @@ public final class FakeAppsPlugin implements PluginTransport {
                 o.addProperty("data_etag", a.dataEtag);
                 o.addProperty("data_updated_at", a.dataUpdatedAt);
                 if (a.showIcon != null) o.addProperty("show_icon", a.showIcon);
+                if (a.openMode != null) o.addProperty("open_mode", a.openMode);
                 list.add(o);
             }
             JsonObject out = new JsonObject();
             out.add("apps", list);
+            if (!layouts.isEmpty()) {
+                JsonArray l = new JsonArray();
+                for (JsonObject layout : layouts) l.add(layout);
+                out.add("layouts", l);
+            }
             out.addProperty("server_time", now);
             return ok(out);
+        }
+        if (method.equals("PUT") && path.equals("v1/layout/device")) {
+            if (noLayoutRoute) return new Response(404, Util.utf8("{}"));
+            reports.add(JsonParser.parseString(Util.string(body)).getAsJsonObject());
+            return ok(new JsonObject());
         }
         String[] parts = path.split("/");
         App a = parts.length >= 3 ? apps.get(parts[2]) : null;

@@ -79,6 +79,11 @@ public final class AppMorph {
 
     private final Source source;
     private final Tile tile;
+    /**
+     * Called once when the app covers the tab (the open landed, or there was no morph to run): an expanded card that went
+     * full screen removes its dim then (docs relay-apps-layout.md). Main thread.
+     */
+    public Runnable onOpened;
     private final long tappedAt = SystemClock.elapsedRealtime();
     private final Map<String, Long> marks = new LinkedHashMap<String, Long>();
 
@@ -95,6 +100,18 @@ public final class AppMorph {
 
     public Tile tile() {
         return tile;
+    }
+
+    /** The mark was set ({@code push}, {@code morph_start}, …). */
+    public boolean hasMark(String name) {
+        return marks.containsKey(name);
+    }
+
+        /** Runs {@link #onOpened} once. */
+    public void opened() {
+        Runnable r = onOpened;
+        onOpened = null;
+        if (r != null) r.run();
     }
 
     /** {@code push}, {@code morph_start}, {@code first_load}, {@code open_done}, {@code close_start}, {@code close_done}: ms since the tap. */
@@ -370,6 +387,8 @@ public final class AppMorph {
             float span = Math.abs(b - a);
             final long durationNs = Math.max(1, Math.round(DURATION_MS * slowFactor * Math.max(0.15f, span))) * 1_000_000L;
             final android.view.animation.Interpolator interpolator = span >= 0.99f ? curve() : new android.view.animation.DecelerateInterpolator();
+            // The display's highest refresh rate while it moves (docs relay-apps-layout.md), as the card's.
+            HighFrameRate.hold(card, durationNs / 1_000_000L + 200);
             final long[] start = {-1};
             Choreographer.getInstance().postFrameCallback(new Choreographer.FrameCallback() {
                 @Override
