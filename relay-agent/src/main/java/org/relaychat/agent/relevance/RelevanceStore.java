@@ -237,10 +237,16 @@ public final class RelevanceStore {
         return any;
     }
 
-    /** {@code <device>:<uuid>} within the server's id alphabet {@code [A-Za-z0-9_.:-]{1,80}}. */
+    /**
+     * {@code <device>:<seq>-<random>} within the server's id alphabet {@code [A-Za-z0-9_.:-]{1,80}}: events order by
+     * (t, id), so a device's own events in one millisecond keep the order they happened in (the sequence is persisted).
+     */
     private String newId() {
         idSeq++;
-        return safeDevice() + ":" + UUID.randomUUID().toString();
+        String seq = Long.toString(idSeq);
+        StringBuilder pad = new StringBuilder();
+        for (int i = seq.length(); i < 12; i++) pad.append('0');
+        return safeDevice() + ":" + pad + seq + "-" + UUID.randomUUID().toString().substring(0, 8);
     }
 
     private String safeDevice() {

@@ -677,6 +677,15 @@ public final class RelevanceEngine {
         if (l != null) for (Map.Entry<String, Set<String>> en : changes.entrySet()) l.changed(en.getKey(), en.getValue());
     }
 
+    /** Drops every cached verdict and evaluates the watched targets again (the clock moved backwards: debug set-now). */
+    public void invalidate() {
+        synchronized (this) {
+            cache.clear();
+            plainData.clear();
+        }
+        reevaluateWatched(null, true);
+    }
+
     /** The timer fired: the watched targets whose {@code until} passed are evaluated again. */
     public void tick() {
         synchronized (this) {
