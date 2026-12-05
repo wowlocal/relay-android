@@ -44,6 +44,11 @@ public class BotTopicsTest {
         assertFalse(BotTopics.isTopicRoot(false, false, false));
         assertTrue(BotTopics.isTopicRoot(false, true, false));
         assertFalse(BotTopics.isTopicRoot(true, true, true));
+        // A slash command posted as text is no topic (unless someone answered in its thread), as iOS.
+        assertFalse(BotTopics.isTopicRoot(true, false, false, "/new"));
+        assertTrue(BotTopics.isTopicRoot(true, true, false, "/approve always"));
+        assertTrue(BotTopics.isTopicRoot(true, false, false, "a/b"));
+        assertFalse(BotTopics.isTopicRoot(false, false, false, "/new"));
         // Root: its own local id; reply: its root's; flat: none.
         assertEquals(1 << 30, BotTopics.threadId(0, 1 << 30, true));
         assertEquals(1 << 30, BotTopics.threadId(1 << 30, (1 << 30) + 16, false));
@@ -62,6 +67,16 @@ public class BotTopicsTest {
         // Android: a blank first line is skipped (Swift's split drops empty pieces); emoji count as one character.
         assertEquals("Second", BotTopics.title(null, "\n\nSecond", null));
         assertEquals("😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀", BotTopics.title(null, "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀", null));
+        // 16 user-perceived characters: a ZWJ family, a flag, a skin tone and a combining accent are one each, never cut.
+        String family = "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67";
+        String flag = "\uD83C\uDDEE\uD83C\uDDF9";
+        String thumb = "\uD83D\uDC4D\uD83C\uDFFD";
+        String e = "e\u0301";
+        assertEquals("Trip " + flag + " to Rome " + family, BotTopics.title(null, "Trip " + flag + " to Rome " + family + " soon", null));
+        assertEquals("abcdefghijklmno" + family, BotTopics.title(null, "abcdefghijklmno" + family + "x", null));
+        assertEquals("abcdefghijklmno" + thumb, BotTopics.title(null, "abcdefghijklmno" + thumb + thumb, null));
+        assertEquals("abcdefghijklmno" + e, BotTopics.title(null, "abcdefghijklmno" + e + "z", null));
+        assertEquals("\u2764\uFE0F", BotTopics.title(null, "\u2764\uFE0F", null));
     }
 
     @Test
@@ -116,6 +131,11 @@ public class BotTopicsTest {
         assertFalse(BotTopics.decide(Mode.AUTO, Mode.OFF, ReplyStyle.THREAD, true, true));
         assertTrue(BotTopics.decide(Mode.OFF, Mode.AUTO, ReplyStyle.FLAT, false, true));
         assertTrue(BotTopics.decide(null, null, ReplyStyle.THREAD, false, false));
+        // A forum forced by the override is not remembered (back in auto the style decides); an auto one is.
+        assertTrue(BotTopics.remembersForum(Mode.AUTO, null, true));
+        assertFalse(BotTopics.remembersForum(Mode.ON, null, true));
+        assertFalse(BotTopics.remembersForum(Mode.AUTO, Mode.ON, true));
+        assertFalse(BotTopics.remembersForum(Mode.AUTO, null, false));
         assertEquals(Mode.ON, Mode.of(" On "));
         assertNull(Mode.of("maybe"));
     }
@@ -135,6 +155,17 @@ public class BotTopicsTest {
         assertTrue(BotTopics.isSlashCommand("/help"));
         assertFalse(BotTopics.isSlashCommand("a/b"));
         assertFalse(BotTopics.isSlashCommand(null));
+    }
+
+    @Test
+    public void sendTargets() {
+        // A reply goes under the message it answers; a send in a topic under the topic; a forward into a topic names
+        // the topic in the request's top_msg_id only.
+        assertEquals(1 << 30 | 32, BotTopics.targetLocalId(1 << 30 | 32, 1 << 30, 0));
+        assertEquals(1 << 30, BotTopics.targetLocalId(0, 1 << 30, 0));
+        assertEquals(1 << 30, BotTopics.targetLocalId(0, 0, 1 << 30));
+        assertEquals(0, BotTopics.targetLocalId(0, 0, 0));
+        assertEquals(0, BotTopics.targetLocalId(0, 0, -1));
     }
 
     @Test

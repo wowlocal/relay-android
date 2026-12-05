@@ -154,8 +154,7 @@ final class RelayReadPath {
         } else {
             boolean own = account.session.userId.equals(post.userId);
             boolean replied = hasReplies || post.replyCount > 0 || RelayThreads.of(account).isFollowed(post.id);
-            if (org.telegram.relay.mattermost.agents.BotTopics.isTopicRoot(own, replied, post.isSystemMessage())
-                    && !(own && org.telegram.relay.mattermost.agents.BotTopics.isSlashCommand(post.message))) {
+            if (org.telegram.relay.mattermost.agents.BotTopics.isTopicRoot(own, replied, post.isSystemMessage(), post.message)) {
                 topic = unit.part == 0 ? unit.localId : history.localIdOf(channel.id, post.id);
             }
         }

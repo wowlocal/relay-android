@@ -47,7 +47,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * <ul>
  *   <li>Which DMs ({@link #isForum}): bots whose learned reply style is thread (thread follow's
  *       {@code agent_reply_styles}), unknown style → the stored DM's evidence, the debug override
- *       ({@value #KV_OVERRIDE}); sticky once on ({@value #KV_FORUMS}); collapsed reply threads on.</li>
+ *       ({@value #KV_OVERRIDE}, not remembered); sticky once the style made it one ({@value #KV_FORUMS}); collapsed
+ *       reply threads on. What the client shows is {@value #KV_SHOWN}; a change reloads the DM.</li>
  *   <li>Messages: topic roots and their replies carry {@code reply_to {forum_topic, reply_to_top_id}}
  *       ({@link RelayReadPath#messages}); a forum DM's main history is the whole DM ("New Chat").</li>
  *   <li>{@code messages.getForumTopics} / {@code getForumTopicsByID} from the DM's roots and the followed threads,
@@ -65,6 +66,8 @@ public final class RelayBotTopics {
     static final String KV_FORUMS = "bot_topics_forums";
     /** The debug override: {@code {"all": "auto|on|off", "bots": {"<bot user id>": "on|off|auto"}}}. */
     static final String KV_OVERRIDE = "bot_topics_override";
+    /** Channel ids of the DMs the client shows as forums (sticky ones and the ones the override forces). */
+    static final String KV_SHOWN = "bot_topics_shown";
     private static final String KV_TITLES = "bot_topics_titles:";
     private static final String PLUGIN = "org.relaychat.browser";
     /** A decision is re-checked after this long (stored-DM evidence can appear as posts are loaded). */
@@ -85,7 +88,10 @@ public final class RelayBotTopics {
 
     private final RelayAccount account;
     private final RelayReadPath path;
+    /** DMs the learned style made forums (sticky in auto). */
     private final Set<String> sticky = Collections.synchronizedSet(new LinkedHashSet<String>());
+    /** DMs the client shows as forums now (a change reloads the DM). */
+    private final Set<String> shown = Collections.synchronizedSet(new LinkedHashSet<String>());
     private final Map<String, Decision> decisions = new ConcurrentHashMap<>();
     /** Channel id → root post id → title (the server plugin's; cached in the account kv for offline starts). */
     private final Map<String, Map<String, String>> titles = new ConcurrentHashMap<>();
@@ -104,22 +110,31 @@ public final class RelayBotTopics {
     private RelayBotTopics(RelayAccount account) {
         this.account = account;
         this.path = RelayReadPath.of(account);
-        String raw = account.db().kv(KV_FORUMS);
+        loadSet(sticky, KV_FORUMS);
+        if (account.db().kv(KV_SHOWN) != null) {
+            loadSet(shown, KV_SHOWN);
+        } else {
+            shown.addAll(sticky); // an install of the first bot topics build: what it showed were its sticky forums
+        }
+    }
+
+    private void loadSet(Set<String> set, String key) {
+        String raw = account.db().kv(key);
         if (raw != null) {
             try {
                 for (JsonElement e : JsonParser.parseString(raw).getAsJsonArray()) {
-                    sticky.add(e.getAsString());
+                    set.add(e.getAsString());
                 }
             } catch (Throwable t) {
-                RelayConfig.logError(TAG, "bad " + KV_FORUMS, t);
+                RelayConfig.logError(TAG, "bad " + key, t);
             }
         }
     }
 
     // MARK: - Which DMs
 
-    /** The bot of a DM when topics can apply: a DM with a bot account (not the self-DM), collapsed threads on. No network. */
-    String botOf(Channel channel) {
+    /** The other user of a DM when topics can apply (not the self-DM, collapsed threads on), or null. No network. */
+    private String partnerOf(Channel channel) {
         if (channel == null || !channel.isDirect() || !RelayThreadsHooks.collapsedThreads(account.account)) {
             return null;
         }
@@ -127,8 +142,33 @@ public final class RelayBotTopics {
         if (partner == null || partner.isEmpty() || partner.equals(account.session.userId)) {
             return null;
         }
-        User user = account.cachedUser(partner);
+        return partner;
+    }
+
+    /** The bot of a DM when topics can apply: a DM with a bot account (not the self-DM), collapsed threads on. No network. */
+    String botOf(Channel channel) {
+        String partner = partnerOf(channel);
+        User user = partner != null ? account.cachedUser(partner) : null;
         return user != null && user.isBot ? partner : null;
+    }
+
+    /** DM partners being fetched (a user not cached yet: the DM keeps what it shows until the user is known). */
+    private final Set<String> fetching = Collections.synchronizedSet(new HashSet<String>());
+
+    private void fetchUser(String partner, String channelId) {
+        if (!fetching.add(partner)) {
+            return;
+        }
+        org.telegram.messenger.Utilities.globalQueue.postRunnable(() -> {
+            try {
+                account.ensureUsers(Collections.singletonList(partner));
+            } catch (Throwable t) {
+                RelayConfig.logError(TAG, "user " + partner, t);
+            } finally {
+                fetching.remove(partner);
+                decisions.remove(channelId); // decided again with the user known
+            }
+        });
     }
 
     /** True when the DM is shown as a bot forum (any thread; reads memory and the account kv only). */
@@ -141,25 +181,40 @@ public final class RelayBotTopics {
         if (d != null && now - d.at < DECISION_TTL_MS) {
             return d.forum;
         }
-        String bot = botOf(channel);
-        boolean was = sticky.contains(channel.id);
-        boolean forum;
-        if (bot == null) {
-            forum = false; // not a bot (or collapsed threads off): the sticky mark stays for when they come back
-        } else {
+        boolean shownNow = shown.contains(channel.id);
+        String partner = partnerOf(channel);
+        User user = partner != null ? account.cachedUser(partner) : null;
+        if (partner != null && user == null) {
+            // Not known yet (a start before the users load): keep what the client shows, decide once it is known.
+            fetchUser(partner, channel.id);
+            decisions.put(channel.id, new Decision(shownNow, now - DECISION_TTL_MS + 1000));
+            return shownNow;
+        }
+        String bot = user != null && user.isBot ? partner : null;
+        boolean forum = false;
+        if (bot != null) {
             ReplyStyle style = style(bot);
             Map<String, String> overrides = overrides();
             BotTopics.Mode global = BotTopics.Mode.of(overrides.get(""));
             BotTopics.Mode perBot = BotTopics.Mode.of(overrides.get(bot));
             boolean evidence = style == null && threadEvidence(channel, bot);
-            forum = BotTopics.decide(global, perBot, style, evidence, was);
+            forum = BotTopics.decide(global, perBot, style, evidence, sticky.contains(channel.id));
+            // Sticky only for a forum the learned style made (iOS): a forced one is not remembered; "off" forgets.
+            if (BotTopics.remembersForum(global, perBot, forum)) {
+                if (!sticky.contains(channel.id)) {
+                    setSet(sticky, KV_FORUMS, channel.id, true);
+                }
+            } else if (!forum && sticky.contains(channel.id)) {
+                setSet(sticky, KV_FORUMS, channel.id, false);
+            }
         }
         decisions.put(channel.id, new Decision(forum, now));
-        if (bot != null && forum != was) {
-            setSticky(channel.id, forum);
+        if (bot != null && forum != shownNow) {
+            setSet(shown, KV_SHOWN, channel.id, forum);
             RelayConfig.log(TAG, "DM " + channel.id + " with " + bot + (forum ? " is a bot forum now" : " is no longer a bot forum"));
             RelayBridge bridge = RelayBridge.get(account.account);
-            bridge.post(() -> applyChange(channel, forum));
+            final boolean switchedTo = forum;
+            bridge.post(() -> applyChange(channel, switchedTo));
         }
         return forum;
     }
@@ -249,19 +304,19 @@ public final class RelayBotTopics {
         return false;
     }
 
-    private void setSticky(String channelId, boolean forum) {
+    private void setSet(Set<String> set, String key, String channelId, boolean member) {
         JsonArray array = new JsonArray();
-        synchronized (sticky) {
-            if (forum) {
-                sticky.add(channelId);
+        synchronized (set) {
+            if (member) {
+                set.add(channelId);
             } else {
-                sticky.remove(channelId);
+                set.remove(channelId);
             }
-            for (String id : sticky) {
+            for (String id : set) {
                 array.add(id);
             }
         }
-        account.db().putKv(KV_FORUMS, array.toString());
+        account.db().putKv(key, array.toString());
     }
 
     /** Thread follow learned a style, or the override changed: decide the bot's DM again now. */
@@ -318,11 +373,18 @@ public final class RelayBotTopics {
         JsonObject out = new JsonObject();
         out.add("override", json);
         JsonArray forums = new JsonArray();
-        synchronized (topics.sticky) {
-            for (String id : topics.sticky) {
+        synchronized (topics.shown) {
+            for (String id : topics.shown) {
                 forums.add(id);
             }
         }
+        JsonArray remembered = new JsonArray();
+        synchronized (topics.sticky) {
+            for (String id : topics.sticky) {
+                remembered.add(id);
+            }
+        }
+        out.add("sticky", remembered);
         out.add("forums", forums);
         out.addProperty("styles", account.db().kv(RelayAgentTurns.KV_STYLES));
         return out;
@@ -346,6 +408,8 @@ public final class RelayBotTopics {
             });
             if (forum) {
                 loadTitles(channel, true);
+            } else {
+                forgetUiTitles(account.account, dialogId);
             }
             RelayDmCache.overwrite(account.account, path.dialogsOf(Collections.singletonList(channel)));
         } catch (Throwable t) {
@@ -453,7 +517,7 @@ public final class RelayBotTopics {
             known.put(rootId, title.trim());
         }
         saveTitles(channelId);
-        RelayConfig.log(TAG, "title of " + rootId + " in " + channelId + ": \"" + title + "\"");
+        RelayConfig.log(TAG, "title of " + rootId + " in " + channelId + " changed (" + (title == null ? 0 : title.length()) + " chars)");
         try {
             Channel channel = path.directory.channel(channelId);
             if (channel != null && isForum(channel)) {
@@ -499,7 +563,7 @@ public final class RelayBotTopics {
             return;
         }
         for (Channel channel : snapshot.channels.values()) {
-            if (channel.isDirect() && sticky.contains(channel.id) && isForum(channel)) {
+            if (channel.isDirect() && shown.contains(channel.id) && isForum(channel)) {
                 loadTitles(channel, true);
             }
         }
@@ -528,7 +592,7 @@ public final class RelayBotTopics {
      * page and the followed threads, newest activity first. Bridge executor (network).
      */
     List<Topic> topics(Channel channel) throws Exception {
-        RelayHistory.Latest latest = path.history.latest(channel.id, TOPIC_PAGE);
+        RelayHistory.Latest latest = latestPage(channel);
         Map<String, Post> roots = new LinkedHashMap<>();
         Map<String, List<RelayHistory.Unit>> threadUnits = new HashMap<>();
         Set<String> withReplies = new HashSet<>();
@@ -566,7 +630,7 @@ public final class RelayBotTopics {
             }
             boolean own = account.session.userId.equals(root.userId);
             boolean hasReplies = withReplies.contains(rootId) || root.replyCount > 0;
-            if (!BotTopics.isTopicRoot(own, hasReplies, root.isSystemMessage()) || own && BotTopics.isSlashCommand(root.message)) {
+            if (!BotTopics.isTopicRoot(own, hasReplies, root.isSystemMessage(), root.message)) {
                 continue;
             }
             Topic topic = topic(channel, root, threadUnits.get(rootId), followed.get(rootId));
@@ -632,6 +696,39 @@ public final class RelayBotTopics {
         return new Topic(root, rootUnit, top, read);
     }
 
+    private static final long PAGE_TTL_MS = 60_000;
+
+    private static final class Page {
+        final RelayHistory.Latest latest;
+        final long at;
+
+        Page(RelayHistory.Latest latest, long at) {
+            this.latest = latest;
+            this.at = at;
+        }
+    }
+
+    /** The newest page of each forum DM, reused until a post of the DM changes (live events) or a minute passes. */
+    private final Map<String, Page> pages = new ConcurrentHashMap<>();
+
+    private RelayHistory.Latest latestPage(Channel channel) throws Exception {
+        Page page = pages.get(channel.id);
+        long now = System.currentTimeMillis();
+        if (page != null && now - page.at < PAGE_TTL_MS) {
+            return page.latest;
+        }
+        RelayHistory.Latest latest = path.history.latest(channel.id, TOPIC_PAGE);
+        pages.put(channel.id, new Page(latest, now));
+        return latest;
+    }
+
+    /** A post of the channel was created, edited or deleted (live), or its ids moved: the newest page is read again. */
+    void invalidatePage(String channelId) {
+        if (channelId != null) {
+            pages.remove(channelId);
+        }
+    }
+
     /** The TL record of a topic. */
     TLRPC.TL_forumTopic tlTopic(Channel channel, Topic topic) {
         TLRPC.TL_forumTopic t = new TLRPC.TL_forumTopic();
@@ -687,7 +784,7 @@ public final class RelayBotTopics {
         map.put(TL_forum.TL_messages_getForumTopicsByID.class, (bridge, account, req) -> of(account).getForumTopicsByID((TL_forum.TL_messages_getForumTopicsByID) req));
         map.put(TL_forum.TL_messages_editForumTopic.class, (bridge, account, req) -> of(account).editForumTopic((TL_forum.TL_messages_editForumTopic) req));
         map.put(TL_forum.TL_messages_createForumTopic.class, (bridge, account, req) -> RelayTl.error(400, "RELAY_TOPIC_ON_SEND"));
-        map.put(TL_forum.TL_messages_deleteTopicHistory.class, (bridge, account, req) -> of(account).deleteTopicHistory((TL_forum.TL_messages_deleteTopicHistory) req));
+        map.put(TL_forum.TL_messages_deleteTopicHistory.class, (bridge, account, req) -> RelayWrite.of(bridge, account).deleteTopicHistory((TL_forum.TL_messages_deleteTopicHistory) req));
         // Pin and reorder stay local (TopicsController applies them before asking): an empty answer.
         map.put(TL_forum.TL_messages_updatePinnedForumTopic.class, (bridge, account, req) -> emptyUpdates(account));
         map.put(TL_forum.TL_messages_reorderPinnedForumTopics.class, (bridge, account, req) -> emptyUpdates(account));
@@ -780,7 +877,7 @@ public final class RelayBotTopics {
         UserThread thread = RelayThreads.of(account).followedIn(channel.id).get(root.id);
         List<RelayHistory.Unit> units = RelayThreads.of(account).threadUnits(channel.id, root.id);
         boolean hasReplies = thread != null || units.size() > new RelayConvert.Layout(root).parts;
-        if (!BotTopics.isTopicRoot(own, hasReplies, root.isSystemMessage()) || own && BotTopics.isSlashCommand(root.message)) {
+        if (!BotTopics.isTopicRoot(own, hasReplies, root.isSystemMessage(), root.message)) {
             return null;
         }
         return topic(channel, root, units, thread);
@@ -811,7 +908,7 @@ public final class RelayBotTopics {
             return RelayTl.error(400, "TOPIC_TITLE_FAILED");
         }
         if (!r.isSuccessful()) {
-            RelayConfig.log(TAG, "rename " + rootId + ": HTTP " + r.statusCode + " " + r.body);
+            RelayConfig.log(TAG, "rename " + rootId + ": HTTP " + r.statusCode);
             emitTitle(channel, rootId); // the client applied the typed title already: the stored one goes back (iOS)
             return RelayTl.error(400, "TOPIC_TITLE_FAILED");
         }
@@ -821,41 +918,13 @@ public final class RelayBotTopics {
             titlesOf(channel.id).put(rootId, title);
         }
         saveTitles(channel.id);
-        RelayConfig.log(TAG, "renamed " + rootId + " to \"" + title + "\"");
+        RelayConfig.log(TAG, "renamed " + rootId + " (" + title.length() + " chars)");
         TL_update.TL_updateEditForumTopic u = new TL_update.TL_updateEditForumTopic();
         u.peer = path.directory.peer(channel);
         u.topic_id = req.topic_id;
         u.title = titleOf(channel, unit.layout.post);
         u.flags |= TLObject.FLAG_0;
         res.updates.add(u);
-        return res;
-    }
-
-    TLObject deleteTopicHistory(TL_forum.TL_messages_deleteTopicHistory req) throws Exception {
-        Channel channel = forumOf(req.peer);
-        TLRPC.TL_messages_affectedHistory res = new TLRPC.TL_messages_affectedHistory();
-        res.pts = account.db().pts(org.telegram.relay.account.RelayDatabase.BOX_COMMON);
-        res.pts_count = 0;
-        res.offset = 0;
-        if (channel == null) {
-            return res;
-        }
-        RelayHistory.Unit unit = path.history.unitAt(channel.id, req.top_msg_id);
-        if (unit == null || unit.layout.post.isReply()) {
-            return res;
-        }
-        // Deleting the root deletes the thread on the server; the post_deleted events take the messages out.
-        try {
-            account.client.deletePost(unit.layout.post.id);
-        } catch (MattermostException e) {
-            if (e.getStatusCode() == 403) {
-                return RelayTl.error(403, "MESSAGE_DELETE_FORBIDDEN");
-            }
-            if (!e.isNotFound()) {
-                throw e;
-            }
-        }
-        RelayConfig.log(TAG, "deleted topic " + unit.layout.post.id + " (" + req.top_msg_id + ")");
         return res;
     }
 
@@ -866,44 +935,55 @@ public final class RelayBotTopics {
      * now, with the root's real id. The open "New Chat" view moves into it (Telegram's {@code botForumTopicDidCreate}),
      * as upstream does after {@code createForumTopic}. Slash commands never become topics.
      */
-    void ownRootSent(Channel channel, Post post) {
-        if (post == null || post.isReply() || !isForum(channel) || BotTopics.isSlashCommand(post.message)
-                || post.type != null && !post.type.isEmpty()) {
+    void ownRootSent(Channel channel, Post post, long[] randomIds) {
+        if (post == null || post.isReply() || channel == null || !channel.isDirect()) {
             return;
         }
+        long dialogId = path.directory.dialogId(channel);
+        int topicId = 0;
         try {
-            List<RelayHistory.Unit> units = path.history.assignIds(channel.id, RelayHistory.oldestFirst(Collections.singletonList(post)));
-            if (units.isEmpty()) {
-                return;
+            if (isForum(channel) && (post.type == null || post.type.isEmpty())
+                    && BotTopics.isTopicRoot(true, false, post.isSystemMessage(), post.message)) {
+                topicId = topicCreated(channel, post, dialogId);
             }
-            RelayHistory.Unit rootUnit = units.get(0);
-            RelayHistory.Unit top = units.get(units.size() - 1);
-            BotTopics.ReadState read = new BotTopics.ReadState(0, top.localId, top.localId, top.localId);
-            Topic topic = new Topic(post, rootUnit, top, read);
-            TLRPC.TL_forumTopic t = tlTopic(channel, topic);
-            List<String> users = new ArrayList<>();
-            ArrayList<TLRPC.Message> messages = path.messages(channel, Collections.singletonList(rootUnit), users);
-            if (messages.isEmpty()) {
-                return;
-            }
-            TLRPC.Message start = messages.get(0);
-            start.dialog_id = path.directory.dialogId(channel);
-            t.topicStartMessage = start;
-            t.topMessage = start;
-            long dialogId = path.directory.dialogId(channel);
-            RelayConfig.log(TAG, "topic " + t.id + " created by sending " + post.id + " (\"" + t.title + "\")");
-            // After the client has the send's answer (the root replaces the pending message).
-            AndroidUtilities.runOnUIThread(() -> {
-                MessagesController mc = MessagesController.getInstance(account.account);
-                mc.getTopicsController().onTopicCreated(dialogId, t, true);
-                NotificationCenter.getInstance(account.account).postNotificationName(NotificationCenter.botForumTopicDidCreate,
-                        new org.telegram.messenger.BotForumHelper.BotForumTopicCreateNotification(dialogId, t.id));
-                // Sends typed in "New Chat" while this root was in flight go out as replies in its topic now.
-                org.telegram.messenger.BotForumHelper.getInstance(account.account).relayRootSent(dialogId, t.id);
-            }, 350);
         } catch (Throwable t) {
             RelayConfig.logError(TAG, "topic of " + post.id, t);
         }
+        final int created = topicId;
+        // The sends that waited in "New Chat" for this root (matched by its random ids): into its topic, or (no topic)
+        // sent again. After the client has the send's answer (the root replaces the pending message).
+        AndroidUtilities.runOnUIThread(() -> org.telegram.messenger.BotForumHelper.getInstance(account.account)
+                .relayRootDone(dialogId, randomIds, created), 400);
+    }
+
+    /** The topic of a root just sent from this device: its record, and the open "New Chat" moves into it. Its id, or 0. */
+    private int topicCreated(Channel channel, Post post, long dialogId) throws Exception {
+        List<RelayHistory.Unit> units = path.history.assignIds(channel.id, RelayHistory.oldestFirst(Collections.singletonList(post)));
+        if (units.isEmpty()) {
+            return 0;
+        }
+        RelayHistory.Unit rootUnit = units.get(0);
+        RelayHistory.Unit top = units.get(units.size() - 1);
+        BotTopics.ReadState read = new BotTopics.ReadState(0, top.localId, top.localId, top.localId);
+        Topic topic = new Topic(post, rootUnit, top, read);
+        TLRPC.TL_forumTopic t = tlTopic(channel, topic);
+        List<String> users = new ArrayList<>();
+        ArrayList<TLRPC.Message> messages = path.messages(channel, Collections.singletonList(rootUnit), users);
+        if (messages.isEmpty()) {
+            return 0;
+        }
+        TLRPC.Message start = messages.get(0);
+        start.dialog_id = dialogId;
+        t.topicStartMessage = start;
+        t.topMessage = start;
+        RelayConfig.log(TAG, "topic " + t.id + " created by sending " + post.id);
+        AndroidUtilities.runOnUIThread(() -> {
+            MessagesController mc = MessagesController.getInstance(account.account);
+            mc.getTopicsController().onTopicCreated(dialogId, t, true);
+            NotificationCenter.getInstance(account.account).postNotificationName(NotificationCenter.botForumTopicDidCreate,
+                    new org.telegram.messenger.BotForumHelper.BotForumTopicCreateNotification(dialogId, t.id));
+        }, 350);
+        return t.id;
     }
 
     /**
@@ -911,6 +991,7 @@ public final class RelayBotTopics {
      * topic records are dropped (storage and memory) and the open strip loads them again from {@code getForumTopics}.
      */
     void onRenumbered(Channel channel) {
+        invalidatePage(channel.id);
         if (!isForum(channel)) {
             return;
         }
@@ -995,11 +1076,24 @@ public final class RelayBotTopics {
     /** Debug ({@code DEBUG_AGENT op=bot-topics --es fail-rename 1}): renames fail as if the server were unreachable. */
     public static volatile boolean debugFailRename;
 
+    /** Debug ({@code DEBUG_AGENT op=bot-topics --es fail-next-send 1}): the next text send is rejected (once). */
+    public static volatile boolean debugFailNextSend;
+
     /** Topic titles the bridge handed out, for the chat list row before the client has loaded the topics. */
     private static final Map<String, String> uiTitles = new ConcurrentHashMap<>();
 
     private static String uiKey(int account, long dialogId, long topicId) {
         return account + ":" + dialogId + ":" + topicId;
+    }
+
+    /** The chat list titles of one dialog ({@code dialogId} ≠ 0) or of the whole account (logout, 0). */
+    public static void forgetUiTitles(int account, long dialogId) {
+        String prefix = dialogId != 0 ? account + ":" + dialogId + ":" : account + ":";
+        for (String key : new ArrayList<>(uiTitles.keySet())) {
+            if (key.startsWith(prefix)) {
+                uiTitles.remove(key);
+            }
+        }
     }
 
     /** The bridge converted a message of a topic (or built its record): its title for the chat list row. */
@@ -1032,8 +1126,8 @@ public final class RelayBotTopics {
 
     /** Debug/state: the forum DMs' channel ids. */
     Set<String> forums() {
-        synchronized (sticky) {
-            return new LinkedHashSet<>(sticky);
+        synchronized (shown) {
+            return new LinkedHashSet<>(shown);
         }
     }
 }

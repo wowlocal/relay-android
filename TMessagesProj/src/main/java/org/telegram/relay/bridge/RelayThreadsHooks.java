@@ -67,6 +67,7 @@ public final class RelayThreadsHooks {
         if (account >= 0 && account < collapsed.length) {
             collapsed[account] = null;
         }
+        RelayBotTopics.forgetUiTitles(account, 0); // bot topics: the chat list row titles of the account
     }
 
     /** True when collapsed reply threads are on for the account (Relay mode only). */

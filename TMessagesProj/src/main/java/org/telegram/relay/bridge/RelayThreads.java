@@ -484,6 +484,7 @@ public final class RelayThreads {
                             : event.type == WebSocketEventType.POST_EDITED ? event.getEditedPost() : event.getDeletedPost();
                     if (post != null) {
                         invalidate(post.isReply() ? post.rootId : post.id);
+                        RelayBotTopics.of(account).invalidatePage(post.channelId); // bot topics: the DM's page changed
                         if (post.isReply() && event.type == WebSocketEventType.POST_DELETED) {
                             path.repliers.forget(post.rootId); // the server's participants again
                         }

@@ -327,8 +327,8 @@ final class RelayAgentTurns {
                 }
                 case ANSWERED_FLAT: {
                     int root = path.history.localIdOf(channel.id, effect.rootPostId);
-                    if (root == 0 || isForum(channel)) {
-                        break;
+                    if (root == 0) {
+                        break; // bot topics too (iOS): a forum bot answering flat says so ("replied in the chat")
                     }
                     RelayThreadFollow.answeredInChat(account.account, dialogId, root, path.history.localIdOf(channel.id, effect.answerPostId));
                     break;

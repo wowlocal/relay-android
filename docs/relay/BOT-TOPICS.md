@@ -11,8 +11,12 @@ piece lives on Android and where it differs.
 - **Which DMs** (`RelayBotTopics.isForum`, pure `BotTopics.decide`): a DM with a Mattermost bot (`is_bot`), collapsed
   reply threads on; the debug override (global, then per bot) wins; else the bot's learned style (thread follow's
   `agent_reply_styles`): thread → forum, flat → not; unknown → the bridge's post cache shows a bot reply in the thread of
-  an own post. Sticky (`bot_topics_forums` in the account kv): a forum DM stays one in `auto`; only `off` ends it.
-- **Topic roots**: every top-level post of the person (not a slash command), and every top-level post with replies.
+  an own post. Sticky (`bot_topics_forums` in the account kv): a forum the learned style made stays one in `auto`; only
+  `off` ends it. A forum the override forces is not remembered (back in `auto` the style decides, as iOS). What the
+  client shows is `bot_topics_shown` (a change reloads the DM). A bot user not known yet at start keeps what the DM shows
+  until it is loaded, then the DM is decided again.
+- **Topic roots** (`BotTopics.isTopicRoot(isOwn, hasReplies, isSystem, text)`, as iOS): every top-level post of the
+  person, and every top-level post with replies; the person's "/…" posted as text is no topic while it has no replies.
   A bot's top-level post without replies stays in "New Chat" only. Topic id = the root's local message id.
 - **Titles**: the server plugin's (`GET/PUT /plugins/org.relaychat.browser/v2/topics…`, live
   `custom_org.relaychat.browser_topic_title`), else the first 16 characters of the root's first line, else the first
@@ -37,7 +41,9 @@ piece lives on Android and where it differs.
 | "New Chat" = the whole DM | `RelayReadPath.getHistory` (`rootsOnly` off), `previewUnit` (newest of any kind), `RelayThreadsHooks.hidesReplies` off |
 | Topic history | `RelayThreads.getReplies`: a forum topic includes its root (Telegram adds no starter message to a topic) |
 | `getForumTopics` / `getForumTopicsByID` | newest 200 posts + followed threads (`RelayThreads.followedIn`), paged by `BotTopics.page` |
-| `editForumTopic` / `deleteTopicHistory` / pin | plugin `PUT` + `updateEditForumTopic` / `DELETE /posts/{root}` / empty answer |
+| `editForumTopic` / `deleteTopicHistory` / pin | plugin `PUT` + `updateEditForumTopic` / `RelayWrite.deleteTopicHistory` (write queue, deletes the root) / empty answer |
+| Topic list cost | the DM's newest page is reused (`RelayBotTopics.latestPage`) until a post of the DM changes or a minute passes |
+| Forwards into a topic | `RelayWrite` forward: `top_msg_id` names the topic (`BotTopics.targetLocalId`) |
 | Create on send | `BotForumHelper.beforeSendingFinalRequest` (Relay branch: no `createForumTopic`), `RelayWrite.sent` → `RelayBotTopics.ownRootSent` (`TopicsController.onTopicCreated` + `botForumTopicDidCreate` with the root's real id) |
 | Badge | `MessagesStorage.relayRecomputeBotForumBadge` (Σ topics + unread posts outside topics), after live posts, topic reads, feed reads; `updateTopicsWithReadFromAllInternal` skipped |
 | Topic read in a topic view | `ChatActivity` read scan uses the topic's own read mark for a Relay bot forum (it used the DM's) |
@@ -56,10 +62,11 @@ Upstream files touched (each line marked `Relay bot topics`): `BotForumHelper`, 
   `reply_to`; every bridge lookup is by local id and the allocator cannot reserve one, so the Relay branch skips
   `createForumTopic`: the message goes out top-level, the bridge answers it with its topic header and then completes
   the topic with the root's real id (the open "New Chat" view moves into it, as upstream after creation).
-- **Sends while the root is in flight**: a second send from "New Chat" before the bridge confirmed the first root waits
-  (`BotForumHelper` keeps it with upstream's pending-topic callbacks) and goes out as a reply in the new topic once
-  `ownRootSent` reports the root (`relayRootSent`); unconfirmed after 60 s, the waiting sends go out as they are.
-  Slash commands never wait.
+- **Sends while the root is in flight**: a send from "New Chat" before the bridge confirmed the previous root waits
+  (`BotForumHelper.relayRoots`, keyed by the root's random ids) and goes out as a reply in the new topic once
+  `ownRootSent` reports that root (`relayRootDone`, matched by its random ids). A root whose send fails
+  (`messageSendError`) releases its waiting sends: they are sent again and the first becomes the next root. A retried
+  root never waits for itself; slash commands never wait. Debug: `--es fail-next-send 1` rejects the next text send.
 - **A failed rename** (plugin `PUT` fails or the server is unreachable) sends the stored title back
   (`updateEditForumTopic`), so the typed title does not stick. Debug: `--es fail-rename 1` on `op=bot-topics`.
 - **Roots carry their own topic header** (MUST 2): Android keys topic membership on `reply_to.forum_topic`, so roots
@@ -115,5 +122,11 @@ buttons render in a topic; a forced renumber in the forum DM reloads the topics.
   another device clears the tab and lowers the chat list badge at once.
 
 ## Known gaps
+
+- The chat list badge has two producers with one formula: the bridge's `getDialogs` count (unread roots + Σ the
+  followed threads' `unread_replies`, the server's numbers, used until the client has the DM's topic records) and
+  `MessagesStorage.relayRecomputeBotForumBadge` (Σ topic records + unread posts outside topics) afterwards.
+- A send held for a new root shows above the root in the topic until the view reloads (the server order is right).
+- Topic titles are not written to the log (lengths only).
 
 - Typing for a turn is attributed to the newest turn only (as iOS); two topics working at once show one.

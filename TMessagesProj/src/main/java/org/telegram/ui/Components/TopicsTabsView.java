@@ -2001,6 +2001,22 @@ public class TopicsTabsView extends FrameLayout implements NotificationCenter.No
         private TypingDotsDrawable typingDots;
 
         @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            if (typingDots != null && typing) {
+                typingDots.start();
+            }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            if (typingDots != null) {
+                typingDots.stop(); // Relay bot topics: no animation off screen
+            }
+        }
+
+        @Override
         public void updateColors() {
             try {
                 if (textView != null && counterView != null) {

@@ -97,10 +97,37 @@ public final class BotTopics {
      * outside topics, in the "New Chat" feed.
      */
     public static boolean isTopicRoot(boolean isOwn, boolean hasReplies, boolean isSystem) {
+        return isTopicRoot(isOwn, hasReplies, isSystem, "");
+    }
+
+    /**
+     * {@link #isTopicRoot(boolean, boolean, boolean)} with the post's text (iOS {@code isTopicRoot(isOwn:hasReplies:
+     * isSystem:text:)}): the person's slash command posted as text (one the server doesn't know, e.g. Hermes' /new) is no
+     * topic, unless someone answered in its thread.
+     */
+    public static boolean isTopicRoot(boolean isOwn, boolean hasReplies, boolean isSystem, String text) {
         if (isSystem) {
             return false;
         }
+        if (isOwn && !hasReplies && isSlashCommand(text)) {
+            return false;
+        }
         return isOwn || hasReplies;
+    }
+
+    /**
+     * The local message a send or forward goes under (its thread's root is looked up from it): the replied-to message,
+     * else the reply header's {@code top_msg_id}, else the request's own {@code top_msg_id} (a forward into a topic
+     * names the topic only there). 0: a top-level post.
+     */
+    public static int targetLocalId(int replyToMsgId, int replyTopMsgId, int requestTopMsgId) {
+        if (replyToMsgId != 0) {
+            return replyToMsgId;
+        }
+        if (replyTopMsgId != 0) {
+            return replyTopMsgId;
+        }
+        return Math.max(0, requestTopMsgId);
     }
 
     /** A slash command ("/…"): sent from "New Chat" it goes out top-level and never becomes a topic. */
@@ -165,13 +192,72 @@ public final class BotTopics {
         return NEW_THREAD;
     }
 
-    /** The first {@code n} characters (code points, as Swift's {@code prefix} counts characters closely enough). */
+    /**
+     * The first {@code n} user-perceived characters (grapheme clusters, as Swift's {@code String.prefix}): an emoji with
+     * modifiers, a ZWJ sequence, a flag or a letter with combining marks is never cut. Own segmentation (the JVM's
+     * {@code BreakIterator} and Android's ICU one differ on emoji sequences).
+     */
     static String prefix(String s, int n) {
-        int count = s.codePointCount(0, s.length());
-        if (count <= n) {
-            return s;
+        int clusters = 0;
+        int i = 0;
+        while (i < s.length()) {
+            if (clusters == n) {
+                return s.substring(0, i);
+            }
+            i = nextCluster(s, i);
+            clusters++;
         }
-        return s.substring(0, s.offsetByCodePoints(0, n));
+        return s;
+    }
+
+    /** The end of the grapheme cluster starting at {@code start} (extended clusters, the cases text titles meet). */
+    static int nextCluster(String s, int start) {
+        int cp = s.codePointAt(start);
+        int i = start + Character.charCount(cp);
+        if (cp == '\r' && i < s.length() && s.charAt(i) == '\n') {
+            return i + 1;
+        }
+        if (isRegionalIndicator(cp)) {
+            // A flag is a pair of regional indicators.
+            if (i < s.length() && isRegionalIndicator(s.codePointAt(i))) {
+                i += Character.charCount(s.codePointAt(i));
+            }
+            return i;
+        }
+        while (i < s.length()) {
+            int next = s.codePointAt(i);
+            if (isExtend(next)) {
+                i += Character.charCount(next);
+            } else if (next == 0x200D && i + 1 < s.length()) {
+                // ZWJ joins the next pictograph into this cluster.
+                i += 1;
+                i += Character.charCount(s.codePointAt(i));
+            } else {
+                break;
+            }
+        }
+        return i;
+    }
+
+    private static boolean isRegionalIndicator(int cp) {
+        return cp >= 0x1F1E6 && cp <= 0x1F1FF;
+    }
+
+    private static boolean isExtend(int cp) {
+        int type = Character.getType(cp);
+        return type == Character.NON_SPACING_MARK || type == Character.ENCLOSING_MARK || type == Character.COMBINING_SPACING_MARK
+                || cp >= 0xFE00 && cp <= 0xFE0F // variation selectors
+                || cp >= 0x1F3FB && cp <= 0x1F3FF // skin tones
+                || cp >= 0xE0020 && cp <= 0xE007F; // tags (subdivision flags)
+    }
+
+    /**
+     * Whether the override forces the decision (on or off) rather than the learned style: a forced forum is not
+     * remembered as sticky (iOS), so returning to auto decides by the style again.
+     */
+    public static boolean remembersForum(Mode override, Mode perBot, boolean forum) {
+        Mode effective = perBot != null ? perBot : (override != null ? override : Mode.AUTO);
+        return effective == Mode.AUTO && forum;
     }
 
     /** A stable icon colour for a topic, from its root post id (FNV-1a 32 over UTF-8, as iOS). */
