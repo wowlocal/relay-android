@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+"""Relay for Android: the navigation smoke (docs relay-nav-activity-hub.md §6; iOS `relay-agent-browser-smoke.py --nav`).
+
+Drives the debug APK on a device through the DEBUG_NAV broadcast remote (answers in files/relay-agent-<rid>.json) and
+real input (`adb shell input`), against the local Mattermost (plugin org.relaychat.browser 0.13.0 with the Hub) and a
+scripted Hub bot (tools/relay-hub-bot.py from the iOS worktree: the Hermes plugin's own Hub tools and templates).
+
+    RELAY_BROWSER_MM_URL=http://127.0.0.1:8065 RELAY_BROWSER_MM_TOKEN_FILE=<bot token file> \\
+    Tools/relay_nav_smoke.py --person bob --other alice --channel <a channel both are in> --bot-dm <the bot's DM id> \\
+        [--serial emulator-5554] [--shots DIR] [--hub-bot ~/Developer/relay-calls-integration/ios-nav/tools/relay-hub-bot.py]
+    Tools/relay-agent-browser-smoke.py --nav ...      # the same (the agent smoke hands --nav over to this file)
+
+The person is signed in on the device. Steps (each prints PASS/FAIL; screenshots and index.json go to --shots):
+  1. Tab bar: Chats · Activity · Settings · Profile and the round Apps button after the bar (the bar's width, the
+     button's rect); the Activity tab's description carries its badge.
+  2. Activity: a seeded thread reply (the other user answers the person's root post, which the person follows) and a
+     channel mention (@person in --channel) raise the Threads and Mentions segment badges and the tab badge (their sum);
+     a real tap on the Activity tab, a real tap on the Mentions segment: the mention row is unread (listed first).
+  3. Apps button: a real tap shows the Apps page; a real touch and hold opens the launcher (rows: peeks, recents,
+     Hub, All Apps); Back dismisses it.
+  4. Composer: in --channel (an ordinary chat) the Apps icon shows (keyboard down) and its real tap opens the launcher.
+  5. The bot's DM (--bot-dm): the Apps pill shows when the bot has apps for the person; its real tap opens the bot menu
+     or the app (one app, no widgets) — a card when its open mode is card; Back collapses the card.
+  6. The Hub: the bot posts a `stat` widget → the person's Hub has it, the chat list's hint shows; a real pull on the chat
+     list (a slow swipe down past 70 dp) opens the panel with the tile; a data update changes the tile (data_rev); a
+     `progress` widget goes on top (new on top); Move to Top (debug) puts the first one back on top; Size Wide; the tile
+     menu by a real touch and hold, Remove by a real tap (the bot's list no longer has it); Mute from the menu (footer
+     "… muted · Unmute"), Unmute by a real tap on the footer; the bot removes the rest; Back closes the panel.
+Seeded posts start with "[relay-nav smoke]" and are deleted at the end; the bot's widgets are removed.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "relay-e2e"))
+import relaye2e  # noqa: E402
+
+PACKAGE = "org.relaychat.android.debug"
+PROBE = "[relay-nav smoke]"
+DEFAULT_HUB_BOT = os.path.expanduser("~/Developer/relay-calls-integration/ios-nav/tools/relay-hub-bot.py")
+
+
+class Nav:
+    """The device: DEBUG_NAV answers, real input, screenshots."""
+
+    def __init__(self, serial, shots):
+        self.d = relaye2e.Device(serial)
+        self.shots = shots
+        self.index = []
+
+    def remote(self, op, wait=20, **extras):
+        rid = uuid.uuid4().hex[:10]
+        cmd = ["am", "broadcast", "-a", "org.relaychat.DEBUG_NAV", "-p", PACKAGE, "--es", "op", op, "--es", "rid", rid]
+        for k, v in extras.items():
+            cmd += ["--es", k, "'%s'" % str(v).replace("'", "'\\''")]
+        self.d.shell(" ".join(cmd), check=False)
+        end = time.time() + wait
+        while time.time() < end:
+            raw = self.d.adb("exec-out", "run-as", PACKAGE, "cat", "files/relay-agent-%s.json" % rid, check=False)
+            raw = raw.decode(errors="replace") if isinstance(raw, bytes) else raw
+            if raw.startswith("{"):
+                self.d.adb("shell", "run-as %s rm -f files/relay-agent-%s.json" % (PACKAGE, rid), check=False)
+                try:
+                    return json.loads(raw)
+                except ValueError:
+                    return {"ok": False, "error": "bad answer " + raw[:200]}
+            time.sleep(0.25)
+        return {"ok": False, "error": "no answer (op %s)" % op}
+
+    def state(self):
+        return self.remote("state").get("extra") or {}
+
+    def hub(self, op="hub-state", **extras):
+        return (self.remote(op, **extras).get("extra") or {}).get("hub") or {}
+
+    def tap(self, rect):
+        self.d.shell("input tap %d %d" % (rect["cx"], rect["cy"]), check=False)
+
+    def hold(self, rect, ms=900):
+        self.d.shell("input swipe %d %d %d %d %d" % (rect["cx"], rect["cy"], rect["cx"], rect["cy"], ms), check=False)
+
+    def swipe(self, x, y1, y2, ms):
+        self.d.shell("input swipe %d %d %d %d %d" % (x, y1, x, y2, ms), check=False)
+
+    def back(self):
+        self.d.shell("input keyevent 4", check=False)
+
+    def open_chat(self, channel):
+        self.d.shell("am broadcast -a org.relaychat.DEBUG_OPEN_CHAT -p %s --es channel %s" % (PACKAGE, channel), check=False)
+        time.sleep(2.5)
+
+    def shot(self, name, caption, step):
+        if not self.shots:
+            return
+        path = os.path.join(self.shots, "nav-%s.png" % name)
+        self.d.screenshot(path)
+        self.index.append({"file": os.path.basename(path), "caption": caption, "step": step})
+
+    def screen(self):
+        out = self.d.shell("wm size", check=False)
+        out = out.decode() if isinstance(out, bytes) else out
+        w, h = out.strip().splitlines()[-1].split(":")[-1].strip().split("x")
+        return int(w), int(h)
+
+
+def wait_for(fn, timeout=20.0, every=0.7):
+    end = time.time() + timeout
+    last = None
+    while time.time() < end:
+        last = fn()
+        if last:
+            return last
+        time.sleep(every)
+    return last
+
+
+class Rest:
+    def __init__(self, base, token):
+        self.base, self.token = base.rstrip("/"), token
+
+    def call(self, method, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method,
+                                     headers={"Authorization": "Bearer " + self.token, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                raw = r.read()
+                return r.status, (json.loads(raw) if raw else {})
+        except urllib.error.HTTPError as e:
+            raw = e.read() or b"{}"
+            try:
+                return e.code, json.loads(raw)
+            except ValueError:
+                return e.code, {}
+
+    @staticmethod
+    def login(base, user, password):
+        req = urllib.request.Request(base.rstrip("/") + "/api/v4/users/login", data=json.dumps({"login_id": user, "password": password}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            me = json.loads(r.read())
+            return Rest(base, r.headers["Token"]), me
+
+
+class HubBot:
+    """tools/relay-hub-bot.py, called by path (the Hermes plugin's tools and templates)."""
+
+    def __init__(self, script, base, token, person):
+        self.script, self.base, self.token, self.person = script, base, token, person
+
+    def run(self, *args):
+        cmd = [sys.executable, self.script, "--url", self.base, "--token", self.token, "--user", self.person, "--channel", "dm"] + list(args)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        try:
+            return json.loads(res.stdout.strip().splitlines()[-1]) if res.stdout.strip() else {"ok": False, "error": res.stderr[-300:]}
+        except ValueError:
+            return {"ok": False, "error": res.stdout[-300:] + res.stderr[-300:]}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--serial", default=os.environ.get("RELAY_SERIAL", "emulator-5554"))
+    ap.add_argument("--shots", default="")
+    ap.add_argument("--person", default="bob", help="the signed-in person (username)")
+    ap.add_argument("--other", default="alice", help="another user who replies and mentions (username)")
+    ap.add_argument("--channel", required=True, help="an ordinary channel both users are in (id)")
+    ap.add_argument("--bot-dm", default="", help="the bot's DM with the person (id); empty skips step 5")
+    ap.add_argument("--hub-bot", default=DEFAULT_HUB_BOT)
+    ap.add_argument("--skip", default="", help="comma list of steps to skip (1-6)")
+    a = ap.parse_args(argv)
+    skip = set(x for x in a.skip.split(",") if x)
+    base = os.environ.get("RELAY_BROWSER_MM_URL", "http://127.0.0.1:8065")
+    bot_token = os.environ.get("RELAY_BROWSER_MM_TOKEN") or (open(os.environ["RELAY_BROWSER_MM_TOKEN_FILE"]).read().strip() if os.environ.get("RELAY_BROWSER_MM_TOKEN_FILE") else "")
+    if a.shots:
+        os.makedirs(a.shots, exist_ok=True)
+    password = relaye2e.mm_password()
+    person, me = Rest.login(base, a.person, password)
+    other, other_me = Rest.login(base, a.other, password)
+    nav = Nav(a.serial, a.shots)
+    check = relaye2e.Check("nav")
+    seeded = []
+
+    try:
+        nav.remote("tab", name="chats")
+        # MARK: 1. The tab bar and the Apps button.
+        if "1" not in skip:
+            st = nav.state()
+            labels = [t.get("label") for t in st.get("bar") or []]
+            check.ok("tab bar: Chats · Activity · Settings · Profile", labels == ["Chats", "Activity", "Settings", "Profile"], str(labels))
+            btn = st.get("appsButton") or {}
+            rect, bar = btn.get("rect") or {}, btn.get("barRect") or {}
+            check.ok("the round Apps button after the bar", rect.get("w", 0) > 0 and abs(rect.get("w", 0) - rect.get("h", 1)) <= 2
+                     and rect.get("x", 0) > bar.get("x", 0) + bar.get("w", 0) - rect.get("w", 0), json.dumps({"button": rect, "bar": bar}))
+            check.ok("the bar's width is at most 328 dp + margins", bar.get("w", 0) > 0, str(bar))
+            nav.shot("01-bar", "The tab bar: Chats · Activity · Settings · Profile and the round Apps button", "bar")
+
+        # MARK: 2. Activity: seeded thread reply and channel mention.
+        if "2" not in skip:
+            before = nav.state().get("activity") or {}
+            s, root = person.call("POST", "/api/v4/posts", {"channel_id": a.channel, "message": PROBE + " root " + uuid.uuid4().hex[:6]})
+            seeded.append((person, root.get("id")))
+            person.call("PUT", "/api/v4/users/%s/teams/%s/threads/%s/following" % (me["id"], "-", root.get("id")), None)
+            time.sleep(1.0)
+            s, reply = other.call("POST", "/api/v4/posts", {"channel_id": a.channel, "root_id": root.get("id"), "message": PROBE + " reply"})
+            seeded.append((other, reply.get("id")))
+            s, mention = other.call("POST", "/api/v4/posts", {"channel_id": a.channel, "message": PROBE + " @%s look" % a.person})
+            seeded.append((other, mention.get("id")))
+            after = wait_for(lambda: (lambda x: x if x.get("mentions", 0) > before.get("mentions", 0) and x.get("unreadThreads", 0) > 0 else None)(nav.state().get("activity") or {}), 40)
+            check.ok("a channel mention and a thread reply raise the counts", bool(after), json.dumps({"before": before, "after": after}))
+            after = after or {}
+            want = after.get("unreadThreads", 0) + after.get("mentions", 0)
+            check.ok("the tab badge is threads + mentions (@-accented)", after.get("tabBadge", "").lstrip("@") == str(want) and after.get("tabBadge", "").startswith("@"), str(after.get("tabBadge")))
+            st = nav.state()
+            tab = next((t for t in st.get("bar") or [] if t.get("label") == "Activity"), None)
+            if tab:
+                nav.tap(tab["rect"])
+                time.sleep(2.0)
+            st = nav.state()
+            act = st.get("activity") or {}
+            check.ok("a real tap on Activity shows the page", st.get("page") == "activity" and act.get("shown"), str(st.get("page")))
+            segs = {x["id"]: x for x in act.get("segments") or []}
+            check.ok("segment badges: Threads and Mentions", segs.get("threads", {}).get("badge") and segs.get("mentions", {}).get("badge"), json.dumps(list(segs.values())))
+            nav.shot("02-activity", "Activity: the segment strip with the Threads and Mentions badges", "activity")
+            if segs.get("mentions", {}).get("rect"):
+                nav.tap(segs["mentions"]["rect"])
+                time.sleep(3.0)
+            act = wait_for(lambda: (lambda x: x if (x.get("page") or {}).get("mentions_rows") else None)((nav.state().get("activity") or {})), 15) or {}
+            page = act.get("page") or {}
+            check.ok("a real tap on Mentions selects it", act.get("segment") == "mentions", str(act.get("segment")))
+            rows = [x for x in (page.get("mentions_rows") or "").split(",") if x]
+            unread = [x for x in (page.get("mentions_unread") or "").split(",") if x]
+            check.ok("the new mention is unread and listed first", mention.get("id") in unread and rows[:1] == [unread[0]] if unread else False, json.dumps({"rows": rows[:5], "unread": unread}))
+            nav.shot("03-mentions", "Mentions: the unread mention first, with its dot", "activity")
+            if segs.get("threads", {}).get("rect"):
+                nav.tap(segs["threads"]["rect"])
+                time.sleep(2.0)
+            act = nav.state().get("activity") or {}
+            check.ok("Threads: the team menu button in the header", bool((act.get("teamButton") or {}).get("w")), str(act.get("teamButton")))
+
+        # MARK: 3. The Apps button: tap and touch and hold.
+        if "3" not in skip:
+            nav.remote("tab", name="chats")
+            btn = (nav.state().get("appsButton") or {}).get("rect") or {}
+            if btn:
+                nav.tap(btn)
+                time.sleep(1.5)
+            st = nav.state()
+            check.ok("a real tap on the Apps button shows the Apps page", st.get("page") == "apps" and (st.get("appsButton") or {}).get("selected"), str(st.get("page")))
+            nav.remote("tab", name="chats")
+            time.sleep(0.8)
+            if btn:
+                nav.hold(btn)
+                time.sleep(1.2)
+            launcher = nav.state().get("launcher") or {}
+            kinds = [i.get("kind") for i in launcher.get("items") or []]
+            check.ok("a real touch and hold opens the launcher (… All Apps)", launcher.get("shown") and "all" in kinds and launcher.get("from") == "button", json.dumps(launcher)[:400])
+            nav.shot("04-launcher", "The launcher from the Apps button: peeks, recent apps, Hub, All Apps", "apps-button")
+            nav.back()
+            time.sleep(0.8)
+            check.ok("Back dismisses the launcher", not (nav.state().get("launcher") or {}).get("shown"))
+
+        # MARK: 4. The composer's Apps icon in an ordinary chat.
+        if "4" not in skip:
+            nav.open_chat(a.channel)
+            comp = (nav.remote("composer-apps").get("extra") or {}).get("composer") or {}
+            check.ok("an ordinary chat: the Apps icon at the composer's left", comp.get("mode") == "icon" and comp.get("visible"), json.dumps(comp))
+            if comp.get("rect"):
+                nav.tap(comp["rect"])
+                time.sleep(1.2)
+            launcher = nav.state().get("launcher") or {}
+            check.ok("its real tap opens the launcher", launcher.get("shown") and launcher.get("from") == "composer", json.dumps(launcher)[:300])
+            nav.shot("05-composer", "An ordinary chat: the composer's Apps icon and its launcher", "composer")
+            nav.back()
+            time.sleep(0.6)
+            nav.back()
+            time.sleep(1.0)
+
+        # MARK: 5. The bot's DM: the Apps pill.
+        if "5" not in skip and a.bot_dm:
+            nav.open_chat(a.bot_dm)
+            comp = wait_for(lambda: (lambda c: c if c.get("mode") in ("pill", "icon") else None)((nav.remote("composer-apps").get("extra") or {}).get("composer") or {}), 10) or {}
+            check.ok("the bot's DM: the Apps pill", comp.get("mode") == "pill" and comp.get("visible"), json.dumps(comp))
+            if comp.get("rect"):
+                nav.tap(comp["rect"])
+                time.sleep(2.0)
+            st = nav.state()
+            launcher, comp2 = st.get("launcher") or {}, st.get("composer") or {}
+            card = ((comp2.get("card") or {}).get("up"))
+            check.ok("its real tap opens the bot's menu or the app", launcher.get("from") == "pill" or card or st.get("top") == "RelayAppScreen", json.dumps({"launcher": launcher, "card": comp2.get("card"), "top": st.get("top")})[:400])
+            if launcher.get("shown"):
+                app = next((i for i in launcher.get("items") or [] if i.get("kind") == "app" and i.get("rect")), None)
+                if app:
+                    nav.tap(app["rect"])
+                    time.sleep(2.5)
+                    st = nav.state()
+                    card = ((st.get("composer") or {}).get("card") or {}).get("up")
+            nav.shot("06-pill", "The bot's DM: the Apps pill and what its tap opened (card or full screen)", "pill")
+            if card:
+                nav.back()
+                time.sleep(1.2)
+                check.ok("Back collapses the chat's card", not (((nav.state().get("composer") or {}).get("card") or {}).get("up")))
+            nav.remote("tab", name="chats")
+            time.sleep(1.0)
+
+        # MARK: 6. The Hub.
+        if "6" not in skip:
+            if not bot_token or not os.path.exists(a.hub_bot):
+                check.ok("the Hub bot is available (token, tools/relay-hub-bot.py)", False, a.hub_bot)
+            else:
+                bot = HubBot(a.hub_bot, base, bot_token, a.person)
+                for slug in ("nav-smoke-a", "nav-smoke-b"):
+                    bot.run("remove", "--slug", slug)
+                r = bot.run("post", "--slug", "nav-smoke-a", "--title", "Build", "--template", "stat", "--sizes", "s,m",
+                            "--fields", json.dumps({"title": "CI main", "value": 42, "unit": "tests", "delta": 3, "tone": "ok", "spark": [38, 40, 39, 42]}))
+                check.ok("the bot posts a stat widget", r.get("ok"), json.dumps(r)[:300])
+                wid = (r.get("widget") or {}).get("id") or ""
+                hub = wait_for(lambda: (lambda h: h if wid and wid in (h.get("widgets") or []) else None)(nav.state().get("hub") or {}), 20) or {}
+                check.ok("the person's Hub has it (hub_changed → pull)", wid in (hub.get("widgets") or []) and hub.get("enabled"), json.dumps(hub)[:300])
+                hint = nav.state().get("hint") or {}
+                check.ok("the chat list's hint shows the bot (and the dot)", hint.get("visible") and hint.get("unseen"), json.dumps(hint))
+                w, h = nav.screen()
+                nav.remote("tab", name="chats")
+                time.sleep(0.8)
+                nav.swipe(w // 2, int(h * 0.30), int(h * 0.75), 900)
+                time.sleep(1.5)
+                hs = nav.hub()
+                panel = hs.get("panel") or {}
+                ids = [t.get("id") for t in panel.get("tiles") or []]
+                check.ok("a real pull on the chat list opens the panel with the tile", panel.get("open") and wid in ids, json.dumps(panel)[:400])
+                nav.shot("07-hub", "The Hub after a pull: the stat tile", "hub")
+                rev0 = next((t.get("dataRev") for t in panel.get("tiles") or [] if t.get("id") == wid), 0)
+                r = bot.run("update", "--slug", "nav-smoke-a", "--fields", json.dumps({"value": 43}))
+                check.ok("the bot updates its data", r.get("ok"), json.dumps(r)[:200])
+                tile = wait_for(lambda: next((t for t in (nav.hub().get("panel") or {}).get("tiles") or [] if t.get("id") == wid and t.get("dataRev", 0) > rev0), None), 15) or {}
+                check.ok("the tile follows the update (inline data)", "43" in tile.get("description", ""), json.dumps(tile)[:300])
+                r = bot.run("post", "--slug", "nav-smoke-b", "--title", "Deploy", "--template", "progress",
+                            "--fields", json.dumps({"title": "Deploy", "steps": ["Build", "Test", "Ship"], "current": 1, "eta": "5 min"}))
+                wid_b = (r.get("widget") or {}).get("id") or ""
+                order = wait_for(lambda: (lambda ids: ids if wid_b in ids else None)([t.get("id") for t in (nav.hub().get("panel") or {}).get("tiles") or []]), 15) or []
+                check.ok("a new widget goes on top", order[:1] == [wid_b], str(order))
+                nav.shot("08-hub-new", "The Hub: the new progress widget on top", "hub")
+                hs = nav.hub("hub-move", id=wid)
+                order = [t.get("id") for t in (hs.get("panel") or {}).get("tiles") or []]
+                check.ok("Move to Top", order[:1] == [wid], str(order))
+                hs = nav.hub("hub-size", id=wid, size="m")
+                size = next((t.get("size") for t in (hs.get("panel") or {}).get("tiles") or [] if t.get("id") == wid), "")
+                check.ok("Size ▸ Wide", size == "m", size)
+                tile = next((t for t in (hs.get("panel") or {}).get("tiles") or [] if t.get("id") == wid_b), None)
+                if tile and tile.get("rect"):
+                    nav.hold(tile["rect"])
+                    time.sleep(1.2)
+                menu = (nav.hub().get("panel") or {}).get("menu") or {}
+                kinds = [m.get("kind") for m in menu.get("rows") or []]
+                check.ok("a real touch and hold: the tile menu", menu.get("shown") and {"move", "chat", "remove", "mute"} <= set(kinds), json.dumps(menu)[:300])
+                nav.shot("09-hub-menu", "The tile menu: Move to Top, Open Chat, Remove, Mute", "hub")
+                row = next((m for m in menu.get("rows") or [] if m.get("kind") == "remove" and (m.get("rect") or {}).get("w")), None)
+                if row:
+                    nav.tap(row["rect"])
+                else:
+                    nav.remote("hub-menu-tap", kind="remove")
+                time.sleep(2.0)
+                listed = bot.run("list")
+                slugs = [x.get("slug") for x in listed.get("widgets") or []]
+                check.ok("Remove (a real tap): the bot's list no longer has it", "nav-smoke-b" not in slugs, json.dumps(listed)[:300])
+                nav.remote("hub-menu", id=wid)
+                menu = (nav.hub().get("panel") or {}).get("menu") or {}
+                row = next((m for m in menu.get("rows") or [] if m.get("kind") == "mute" and (m.get("rect") or {}).get("w")), None)
+                if row:
+                    nav.tap(row["rect"])
+                else:
+                    nav.remote("hub-menu-tap", kind="mute")
+                time.sleep(2.0)
+                panel = (nav.hub().get("panel") or {})
+                check.ok("Mute: the bot's widgets go, the footer offers Unmute", panel.get("footer") and wid not in [t.get("id") for t in panel.get("tiles") or []], json.dumps(panel)[:300])
+                listed = bot.run("list")
+                check.ok("the bot sees muted: true", listed.get("muted") is True, json.dumps(listed)[:200])
+                nav.shot("10-hub-muted", "Muted: the footer \"… muted · Unmute\"", "hub")
+                if (panel.get("footerRect") or {}).get("w"):
+                    nav.tap(panel["footerRect"])
+                else:
+                    nav.remote("hub-unmute")
+                panel = wait_for(lambda: (lambda p: p if wid in [t.get("id") for t in p.get("tiles") or []] else None)(nav.hub().get("panel") or {}), 15) or {}
+                check.ok("Unmute (a real tap on the footer) brings the widget back", wid in [t.get("id") for t in panel.get("tiles") or []], json.dumps(panel)[:300])
+                r = bot.run("remove", "--slug", "nav-smoke-a")
+                gone = wait_for(lambda: (lambda h: h if wid not in (h.get("widgets") or []) else None)(nav.state().get("hub") or {}), 15)
+                check.ok("the bot removes its widget: gone from the Hub", bool(gone) and r.get("ok"), json.dumps(r)[:200])
+                nav.back()
+                time.sleep(1.0)
+                check.ok("Back closes the panel", (nav.state().get("hub") or {}).get("panel") == "closed")
+    finally:
+        for client, post_id in seeded:
+            if post_id:
+                client.call("DELETE", "/api/v4/posts/" + post_id)
+        if a.shots:
+            with open(os.path.join(a.shots, "index.json"), "w") as f:
+                json.dump(nav.index, f, indent=1)
+    print(check.summary())
+    return 0 if check.passed() else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -67,6 +67,14 @@ public final class RelayDebugTabs {
                 CharSequence desc = tabs.tabs[1].getContentDescription();
                 out.append("threads_desc\t").append(desc != null ? desc : "-").append('\n');
             }
+            if (page instanceof org.telegram.relay.nav.RelayActivityTab) {
+                // Nav: the Activity tab (Threads · Mentions); "page" names the selected segment's page.
+                org.telegram.relay.nav.RelayActivityTab activity = (org.telegram.relay.nav.RelayActivityTab) page;
+                activity.debugState(out);
+                BaseFragment segment = activity.selectedPage();
+                out.append("activity_page\t").append(segment != null ? segment.getClass().getSimpleName() : "-").append('\n');
+                page = segment;
+            }
             if (page instanceof RelayThreadsActivity) {
                 ((RelayThreadsActivity) page).debugState(out);
             } else if (page instanceof RelayPostListActivity) {
@@ -75,6 +83,8 @@ public final class RelayDebugTabs {
         }
         String badge = RelayMainTabs.threadsBadge(account);
         out.append("badge\t").append(badge != null ? badge : "-").append('\n');
+        String activityBadge = org.telegram.relay.nav.RelayActivityTab.tabBadge(account);
+        out.append("activity_badge\t").append(activityBadge != null ? activityBadge : "-").append('\n');
         File file = new File(ApplicationLoader.applicationContext.getFilesDir(), "relay-tabs.txt");
         try (FileOutputStream stream = new FileOutputStream(file)) {
             stream.write(out.toString().getBytes(StandardCharsets.UTF_8));

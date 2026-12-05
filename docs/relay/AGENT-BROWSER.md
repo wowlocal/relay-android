@@ -3098,3 +3098,63 @@ per app with the person's choice first, `layouts` per bot in the app list, Move 
   **39/39** (screenshots `layout-01..09-*.png`). The card's own frame probe on the emulator's 60 Hz display: open 35–36
   frames / ~600 ms (incl. the gate), 0–2 frames over 1.5×; close 24 frames / ~400 ms, 0–1 over. `dumpsys gfxinfo
   framestats` works but the emulator's GPU numbers (p50 29 ms) say nothing about a phone: measure on a 120 Hz device.
+
+## 23. Navigation: Activity tab, Apps button, apps in chats, the Hub (2026-12-05)
+
+Branch `relay-nav-activity-hub` (from `relay-apps-layout` `5f3ccbbe4`). The design is the iOS repo's
+`docs/relay-nav-activity-hub.md` (Fable-reviewed; server plugin 0.13.0, Hermes 0.20.0); §7 there is the Android summary.
+
+- **Tab bar** (`MainTabsActivity`, `org.telegram.relay.nav.RelayNavBar`, `RelayAppsButton`): Chats · Activity · Settings ·
+  Profile, five pages (Chats, Activity, Apps, Settings, Profile). Apps stays a page (`RelayAppsTab`, the card host, the
+  agent's `app_open` unchanged) drawn as a 56 dp round glass button after the bar (a 72 dp view with the bar's 8 dp
+  margins, the bar's glass factory); bar width = min(328 dp, width − button − margins), the group centred. The button:
+  the Apps badge (New / Updated), selected while the Apps page shows; tap = the page (again: scroll to top / collapse
+  the card); touch and hold = the launcher.
+- **Activity** (`RelayActivityTab`): one page hosting the existing pages as segments (`RelayThreadsActivity`,
+  `RelayPostListActivity.mentionsTab()`; each keeps its own header, titled "Activity", with the segment strip
+  `RelayActivitySegments` in a glass pill where the team tabs were). Segments are data (`segments()`: id, title, badge).
+  Threads follows the chat list's team folder; its team switch is a header menu button (any team count). Mentions: rows
+  newer than their channel's `last_viewed_at` get a dot and come first (`RelayMentions.lastViewedAt`). Opens on the last
+  segment used; from the tab bar while it has a badge it opens a segment with unread. Badges: Threads =
+  `RelayThreads.totals`; Mentions = `MentionTotals.total` (relay-mattermost, JVM-tested: the server's mention counts over
+  channels that show a mention badge, `_root` with CRT, DMs/GMs excluded), computed by `RelayMentions` on the bridge
+  executor from the sidebar snapshot (≤ 5 s old) after the chat list's counters move; tab = threads + mentions,
+  "@"-accented when a mention is unread. The old `RelayMainTabs.createTab` is unused.
+- **Launcher** (`RelayAppsLauncher`, `ItemOptions` like the folder selector): two widget peeks (snapshots: the live
+  host's or the PNG on disk; recent widgets first, else the tab's first widgets), up to four recent apps (`AppsRecents`
+  in relay-agent, `relay-apps/<account>/recents.json`, fed by screen and card opens and widget taps; none yet: the
+  bots' apps, newest first), "Hub" (when the Hub has widgets), "All Apps". Opening follows the open mode: a card where
+  one can be hosted (the Apps page, a chat), else full screen.
+- **Apps in chats** (`RelayChatApps`, Telegram's bot-menu slot `BotCommandsMenuView` in `ChatActivityEnterView` with an
+  icon instead of the menu lines): `MODE_ICON` in an ordinary chat while the person has apps (hidden with the keyboard
+  up; tap = launcher); `MODE_PILL` ("Apps", stays with the keyboard, a dot when one of the bot's apps has a badge) in a
+  DM with a bot that has apps (`RelayThreadFollow.isBot`; bot topics included); tap = the bot's menu (its widgets as
+  peeks, its apps, All Apps; one app and no widgets: opens it). Card mode in a chat: `RelayChatAppCard` (the card's new
+  `RelayAppCard.Owner`; the Apps tab is `TabOwner`): grows from the pill, rests on the bottom over the composer (the
+  keyboard dismissed first), collapses into the pill, ⤢ pushes the screen; an Apps-tab card of the app collapses first;
+  Back collapses it.
+- **The Hub** (relay-agent `org.relaychat.agent.hub`: `HubStore`, `HubWidget`, `HubLink`, `HubLayout`, `HubTemplate`,
+  `WidgetRelevance`; app `org.telegram.relay.hub`: `RelayHub`, `RelayHubPanel`, `RelayHubTileView`, `RelayHubPull`,
+  `RelayHubHint`): the store pulls `GET v1/hub` at launch, on every connect and foreground, on panel open, and on
+  `hub_changed` (inline data applied; post / meta / unknown / unmute pull); gated on `hub` in `GET v2/config` (404:
+  off). Tiles are drawn natively from `fields` (falling back to `data`): `stat`, `progress`, `list`; raw html without a
+  template is a title-only tile (no twidget glue on Android). Sizes `s` (half width × 96 dp) / `m` (full width × 96 dp).
+  Layout per device (`relay-hub/<account>/layout.json`): new widgets (first seen after the last move) on top, then the
+  moved ones in order, then the rest by relevance score and newest `created_at`; size overrides when the bot allows
+  them. Expired widgets hide by clock, stale ones dim. Tile menu: Move to Top, Size (Small ⇄ Wide), Open Chat, Remove
+  (`DELETE v1/hub/widgets/{bot}/{slug}`), Mute (`PUT v1/hub/mute`); footer "… muted · Unmute". Links: chat (the bot's
+  DM), post (`<server>/_redirect/pl/<id>` through `RelayLinks`), app (full screen after the panel closed), url (in-app
+  browser). Opening: the pull on the chat list (DialogsActivity's stories overscroll path; 70 dp threshold with one
+  haptic; the panel follows the finger, opens or springs back) and on the Apps grid (`RelayHubPull.attach`), the chat
+  list's title hint (up to three stacked bot avatars + a dot while `rev` > the seen rev), the launcher's Hub row. Closed
+  by a tap on the dim, a swipe up, Back (`MainTabsActivity` / `ChatActivity.onBackPressed`). No `hub_snapshot` here.
+- **Debug remote** `org.relaychat.DEBUG_NAV` (`RelayDebugNav`, answers `files/relay-agent-<rid>.json`): `state`, `tab
+  name=`, `segment id= [team=]`, `apps-button [do=tap|long]`, `launcher [do=show|dismiss|tap] [from=] [kind=]
+  [title=]`, `composer-apps [do=tap]`, `hub-open`, `hub-close`, `hub-state`, `hub-refresh`, `hub-pull px= [release=1]`,
+  `hub-move id=`, `hub-size id= size=s|m|default`, `hub-remove id=`, `hub-mute bot=`, `hub-unmute [bot=]`, `hub-menu
+  id=`, `hub-menu-tap kind=`, `hub-tap id=`. `DEBUG_TABS state` shows the Activity tab's segment and badges.
+- **Smoke** `Tools/relay_nav_smoke.py` (or `Tools/relay-agent-browser-smoke.py --nav …`): the tab bar, segment badges
+  after a seeded thread reply and channel mention, the Apps button's tap and touch and hold, the composer's icon, the
+  bot DM's pill and card, and the Hub with the scripted bot (`tools/relay-hub-bot.py` in the iOS worktree: post →
+  update → second widget on top → Move to Top → Size → the tile menu's Remove (real taps) → Mute → Unmute by the footer →
+  the bot's remove), the pull by a real swipe. `Tools/relay-e2e/test_tabs.py` follows the new bar.

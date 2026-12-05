@@ -77,6 +77,7 @@ address DM messages by a bare id are made peer-aware in the bridge (see PROGRESS
 | DM threads | DMs collapse threads as on iOS (thread view of a private chat) + replier avatars on "N Replies" | `test_dm_threads.py` | Branch `relay-dm-threads`; 43/43, A3 31, A4 54, A5 34, A7a 46, Polish 1 33 |
 | Tab bar | Chats · Threads · Mentions · Settings · Profile as iOS (`bbf87df2`): Threads and Recent Mentions as main tabs, Threads badge, no chat-list Threads button, no Contacts tab | `test_tabs.py` | Branch `relay-tabs`; see PROGRESS "Tab bar" |
 | Bot topics | A bot DM that answers in threads as Telegram's native bot forum (top tabs, "New Chat", one topic per thread), `docs/relay/BOT-TOPICS.md` | `Tools/relay-bot-topics-smoke.sh`, `BotTopicsTest` | Branch `relay-bot-topics` |
+| Navigation | Chats · Activity · Settings · Profile + the round Apps button; Activity = Threads · Mentions; the launcher; Apps in chats (icon, bot pill, chat card); the Hub (plugin 0.13.0), AGENT-BROWSER.md §23 | `Tools/relay_nav_smoke.py`, `HubLayoutTest`, `HubTemplateTest`, `HubStoreTest`, `AppsRecentsTest`, `MentionTotalsTest`, `test_tabs.py` | Branch `relay-nav-activity-hub` |
 | Final | Clean-install regression of every suite, twice on emulator-5554, once on a 1080×2400 phone clone | all 13 suites | Done (2026-11-25): two consecutive green passes, phone green after test fixes; Samsung skipped (locked). See PROGRESS "Final regression" |
 
 ## Test bed

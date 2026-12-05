@@ -16,6 +16,9 @@ Device screenshots, the agent's annotated image, smoke-log.json and index.json (
 --one <action> sends one command and prints its result as JSON (with --args, --id, --timeout).
 --v1 drives the plugin with contract v1 (one request held until the result).
 
+--nav: the navigation smoke (tab bar, Activity, Apps button and launcher, composer Apps, the Hub): Tools/relay_nav_smoke.py,
+which takes the remaining arguments (--channel, --bot-dm, --person, --other, --serial, --shots, --hub-bot).
+
 --popups (phase 8): sign-in popups with real taps and the agent's click into a popup (Tools/relay_agent_popups.py).
 
 Offscreen (docs/relay/AGENT-OFFSCREEN.md) is on by default since O4: every run turns the debug switch on first (the
@@ -238,6 +241,12 @@ def token_from_env():
 
 
 def main():
+    if "--nav" in sys.argv[1:]:
+        # The navigation smoke (docs relay-nav-activity-hub.md §6): Tools/relay_nav_smoke.py with the other arguments.
+        spec = importlib.util.spec_from_file_location("relay_nav_smoke", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_nav_smoke.py"))
+        nav = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(nav)
+        sys.exit(nav.main([x for x in sys.argv[1:] if x != "--nav"]))
     ap = argparse.ArgumentParser()
     ap.add_argument("--user", required=True)
     ap.add_argument("--channel", required=True)
