@@ -105,12 +105,12 @@ public final class RelayAppsLauncher {
             List<String[]> peeks = new ArrayList<>();
             LayoutState layout = apps.sync.layout();
             for (String[] w : apps.recents.widgets()) {
-                if (peeks.size() < 2 && layout.widget(w[0], w[1]) != null && apps.sync.app(w[0]) != null && snapshot(apps, w[0], w[1]) != null) peeks.add(w);
+                if (peeks.size() < 2 && opens(apps, w[0], w[1]) && snapshot(apps, w[0], w[1]) != null) peeks.add(w);
             }
             for (GridItem item : layout.items) {
                 if (peeks.size() >= 2) break;
                 if (item.type != GridItem.Type.WIDGET || contains(peeks, item.app, item.widget)) continue;
-                if (snapshot(apps, item.app, item.widget) != null) peeks.add(new String[]{item.app, item.widget});
+                if (opens(apps, item.app, item.widget) && snapshot(apps, item.app, item.widget) != null) peeks.add(new String[]{item.app, item.widget});
             }
             for (String[] w : peeks) {
                 addPeek(o, fragment, apps, w[0], w[1], from);
@@ -156,12 +156,12 @@ public final class RelayAppsLauncher {
         List<String[]> peeks = new ArrayList<>();
         LayoutState layout = apps.sync.layout();
         for (String[] w : apps.recents.widgets()) {
-            if (peeks.size() < 2 && inList(bot, w[0]) && layout.widget(w[0], w[1]) != null && snapshot(apps, w[0], w[1]) != null) peeks.add(w);
+            if (peeks.size() < 2 && inList(bot, w[0]) && opens(apps, w[0], w[1]) && snapshot(apps, w[0], w[1]) != null) peeks.add(w);
         }
         for (GridItem item : layout.items) {
             if (peeks.size() >= 2) break;
             if (item.type != GridItem.Type.WIDGET || !inList(bot, item.app) || contains(peeks, item.app, item.widget)) continue;
-            if (snapshot(apps, item.app, item.widget) != null) peeks.add(new String[]{item.app, item.widget});
+            if (opens(apps, item.app, item.widget) && snapshot(apps, item.app, item.widget) != null) peeks.add(new String[]{item.app, item.widget});
         }
         List<AppSummary> withPage = new ArrayList<>();
         for (AppSummary a : bot) {
@@ -216,6 +216,12 @@ public final class RelayAppsLauncher {
         return "updated " + (s / 86400) + " d ago";
     }
 
+    /** A peek is offered only for a widget whose tap opens something (its app has a page, the widget opens it). */
+    private static boolean opens(RelayApps apps, String app, String widget) {
+        AppManifest.Widget spec = apps.sync.layout().widget(app, widget);
+        return spec != null && spec.opens && apps.sync.app(app) != null && apps.sync.hasPage(app);
+    }
+
     private static boolean contains(List<String[]> list, String app, String widget) {
         for (String[] w : list) {
             if (w[0].equals(app) && w[1].equals(widget)) return true;
@@ -260,9 +266,19 @@ public final class RelayAppsLauncher {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(12), dp(8), dp(12), dp(4));
         RoundedImage image = new RoundedImage(fragment.getParentActivity(), pic);
+        // The whole snapshot, scaled to fit 224 × 132 dp (a tall widget is narrower, never cropped).
+        float aspect = pic.getHeight() / (float) Math.max(1, pic.getWidth());
         int w = dp(224);
-        int h = Math.min(dp(132), Math.max(dp(48), Math.round(w * pic.getHeight() / (float) Math.max(1, pic.getWidth()))));
-        box.addView(image, new LinearLayout.LayoutParams(w, h));
+        int h = Math.round(w * aspect);
+        if (h > dp(132)) {
+            h = dp(132);
+            w = Math.max(dp(64), Math.round(h / aspect));
+        }
+        h = Math.max(dp(48), h);
+        box.setMinimumWidth(dp(248)); // the menu keeps its width for a tall (narrow) widget
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(w, h);
+        ilp.gravity = Gravity.CENTER_HORIZONTAL;
+        box.addView(image, ilp);
         TextView label = new TextView(fragment.getParentActivity());
         label.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
         label.setTextColor(fragment.getThemedColor(Theme.key_windowBackgroundWhiteGrayText));
@@ -496,7 +512,7 @@ public final class RelayAppsLauncher {
         RoundedImage(android.content.Context context, Bitmap bitmap) {
             super(context);
             setImageBitmap(bitmap);
-            setScaleType(ScaleType.CENTER_CROP);
+            setScaleType(ScaleType.FIT_CENTER);
         }
 
         @Override
