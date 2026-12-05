@@ -75,6 +75,10 @@ public final class HubLayout {
     private final Map<String, String> sizes = new LinkedHashMap<String, String>();
     private final Map<String, Long> known = new LinkedHashMap<String, Long>();
     private long lastMoveAt;
+    /** Smart Hub (relevance design §2.6; on by default): off = every widget in the person's order, nothing hidden by rules. */
+    private boolean smart = true;
+    /** The relevance targets shown at the last open (stickiness, the arrival dot). */
+    private final List<String> lastShown = new ArrayList<String>();
 
     public HubLayout(FileStore files, String path, Clock clock) {
         this.files = files;
@@ -114,6 +118,36 @@ public final class HubLayout {
             }
         }
         lastMoveAt = Math.max(0, Util.num(o, "lastMoveAt", 0));
+        smart = Util.bool(o, "smart", true);
+        JsonElement ls = o.get("lastShown");
+        if (ls != null && ls.isJsonArray()) {
+            for (JsonElement e : ls.getAsJsonArray()) {
+                if (e.isJsonPrimitive() && e.getAsJsonPrimitive().isString()) lastShown.add(e.getAsString());
+            }
+        }
+    }
+
+    public synchronized boolean smart() {
+        return smart;
+    }
+
+    /** The Smart Hub switch (this device). */
+    public synchronized void setSmart(boolean on) {
+        if (smart == on) return;
+        smart = on;
+        save();
+    }
+
+    public synchronized List<String> lastShown() {
+        return new ArrayList<String>(lastShown);
+    }
+
+    /** What the panel showed at this open (relevance targets), for the next one. */
+    public synchronized void setLastShown(List<String> shown) {
+        if (shown == null || shown.equals(lastShown)) return;
+        lastShown.clear();
+        lastShown.addAll(shown);
+        save();
     }
 
     /** Where the file is written; null: at once on the caller's thread (tests). The app gives a disk lane (main thread). */
@@ -293,6 +327,11 @@ public final class HubLayout {
         }
     }
 
+    /** A tile as another arrangement placed it (the relevance composition, {@link HubComposer}). */
+    public static Tile placed(HubWidget w, String size, boolean stale, boolean moved, Double score) {
+        return new Tile(w, size, stale, moved, score);
+    }
+
     private Tile tile(HubWidget w, long nowMs, boolean moved, Double score) {
         String override = sizes.get(w.id);
         String size = override != null && w.allowsSize(override) ? override : w.size;
@@ -312,6 +351,10 @@ public final class HubLayout {
         for (Map.Entry<String, Long> e : known.entrySet()) k.addProperty(e.getKey(), e.getValue());
         o.add("known", k);
         o.addProperty("lastMoveAt", lastMoveAt);
+        o.addProperty("smart", smart);
+        JsonArray ls = new JsonArray();
+        for (String t : lastShown) ls.add(t);
+        o.add("lastShown", ls);
         return o;
     }
 }

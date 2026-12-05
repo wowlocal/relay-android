@@ -59,6 +59,8 @@ public final class HubStore {
 
     private final Map<String, HubWidget> widgets = new LinkedHashMap<String, HubWidget>();
     private final List<String> mutedBots = new ArrayList<String>();
+    /** The bots' Hub scenes (relevance SPEC §4: {@code scenes: {<bot>: compiled}} on the person's list); bot → compiled. */
+    private final Map<String, JsonElement> scenes = new LinkedHashMap<String, JsonElement>();
     private long rev;
     private long seenRev;
     private boolean enabled;
@@ -94,6 +96,26 @@ public final class HubStore {
         seenRev = Math.max(0, Util.num(o, "seenRev", 0));
         for (HubWidget w : HubWidget.listFromJson(o.get("widgets"))) widgets.put(w.id, w);
         readStrings(o.get("muted_bots"), mutedBots);
+        readScenes(o.get("scenes"));
+    }
+
+    private void readScenes(JsonElement e) {
+        scenes.clear();
+        if (e == null || !e.isJsonObject()) return;
+        for (Map.Entry<String, JsonElement> en : e.getAsJsonObject().entrySet()) {
+            if (en.getValue() != null && !en.getValue().isJsonNull()) scenes.put(en.getKey(), en.getValue());
+        }
+    }
+
+    private JsonObject scenesJsonLocked() {
+        JsonObject o = new JsonObject();
+        for (Map.Entry<String, JsonElement> en : scenes.entrySet()) o.add(en.getKey(), en.getValue());
+        return o;
+    }
+
+    /** The bots' Hub scenes as the server sent them (bot → compiled scenes); empty when none. */
+    public synchronized Map<String, JsonElement> scenes() {
+        return new LinkedHashMap<String, JsonElement>(scenes);
     }
 
     private void saveLocked() {
@@ -104,6 +126,7 @@ public final class HubStore {
         JsonArray m = new JsonArray();
         for (String b : mutedBots) m.add(b);
         o.add("muted_bots", m);
+        o.add("scenes", scenesJsonLocked());
         JsonArray list = new JsonArray();
         for (HubWidget w : widgets.values()) list.add(w.toJson());
         o.add("widgets", list);
@@ -200,6 +223,7 @@ public final class HubStore {
             widgets.putAll(fresh);
             mutedBots.clear();
             readStrings(body.get("muted_bots"), mutedBots);
+            readScenes(body.get("scenes"));
             rev = Math.max(0, Util.num(body, "rev", rev));
             if (seenRev > rev) {
                 seenRev = rev; // a reset server
@@ -220,6 +244,7 @@ public final class HubStore {
             enabled = false;
             widgets.clear();
             mutedBots.clear();
+            scenes.clear();
             if (was) saveLocked();
         }
         finish(reason, "disabled", why);
@@ -619,6 +644,7 @@ public final class HubStore {
         JsonArray m = new JsonArray();
         for (String b : mutedBots) m.add(b);
         o.add("muted", m);
+        o.add("scenes", scenesJsonLocked());
         JsonArray list = new JsonArray();
         for (HubWidget w : widgets.values()) list.add(w.toJson());
         o.add("widgets", list);

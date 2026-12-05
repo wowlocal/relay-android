@@ -3179,3 +3179,27 @@ Branch `relay-nav-activity-hub` (from `relay-apps-layout` `5f3ccbbe4`). The desi
   bot DM's pill and card, and the Hub with the scripted bot (`tools/relay-hub-bot.py` in the iOS worktree: post →
   update → second widget on top → Move to Top → Size → the tile menu's Remove (real taps) → Mute → Unmute by the footer →
   the bot's remove), the pull by a real swipe. `Tools/relay-e2e/test_tabs.py` follows the new bar.
+
+### Relevance P4 on the Hub (2026-12-06)
+
+The relevance design's Hub composition (`~/prototypes/relay-relevance/design.md` §2.6, §5; SPEC §4 scenes) on the
+Android Hub, with the engine of the relevance work (relay-agent `relevance`).
+
+- `HubComposer` (relay-agent `hub`, pure, JVM-tested by `HubComposerTest` incl. catalog scenario 25's checkpoints): the
+  store's widgets (muted and expired out), the person's Hub pins (`hub:<bot>.<slug>`), the per-device layout (manual
+  order, sizes, the **Smart Hub** switch, the tiles shown at the last open) and the engine's verdicts and active scenes
+  into `RelevanceCompose.hub`: pins first, then priority into 6 half-row units (8 on a tablet), smaller sizes tried, the
+  rest behind "N more", hidden ones with reasons. A Hub with no specs composes as the static Hub (no stickiness).
+- `HubStore` keeps the bots' `scenes` from the person's `GET v1/hub` (a `scenes` event pulls); `RelayHub` feeds them to
+  the engine (`setScenes`) with the widgets, and composes on its lane at the panel's touch-down, on changes and after
+  the person's choices (`plan()`); availability, the hint's bots and dot and its **label** (a visible tile with priority
+  90 or more: "The research needs your answer") follow the plan.
+- The panel adopts the plan made while it opens (or after the person's own action) and keeps that order while open
+  (arrivals go on top, marked with a dot); "N more" expands; "Hidden for now (N)" lists each hidden widget with its
+  reason and return time (Show Now, Always Show, End Snooze); the header's "Smart" switch. Tile menu (Smart Hub on):
+  the reason as the title line, Move to Top = pin at the top, Always Show / Stop Always Showing, Hide for Now ▸ 1 Hour /
+  Until Tomorrow / A Week, Show Less Like This; pinned tiles carry a pin glyph.
+- `DEBUG_NAV`: `hub-compose [reopen=1]`, `hub-smart on=0|1`, `hub-scene-state`, `hub-person id= do=pin|unpin|snooze|
+  snooze-tomorrow|less|show-now [ms=]`; `hub-state` has `plan`, the panel's state `moreText`, `hiddenRows`, `smartText`,
+  `frozen`. Smoke: `Tools/relay_nav_smoke.py --relevance-hub` (catalog scenario 25 with `relevance do=set-now`; the
+  Hub records carry data only, so the catalog's event-reading specs read the same facts from data).

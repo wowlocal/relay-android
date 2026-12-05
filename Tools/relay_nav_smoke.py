@@ -56,8 +56,12 @@ class Nav:
         self.index = []
 
     def remote(self, op, wait=20, **extras):
+        return self.remote_action("org.relaychat.DEBUG_NAV", op, wait, **extras)
+
+    def remote_action(self, action, op, wait=20, **extras):
+        """One debug-remote op (DEBUG_NAV, DEBUG_APPS, …); its answer file (files/relay-agent-<rid>.json) as a dict."""
         rid = uuid.uuid4().hex[:10]
-        cmd = ["am", "broadcast", "-a", "org.relaychat.DEBUG_NAV", "-p", PACKAGE, "--es", "op", op, "--es", "rid", rid]
+        cmd = ["am", "broadcast", "-a", action, "-p", PACKAGE, "--es", "op", op, "--es", "rid", rid]
         for k, v in extras.items():
             cmd += ["--es", k, "'%s'" % str(v).replace("'", "'\\''")]
         self.d.shell(" ".join(cmd), check=False)
@@ -181,10 +185,12 @@ def main(argv=None):
     ap.add_argument("--shots", default="")
     ap.add_argument("--person", default="bob", help="the signed-in person (username)")
     ap.add_argument("--other", default="alice", help="another user who replies and mentions (username)")
-    ap.add_argument("--channel", required=True, help="an ordinary channel both users are in (id)")
+    ap.add_argument("--channel", default="", help="an ordinary channel both users are in (id; the nav steps need it)")
     ap.add_argument("--bot-dm", default="", help="the bot's DM with the person (id); empty skips step 5")
     ap.add_argument("--hub-bot", default=DEFAULT_HUB_BOT)
     ap.add_argument("--skip", default="", help="comma list of steps to skip (1-6)")
+    ap.add_argument("--relevance-hub", dest="relevance_hub", action="store_true",
+                    help="only relevance P4 on the Hub: catalog scenario 25 with set-now (Tools/relay_nav_relevance_hub.py)")
     a = ap.parse_args(argv)
     skip = set(x for x in a.skip.split(",") if x)
     base = os.environ.get("RELAY_BROWSER_MM_URL", "http://127.0.0.1:8065")
@@ -198,6 +204,20 @@ def main(argv=None):
     check = relaye2e.Check("nav")
     seeded = []
 
+    if not a.relevance_hub and not a.channel:
+        ap.error("--channel is required (the nav steps)")
+    if a.relevance_hub:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("relay_nav_relevance_hub", os.path.join(HERE, "relay_nav_relevance_hub.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        nav.home()
+        mod.run(nav, HubBot(a.hub_bot, base, bot_token, a.person), check, a.shots)
+        if a.shots:
+            with open(os.path.join(a.shots, "index.json"), "w") as f:
+                json.dump(nav.index, f, indent=1)
+        print(check.summary())
+        return 0 if check.passed else 1
     try:
         nav.remote("tab", name="chats")
         # MARK: 1. The tab bar and the Apps button.

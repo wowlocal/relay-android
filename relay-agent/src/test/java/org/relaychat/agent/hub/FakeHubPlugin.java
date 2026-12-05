@@ -27,6 +27,8 @@ final class FakeHubPlugin implements PluginTransport {
     /** Widget views by id, in the list's order. */
     final Map<String, JsonObject> widgets = new LinkedHashMap<String, JsonObject>();
     final List<String> muted = new ArrayList<String>();
+    /** The bots' compiled Hub scenes (relevance SPEC §4), listed as {@code scenes} when any. */
+    final java.util.Map<String, com.google.gson.JsonElement> scenes = new java.util.LinkedHashMap<String, com.google.gson.JsonElement>();
     long rev;
     final List<String> requests = Collections.synchronizedList(new ArrayList<String>());
     final List<String> bodies = Collections.synchronizedList(new ArrayList<String>());
@@ -101,6 +103,11 @@ final class FakeHubPlugin implements PluginTransport {
             JsonArray m = new JsonArray();
             for (String b : muted) m.add(b);
             o.add("muted_bots", m);
+            if (!scenes.isEmpty()) {
+                JsonObject sc = new JsonObject();
+                for (java.util.Map.Entry<String, com.google.gson.JsonElement> en : scenes.entrySet()) sc.add(en.getKey(), en.getValue());
+                o.add("scenes", sc);
+            }
             o.addProperty("rev", rev);
             return ok(o);
         }

@@ -505,4 +505,23 @@ public class HubStoreTest {
         assertTrue(s.enabled());
         assertTrue(Util.toJson(d).length() > 0);
     }
+
+    // MARK: scenes (relevance P4)
+
+    @Test
+    public void theBotsScenesComeWithTheListAndAScenesEventPulls() {
+        statWidget("b", "weather", 1, 1);
+        plugin.scenes.put("b", JsonParser.parseString("{\"v\":1,\"scenes\":[]}"));
+        HubStore s = store();
+        assertTrue(s.refresh("launch"));
+        assertEquals(1, s.scenes().size());
+        assertTrue(s.scenes().containsKey("b"));
+        // Kept across a restart (hub.json).
+        assertTrue(store().scenes().containsKey("b"));
+        // The bot drops its scenes: the event pulls, the list no longer has them.
+        plugin.scenes.clear();
+        assertTrue(s.handleEvent(event("{\"bot\":\"b\",\"kind\":\"scenes\",\"rev\":9}")));
+        assertTrue(s.refresh("event scenes"));
+        assertTrue(s.scenes().isEmpty());
+    }
 }

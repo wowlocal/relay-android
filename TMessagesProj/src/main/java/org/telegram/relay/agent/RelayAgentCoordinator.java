@@ -147,6 +147,7 @@ public final class RelayAgentCoordinator {
         this.session.setApps(apps);
         this.hub = new org.telegram.relay.hub.RelayHub(account, relayAccount.session.userId, transport, clock); // nav §5
         this.hub.setRelevance(apps.relevance.hubProvider); // relevance: the Hub's WidgetRelevance (design P3/P4)
+        this.hub.setRelevanceAccount(apps.relevance); // relevance P4: the composed Hub (pins, slots, scenes)
     }
 
     /** Once per process: the page runtime's assets, the foreground signal and the window lookup. */

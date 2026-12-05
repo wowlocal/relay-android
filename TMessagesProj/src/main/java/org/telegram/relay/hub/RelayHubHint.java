@@ -43,6 +43,10 @@ public class RelayHubHint extends View implements RelayHub.Listener {
     private int count;
     private boolean unseen;
     private List<String> shownBots = new ArrayList<>();
+    /** The short label of a needs-you tile (priority 90 or more; relevance §2.6), drawn after the avatars. */
+    private String label;
+    private final android.text.TextPaint labelPaint = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private static final int LABEL_MAX_DP = 150;
 
     private RelayHubHint(Context context, BaseFragment fragment, ActionBar actionBar) {
         super(context);
@@ -56,6 +60,12 @@ public class RelayHubHint extends View implements RelayHub.Listener {
         }
         setOnClickListener(v -> RelayHub.openPanel(fragment, "hint"));
         setVisibility(GONE);
+        labelPaint.setTextSize(dp(13));
+        labelPaint.setTypeface(org.telegram.messenger.AndroidUtilities.bold());
+    }
+
+    public String label() {
+        return label;
     }
 
     /** Adds the hint to the chat list's action bar (Relay, the main chat list only). */
@@ -113,16 +123,27 @@ public class RelayHubHint extends View implements RelayHub.Listener {
                 avatars.get(i).setImageBitmap(d);
             }
         }
+        String l = show ? RelayHub.hintLabel(account) : null;
+        label = l != null && !l.isEmpty() ? android.text.TextUtils.ellipsize(l, labelPaint, dp(LABEL_MAX_DP), android.text.TextUtils.TruncateAt.END).toString() : null;
         boolean visible = show && count > 0;
+        android.view.ViewGroup.LayoutParams lp = getLayoutParams();
+        if (lp != null) {
+            int w = dp(AVATAR_DP + STEP_DP * 2 + 14) + (label != null ? Math.round(labelPaint.measureText(label)) + dp(8) : 0);
+            if (lp.width != w) {
+                lp.width = w;
+                setLayoutParams(lp);
+            }
+        }
         setVisibility(visible ? VISIBLE : GONE);
-        setContentDescription(visible ? "Hub, " + count + (count == 1 ? " bot" : " bots") + (unseen ? ", new" : "") : null);
+        setContentDescription(visible ? "Hub, " + count + (count == 1 ? " bot" : " bots") + (unseen ? ", new" : "") + (label != null ? ", " + label : "") : null);
         requestLayout();
         invalidate();
         placeTitle();
     }
 
     private int width() {
-        return count > 0 ? dp(AVATAR_DP + STEP_DP * (count - 1) + 10) : 0;
+        if (count <= 0) return 0;
+        return dp(AVATAR_DP + STEP_DP * (count - 1) + 10) + (label != null ? Math.round(labelPaint.measureText(label)) + dp(8) : 0);
     }
 
     /** The hint sits where the title starts; the title moves right by the hint's width. */
@@ -151,6 +172,12 @@ public class RelayHubHint extends View implements RelayHub.Listener {
             ImageReceiver r = avatars.get(i);
             r.setImageCoords(x, cy - s / 2f, s, s);
             r.draw(canvas);
+        }
+        if (label != null && count > 0) {
+            labelPaint.setColor(Theme.getColor(Theme.key_featuredStickers_addButton));
+            float x = dp(STEP_DP) * (count - 1) + s + dp(6);
+            Paint.FontMetrics fm = labelPaint.getFontMetrics();
+            canvas.drawText(label, x, cy - (fm.ascent + fm.descent) / 2f, labelPaint);
         }
         if (unseen && count > 0) {
             dot.setColor(Theme.getColor(Theme.key_chats_unreadCounter));

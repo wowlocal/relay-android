@@ -97,6 +97,25 @@ public class RelayHubTileView extends View {
         setClickable(true);
     }
 
+    private boolean pinned;
+    private boolean entered;
+
+    /** Always Show (a pin): a small pin glyph in the corner (relevance §5.2). */
+    public void setPinned(boolean pinned) {
+        if (this.pinned != pinned) {
+            this.pinned = pinned;
+            invalidate();
+        }
+    }
+
+    /** Entered since the last open: a small accent dot (relevance §5.3, arrivals are marked, not animated). */
+    public void setEntered(boolean entered) {
+        if (this.entered != entered) {
+            this.entered = entered;
+            invalidate();
+        }
+    }
+
     public void setListener(Listener listener) {
         this.listener = listener;
     }
@@ -229,6 +248,14 @@ public class RelayHubTileView extends View {
         int a = dp(18);
         avatar.setImageCoords(right - a, pad - dp(2), a, a);
         avatar.draw(canvas);
+        if (pinned) {
+            smallPaint.setColor(accent);
+            canvas.drawText("📌", right - a - dp(18), pad + dp(12), smallPaint);
+        }
+        if (entered) {
+            fill.setColor(accent);
+            canvas.drawCircle(dp(8), dp(8), dp(3.5f), fill);
+        }
         float titleRight = right - a - dp(6);
         String size = tile.size;
         HubTemplate.Plan plan = model.plan(size);

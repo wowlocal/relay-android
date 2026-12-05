@@ -298,7 +298,7 @@ public final class RelayDebugNav {
                 ok = main(() -> {
                     RelayHubPanel p = RelayHub.shownPanel(account);
                     if ("hub-move".equals(op)) {
-                        if (p != null) p.moveToTop(id);
+                        if (p != null) p.moveToTopAsMenu(id);
                         else hub.store.layout().moveToTop(id);
                         return true;
                     }
@@ -326,6 +326,90 @@ public final class RelayDebugNav {
             case "hub-remove":
                 ok = hub.store.remove(id);
                 break;
+            case "hub-compose": {
+                // Relevance P4: compose now on the Hub's lane (the engine's clock: DEBUG_APPS relevance do=set-now).
+                final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+                hub.onLane(() -> {
+                    hub.debugComposeNow("debug");
+                    done.countDown();
+                });
+                ok = done.await(15, java.util.concurrent.TimeUnit.SECONDS) && hub.relevanceAccount() != null;
+                if (hub.relevanceAccount() == null) out.addProperty("error", "no relevance for this account");
+                if ("1".equals(intent.getStringExtra("reopen"))) {
+                    main(() -> {
+                        RelayHubPanel p = RelayHub.shownPanel(account);
+                        if (p != null) p.debugAdopt();
+                        return true;
+                    });
+                }
+                break;
+            }
+            case "hub-smart": {
+                final boolean on = !"0".equals(intent.getStringExtra("on"));
+                hub.store.layout().setSmart(on);
+                final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+                hub.onLane(() -> {
+                    hub.debugComposeNow("smart");
+                    done.countDown();
+                });
+                ok = done.await(15, java.util.concurrent.TimeUnit.SECONDS);
+                main(() -> {
+                    RelayHubPanel p = RelayHub.shownPanel(account);
+                    if (p != null) p.debugAdopt();
+                    return true;
+                });
+                break;
+            }
+            case "hub-scene-state": {
+                JsonObject sc = new JsonObject();
+                for (java.util.Map.Entry<String, com.google.gson.JsonElement> en : hub.store.scenes().entrySet()) sc.add(en.getKey(), en.getValue());
+                extra.add("scenes", sc);
+                final JsonObject active = new JsonObject();
+                final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+                hub.onLane(() -> {
+                    org.relaychat.agent.relevance.RelevanceAccount ra = hub.relevanceAccount();
+                    if (ra != null) {
+                        for (java.util.Map.Entry<String, org.relaychat.agent.relevance.RelevanceCompose.ActiveScene> en : ra.engine.activeScenes().entrySet()) {
+                            JsonObject j = new JsonObject();
+                            j.addProperty("id", en.getValue().id);
+                            j.addProperty("name", en.getValue().name);
+                            j.addProperty("priority", en.getValue().priority);
+                            if (en.getValue().until != null) j.addProperty("until", en.getValue().until);
+                            JsonArray slots = new JsonArray();
+                            if (en.getValue().slots != null) {
+                                for (org.relaychat.agent.relevance.RelevanceSpec.Scenes.Slot sl : en.getValue().slots) slots.add(sl.widget + (sl.size != null ? ":" + sl.size : ""));
+                            }
+                            j.add("slots", slots);
+                            active.add(en.getKey(), j);
+                        }
+                    }
+                    done.countDown();
+                });
+                ok = done.await(15, java.util.concurrent.TimeUnit.SECONDS);
+                extra.add("active", active);
+                break;
+            }
+            case "hub-person": {
+                // The tile menu's person choices without the menu: do=pin|unpin|snooze|snooze-tomorrow|less|show-now [ms=]
+                final String what = intent.getStringExtra("do");
+                final long ms = intent.getStringExtra("ms") != null ? Long.parseLong(intent.getStringExtra("ms")) : 3_600_000L;
+                org.relaychat.agent.hub.HubWidget w = hub.store.widget(id);
+                ok = w != null && what != null;
+                if (ok) {
+                    final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+                    main(() -> {
+                        RelayHubPanel p = RelayHub.shownPanel(account);
+                        if (p != null) p.personAction(w, what, ms);
+                        else hub.personChoice(w, what, ms);
+                        return true;
+                    });
+                    hub.onLane(done::countDown); // after the choice and its compose
+                    done.await(15, java.util.concurrent.TimeUnit.SECONDS);
+                } else {
+                    out.addProperty("error", "hub-person id=<widget id> do=pin|unpin|snooze|snooze-tomorrow|less|show-now");
+                }
+                break;
+            }
             case "hub-mute":
                 ok = hub.store.mute(intent.getStringExtra("bot"), true);
                 break;
@@ -358,6 +442,7 @@ public final class RelayDebugNav {
         if (h != null) {
             o.addProperty("visible", h.getVisibility() == View.VISIBLE);
             o.addProperty("unseen", h.unseen());
+            if (h.label() != null) o.addProperty("label", h.label());
             JsonArray bots = new JsonArray();
             for (String b : h.shownBots()) bots.add(b);
             o.add("bots", bots);
