@@ -419,6 +419,11 @@ public class BotForumHelper extends BaseController {
         if (!UserObject.isBotForumWithEditableTopics(user)) {
             return true;
         }
+        if (org.telegram.relay.bridge.RelayBotTopics.sendsTopicsAsRoots()) {
+            // Relay bot topics: no createForumTopic (Mattermost has no empty thread and a provisional id cannot be
+            // mapped): the message goes out as a new top-level post and the bridge completes the topic with its id.
+            return true;
+        }
 
         final long[] messageIds = new long[messages.size()];
         for (int a = 0; a < messages.size(); a++) {

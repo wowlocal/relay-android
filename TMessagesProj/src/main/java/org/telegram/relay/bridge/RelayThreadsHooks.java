@@ -99,7 +99,16 @@ public final class RelayThreadsHooks {
 
     /** True when the main history of {@code dialogId} hides thread replies (CRT on; a megagroup or a DM, not the self-DM). */
     public static boolean hidesReplies(int account, long dialogId) {
-        return collapsedThreads(account) && threadsIn(account, dialogId);
+        // Bot topics: a bot forum's main history is the whole DM ("New Chat", Telegram's own forum rules apply).
+        return collapsedThreads(account) && threadsIn(account, dialogId) && !RelayBotTopics.isBotForumDialog(account, dialogId);
+    }
+
+    /**
+     * {@code MessagesStorage}: reading a bot forum's "New Chat" feed marks the Mattermost channel viewed only; the
+     * topics keep their unread replies (each topic's thread is read in the topic).
+     */
+    public static boolean keepsTopicsOnFeedRead(int account, long dialogId) {
+        return RelayBotTopics.isBotForumDialog(account, dialogId);
     }
 
     /**
@@ -147,7 +156,7 @@ public final class RelayThreadsHooks {
 
     /** {@code MessagesStorage.putMessages}: with CRT an incoming reply does not count as unread (Mattermost's {@code _root} counters). */
     public static boolean notCountedAsUnread(int account, TLRPC.Message message) {
-        return collapsedThreads(account) && isThreadReply(message);
+        return collapsedThreads(account) && isThreadReply(message) && !RelayBotTopics.isBotForumDialog(account, message.dialog_id);
     }
 
     /**

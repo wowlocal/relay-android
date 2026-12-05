@@ -369,6 +369,9 @@ final class RelayWrite {
             res.updates.add(u);
         }
         fill(res, live.refs(channel, users));
+        if (!post.isReply() && account.session.userId.equals(post.userId)) {
+            RelayBotTopics.of(account).ownRootSent(channel, post); // bot topics: a send from "New Chat" is a new topic
+        }
         return res;
     }
 

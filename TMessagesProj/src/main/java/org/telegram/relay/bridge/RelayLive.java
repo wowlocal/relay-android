@@ -411,6 +411,8 @@ final class RelayLive implements WebSocketListener {
         if (calls != null) {
             calls.onSocketConnected();
         }
+        // Bot topics: titles are not replayed either: the forum DMs' titles are read again.
+        bridge.post(() -> RelayBotTopics.of(account).onConnected());
         // Relay Agent Browser: every connect is iOS's hello (presence only from the foreground, §8.1).
         org.telegram.relay.agent.RelayAgentCoordinator.onSocketConnected(account.account, info != null && info.resumed);
     }
@@ -426,6 +428,11 @@ final class RelayLive implements WebSocketListener {
             if (calls != null) {
                 calls.onSocketEvent(event);
             }
+            return;
+        }
+        // Bot topics: a topic's title changed (the server plugin's event, before the agent browser's own prefix).
+        if (org.telegram.relay.mattermost.agents.BotTopics.TITLE_EVENT.equals(event.event)) {
+            bridge.post(() -> RelayBotTopics.of(account).onTitleEvent(event));
             return;
         }
         // Relay Agent Browser: custom_org.relaychat.browser_* on the socket thread, before the bridge (an 8 s ack
@@ -740,6 +747,10 @@ final class RelayLive implements WebSocketListener {
             return;
         }
         emitNew(channel, units);
+        if (channel.isDirect() && RelayBotTopics.of(account).isForum(channel)) {
+            // Bot topics: the chat list badge is Σ topics + "New Chat" (MessagesStorage recounts after the client's own +1).
+            org.telegram.messenger.MessagesStorage.getInstance(account.account).relayRecomputeBotForumBadge(path.directory.dialogId(channel));
+        }
         path.noteKnown(Collections.singletonList(channel.id));
         if (post.isReply()) {
             refreshRoot(channel, post.rootId);

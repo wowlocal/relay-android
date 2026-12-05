@@ -141,6 +141,9 @@ final class RelayRenumber {
         } catch (MattermostException e) {
             RelayConfig.logError(TAG, "RENUMBER: read state of " + channel.id, e);
         }
+        // Bot topics: a topic's id is its root's local id, so the client's topic records follow the move (dropped and
+        // read again from the bridge).
+        RelayBotTopics.of(account).onRenumbered(channel);
         migrated.incrementAndGet();
         RelayConfig.log(TAG, "RENUMBER migrated in " + channel.id + ": " + fromIds.size() + " old ids deleted, " + reinserted + " messages re-inserted");
         return reinserted;

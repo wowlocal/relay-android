@@ -8428,6 +8428,10 @@ public class MessagesStorage extends BaseController {
     }
 
     private void updateTopicsWithReadFromAllInternal(long dialogId, long oldMessageId, long newMessageId) {
+        if (org.telegram.relay.bridge.RelayThreadsHooks.keepsTopicsOnFeedRead(currentAccount, dialogId)) { // Relay bot topics: "New Chat" leaves topic badges
+            relayRecomputeBotForumBadge(dialogId);
+            return;
+        }
         SQLiteCursor cursor = null;
         try {
             cursor = database.queryFinalized(String.format(Locale.US, "SELECT topic_id FROM topics WHERE did = %d AND max_read_id < %d AND (top_message > %d OR unread_count > 0)", dialogId, newMessageId, oldMessageId));
@@ -11906,8 +11910,69 @@ public class MessagesStorage extends BaseController {
         }
     }
 
+    /**
+     * Relay bot topics: a bot forum's chat list badge counts like a normal DM: the topics' unread messages plus the
+     * unread posts outside topics ("New Chat"). Telegram's own forum rule (cleared only when every topic is read, never
+     * lowered by reading one) does not apply. Runs a little later on the storage queue, after the client's own
+     * counter changes for the same event.
+     */
+    public void relayRecomputeBotForumBadge(long dialogId) {
+        storageQueue.postRunnable(() -> relayRecomputeBotForumBadgeInternal(dialogId), 400);
+    }
+
+    private void relayRecomputeBotForumBadgeInternal(long dialogId) {
+        if (!org.telegram.relay.bridge.RelayThreadsHooks.keepsTopicsOnFeedRead(currentAccount, dialogId)) {
+            return;
+        }
+        SQLiteCursor cursor = null;
+        try {
+            int topicCount = 0;
+            int topicUnread = 0;
+            cursor = database.queryFinalized(String.format(Locale.US, "SELECT COUNT(topic_id), SUM(unread_count) FROM topics WHERE did = %d AND topic_id > 0", dialogId));
+            if (cursor.next()) {
+                topicCount = cursor.intValue(0);
+                topicUnread = cursor.intValue(1);
+            }
+            cursor.dispose();
+            cursor = null;
+            if (topicCount == 0) {
+                return; // topics not loaded yet: the bridge's count stands
+            }
+            int inboxMax = 0;
+            cursor = database.queryFinalized("SELECT inbox_max FROM dialogs WHERE did = " + dialogId);
+            if (cursor.next()) {
+                inboxMax = cursor.intValue(0);
+            }
+            cursor.dispose();
+            cursor = null;
+            int flatUnread = 0;
+            cursor = database.queryFinalized(String.format(Locale.US, "SELECT COUNT(mid) FROM messages_v2 WHERE uid = %d AND out = 0 AND mid > %d AND mid NOT IN (SELECT mid FROM messages_topics WHERE uid = %d AND topic_id > 0)", dialogId, inboxMax, dialogId));
+            if (cursor.next()) {
+                flatUnread = cursor.intValue(0);
+            }
+            cursor.dispose();
+            cursor = null;
+            int total = Math.max(0, topicUnread) + flatUnread;
+            database.executeFast(String.format(Locale.ENGLISH, "UPDATE dialogs SET unread_count = %d WHERE did = %d", total, dialogId)).stepThis().dispose();
+            LongSparseIntArray dialogsToUpdate = new LongSparseIntArray();
+            dialogsToUpdate.put(dialogId, total);
+            updateFiltersReadCounter(dialogsToUpdate, null, true);
+            getMessagesController().processDialogsUpdateRead(dialogsToUpdate, null);
+        } catch (Throwable e) {
+            checkSQLException(e);
+        } finally {
+            if (cursor != null) {
+                cursor.dispose();
+            }
+        }
+    }
+
     //if all topics read mark all dialog as read
     private void resetForumBadgeIfNeed(long dialogId) {
+        if (org.telegram.relay.bridge.RelayThreadsHooks.keepsTopicsOnFeedRead(currentAccount, dialogId)) { // Relay bot topics: Σ topics + "New Chat"
+            relayRecomputeBotForumBadge(dialogId);
+            return;
+        }
         SQLiteCursor cursor = null;
         try {
             cursor = database.queryFinalized(String.format(Locale.ENGLISH, "SELECT topic_id FROM topics WHERE did = %d AND unread_count > 0", dialogId));

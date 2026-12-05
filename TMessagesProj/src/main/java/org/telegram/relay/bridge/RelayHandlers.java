@@ -175,6 +175,7 @@ final class RelayHandlers {
 
         // A7a: threads (CRT), permalinks / Copy Link, jump to date.
         RelayThreads.register(map);
+        RelayBotTopics.register(map); // bot topics: a bot DM as Telegram's bot forum (docs/relay/BOT-TOPICS.md)
         RelayPermalinks.register(map);
     }
 

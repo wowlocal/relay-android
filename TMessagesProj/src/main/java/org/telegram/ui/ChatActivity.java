@@ -4228,7 +4228,7 @@ public class ChatActivity extends BaseFragment implements
             menu.addItem(edit_quick_reply, R.drawable.group_edit).setContentDescription(LocaleController.getString(R.string.Edit));
         }
 
-        if (UserObject.isBotForumWithEditableTopics(currentUser) && chatMode == 0) {
+        if (UserObject.isBotForumWithEditableTopics(currentUser) && chatMode == 0 && !org.telegram.relay.RelayConfig.ENABLED) { // Relay bot topics: no empty topic (a send from "New Chat" creates one)
             topicCreateItem = menu.addItem(chat_menu_topic_create, R.drawable.menu_topic_add_30);
         }
 
@@ -15437,6 +15437,14 @@ public class ChatActivity extends BaseFragment implements
         if (chatActivityEnterView == null) {
             return;
         }
+        if (show && messageObjectToReply != null && messageObjectToEdit == null && messageObjectsToForward == null && isTopic && threadMessageObject != null
+                && messageObjectToReply.getId() == threadMessageObject.getId() && org.telegram.relay.bridge.RelayBotTopics.isBotForumDialog(currentAccount, dialog_id)) {
+            // Relay bot topics: the topic's root is a regular message (Telegram's is a service one); every message here
+            // goes into its thread anyway, so no "Reply to" panel for it.
+            replyingMessageObject = threadMessageObject;
+            replyingQuote = null;
+            return;
+        }
 
         chatActivityEnterView.setSuggestionButtonVisible(!show && ChatObject.isMonoForum(currentChat), animated);
 
@@ -16620,7 +16628,7 @@ public class ChatActivity extends BaseFragment implements
 
         Integer currentReadMaxId = null;
         long threadId = threadMessageId;
-        if (threadId != 0 && currentChat != null) {
+        if (threadId != 0 && (currentChat != null || org.telegram.relay.bridge.RelayBotTopics.isBotForumDialog(currentAccount, dialog_id))) { // Relay bot topics: a topic reads by its own mark, not the DM's
             currentReadMaxId = replyMaxReadId;
         } else {
             currentReadMaxId = getMessagesController().dialogs_read_inbox_max.get(dialog_id_Long);
@@ -40443,7 +40451,7 @@ public class ChatActivity extends BaseFragment implements
             if (getParentActivity() == null) {
                 return;
             }
-            if (topicsTabs != null && threadMessageId == 0 && (cell.isForum || cell.isMonoForum)) {
+            if (topicsTabs != null && threadMessageId == 0 && (cell.isForum || cell.isMonoForum || cell.isBotForum && org.telegram.relay.RelayConfig.ENABLED && cell.getMessageObject() != null && cell.getMessageObject().getTopicId() > 0)) { // Relay bot topics: the header opens its topic
                 topicsTabs.selectTopic(cell.getMessageObject().getTopicId(), true);
                 return;
             }

@@ -117,6 +117,12 @@ public final class RelayAgentDebug {
             extra.addProperty("ms", org.telegram.relay.ui.RelayThreadFollow.debugOpenDelayMs);
             return true;
         }
+        if (op.equals("bot-topics")) {
+            // Bot topics (docs/relay/BOT-TOPICS.md): the debug override. --es mode auto|on|off (absent: state only),
+            // --es bot <username or user id> for one bot (else every bot DM).
+            extra.add("state", org.telegram.relay.bridge.RelayBotTopics.debugSetOverride(account, intent.getStringExtra("bot"), intent.getStringExtra("mode")));
+            return true;
+        }
         final RelayAgentCoordinator c = RelayAgentCoordinator.of(account);
         if (c == null && !op.equals("browse")) {
             out.addProperty("error", "no agent session for account " + account);

@@ -751,6 +751,15 @@ public class TopicsTabsView extends FrameLayout implements NotificationCenter.No
                 MessagesController.getInstance(currentAccount).getTopicsController().sortTopics(-dialogId, false);
                 updateTabs();
             }
+            if ((mask & MessagesController.UPDATE_MASK_USER_PRINT) != 0 && org.telegram.relay.RelayConfig.ENABLED) {
+                // Relay bot topics: "<bot> is working" shows on the topic's tab too (typing dots after its title).
+                for (int i = 0; i < topTabs.getChildCount(); i++) {
+                    View child = topTabs.getChildAt(i);
+                    if (child instanceof HorizontalTabView) {
+                        ((HorizontalTabView) child).updateTyping(dialogId);
+                    }
+                }
+            }
         }
     }
 
@@ -1047,7 +1056,7 @@ public class TopicsTabsView extends FrameLayout implements NotificationCenter.No
                             }
                     );
                 }
-                if (ChatObject.canDeleteTopic(currentAccount, currentChat, topic)) {
+                if (ChatObject.canDeleteTopic(currentAccount, currentChat, topic) || org.telegram.relay.bridge.RelayBotTopics.canDeleteTopic(currentAccount, dialogId, topic)) { // Relay bot topics: own topics (deletes the root post)
                     options.add(R.drawable.msg_delete, getPluralString("DeleteTopics", 1), () -> {
                         options.dismiss();
                         HashSet<Integer> hashSet = new HashSet();
@@ -1854,15 +1863,16 @@ public class TopicsTabsView extends FrameLayout implements NotificationCenter.No
             this.topicId = 0;
             this.isAdd = false;
             this.staticImage = true;
-            imageView.setVisibility(bot ? VISIBLE : GONE);
-            if (bot) {
+            final boolean relayText = bot && org.telegram.relay.RelayConfig.ENABLED; // Relay bot topics: "New Chat" as text
+            imageView.setVisibility(bot && !relayText ? VISIBLE : GONE);
+            if (bot && !relayText) {
                 BotNewTopicDrawable drawable = new BotNewTopicDrawable(getContext());
                 drawable.setColor(Theme.getColor(Theme.key_featuredStickers_addButton, resourcesProvider));
                 imageView.setImageDrawable(drawable);
             }
 
             textView.setText(getString(bot ? R.string.BotForumNewTopic : R.string.AllTopicsShort));
-            textView.setVisibility(bot ? GONE : VISIBLE);
+            textView.setVisibility(bot && !relayText ? GONE : VISIBLE);
             setSelected(selected);
             updateTextColor();
             setCounter(true, 0, false, false, false);
@@ -1923,7 +1933,10 @@ public class TopicsTabsView extends FrameLayout implements NotificationCenter.No
             if (!topic.hidden) {
                 sb.append(topic.title);
             }
+            titleText = sb;
+            typing = false;
             textView.setText(sb);
+            updateTyping(dialogId);
             setSelected(selected);
             updateTextColor();
             setCounter(
@@ -1934,6 +1947,58 @@ public class TopicsTabsView extends FrameLayout implements NotificationCenter.No
             );
             setPinned(topic.pinned, animated);
         }
+
+        private CharSequence titleText;
+        private boolean typing;
+
+        /** Relay bot topics: typing dots after the title while someone types in this topic (the bot's "working"). */
+        public void updateTyping(long dialogId) {
+            if (titleText == null || topicId <= 0 || isAdd || staticImage) {
+                return;
+            }
+            final boolean now = org.telegram.relay.RelayConfig.ENABLED
+                && MessagesController.getInstance(currentAccount).getPrintingString(dialogId, topicId, false) != null;
+            if (now == typing) {
+                return;
+            }
+            typing = now;
+            if (now) {
+                if (typingDots == null) {
+                    typingDots = new TypingDotsDrawable(true);
+                    typingDots.setCallback(new Drawable.Callback() {
+                        @Override
+                        public void invalidateDrawable(@NonNull Drawable who) {
+                            textView.invalidate();
+                        }
+
+                        @Override
+                        public void scheduleDrawable(@NonNull Drawable who, @NonNull Runnable what, long when) {
+                        }
+
+                        @Override
+                        public void unscheduleDrawable(@NonNull Drawable who, @NonNull Runnable what) {
+                        }
+                    });
+                }
+                typingDots.setBounds(0, 0, typingDots.getIntrinsicWidth(), typingDots.getIntrinsicHeight());
+                typingDots.start();
+                final ColoredImageSpan span = new ColoredImageSpan(typingDots, ColoredImageSpan.ALIGN_CENTER);
+                span.recolorDrawable = false;
+                final SpannableStringBuilder sb = new SpannableStringBuilder(titleText);
+                sb.append(" _");
+                sb.setSpan(span, sb.length() - 1, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                textView.setText(sb);
+            } else {
+                if (typingDots != null) {
+                    typingDots.stop();
+                }
+                textView.setText(titleText);
+            }
+            updateTextColor();
+            requestLayout();
+        }
+
+        private TypingDotsDrawable typingDots;
 
         @Override
         public void updateColors() {
@@ -1958,6 +2023,9 @@ public class TopicsTabsView extends FrameLayout implements NotificationCenter.No
 
         private void updateTextColor() {
             final int color = getTextColor();
+            if (typingDots != null) {
+                typingDots.setColor(color);
+            }
             textView.setTextColor(color);
             textView.setEmojiColor(color);
             counterView.invalidate();
@@ -2155,6 +2223,9 @@ public class TopicsTabsView extends FrameLayout implements NotificationCenter.No
                 item.object = null;
                 item.accent = monoforum;
                 // item.flags = botforum ? 1 : 0;
+                if (botforum && org.telegram.relay.RelayConfig.ENABLED) {
+                    item.flags = 1; // Relay bot topics: the first tab reads "New Chat" (iOS's strip)
+                }
                 return item;
             }
 
