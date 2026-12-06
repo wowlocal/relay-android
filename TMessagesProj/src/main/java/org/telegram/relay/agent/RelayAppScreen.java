@@ -172,8 +172,9 @@ public final class RelayAppScreen extends BaseFragment {
                 if (color == 0 || color == pageColor || getParentActivity() == null) return;
                 pageColor = color;
                 PAGE_COLORS.put(colorKey(), color);
-                webContainer.setBackgroundColor(color);
-                if (stage != null) stage.setCardBackground(color);
+                // The card's colour shows under the status bar's padding too (webContainer is transparent): faded to
+                // while it grows (pass 6, MUST A), at once otherwise.
+                if (stage != null) stage.changeCardBackground(color, 200);
                 AndroidUtilities.setLightStatusBar(getParentActivity().getWindow(), isLightStatusBar());
                 setNavigationBarColor(color);
             });
@@ -185,6 +186,14 @@ public final class RelayAppScreen extends BaseFragment {
      * The bars of the screen under this one, in the frame the close morph ends (pass 5: the nav-bar strip kept the
      * page's colour for about 130 ms after the app had gone, until the stack restored it).
      */
+    private int belowNavigationBarColor() {
+        if (getParentLayout() == null) return 0;
+        java.util.List<BaseFragment> stack = getParentLayout().getFragmentStack();
+        int i = stack.indexOf(this);
+        BaseFragment below = i > 0 ? stack.get(i - 1) : null;
+        return below != null ? below.getNavigationBarColor() : 0;
+    }
+
     private void restoreBarsBelow() {
         if (getParentActivity() == null || getParentLayout() == null) return;
         java.util.List<BaseFragment> stack = getParentLayout().getFragmentStack();
@@ -232,6 +241,18 @@ public final class RelayAppScreen extends BaseFragment {
             @Override
             public int dimColor() {
                 return dimColor;
+            }
+
+            @Override
+            public void closeFrame(float cardBottom) {
+                // The navigation bar's strip goes back to the screen below as the card's bottom edge leaves it (pass 6,
+                // S4: it kept the page's colour until the close's end).
+                if (stage == null || getParentActivity() == null || pageColor == 0) return;
+                int nav = AndroidUtilities.navigationBarHeight;
+                float stripTop = stage.getHeight() - nav;
+                float f = nav > 0 ? Math.max(0f, Math.min(1f, (cardBottom - stripTop) / nav)) : 0f;
+                int below = belowNavigationBarColor();
+                if (below != 0) setNavigationBarColor(androidx.core.graphics.ColorUtils.blendARGB(below, pageColor, f));
             }
         });
         FrameLayout root = stage.content;

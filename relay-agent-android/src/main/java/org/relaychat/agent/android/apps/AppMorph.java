@@ -206,6 +206,13 @@ public final class AppMorph {
 
             /** The list colour (the dim). */
             int dimColor();
+
+            /**
+             * Each frame of the way back: the card's visible bottom edge (px, in the stage), so the host can give the
+             * navigation bar's strip back to the screen below as the card leaves it (pass 6, S4).
+             */
+            default void closeFrame(float cardBottom) {
+            }
         }
 
         public final FrameLayout card;
@@ -285,7 +292,44 @@ public final class AppMorph {
 
         /** The app's background while it is full screen (its own colour under the page). */
         public void setCardBackground(int color) {
+            if (backgroundFade != null) backgroundFade.cancel();
+            cardColor = color;
             card.setBackgroundColor(color);
+        }
+
+        private int cardColor;
+
+        static int blend(int a, int b, float f) {
+            float g = 1f - f;
+            return ((int) (((a >>> 24) & 0xFF) * g + ((b >>> 24) & 0xFF) * f) << 24)
+                    | ((int) (((a >> 16) & 0xFF) * g + ((b >> 16) & 0xFF) * f) << 16)
+                    | ((int) (((a >> 8) & 0xFF) * g + ((b >> 8) & 0xFF) * f) << 8)
+                    | (int) ((a & 0xFF) * g + (b & 0xFF) * f);
+        }
+        private android.animation.ValueAnimator backgroundFade;
+
+        /**
+         * The page's colour, learnt while the card grows: faded to over {@code ms} from the colour it has (pass 6,
+         * MUST A: the icon-green plate cut to the cream page in one frame). At once when it is not morphing.
+         */
+        public void changeCardBackground(final int color, long ms) {
+            if (color == cardColor) return;
+            if (!"waiting".equals(state) && !"opening".equals(state)) {
+                setCardBackground(color);
+                return;
+            }
+            if (backgroundFade != null) backgroundFade.cancel();
+            final int from = cardColor;
+            android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(0f, 1f);
+            a.setDuration(ms);
+            a.addUpdateListener(an -> {
+                float f = (float) an.getAnimatedValue();
+                cardColor = blend(from, color, f);
+                card.setBackgroundColor(cardColor);
+            });
+            cardColor = from;
+            backgroundFade = a;
+            a.start();
         }
 
         /** Prepares the open: the card on the tile, the picture over it (before the first frame). */
@@ -342,7 +386,6 @@ public final class AppMorph {
             if (!appFadedIn) {
                 appFadedIn = true;
                 content.animate().alpha(1f).setDuration(200).start();
-                picture.animate().alpha(0f).setDuration(200).start();
             }
         }
 
@@ -519,14 +562,13 @@ public final class AppMorph {
             card.setClipToOutline(p < 1f);
             card.invalidateOutline();
             picture.rect.set(0, 0, w, clipH);
-            if (appFadedIn || "closing".equals(state)) {
-                // The tile's picture cross-fades into the app over the first 35% (on the way back, the last 35%).
-                picture.setAlpha(Math.max(0f, 1f - p / 0.35f));
-            } else {
-                picture.setAlpha(1f);
-            }
+            // The tile's picture cross-fades into the card over the first 35% (on the way back, the last 35%), loaded or
+            // not (pass 6, MUST A: held until the load, it then cut in one frame). An app not loaded yet shows its card's
+            // colour (the page's when known) and fades in when it loads.
+            picture.setAlpha(Math.max(0f, 1f - p / 0.35f));
             picture.invalidate();
             dim.setAlpha(Math.min(1f, p));
+            if ("closing".equals(state) && host != null) host.closeFrame(ty * (1f - p) + visibleH);
         }
 
         /** The card's visible rect in window coordinates. */

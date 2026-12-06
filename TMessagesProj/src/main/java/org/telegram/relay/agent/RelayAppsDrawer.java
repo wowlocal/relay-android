@@ -252,6 +252,13 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         Context context = getContext();
         dark = Theme.isCurrentThemeDark();
         setClipChildren(false);
+        // The blurred backdrop (pass 6, MUST B): one picture of what the drawer covers, blurred once and faded with the
+        // sheet's progress (a blur radius changed per frame re-blurred the whole screen every frame).
+        backdrop = new android.widget.ImageView(context);
+        backdrop.setScaleType(android.widget.ImageView.ScaleType.FIT_XY);
+        backdrop.setAlpha(0f);
+        backdrop.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addView(backdrop, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         dim = new View(context);
         dim.setBackgroundColor(0xFF000000);
         dim.setAlpha(0f);
@@ -352,6 +359,15 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         emptyLabel.setVisibility(GONE);
         sheet.addView(emptyLabel, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 24, 110, 24, 0));
         addView(sheet, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP));
+        // The sheet frosted behind a card: a blurred picture of it over it, faded in and out (MUST B).
+        frost = new android.widget.ImageView(context);
+        frost.setScaleType(android.widget.ImageView.ScaleType.FIT_XY);
+        frost.setAlpha(0f);
+        frost.setVisibility(GONE);
+        frost.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        frost.setOutlineProvider(sheet.getOutlineProvider());
+        frost.setClipToOutline(true);
+        addView(frost, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP));
         // The bottom scrim (A5): content fades out under the gesture handle instead of running under it.
         bottomScrim = new View(context);
         // Solid under the navigation bar (the gesture handle never crosses text), then a gradient above it (A5).
@@ -494,6 +510,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         closing = true;
         note("removed: " + why);
         clearBlur();
+        releasePictures();
         hideSiblings(false);
         AndroidUtilities.hideKeyboard(search);
         AndroidUtilities.removeFromParent(this);
@@ -520,6 +537,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
+        retakePictures(w, h, oldw, oldh);
         // A rotation (configChanges keeps the activity): new detents; the sheet goes to its detent there at once.
         if (oldh > 0 && h != oldh && detents != null && !closing) {
             post(() -> {
@@ -561,6 +579,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         if (animator != null) animator.cancel();
         closing = true;
         clearBlur();
+        releasePictures();
         hideSiblings(false);
         if (card != null && card.isOpen()) card.collapseNow();
         final ViewGroup parent = getParent() instanceof ViewGroup ? (ViewGroup) getParent() : null;
@@ -660,30 +679,136 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     }
 
     private float blurApplied = -1;
+    private android.widget.ImageView backdrop;
+    private android.widget.ImageView frost;
+    private boolean backdropTaken;
 
     /**
-     * The backdrop blur (the spec, the mock's frosted backdrop): the content behind the drawer (the root's other
-     * children: the pages and the tab bar) blurred with the sheet's progress on Android 12+; the dim alone before.
+     * A blurred picture of {@code views} (drawn at their places in {@code w} × {@code h}), made small and blurred once
+     * (cheap to show and to fade); null when it cannot be drawn in software.
      */
-    private void blur(float p) {
-        if (Build.VERSION.SDK_INT < 31) return;
-        float r = closing && p <= 0.001f ? 0 : dp(22) * Math.max(0, Math.min(1, p));
-        if (Math.abs(r - blurApplied) < 0.75f && !(r == 0 && blurApplied != 0)) return;
-        blurApplied = r;
-        android.graphics.RenderEffect effect = r > 0.5f ? android.graphics.RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP) : null;
-        for (int i = 0; i < container.getChildCount(); i++) {
-            View v = container.getChildAt(i);
-            if (v == this) continue;
-            v.setRenderEffect(effect);
+    private static Bitmap blurredPicture(java.util.List<View> views, int w, int h, int shrink, int radius, boolean atPlace) {
+        if (w <= 0 || h <= 0) return null;
+        try {
+            Bitmap b = Bitmap.createBitmap(Math.max(1, w / shrink), Math.max(1, h / shrink), Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(b);
+            c.scale(1f / shrink, 1f / shrink);
+            for (View v : views) {
+                if (v.getVisibility() != VISIBLE || v.getAlpha() <= 0f) continue;
+                int save = c.save();
+                if (atPlace) c.translate(v.getLeft() + v.getTranslationX(), v.getTop() + v.getTranslationY());
+                v.draw(c);
+                c.restoreToCount(save);
+            }
+            org.telegram.messenger.Utilities.stackBlurBitmap(b, radius);
+            return b;
+        } catch (Throwable t) {
+            android.util.Log.w(TAG, "blurred picture: " + t);
+            return null;
         }
     }
 
+    /**
+     * The backdrop blur (the spec, the mock's frosted backdrop): what the drawer covers (the root's other children: the
+     * pages and the tab bar), blurred with the sheet's progress on Android 12+ (the dim alone before). Pass 6: a
+     * picture blurred once and faded (the per-frame radius re-blurred the screen each frame).
+     */
+    private void blur(float p) {
+        if (Build.VERSION.SDK_INT < 31) return;
+        float a = closing && p <= 0.001f ? 0 : Math.max(0, Math.min(1, p));
+        if (!backdropTaken && a > 0f) {
+            backdropTaken = true;
+            java.util.List<View> covered = new ArrayList<>();
+            for (int i = 0; i < container.getChildCount(); i++) {
+                View v = container.getChildAt(i);
+                if (v != this) covered.add(v);
+            }
+            Bitmap b = blurredPicture(covered, container.getWidth(), container.getHeight(), 8, 7, true);
+            if (b != null) {
+                backdrop.setImageBitmap(b);
+            } else {
+                // Not drawable in software: the live views blurred at one fixed radius (set once, never per frame).
+                liveBlur = true;
+                android.graphics.RenderEffect effect = android.graphics.RenderEffect.createBlurEffect(dp(22), dp(22), Shader.TileMode.CLAMP);
+                for (View v : covered) v.setRenderEffect(effect);
+            }
+        }
+        backdrop.setAlpha(a);
+        blurApplied = dp(22) * a;
+    }
+
+    private boolean liveBlur;
+
+    /** The pictures' bitmaps are let go (the drawer left, or they are re-taken). */
+    private void releasePictures() {
+        releasePicture(backdrop);
+        releasePicture(frost);
+        backdropTaken = false;
+    }
+
+    private static void releasePicture(android.widget.ImageView v) {
+        if (v == null) return;
+        android.graphics.drawable.Drawable d = v.getDrawable();
+        v.setImageBitmap(null);
+        if (d instanceof android.graphics.drawable.BitmapDrawable) {
+            Bitmap b = ((android.graphics.drawable.BitmapDrawable) d).getBitmap();
+            if (b != null && !b.isRecycled()) b.recycle();
+        }
+    }
+
+    /** After a size change (called by onSizeChanged). */
+    private void retakePictures(int w, int h, int oldw, int oldh) {
+        if (oldw == 0 || oldh == 0 || (w == oldw && h == oldh)) return;
+        // What the pictures show changed size (a rotation, a window resize): they are taken again after this layout.
+        // (A theme switch reopens the drawer: a new one takes its own.)
+        final boolean frosted = frost != null && frost.getVisibility() == VISIBLE;
+        post(() -> {
+            if (closing) return;
+            releasePicture(backdrop);
+            backdropTaken = false;
+            blur(blurApplied >= 0 ? blurApplied / Math.max(1f, dp(22)) : 0f);
+            if (frosted && card != null) {
+                releasePicture(frost);
+                frostSheet(true, 0);
+            }
+        });
+    }
+
     private void clearBlur() {
-        if (Build.VERSION.SDK_INT < 31 || blurApplied == 0) return;
         blurApplied = 0;
-        for (int i = 0; i < container.getChildCount(); i++) {
-            View v = container.getChildAt(i);
-            if (v != this) v.setRenderEffect(null);
+        if (backdrop != null) backdrop.setAlpha(0f);
+        if (liveBlur && Build.VERSION.SDK_INT >= 31) {
+            liveBlur = false;
+            for (int i = 0; i < container.getChildCount(); i++) {
+                View v = container.getChildAt(i);
+                if (v != this) v.setRenderEffect(null);
+            }
+        }
+    }
+
+    /** The sheet frosted behind a card: in ({@code on}) or out over {@code ms}. */
+    private void frostSheet(boolean on, long ms) {
+        if (Build.VERSION.SDK_INT < 31) return;
+        frost.animate().cancel();
+        if (on) {
+            releasePicture(frost);
+            Bitmap b = blurredPicture(java.util.Collections.singletonList((View) sheet), sheet.getWidth(), sheet.getHeight(), 6, 6, false);
+            if (b == null) return;
+            // The picture is of the sheet at its own origin: placed where the sheet is (it does not move under a card).
+            frost.setImageBitmap(b);
+            frost.setTranslationY(sheet.getTranslationY());
+            frost.setVisibility(VISIBLE);
+            if (ms <= 0) {
+                frost.setAlpha(1f);
+            } else {
+                frost.setAlpha(0f);
+                frost.animate().alpha(1f).setDuration(ms).start();
+            }
+        } else if (frost.getVisibility() == VISIBLE) {
+            frost.animate().alpha(0f).setDuration(ms).withEndAction(() -> {
+                frost.setVisibility(GONE);
+                releasePicture(frost);
+            }).start();
         }
     }
 
@@ -816,6 +941,26 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         float f = sheet.getHeight() > 0 ? (lv[1] + v.getHeight() / 2f - ls[1]) / sheet.getHeight() : 0f;
         int base = androidx.core.graphics.ColorUtils.blendARGB(c[0], c[1], Math.max(0f, Math.min(1f, f))) | 0xFF000000;
         return androidx.core.graphics.ColorUtils.compositeColors(glassColor(), base);
+    }
+
+    /**
+     * The drawer's bottom fade over a tile's picture where the tile sits under it (pass 6, S4: the card's plate, above
+     * the fade, jumped brighter with a hard edge at the tap and on landing).
+     */
+    private void scrimOver(Bitmap b, View v, RectF t) {
+        android.graphics.drawable.Drawable d = bottomScrim.getBackground();
+        if (d == null || bottomScrim.getAlpha() <= 0f || bottomScrim.getHeight() <= 0) return;
+        int[] lv = new int[2], ls = new int[2];
+        v.getLocationInWindow(lv);
+        bottomScrim.getLocationInWindow(ls);
+        float dx = ls[0] - (lv[0] + t.left), dy = ls[1] - (lv[1] + t.top);
+        if (dy >= b.getHeight()) return;
+        Canvas c = new Canvas(b);
+        c.translate(dx, dy);
+        c.saveLayerAlpha(0, 0, bottomScrim.getWidth(), bottomScrim.getHeight(), Math.round(255 * bottomScrim.getAlpha()));
+        d.setBounds(0, 0, bottomScrim.getWidth(), bottomScrim.getHeight());
+        d.draw(c);
+        c.restore();
     }
 
     private final class Sheet extends FrameLayout {
@@ -1349,6 +1494,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             drawTile(c, t, 0f);
             glass.setColor(glassWas);
             hidden = h;
+            scrimOver(b, this, t);
             return b;
         }
 
@@ -1559,9 +1705,12 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         // The drawer behind the card is blurred (A2, as iOS): no sharp fragments or nested corners ring the card. Before
         // Android 12 there is no blur: the card's full dim instead of the lighter one.
         if (Build.VERSION.SDK_INT >= 31) {
-            // DECAL: the sheet's own edges and top corners blur too (A2: no crisp corners beside the card). It ramps in
-            // with the card (pass 5: it cut in on the first frame while the close ramped it out).
-            animateBlur(dp(18), 200);
+            // The sheet frosted (a picture blurred once, faded in with the card: pass 6), without the tile (the card
+            // covers its slot); the tile itself stays until the card first draws over it.
+            boolean wasHidden = g.equals(morphHidden);
+            if (!wasHidden) setMorphHidden(g, true);
+            frostSheet(true, 200);
+            if (!wasHidden) setMorphHidden(g, false);
             if (c.view() != null) c.view().setDimScale(0.55f);
         }
         note("card " + RelevanceAccount.key(g));
@@ -1697,40 +1846,17 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         return isAttachedToWindow() && !closing;
     }
 
-    private float blurRadius;
-    private ValueAnimator blurAnimator;
-
-    /** The sheet's blur behind a card, ramped (API 31+; none before). */
-    private void animateBlur(float to, long ms) {
-        if (Build.VERSION.SDK_INT < 31) return;
-        if (blurAnimator != null) blurAnimator.cancel();
-        if (Math.abs(blurRadius - to) < 0.5f) {
-            blurRadius = to;
-            sheet.setRenderEffect(to > 0.5f ? android.graphics.RenderEffect.createBlurEffect(to, to, Shader.TileMode.DECAL) : null);
-            return;
-        }
-        ValueAnimator a = ValueAnimator.ofFloat(blurRadius, to);
-        a.setDuration(ms);
-        a.addUpdateListener(an -> {
-            blurRadius = (float) an.getAnimatedValue();
-            float rr = blurRadius;
-            sheet.setRenderEffect(rr > 0.5f ? android.graphics.RenderEffect.createBlurEffect(rr, rr, Shader.TileMode.DECAL) : null);
-        });
-        blurAnimator = a;
-        a.start();
-    }
-
     @Override
     public void cardClosing(RelayAppCard c) {
         // The blur clears while the card flies back, done before it lands (pass 5: the landed tile went sharp, blurred,
         // sharp when the blur cleared only after the card was gone).
-        animateBlur(0f, 240);
+        frostSheet(false, 200);
     }
 
     @Override
     public void cardGone(RelayAppCard c) {
         if (card == c) card = null;
-        animateBlur(0f, 120); // a card closed at once (no close flight): the blur still goes
+        frostSheet(false, 120); // a card closed at once (no close flight): the frost still goes
 
         if (org.telegram.ui.LaunchActivity.getSafeLastFragment() instanceof RelayAppScreen) {
             // The card went full screen and the app covers the root now: the drawer goes without animation.

@@ -540,20 +540,24 @@ public final class AppCard extends FrameLayout {
             // Before, the page faded out first and the bare card plate (white, or near-black in dark) showed between.
             // Pass 5: the page fades out faster than the picture comes in (gone at 60% of the picture's fade), so the two
             // are never both near full opacity; between them is the tile's own plate, not a stock white or black.
-            float pa = Math.max(0f, Math.min(1f, (0.6f - p) / 0.35f));
+            // Pass 6: the page goes first (p 0.75 → 0.45), the picture comes in just after it passes ~20% (p 0.55 →
+            // 0.3): a short real cross-fade, both faint where they meet, never doubled text; the plate between them is
+            // the tile's own colour.
             if (picture.getVisibility() == VISIBLE) {
-                picture.setAlpha(pa);
-                content.setAlpha(Math.max(0f, 1f - pa / 0.6f));
+                picture.setAlpha(Math.max(0f, Math.min(1f, (0.55f - p) / 0.25f)));
+                content.setAlpha(Math.max(0f, Math.min(1f, (p - 0.45f) / 0.3f)));
             }
         } else if (!revealOnLoad) {
             float pa = Math.max(0f, Math.min(1f, 1f - p / 0.35f));
             picture.setAlpha(pa);
             // The open (A-N4, M2): the page shows only once the tile's picture is fully gone, on every path (a page
             // ready before the open included): one after the other, never text over text.
-            if (picture.getVisibility() == VISIBLE && pa > 0f) {
+            // Pass 6: the page starts once the picture is faint (alpha 0.25, p 0.26) so the two meet faint, with at most
+            // one near-blank frame between them (it was an empty card for 3 frames); never the page under a strong picture.
+            if (OPENING.equals(state) && pageLoaded && picture.getVisibility() == VISIBLE) {
+                content.setAlpha(pa > 0.25f ? 0f : Math.max(0f, Math.min(1f, (p - 0.26f) / 0.2f)));
+            } else if (picture.getVisibility() == VISIBLE && pa > 0f) {
                 content.setAlpha(0f);
-            } else if (OPENING.equals(state) && pageLoaded && picture.getVisibility() == VISIBLE) {
-                content.setAlpha(Math.max(0f, Math.min(1f, (p - 0.35f) / 0.25f)));
             } else if ((OPENING.equals(state) || OPEN.equals(state)) && pageLoaded) {
                 content.setAlpha(1f);
             }
