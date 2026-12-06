@@ -432,11 +432,15 @@ public final class RelayAppsLauncher {
         return png != null ? peeks.get(peekKey(png)) : null; // decoded off the main thread (preparePeeks)
     }
 
-    /** The widget's snapshot on disk (any size, the current theme), or null. */
+    /**
+     * The widget's snapshot on disk (the current theme), or null. A placed size (M, L) first: the peek is wide, and the
+     * S picture is the drawer's own (pass 4, S6: the light peek showed the drawer's narrow S picture as a small centred
+     * block, the dark one the placed M picture full width).
+     */
     static File snapshotFile(RelayApps apps, String app, String widget) {
         String theme = apps.widgets.theme() != null ? apps.widgets.theme().name() : "light";
         File dir = new File(new File(new File(new File(ApplicationLoader.applicationContext.getFilesDir(), "relay-apps"), RelayApps.safe(apps.userId)), app), "widgets");
-        for (String size : new String[]{"s", "m", "l"}) {
+        for (String size : new String[]{"m", "l", "s"}) {
             File png = new File(dir, widget + "-" + size + "-" + theme + ".png");
             if (png.exists()) return png;
         }

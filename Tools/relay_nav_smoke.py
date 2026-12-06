@@ -190,8 +190,8 @@ def main(argv=None):
     ap.add_argument("--hub-bot", default=DEFAULT_HUB_BOT)
     ap.add_argument("--skip", default="", help="comma list of steps to skip (1-7)")
     ap.add_argument("--seed-apps", dest="seed_apps", type=int, default=0,
-                    help="step 7: push this many test apps for --person (as the Hub bot) so the drawer has > 16 apps and its "
-                         "search shows; they are deleted again at the end of the step")
+                    help="step 7: push at least this many test apps for --person (as the Hub bot), more if the drawer's own count "
+                         "needs them to reach 17 apps so its search shows; they are deleted again at the end of the step")
     ap.add_argument("--relevance-hub", dest="relevance_hub", action="store_true",
                     help="only relevance P4 on the Hub: catalog scenario 25 with set-now (Tools/relay_nav_relevance_hub.py)")
     a = ap.parse_args(argv)
@@ -474,8 +474,9 @@ LAB_PUSH = os.path.expanduser("~/Developer/relay-calls-integration/ios-nav/tools
 MOCK_APPS = os.path.expanduser("~/Developer/relay-calls-integration/ios-nav/RelayLab/MockApps")
 
 
-def seed_apps(base, token, person, count):
-    """Pushes `count` test apps (copies of RelayLab/MockApps, slugs drawer-seed-*) for `person`; their ids."""
+def seed_apps(base, token, person, count, start=0):
+    """Pushes `count` test apps (copies of RelayLab/MockApps that have a page, so each is an icon; slugs drawer-seed-*)
+    for `person`; their ids."""
     import shutil, tempfile
     def api(method, path, body=None):
         req = urllib.request.Request(base.rstrip("/") + path, data=json.dumps(body).encode() if body is not None else None, method=method,
@@ -487,17 +488,18 @@ def seed_apps(base, token, person, count):
         except urllib.error.HTTPError as e:
             return e.code, {}
     s, user = api("GET", "/api/v4/users/username/" + person)
-    sources = [m for m in ("tap-counter", "reading-list", "pulse", "mac-status") if os.path.isdir(os.path.join(MOCK_APPS, m))]
+    # only mock apps with a page: a widget-only app (pulse) is no icon and does not count toward search (the shared rule)
+    sources = [m for m in ("tap-counter", "reading-list", "mac-status") if os.path.isfile(os.path.join(MOCK_APPS, m, "index.html"))]
     icons = ["🚀", "💶", "🌿", "🫘", "💧", "🔀", "⛅", "🧳", "📦", "💊", "🍳", "📖"]
     work = tempfile.mkdtemp(prefix="relay-drawer-seed-")
     folders = []
     for i in range(count):
         src = sources[i % len(sources)]
-        folder = os.path.join(work, "drawer-seed-%d" % (i + 1))
+        folder = os.path.join(work, "drawer-seed-%d" % (start + i + 1))
         shutil.copytree(os.path.join(MOCK_APPS, src), folder)
         meta_path = os.path.join(folder, "lab.json")
         meta = json.load(open(meta_path)) if os.path.exists(meta_path) else {}
-        meta["name"] = "Seed %s %d" % (meta.get("name", src.title()), i + 1)
+        meta["name"] = "Seed %s %d" % (meta.get("name", src.title()), start + i + 1)
         meta["icon"] = icons[i % len(icons)]
         json.dump(meta, open(meta_path, "w"))
         folders.append(folder)
@@ -602,14 +604,22 @@ def run_drawer(nav, check, btn, seed=(0, "", "", "")):
     nav.home()
 
 def drawer_seeded_search(nav, check, btn, drawer, seed):
-    """Seeds apps for the person until more than 16 show, checks the search field and its filter, deletes them."""
-    count, base, token, person = seed
+    """Seeds apps for the person until at least SEARCH_MIN_APPS icons show (counted from the drawer, not assumed), checks
+    the search field and its filter, deletes them."""
+    minimum, base, token, person = seed
     nav.remote("drawer-close")
+    time.sleep(0.6)
+    nav.tap(btn)
+    time.sleep(1.6)
+    have = drawer().get("appCount", 0)
+    nav.remote("drawer-close")
+    count = max(minimum, SEARCH_MIN_APPS - have + 2)  # two spare: an app the bot removes meanwhile still leaves 17
     ids, api, user_id = seed_apps(base, token, person, count)
-    check.ok("seeded %d test apps for %s" % (count, person), len(ids) >= count, str(len(ids)))
+    check.ok("seeded %d test apps for %s (%d already)" % (count, person, have), len(ids) >= count, str(len(ids)))
     try:
         d = {}
-        for _ in range(20):
+        topped = False
+        for i in range(20):
             nav.remote("drawer-close")
             time.sleep(0.6)
             nav.tap(btn)
@@ -617,6 +627,11 @@ def drawer_seeded_search(nav, check, btn, drawer, seed):
             d = drawer()
             if d.get("appCount", 0) >= SEARCH_MIN_APPS:
                 break
+            if i == 8 and not topped:  # the person's list shrank since it was counted: top up once
+                more = SEARCH_MIN_APPS - d.get("appCount", 0) + 2
+                more_ids, _, _ = seed_apps(base, token, person, more, start=count)
+                ids = list(set(ids) | set(more_ids))
+                topped = True
             time.sleep(2.0)
         check.ok("the drawer has at least %d apps" % SEARCH_MIN_APPS, d.get("appCount", 0) >= SEARCH_MIN_APPS, str(d.get("appCount")))
         if (d.get("detents") or {}).get("full") is not None:

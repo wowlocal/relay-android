@@ -641,6 +641,7 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         smartSwitch.setChecked(current.smart, smartRow.getVisibility() == VISIBLE);
         smartToggle.setContentDescription("Smart Hub, " + (current.smart ? "On" : "Off"));
         smartRow.setVisibility(VISIBLE);
+        if (menu == null) smartRow.setAlpha(1f);
         return tiles;
     }
 
@@ -689,8 +690,10 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         }
         o.setOnDismiss(() -> {
             if (menu == o) menu = null;
+            menuGone();
         });
         menu = o;
+        menuShown();
         o.show();
     }
 
@@ -874,8 +877,10 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         note(o, "remove");
         o.setOnDismiss(() -> {
             if (menu == o) menu = null;
+            menuGone();
         });
         menu = o;
+        menuShown();
         o.show();
     }
 
@@ -902,9 +907,28 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         note(o, "size-m");
         o.setOnDismiss(() -> {
             if (menu == o) menu = null;
+            menuGone();
         });
         menu = o;
+        menuShown();
         o.show();
+    }
+
+    /**
+     * A menu is up: the Smart Hub row goes (nav-09: the menu, narrower than the panel, covered its label and left the
+     * switch poking out at its right). It comes back once no menu follows (a submenu opens 200 ms after its row).
+     */
+    private void menuShown() {
+        smartRow.animate().cancel();
+        smartRow.animate().alpha(0f).setDuration(120).start();
+    }
+
+    private void menuGone() {
+        postDelayed(() -> {
+            if (menu != null) return;
+            smartRow.animate().cancel();
+            smartRow.animate().alpha(1f).setDuration(160).start();
+        }, 320);
     }
 
     private void note(ItemOptions o, String kind) {
@@ -927,8 +951,10 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         note(o, "snooze-week");
         o.setOnDismiss(() -> {
             if (menu == o) menu = null;
+            menuGone();
         });
         menu = o;
+        menuShown();
         o.show();
     }
 

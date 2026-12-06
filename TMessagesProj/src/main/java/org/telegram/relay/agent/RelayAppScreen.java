@@ -138,6 +138,15 @@ public final class RelayAppScreen extends BaseFragment {
 
     /** The page's own background colour (A13): the status and navigation bars match it; 0 until it is known. */
     private int pageColor;
+    /**
+     * The page colour each app showed last, per theme ("dark:" / "light:" + app id): the next open's card starts in it,
+     * so the morph's plate fades into the page's own colour instead of the theme's black or white (pass 4, S3).
+     */
+    private static final android.util.LruCache<String, Integer> PAGE_COLORS = new android.util.LruCache<>(48);
+
+    private String colorKey() {
+        return (dark ? "dark:" : "light:") + appId;
+    }
 
     @Override
     public boolean isLightStatusBar() {
@@ -162,6 +171,7 @@ public final class RelayAppScreen extends BaseFragment {
                 int color = parseCssColor(value);
                 if (color == 0 || color == pageColor || getParentActivity() == null) return;
                 pageColor = color;
+                PAGE_COLORS.put(colorKey(), color);
                 webContainer.setBackgroundColor(color);
                 if (stage != null) stage.setCardBackground(color);
                 AndroidUtilities.setLightStatusBar(getParentActivity().getWindow(), isLightStatusBar());
@@ -187,7 +197,8 @@ public final class RelayAppScreen extends BaseFragment {
         setHasOwnBackground(true);
         // The stage: transparent while it morphs, so the live tab shows under the app; the app is its card.
         stage = new AppMorph.Stage(context);
-        stage.setCardBackground(dark ? 0xFF000000 : 0xFFFFFFFF);
+        Integer seen = PAGE_COLORS.get(colorKey());
+        stage.setCardBackground(seen != null ? seen : dark ? 0xFF000000 : 0xFFFFFFFF);
         final int dimColor = Theme.getColor(Theme.key_windowBackgroundWhite);
         stage.setHost(new AppMorph.Stage.Host() {
             @Override

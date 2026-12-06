@@ -748,10 +748,34 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         boolean full = d == AppsDrawerDetents.Detent.FULL;
         boolean showSearch = full && searchEnabled;
         if (showSearch && search.getVisibility() != VISIBLE) {
-            // Fades in (review 3: it popped in within one frame).
+            // Fades in (review 3: it popped in within one frame) and opens its height with the fade (pass 4, S5: the
+            // grid dropped 46 dp in one frame, leaving an empty gap until the field drew).
             search.setAlpha(0f);
-            search.setVisibility(VISIBLE);
-            search.animate().alpha(1f).setDuration(reduceMotion() ? 0 : 180).start();
+            final android.widget.LinearLayout.LayoutParams lp = (android.widget.LinearLayout.LayoutParams) search.getLayoutParams();
+            final int h = dp(38), top = dp(8);
+            if (reduceMotion()) {
+                lp.height = h;
+                lp.topMargin = top;
+                search.setLayoutParams(lp);
+                search.setVisibility(VISIBLE);
+                search.setAlpha(1f);
+            } else {
+                lp.height = 0;
+                lp.topMargin = 0;
+                search.setLayoutParams(lp);
+                search.setVisibility(VISIBLE);
+                android.animation.ValueAnimator grow = android.animation.ValueAnimator.ofFloat(0f, 1f);
+                grow.setDuration(200);
+                grow.setInterpolator(new android.view.animation.DecelerateInterpolator());
+                grow.addUpdateListener(a -> {
+                    float f = (float) a.getAnimatedValue();
+                    lp.height = Math.round(h * f);
+                    lp.topMargin = Math.round(top * f);
+                    search.setLayoutParams(lp);
+                    search.setAlpha(Math.max(0f, (f - 0.3f) / 0.7f));
+                });
+                grow.start();
+            }
         } else if (!showSearch) {
             search.setVisibility(GONE);
         }
@@ -930,6 +954,29 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         @Override
         protected float getBottomFadingEdgeStrength() {
             return 0f;
+        }
+
+        // The list draws into its padding (clipToPadding false: the pins straddle tile corners), so the top fade must
+        // start at the view's own top edge, not below the top padding: otherwise a padding-high band of rows scrolled
+        // under the title draws at full opacity above the fade (M1). Same for the sides, so a pin in the side padding fades.
+        @Override
+        protected boolean isPaddingOffsetRequired() {
+            return true;
+        }
+
+        @Override
+        protected int getTopPaddingOffset() {
+            return -getPaddingTop();
+        }
+
+        @Override
+        protected int getLeftPaddingOffset() {
+            return -getPaddingLeft();
+        }
+
+        @Override
+        protected int getRightPaddingOffset() {
+            return getPaddingRight();
         }
 
         @Override
@@ -1163,9 +1210,23 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             return b;
         }
 
+        /** The icon's glyph alone (no plate), at the icon's size: the morph draws it centred while the plate grows (S3). */
+        Bitmap glyphPicture() {
+            RectF ic = iconRect();
+            Bitmap b = Bitmap.createBitmap(Math.max(1, Math.round(ic.width())), Math.max(1, Math.round(ic.height())), Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(b);
+            c.translate(-ic.left, -ic.top);
+            drawIcon(c, ic, false);
+            return b;
+        }
+
         private void drawIcon(Canvas canvas, RectF ic) {
+            drawIcon(canvas, ic, true);
+        }
+
+        private void drawIcon(Canvas canvas, RectF ic, boolean withPlate) {
             fill.setColor(color);
-            canvas.drawRoundRect(ic, dp(15), dp(15), fill);
+            if (withPlate) canvas.drawRoundRect(ic, dp(15), dp(15), fill);
             if (glyph == null) {
                 // The Browser: a white globe (a circle, its meridian and equator, two parallels).
                 float cx = ic.centerX(), cy = ic.centerY(), rr = ic.width() * 0.3f;
@@ -1252,13 +1313,19 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             c.translate(-t.left, -t.top);
             boolean h = hidden;
             hidden = false;
-            drawTile(c, t);
+            // Square: the card's own outline rounds it (tile radius at the tile, the card's at rest). A picture with
+            // its own rounded corners, scaled up in a card with a smaller radius, left the card's plate showing in the
+            // corners (pass 4, S4: black wedges in dark).
+            drawTile(c, t, 0f);
             hidden = h;
             return b;
         }
 
         private void drawTile(Canvas canvas, RectF t) {
-            float radius = dp(20);
+            drawTile(canvas, t, dp(20));
+        }
+
+        private void drawTile(Canvas canvas, RectF t, float radius) {
             Bitmap pic = item != null ? pictures.get(item.key) : null;
             canvas.drawRoundRect(t, radius, radius, glass);
             if (pic != null) {
@@ -1280,7 +1347,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 canvas.drawText(glyph, t.centerX(), t.centerY() - (fm.ascent + fm.descent) / 2f, emojiPaint);
                 canvas.drawText(TextUtils.ellipsize(item.name, namePaint, t.width() - dp(24), TextUtils.TruncateAt.END).toString(), t.left + dp(12), t.top + dp(22), namePaint);
             }
-            canvas.drawRoundRect(t, radius, radius, stroke);
+            if (radius > 0f) canvas.drawRoundRect(t, radius, radius, stroke);
         }
 
         @Override
@@ -1533,6 +1600,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         v.getLocationInWindow(loc);
         RectF r;
         Bitmap pic;
+        Bitmap glyph = null;
         float radius;
         if (v instanceof IconView) {
             RectF ic = ((IconView) v).iconRect();
@@ -1540,6 +1608,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             // The morph's picture is the icon's flat colour plate, edge to edge (Fable A-N3): scaled up it stays one clean
             // shape, with no pixelated squircle in a square and no giant glyph ghosting over the page.
             pic = ((IconView) v).plate();
+            glyph = ((IconView) v).glyphPicture();
             radius = dp(15);
         } else {
             RectF t = ((WidgetView) v).tileRect();
@@ -1550,7 +1619,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         int[] l = new int[2];
         list.getLocationInWindow(l);
         if (r.bottom < l[1] || r.top > l[1] + list.getHeight()) return null;
-        return new AppMorph.Source(r, pic, radius);
+        return new AppMorph.Source(r, pic, radius, glyph);
     }
 
     @Override
@@ -1614,6 +1683,9 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         frozen = false;
         sheet.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         note("card gone");
+        // What the person did in the card changes the widget (pass 4, S6: the Coffee tile kept its old picture after
+        // the card opened and closed): its picture is re-rendered now.
+        if (c != null && c.item != null && c.item.type == GridItem.Type.WIDGET) stalePictures.add(RelevanceAccount.key(c.item));
         refreshNext();
     }
 

@@ -41,6 +41,8 @@ import java.util.Map;
 public final class AppMorph {
     public static final long DURATION_MS = 360;
     public static final long READY_GATE_MS = 120;
+    /** The way back when the tile is off screen: scale to 0.85 and fade. */
+    static final long SCALE_AWAY_MS = 220;
     /** DEBUG: slows the morph down (frame captures at ×10). */
     public static volatile float slowFactor = 1f;
     /** The last morph's marks and geometry (DEBUG state). */
@@ -57,11 +59,21 @@ public final class AppMorph {
         public final RectF rect;
         public final Bitmap picture;
         public final float radius;
+        /**
+         * The tile's glyph (an app icon's emoji or symbol), drawn centred at its own size over the stretched picture
+         * while the picture shows (pass 4, S3: a glyph-less plate). Null: none.
+         */
+        public final Bitmap glyph;
 
         public Source(RectF rect, Bitmap picture, float radius) {
+            this(rect, picture, radius, null);
+        }
+
+        public Source(RectF rect, Bitmap picture, float radius, Bitmap glyph) {
             this.rect = rect;
             this.picture = picture;
             this.radius = radius;
+            this.glyph = glyph;
         }
     }
 
@@ -141,8 +153,12 @@ public final class AppMorph {
     /** A picture that draws its bitmap stretched into a rect of the card (the visible part, at any clip). */
     static final class Picture extends View {
         Bitmap bitmap;
+        Bitmap glyph;
+        /** The card's scale (the glyph keeps its on-screen size: drawn at 1 / scale). */
+        float scale = 1f;
         final RectF rect = new RectF();
         final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+        private final RectF glyphRect = new RectF();
 
         Picture(Context c) {
             super(c);
@@ -152,6 +168,11 @@ public final class AppMorph {
         @Override
         protected void onDraw(Canvas canvas) {
             if (bitmap != null && !bitmap.isRecycled()) canvas.drawBitmap(bitmap, null, rect, paint);
+            if (glyph != null && !glyph.isRecycled() && scale > 0f) {
+                float gw = glyph.getWidth() / scale, gh = glyph.getHeight() / scale;
+                glyphRect.set(rect.centerX() - gw / 2f, rect.centerY() - gh / 2f, rect.centerX() + gw / 2f, rect.centerY() + gh / 2f);
+                canvas.drawBitmap(glyph, null, glyphRect, paint);
+            }
         }
     }
 
@@ -258,11 +279,44 @@ public final class AppMorph {
             from = new RectF(m.source.rect);
             fromRadius = m.source.radius;
             picture.bitmap = m.source.picture;
+            picture.glyph = m.source.glyph;
             state = "waiting";
             if (appLoaded) m.mark("first_load"); // a page prewarmed on touch-down that has loaded already
-            m.tile.setHidden(true);
+            // The real tile stays until the card first draws over it (pass 4, S2: the icon went up to 180 ms before
+            // the plate showed, the stage still invisible): see dispatchDraw.
+            hideTileOnDraw = true;
             dim.setAlpha(0f);
             apply(0f);
+            invalidate();
+        }
+
+        private boolean hideTileOnDraw;
+
+        @Override
+        public void setAlpha(float alpha) {
+            super.setAlpha(alpha);
+            // A property change alone does not redraw the stage's own display list: ask for it, so dispatchDraw runs.
+            if (hideTileOnDraw && alpha > 0f) invalidate();
+        }
+
+        @Override
+        protected void dispatchDraw(Canvas canvas) {
+            super.dispatchDraw(canvas);
+            if (hideTileOnDraw && morph != null && getAlpha() > 0f && getWidth() > 0 && from != null) {
+                hideTileOnDraw = false;
+                // In the frame the card first draws on the tile (it covers it exactly; the tile goes from the next).
+                morph.tile.setHidden(true);
+            }
+        }
+
+        /** The display's corner radius (px; 0 without rounded corners): the morph's radius at full screen. */
+        private float screenRadius() {
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                android.view.WindowInsets insets = getRootWindowInsets();
+                android.view.RoundedCorner c = insets != null ? insets.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT) : null;
+                if (c != null) return c.getRadius();
+            }
+            return 0f;
         }
 
         /** The app's page finished its first load (the gate opens; an app that missed it fades in). */
@@ -287,15 +341,11 @@ public final class AppMorph {
                 done.run();
                 return;
             }
-            final long gate = Math.round(READY_GATE_MS * slowFactor);
-            final long t0 = SystemClock.uptimeMillis();
+            // It grows at once (pass 4, S2: the plate sat still on the tile for the ready gate): an app that has not
+            // loaded yet shows the tile's picture as it grows and fades in when it loads (appLoaded).
             Choreographer.getInstance().postFrameCallback(new Choreographer.FrameCallback() {
                 @Override
                 public void doFrame(long frameTimeNanos) {
-                    if (!appLoaded && SystemClock.uptimeMillis() - t0 < gate) {
-                        Choreographer.getInstance().postFrameCallback(this);
-                        return;
-                    }
                     runOpen(done);
                 }
             });
@@ -326,6 +376,7 @@ public final class AppMorph {
                     state = "open";
                     morph.mark("open_done");
                     if (appLoaded) picture.setAlpha(0f);
+                    hideTileOnDraw = false;
                     morph.tile.setHidden(false);
                     card.setClipToOutline(false);
                     probe.end(20);
@@ -351,6 +402,7 @@ public final class AppMorph {
                 from = new RectF(target.rect);
                 fromRadius = target.radius;
                 if (target.picture != null) picture.bitmap = target.picture;
+                picture.glyph = target.glyph;
                 morph.tile.setHidden(true);
                 scalingAway = false;
             } else {
@@ -385,7 +437,10 @@ public final class AppMorph {
         private void animate(final float a, final float b, final Runnable end) {
             final int token = ++driveToken;
             float span = Math.abs(b - a);
-            final long durationNs = Math.max(1, Math.round(DURATION_MS * slowFactor * Math.max(0.15f, span))) * 1_000_000L;
+            // Off screen (no tile to land on: the drawer that opened it is gone) the scale-and-fade is short (pass 4, S7:
+            // the full 360 ms with a linear fade left the app ghosting over the chat list).
+            long ms = scalingAway && "closing".equals(state) ? SCALE_AWAY_MS : DURATION_MS;
+            final long durationNs = Math.max(1, Math.round(ms * slowFactor * Math.max(0.15f, span))) * 1_000_000L;
             final android.view.animation.Interpolator interpolator = span >= 0.99f ? curve() : new android.view.animation.DecelerateInterpolator();
             // The display's highest refresh rate while it moves (docs relay-apps-layout.md), as the card's.
             HighFrameRate.hold(card, durationNs / 1_000_000L + 200);
@@ -422,8 +477,9 @@ public final class AppMorph {
                 card.setScaleY(s);
                 card.setTranslationX(0);
                 card.setTranslationY(0);
-                card.setAlpha(p);
-                dim.setAlpha(p);
+                float a = Math.max(0f, Math.min(1f, (p - 0.25f) / 0.75f));
+                card.setAlpha(a);
+                dim.setAlpha(a);
                 clipH = h;
                 radius = endRadius;
                 card.invalidateOutline();
@@ -441,7 +497,10 @@ public final class AppMorph {
             card.setTranslationY(ty * (1f - p));
             float visibleH = from.height() + (h - from.height()) * p;
             clipH = visibleH / s;
-            radius = (fromRadius + (endRadius - fromRadius) * p) / s;
+            if (endRadius <= 0f) endRadius = screenRadius();
+            // The tile's radius into the screen's own corners (S3), in the card's scaled coordinates.
+            radius = (fromRadius + (endRadius - fromRadius) * Math.min(1f, p)) / s;
+            picture.scale = s;
             card.setClipToOutline(p < 1f);
             card.invalidateOutline();
             picture.rect.set(0, 0, w, clipH);
