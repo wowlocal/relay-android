@@ -92,6 +92,11 @@ public final class CloudWire {
         public List<String> keptOnPhone = new ArrayList<String>();
         public boolean adminOn;
         public boolean setByPerson;
+        /** Plugin 0.16.0 also answers these (null: not said): offered, allowed, on now, and the tier it resolves to. */
+        public Boolean available;
+        public Boolean allowed;
+        public Boolean active;
+        public String resolvedTier;
 
         public static Settings decode(JsonObject o) {
             Settings s = new Settings();
@@ -102,6 +107,10 @@ public final class CloudWire {
             s.keptOnPhone = CloudJson.strings(CloudJson.arr(o, "kept_on_phone"));
             s.adminOn = CloudJson.bool(o, "admin_on", false);
             s.setByPerson = CloudJson.bool(o, "set_by_person", false);
+            s.available = o.has("available") ? CloudJson.bool(o, "available", false) : null;
+            s.allowed = o.has("allowed") ? CloudJson.bool(o, "allowed", false) : null;
+            s.active = o.has("active") ? CloudJson.bool(o, "active", false) : null;
+            s.resolvedTier = CloudJson.optStr(o, "resolved_tier");
             return s;
         }
 
@@ -337,6 +346,17 @@ public final class CloudWire {
         return out;
     }
 
+    /** {@code GET /v2/cloud/routes}'s {@code ask_next} (plugin 0.16.0): bots the person stopped in the last day. */
+    public static List<String> decodeAskNext(String body) {
+        return CloudJson.strings(CloudJson.arr(CloudJson.parseObject(body), "ask_next"));
+    }
+
+    /**
+     * A claim's 409 {@code routed_elsewhere} (plugin 0.16.0): the command's site is held elsewhere; the plugin publishes
+     * it again with the same id when the route comes back, and the device must accept it then.
+     */
+    public static final String ROUTED_ELSEWHERE = "routed_elsewhere";
+
     /** {@code {"route": {…}}} (the cloud_route event's data and the bring-back's 202); null without one. */
     public static Route decodeRouteEnvelope(JsonObject data) {
         JsonObject route = CloudJson.obj(data, "route");
@@ -543,10 +563,6 @@ public final class CloudWire {
         public Page page(String bot, String task) {
             for (Page p : pages) if (p.bot.equals(bot) && p.task.equals(task)) return p;
             return null;
-        }
-
-        public String mailboxPath() {
-            return "v1/mailbox/" + enc(site);
         }
     }
 

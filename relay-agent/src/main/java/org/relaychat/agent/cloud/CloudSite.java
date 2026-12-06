@@ -70,6 +70,8 @@ public final class CloudSite {
         while (host.endsWith(".")) host = host.substring(0, host.length() - 1);
         if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
         if (host.isEmpty() || host.contains(":") || isIPv4(host)) return host;
+        // The plugin's rule: localhost and its subdomains are one site.
+        if (host.equals("localhost") || host.endsWith(".localhost")) return "localhost";
         String[] labels = host.split("\\.", -1);
         if (labels.length <= 1) return host;
         // The lab: an IP inside an sslip.io / nip.io name.

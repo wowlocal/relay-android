@@ -332,6 +332,12 @@ public final class AgentHost {
         public java.util.List<Presence> tasks = new java.util.ArrayList<Presence>();
         /** A one-shot line the pill shows for 4 s ("Closed Vitalik · flights to make room"), or null. */
         public String notice;
+        /**
+         * Cloud hand-off (docs relay-cloud-handoff.md, "The task on the phone while its page is in the cloud"): a remote
+         * task, whose page the cloud holds: drawn with the cloud glyph and "in the cloud"; its menu is Watch, Bring back
+         * to phone, Keep on phone, Stop. {@code host} is its site; {@code page} is null.
+         */
+        public boolean cloud;
 
         public Presence(String state, String botName, String host, String activity, String attention, boolean awake,
                         boolean personHasPage, boolean forgettable, BrowserPage page) {
@@ -360,7 +366,7 @@ public final class AgentHost {
             StringBuilder b = new StringBuilder();
             for (Presence p : tasks) {
                 b.append(p.key).append('|').append(p.state).append('|').append(p.who()).append('|').append(p.host).append('|').append(p.activity)
-                        .append('|').append(p.attention).append('|').append(p.awake).append('|').append(p.personHasPage).append('\n');
+                        .append('|').append(p.attention).append('|').append(p.awake).append('|').append(p.personHasPage).append('|').append(p.cloud).append('\n');
             }
             return b.toString();
         }
@@ -373,6 +379,7 @@ public final class AgentHost {
         /** One line for the debug state and the pill's content description (iOS {@code text}). */
         public String text() {
             if ("done".equals(state)) return "✓ " + who() + " finished";
+            if (cloud) return "☁ " + who() + (host.isEmpty() ? "" : " · " + host) + " · in the cloud";
             StringBuilder b = new StringBuilder(who());
             if (!host.isEmpty()) b.append(personHasPage ? " · you have " : " is browsing ").append(host);
             if (attention != null) b.append(" · Needs you: ").append(attention);
@@ -389,7 +396,7 @@ public final class AgentHost {
                     && (attention == null ? p.attention == null : attention.equals(p.attention)) && awake == p.awake
                     && personHasPage == p.personHasPage && forgettable == p.forgettable
                     && (page == null ? p.page == null : page.equals(p.page))
-                    && key.equals(p.key) && title.equals(p.title)
+                    && key.equals(p.key) && title.equals(p.title) && cloud == p.cloud
                     && (notice == null ? p.notice == null : notice.equals(p.notice)) && tasksSignature().equals(p.tasksSignature());
         }
 

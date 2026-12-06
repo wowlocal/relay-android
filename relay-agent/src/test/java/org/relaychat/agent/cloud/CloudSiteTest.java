@@ -33,6 +33,9 @@ public class CloudSiteTest {
         assertEquals("127-0-0-1.nip.io", CloudSite.siteOfHost("x.127-0-0-1.nip.io"));
         assertEquals("lab.localtest.me", CloudSite.siteOfHost("a.lab.localtest.me"));
         assertEquals("::1", CloudSite.siteOfHost("[::1]"));
+        // The plugin's rules (relay-cloud-wire.md, "Plugin decisions"): localhost and its subdomains; a label under sslip.io.
+        assertEquals("localhost", CloudSite.siteOfHost("app.localhost"));
+        assertEquals("app-127-0-0-1.sslip.io", CloudSite.siteOfHost("x.app-127-0-0-1.sslip.io"));
     }
 
     @Test

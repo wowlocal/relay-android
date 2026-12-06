@@ -48,6 +48,10 @@ public final class FakePlugin {
     }
 
     final Map<String, Record> records = Collections.synchronizedMap(new HashMap<String, Record>());
+    /** Cloud hand-off (plugin 0.16.0): while set, every ack is refused 409 {@code routed_elsewhere}. */
+    public volatile boolean routedElsewhere;
+    /** The command events as published, by id (a held command is published again with the same id). */
+    public final Map<String, JsonObject> commandEvents = Collections.synchronizedMap(new HashMap<String, JsonObject>());
     final List<PluginEvents.Listener> devices = new CopyOnWriteArrayList<PluginEvents.Listener>();
     public final List<String> log = Collections.synchronizedList(new ArrayList<String>());
     /** The server's EvalAllowedSites (parsed). */
@@ -136,6 +140,7 @@ public final class FakePlugin {
             for (String site : evalAllowedSites) sites.add(site);
             data.add("eval_allowed_sites", sites);
         }
+        commandEvents.put(id, data);
         publish(AgentCommand.COMMAND_EVENT, data);
         return r;
     }
@@ -254,6 +259,9 @@ public final class FakePlugin {
                 return json(400, "{\"error\":\"bad_args\"}");
             }
             String dev = b.get("device_id").getAsString();
+            if (routedElsewhere && r.state.equals("sent")) {
+                return json(409, "{\"ok\":false,\"error\":\"routed_elsewhere\"}");
+            }
             if (r.state.equals("sent")) {
                 r.state = "claimed";
                 r.claimedBy = dev;

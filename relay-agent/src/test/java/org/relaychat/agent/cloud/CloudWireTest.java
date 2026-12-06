@@ -78,6 +78,11 @@ public class CloudWireTest {
         assertEquals("you keep a.com on the phone", list.get(0).refused);
         assertTrue(list.get(0).heldBy("anything"));
         assertEquals("v2/cloud/routes?device_id=a%20b", CloudWire.routesPath("a b"));
+        assertEquals(Collections.singletonList("bot1"), CloudWire.decodeAskNext("{\"routes\":[],\"ask_next\":[\"bot1\"]}"));
+        CloudWire.Settings st = CloudWire.Settings.decode(CloudJson.parseObject("{\"enabled\":true,\"available\":true,\"allowed\":false,\"active\":false,\"resolved_tier\":\"reliable\"}"));
+        assertEquals(Boolean.FALSE, st.allowed);
+        assertEquals("reliable", st.resolvedTier);
+        assertNull(CloudWire.Settings.decode(new JsonObject()).available);
     }
 
     @Test

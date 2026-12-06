@@ -1,0 +1,199 @@
+package org.relaychat.agent;
+
+import com.google.gson.JsonObject;
+
+import org.junit.After;
+import org.junit.Test;
+import org.relaychat.agent.cloud.CloudJson;
+import org.relaychat.agent.cloud.CloudRoutes;
+import org.relaychat.agent.cloud.CloudWire;
+import org.relaychat.agent.session.AgentHost;
+import org.relaychat.agent.session.AgentSession;
+import org.relaychat.agent.store.KeyValueStore;
+import org.relaychat.agent.wire.AgentCommand;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * The session's side of the cloud hand-off (docs relay-cloud-handoff.md, "The task on the phone while its page is in
+ * the cloud"; the plugin's decisions in relay-cloud-wire.md): remote tasks in the pill and the permission count, the
+ * commit's released and interrupted commands and the fence on claims, a claim refused routed_elsewhere accepted again,
+ * the takeover closing the phone's copy, and Bring back through the cap.
+ */
+public class CloudSessionTest {
+    private final List<Fakes.Device> devices = new ArrayList<Fakes.Device>();
+    private int ids;
+
+    private Fakes.Device device(FakePlugin plugin) {
+        Fakes.Device d = new Fakes.Device("cloud-" + devices.size(), plugin, new KeyValueStore.Memory(), new KeyValueStore.Memory(),
+                Fakes.fastTiming(), null);
+        d.session.setOffscreen(true);
+        devices.add(d);
+        return d;
+    }
+
+    @After
+    public void tearDown() {
+        for (Fakes.Device d : devices) d.session.stop();
+    }
+
+    private FakePlugin.Record send(FakePlugin plugin, String task, String action, String args) {
+        ids++;
+        return plugin.sendTask(String.format("%08d-clod-4ccc-8ddd-%012d", ids, ids), FakePlugin.BOT, task, "T " + task,
+                action, args != null ? Fakes.args(args) : null, 20_000);
+    }
+
+    private static JsonObject result(final FakePlugin.Record r, long timeoutMs) {
+        assertTrue("answered: " + r.id, Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return r.result != null;
+            }
+        }, timeoutMs));
+        return r.resultJson();
+    }
+
+    static CloudRoutes routes(String state, String... tasks) {
+        StringBuilder t = new StringBuilder();
+        for (int i = 0; i < tasks.length; i++) {
+            if (i > 0) t.append(',');
+            t.append("{\"bot\":\"").append(FakePlugin.BOT).append("\",\"bot_name\":\"Vitalik\",\"task\":\"").append(tasks[i]).append("\",\"title\":\"").append(tasks[i]).append("\"}");
+        }
+        CloudRoutes r = new CloudRoutes();
+        r.replaceAll(Collections.singletonList(CloudWire.Route.decode(CloudJson.parseObject(
+                "{\"site\":\"flights.example\",\"state\":\"" + state + "\",\"device\":\"cloud:reliable\",\"epoch\":3,\"tasks\":[" + t + "]}"))));
+        return r;
+    }
+
+    static AgentSession.CloudTasks tasksOf(final CloudRoutes r) {
+        return new AgentSession.CloudTasks() {
+            @Override
+            public List<CloudRoutes.RemoteTask> remoteTasks() {
+                return r.remoteTasks();
+            }
+        };
+    }
+
+    @Test
+    public void remoteTasksAreRowsAndKeepTheBotsPermission() {
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        assertTrue(result(send(plugin, "a", "open", "{\"url\":\"https://shop.example/a\"}"), 10_000).get("ok").getAsBoolean());
+        assertEquals(1, d.ui.asked.get());
+        d.session.setCloudTasks(tasksOf(routes("cloud", "flights")));
+        assertTrue("a cloud row joins the pill", Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                AgentHost.Presence p = d.ui.presence;
+                if (p == null) return false;
+                for (AgentHost.Presence t : p.tasks) if (t.cloud && t.key.equals(FakePlugin.BOT + "/flights")) return true;
+                return false;
+            }
+        }, 3_000));
+        AgentHost.Presence front = d.ui.presence;
+        assertFalse("the front row is the phone's own page", front.cloud);
+        AgentHost.Presence cloudRow = null;
+        for (AgentHost.Presence t : front.tasks) if (t.cloud) cloudRow = t;
+        assertEquals("flights.example", cloudRow.host);
+        assertEquals("☁ Vitalik · flights · flights.example · in the cloud", cloudRow.text());
+        // The phone's page closes: the bot's permission lasts while its task lives in the cloud (no second card).
+        assertTrue(result(send(plugin, "a", "close", null), 10_000).get("ok").getAsBoolean());
+        assertTrue(result(send(plugin, "b", "open", "{\"url\":\"https://shop.example/b\"}"), 10_000).get("ok").getAsBoolean());
+        assertEquals("no second permission card", 1, d.ui.asked.get());
+    }
+
+    @Test
+    public void commitReleasesQueuedNamesTheRunningAndFencesClaims() throws Exception {
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        assertTrue(result(send(plugin, "a", "open", "{\"url\":\"https://shop.example/a\"}"), 10_000).get("ok").getAsBoolean());
+        FakePlugin.Record running = send(plugin, "a", "wait", "{\"seconds\":2}");
+        final FakePlugin.Record queued = send(plugin, "a", "snapshot", null);
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return "claimed".equals(queued.state);
+            }
+        }, 3_000));
+        Thread.sleep(200);
+        List<AgentSession.CloudFacts> facts = d.session.cloudFacts();
+        assertEquals(1, facts.size());
+        assertTrue(facts.get(0).livePage);
+        assertTrue(facts.get(0).busy);
+        AgentSession.CloudCommitParts parts = d.session.cloudCommit(Collections.singletonList(FakePlugin.BOT + "/a"));
+        assertEquals(Collections.singletonList(queued.id), parts.released);
+        assertEquals(1, parts.interrupted.size());
+        assertEquals(running.id, parts.interrupted.get(0)[0]);
+        assertEquals("executing", parts.interrupted.get(0)[1]);
+        assertTrue(d.session.cloudFacts().get(0).fenced);
+        // A command of the committed task is the plugin's to hold: the device does not claim it.
+        FakePlugin.Record late = send(plugin, "a", "snapshot", null);
+        Thread.sleep(600);
+        assertTrue(late.requests.toString(), late.requests.isEmpty());
+        assertNull("the released command got no result from the phone", queued.result);
+        // Un-fenced: commands are claimed again, the released one too when the plugin publishes it again.
+        d.session.cloudUnfence(Collections.singletonList(FakePlugin.BOT + "/a"));
+        Thread.sleep(100);
+        plugin.publish(AgentCommand.COMMAND_EVENT, plugin.commandEvents.get(queued.id));
+        JsonObject res = result(queued, 10_000);
+        assertTrue(res.toString(), res.get("ok").getAsBoolean());
+        FakePlugin.Record again = send(plugin, "a", "snapshot", null);
+        assertTrue(result(again, 10_000).get("ok").getAsBoolean());
+    }
+
+    @Test
+    public void aClaimRefusedRoutedElsewhereIsAcceptedWhenPublishedAgain() {
+        FakePlugin plugin = new FakePlugin();
+        device(plugin);
+        plugin.routedElsewhere = true;
+        final FakePlugin.Record r = send(plugin, "a", "open", "{\"url\":\"https://shop.example/a\"}");
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return !r.requests.isEmpty();
+            }
+        }, 3_000));
+        plugin.routedElsewhere = false;
+        try {
+            Thread.sleep(200);
+        } catch (InterruptedException ignore) {
+        }
+        plugin.publish(AgentCommand.COMMAND_EVENT, plugin.commandEvents.get(r.id));
+        JsonObject res = result(r, 10_000);
+        assertTrue(res.toString(), res.get("ok").getAsBoolean());
+    }
+
+    @Test
+    public void takeoverClosesThePhonesCopyAndBringBackGoesThroughTheCap() {
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        assertTrue(result(send(plugin, "a", "open", "{\"url\":\"https://shop.example/a\"}"), 10_000).get("ok").getAsBoolean());
+        final Fakes.Page page = d.screens.taskPages.get(FakePlugin.BOT + "/a");
+        d.session.setCloudTasks(tasksOf(routes("cloud", "a")));
+        d.session.cloudRelease(FakePlugin.BOT + "/a");
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return page.closed > 0;
+            }
+        }, 3_000));
+        assertTrue(d.session.cloudFacts().isEmpty());
+        // Bring back: a page on the stage again, the bot still allowed.
+        String[] why = new String[1];
+        AgentHost.BrowserPage back = d.session.cloudAdopt(FakePlugin.BOT, "a", "flights", "Vitalik", FakePlugin.CHANNEL, "about:blank", why);
+        assertNotNull(why[0], back);
+        assertEquals(2, d.screens.agentOpened.get());
+        d.session.setCloudTasks(tasksOf(new CloudRoutes()));
+        JsonObject snap = result(send(plugin, "a", "snapshot", null), 10_000);
+        assertTrue(snap.toString(), snap.get("ok").getAsBoolean());
+        assertEquals("no second card after Bring back", 1, d.ui.asked.get());
+    }
+}

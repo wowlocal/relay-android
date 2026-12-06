@@ -208,6 +208,20 @@ public final class CommandStore {
         return true;
     }
 
+    /**
+     * The id may be delivered again (cloud hand-off, plugin 0.16.0): a claim refused {@code routed_elsewhere} is
+     * published again with the same id when its site's route comes back to the phone.
+     */
+    public void forgetSeen(String id) {
+        if (!seenSet.remove(id)) {
+            return;
+        }
+        seen.remove(id);
+        JsonArray a = new JsonArray();
+        for (String s : seen) a.add(s);
+        account.put(KEY_SEEN, a.toString());
+    }
+
     public int seenCount() {
         return seen.size();
     }
