@@ -43,7 +43,6 @@ public final class AppTileView extends View {
     /** Always Show on this device: {@link PinMark} at the icon's top-trailing corner. */
     private boolean pinned;
     private int pinRing;
-    private final Paint pinRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public AppTileView(Context context, GridItem item) {
         super(context);
@@ -205,11 +204,7 @@ public final class AppTileView extends View {
             // corner, a ring in the background colour); just leading of the badge on the same edge when one shows.
             float cx = badge != null ? rect.left - dp(2) - dp(9) : icon.right - dp(2);
             float cy = icon.top + dp(2);
-            if (pinRing != 0) {
-                pinRingPaint.setColor(pinRing);
-                canvas.drawCircle(cx, cy, dp(10.5f), pinRingPaint);
-            }
-            PinMark.draw(canvas, cx, cy, dp(9));
+            PinMark.drawOnCorner(canvas, cx + dp(2), cy - dp(2), dp(9), dp(2), pinRing, dp(1.5f));
         }
         float y = icon.bottom + dp(6);
         CharSequence shown = TextUtils.ellipsize(name, namePaint, w + dp(12), TextUtils.TruncateAt.END);

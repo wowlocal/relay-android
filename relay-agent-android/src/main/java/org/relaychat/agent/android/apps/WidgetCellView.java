@@ -185,8 +185,8 @@ public final class WidgetCellView extends FrameLayout {
         @Override
         protected void onDraw(android.graphics.Canvas canvas) {
             float w = getWidth(), h = getHeight(), d = getResources().getDisplayMetrics().density;
-            if (ring.getColor() != 0) canvas.drawCircle(w / 2f, h / 2f, 10.5f * d, ring);
-            PinMark.draw(canvas, w / 2f, h / 2f, 9f * d);
+            // The view is centred on the pin; drawOnCorner takes the corner 2 dp out from that centre.
+            PinMark.drawOnCorner(canvas, w / 2f + 2f * d, h / 2f - 2f * d, 9f * d, 2f * d, ring.getColor(), 1.5f * d);
         }
     }
 
