@@ -31,11 +31,11 @@ public class RelevanceGridFrontTest {
     }
 
     @Test
-    public void backFillStillHappensBehindTheLastPromotedTile() {
-        // Browser, a promoted S: icons go after S in reading order (its lower row, then on); never into row 0 ahead of it.
-        assertEquals("[(0,0 1x1), (2,0 2x2), (0,1 1x1), (1,1 1x1), (0,2 1x1)]", pack(2, GridItem.BROWSER, S, I, I, I));
-        // Two promoted S: both lead; a later S and an icon back-fill only behind the second.
-        assertEquals("[(0,0 1x1), (2,0 2x2), (0,1 2x2), (2,2 2x2), (0,3 1x1)]", pack(3, GridItem.BROWSER, S, S, S, I));
+    public void iconsFillTheCellsBesideTheBrowserAndAPromotedSmallTile() {
+        // Browser, a promoted S: the icons take the cell beside the Browser and the row under it (as iOS), no empty cell.
+        assertEquals("[(0,0 1x1), (2,0 2x2), (1,0 1x1), (0,1 1x1), (1,1 1x1)]", pack(2, GridItem.BROWSER, S, I, I, I));
+        // Two promoted S: both lead; a later icon fills the hole beside the Browser, a later S goes below.
+        assertEquals("[(0,0 1x1), (2,0 2x2), (0,1 2x2), (2,2 2x2), (1,0 1x1)]", pack(3, GridItem.BROWSER, S, S, S, I));
     }
 
     @Test

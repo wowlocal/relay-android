@@ -88,6 +88,7 @@ public class RelevanceVectorsTest {
         for (String file : manifest().keySet()) {
             if (!file.startsWith("vectors/")) continue;
             if (file.equals("vectors/compose-hub.json")) continue; // composition, not the evaluator: RelevanceComposeTest
+            if (file.equals("vectors/returns.json")) continue; // "back …": RelevanceBackTest
             Map<String, Object> doc = json("/relevance/" + file);
             if (doc.containsKey("specs") && doc.containsKey("vectors")) {
                 Map<String, Object> specs = (Map<String, Object>) doc.get("specs");

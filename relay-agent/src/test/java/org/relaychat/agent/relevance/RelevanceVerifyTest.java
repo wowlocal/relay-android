@@ -222,4 +222,35 @@ public class RelevanceVerifyTest {
         // An explain for another bot's target is refused on the device too.
         assertEquals("not_found", a.explainCommand(args("{\"target\":\"widget:water/today\",\"bot\":\"" + BOT + "\"}"), surfaces()).get("error").getAsString());
     }
+
+    /** Hidden for now's return instant: the first re-check that really shows the tile (not the re-check itself). */
+    @Test
+    public void backAtIsTheInstantTheTileReallyReturns() {
+        RelevanceAccount a = account();
+        RelevanceAccount.Surfaces s = surfaces();
+        a.pageEvent("coffee", "buy", "buy-beans.done", null);
+        a.person.snooze("widget:coffee/log", T0 + 3_600_000L);
+        RelevanceAccount.AppsTab tab = a.composeApps(s.layout, s.bots, s.names, s.widgets, false);
+        // Bought now: hidden by the rule for three days; back when since() crosses 3 d.
+        assertEquals(Long.valueOf(T0 + 259_200_001L), tab.backAt.get("widget:coffee/buy"));
+        // A snooze of a widget without a spec: back when the snooze ends.
+        assertEquals(Long.valueOf(T0 + 3_600_000L), tab.backAt.get("widget:coffee/log"));
+        // Snoozed for an hour while the rule hides it for three days: the hour is only a re-check.
+        a.person.snooze("widget:coffee/buy", T0 + 3_600_000L);
+        tab = a.composeApps(s.layout, s.bots, s.names, s.widgets, false);
+        RelevanceCompose.Hidden buy = null;
+        for (RelevanceCompose.Hidden h : tab.hidden) if (h.key.equals("widget:coffee/buy")) buy = h;
+        assertEquals(Long.valueOf(T0 + 3_600_000L), buy.until);
+        assertEquals(Long.valueOf(T0 + 259_200_001L), tab.backAt.get("widget:coffee/buy"));
+    }
+
+    @Test
+    public void noBackWhenNoTimeBringsItBack() {
+        RelevanceAccount a = account();
+        RelevanceEngine.Target t = RelevanceEngine.Target.widget("coffee", "buy", BOT, "Beans", "s");
+        // Hidden by a snooze that ends while the rule still hides it past the 30-day horizon: null.
+        java.util.List<RelevanceEngine.Target> batch = java.util.Collections.singletonList(t);
+        assertNull(a.engine.backAt(batch, t.key, "apps", null, T0));
+        assertNull(a.engine.backAt(batch, t.key, "apps", T0 - 1, T0));
+    }
 }

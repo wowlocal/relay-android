@@ -1,6 +1,7 @@
-# Copied by Tools/relay-relevance-sync.sh from /Users/michael/Developer/relay-calls-integration/ios-nav/infra/relay-browser/relevance (commit a840e3f3b2). Do not edit: re-run the script.
+# Copied by Tools/relay-relevance-sync.sh from /Users/michael/Developer/relay-calls-integration/ios-nav/infra/relay-browser/relevance (commit 477dceda20). Do not edit: re-run the script.
 5e72517087b5872f3ea72e210ec0012086428631e1c05281fb9155dbccbb39da  library.json
 b6a20ac1ab207ea2571d1c0705e76316f28ef4b1b7b17f510b8c99c42d767a7b  catalog.json
-8c73f39255f375bfe71110247f0fa555abcc6270b510d068b5e86f46f3eace1c  vectors/compose-hub.json
+89ee401915ed31cffb897dcea72e9979d2ec25d2b0f71c8dcc740fef7775cd63  vectors/compose-hub.json
 77ccae07796b532a8638e5c71ebb14c39f7d7cab53146428cfddbeb5126c3536  vectors/operators.json
+bf6e41ee56ed002ed74e11ae5aeeba91aae24a5504c5415c35cf188bbf975866  vectors/returns.json
 374e038b470c90467751381d5a6ca3ea888cd417b3fa908a4db54a88c4c385aa  vectors/scenarios.json

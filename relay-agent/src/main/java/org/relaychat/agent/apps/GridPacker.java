@@ -64,21 +64,24 @@ public final class GridPacker {
     }
 
     /**
-     * {@code front}: the leading items that nothing after them may precede (relevance design §2.5: the Browser, a
-     * leading run of pinned tiles and the promoted tiles). An item after the front is placed only after the last front
-     * tile in reading order (a later row, or its row to the right of it), so no icon is back-filled ahead of a promoted
-     * tile; behind that point first-fit back-fills as usual. 0: plain first-fit.
+     * {@code front}: the leading items (relevance design §2.5: the Browser, a leading run of pinned tiles and the
+     * promoted tiles). An item after the front is never placed in a row above the top row of the front's highest widget
+     * (or of its last tile when it has no widget), so no icon is back-filled above a promoted M on the first rows; from
+     * that row on first-fit back-fills as iOS does, so the cells beside the Browser and a promoted S fill up. 0: plain
+     * first-fit.
      */
     public static List<Placement> pack(int[][] spans, int columns, int front) {
         List<boolean[]> occupied = new ArrayList<boolean[]>();
         List<Placement> result = new ArrayList<Placement>();
-        int floorRow = -1, floorColumn = -1;
+        int floorRow = -1;
         for (int i = 0; i < spans.length; i++) {
             int[] span = spans[i];
             if (i == front && front > 0 && !result.isEmpty()) {
-                Placement last = result.get(result.size() - 1);
-                floorRow = last.row;
-                floorColumn = last.column;
+                floorRow = result.get(result.size() - 1).row;
+                for (int k = 0; k < result.size(); k++) {
+                    Placement p = result.get(k);
+                    if (p.columns > 1 || p.rows > 1) floorRow = Math.min(floorRow, p.row);
+                }
             }
             int w = Math.min(span[0], columns);
             int h = Math.max(1, span[1]);
@@ -87,7 +90,7 @@ public final class GridPacker {
             Placement placed = null;
             for (int row = 0; placed == null; row++) {
                 for (int column = 0; column + w <= columns; column += step) {
-                    if (row < floorRow || (row == floorRow && column <= floorColumn)) continue;
+                    if (row < floorRow) continue;
                     if (free(occupied, columns, column, row, w, h)) {
                         placed = new Placement(column, row, w, h);
                         break;

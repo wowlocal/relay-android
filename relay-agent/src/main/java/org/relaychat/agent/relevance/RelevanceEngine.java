@@ -432,6 +432,20 @@ public final class RelevanceEngine {
         return out;
     }
 
+    /**
+     * When a hidden target really comes back (the "back …" of Hidden for now, SPEC.md §5 "When a hidden tile returns"):
+     * {@link RelevanceBack#backAt} over this target's verdicts at each re-check (the batch's groups, the person's snooze
+     * and Show Now, with today's inputs). Pure: nothing is cached or written.
+     */
+    public synchronized Long backAt(final List<Target> batch, final String key, final String surface, Long until, long now) {
+        return RelevanceBack.backAt(until, now, new RelevanceBack.VerdictAt() {
+            @Override
+            public Relex.Verdict at(long t) {
+                return evaluateWith(batch, surface, t, RelevanceWith.NONE, null).get(key);
+            }
+        });
+    }
+
     /** A substitute compiled spec evaluated on the target's real inputs at {@code at} (widget_snapshot's face). */
     public synchronized Relex.Verdict evaluateSpec(Target t, Map<String, Object> compiled, String surface, long at) {
         return Relex.evaluate(compiled, context(t, surface, at, new LinkedHashMap<String, Object>(), RelevanceWith.NONE));

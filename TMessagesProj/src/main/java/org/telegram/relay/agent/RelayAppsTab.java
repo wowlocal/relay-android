@@ -471,6 +471,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
                 // A widget-only app's icon is only here when none of its widgets is (the fallback): a tap brings them back.
                 final boolean fallback = layout != null && !layout.hasPage(item.app);
                 tile.configure(app, benchItems != null ? null : apps.sync.badge(app.id), text, secondary, now);
+                tile.setPinned(benchItems == null && apps.relevance.person.pinned("apps", org.relaychat.agent.relevance.RelevanceAccount.key(item)));
                 tile.setOnClickListener(v -> openItem(item, null));
                 tile.setOnLongClickListener(v -> {
                     if (benchItems == null) showMenu(v, app.id);
@@ -695,70 +696,70 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
     }
 
     /** "Hidden for now" (design §5.1): each row's reason and return; Show Now, Always Show, End Snooze. */
+    /**
+     * "Hidden for Now" (relevance design §5.1, as iOS): a bottom sheet with each hidden tile's picture, name and bot, the
+     * reason and when it really comes back; Show Now, Always Show, End Snooze, Open; Suggestions on Top at the bottom.
+     */
     void showHiddenSheet() {
         final RelayApps apps = apps();
         final org.relaychat.agent.relevance.RelevanceAccount.AppsTab plan = relevancePlan;
-        if (apps == null || plan == null) return;
-        final ItemOptions menu = ItemOptions.makeOptions(this, hiddenLabel, true).addText("Hidden for now", 13);
+        if (apps == null || plan == null || getParentActivity() == null) return;
         long now = apps.relevance.clock.wallMs();
-        for (final org.relaychat.agent.relevance.RelevanceCompose.Hidden h : plan.hidden) {
+        boolean is24h = android.text.format.DateFormat.is24HourFormat(getParentActivity());
+        java.util.TimeZone zone = java.util.TimeZone.getDefault();
+        List<RelayAppsHiddenSheet.Row> rows = new ArrayList<RelayAppsHiddenSheet.Row>();
+        for (org.relaychat.agent.relevance.RelevanceCompose.Hidden h : plan.hidden) {
             GridItem it = layoutItemOf.get(h.key);
-            String name = h.key;
-            if (it != null) {
-                AppSummary a = apps.sync.app(it.app);
-                AppManifest.Widget w = it.type == GridItem.Type.WIDGET ? apps.sync.layout().widget(it.app, it.widget) : null;
-                name = (w != null ? w.name + " · " : "") + (a != null ? a.name : it.app);
-            }
-            String when = h.until != null ? " · back " + backWhen(h.until, now) : "";
-            final ItemOptions sub = menu.makeSwipeback();
-            sub.add(org.telegram.messenger.R.drawable.ic_ab_back, "Back", menu::closeSwipeback);
-            sub.addText((h.reason != null ? h.reason : "Hidden") + when, 13);
-            sub.addGap();
-            sub.add(org.telegram.messenger.R.drawable.msg_openin, "Show Now", () -> {
-                menu.dismiss();
-                relevanceAction(apps, () -> apps.relevance.person.showNow(h.key));
-            });
-            sub.add(org.telegram.messenger.R.drawable.msg_pin, "Always Show", () -> {
-                menu.dismiss();
-                relevanceAction(apps, () -> apps.relevance.person.pin("apps", h.key));
-            });
-            if ("snooze".equals(h.by)) {
-                final org.relaychat.agent.relevance.RelevanceEngine.Target t = org.relaychat.agent.relevance.RelevanceAccount.parseTarget(h.key);
-                if (t != null) {
-                    sub.add(org.telegram.messenger.R.drawable.msg_unmute, "End Snooze", () -> {
-                        menu.dismiss();
-                        relevanceAction(apps, () -> apps.relevance.engine.endSnooze(t));
-                    });
-                }
-            }
-            menu.add(name + " — " + (h.reason != null ? h.reason : "hidden") + when, () -> menu.openSwipeback(sub));
+            AppSummary a = it != null ? apps.sync.app(it.app) : null;
+            AppManifest.Widget w = it != null && it.type == GridItem.Type.WIDGET ? apps.sync.layout().widget(it.app, it.widget) : null;
+            String appName = a != null ? a.name : it != null ? it.app : h.key;
+            String title = w != null ? w.name : appName;
+            String botName = a != null ? a.botName() : null;
+            String bot = a == null ? null : w != null && !appName.equals(w.name) && !appName.equals(botName) ? appName + " · " + botName : botName;
+            String glyph = a != null && a.icon != null && !a.icon.isEmpty() ? a.icon : appName.isEmpty() ? "?" : appName.substring(0, 1).toUpperCase(java.util.Locale.ROOT);
+            int color = org.relaychat.agent.android.apps.AppTileView.color(a != null ? a.color : null, it != null ? it.app : h.key);
+            String back = org.relaychat.agent.relevance.RelevanceBack.label(plan.backAt.get(h.key), now, zone, is24h, h.reason);
+            rows.add(new RelayAppsHiddenSheet.Row(h.key, title, bot, h.reason, back, "snooze".equals(h.by), color, glyph, w != null));
         }
-        menu.addGap();
         final boolean on = apps.relevance.suggestionsOnTop();
-        menu.addChecked(on, "Suggestions on Top", () -> relevanceAction(apps, () -> apps.relevance.setSuggestionsOnTop(!on)));
-        showTileMenu(menu);
+        hiddenSheet = new RelayAppsHiddenSheet(getParentActivity(), rows, on, new RelayAppsHiddenSheet.Listener() {
+            @Override
+            public void onAction(String key, RelayAppsHiddenSheet.Action action) {
+                hiddenAction(apps, key, action);
+            }
+
+            @Override
+            public void onSuggestionsOnTop(boolean value) {
+                relevanceAction(apps, () -> apps.relevance.setSuggestionsOnTop(value));
+            }
+        });
+        showDialog(hiddenSheet);
     }
 
-    /** "today 18:00", "tomorrow 08:00", "Tue 07:00", "4 Jan". */
-    static String backWhen(long at, long now) {
-        java.util.Calendar c = java.util.Calendar.getInstance(), n = java.util.Calendar.getInstance();
-        c.setTimeInMillis(at);
-        n.setTimeInMillis(now);
-        String time = String.format(java.util.Locale.ROOT, "%02d:%02d", c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE));
-        long days = (startOfDay(c) - startOfDay(n)) / 86_400_000L;
-        if (days <= 0) return "today " + time;
-        if (days == 1) return "tomorrow " + time;
-        if (days < 7) return new java.text.SimpleDateFormat("EEE", java.util.Locale.getDefault()).format(new java.util.Date(at)) + " " + time;
-        return new java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault()).format(new java.util.Date(at));
-    }
+    /** The sheet shown now (the debug remote acts through it); null when closed. */
+    RelayAppsHiddenSheet hiddenSheet;
 
-    private static long startOfDay(java.util.Calendar c) {
-        java.util.Calendar d = (java.util.Calendar) c.clone();
-        d.set(java.util.Calendar.HOUR_OF_DAY, 0);
-        d.set(java.util.Calendar.MINUTE, 0);
-        d.set(java.util.Calendar.SECOND, 0);
-        d.set(java.util.Calendar.MILLISECOND, 0);
-        return d.getTimeInMillis();
+    /** A Hidden for Now row's action (the sheet's buttons and the debug remote). */
+    void hiddenAction(final RelayApps apps, String key, RelayAppsHiddenSheet.Action action) {
+        final String k = key;
+        switch (action) {
+            case SHOW_NOW:
+                relevanceAction(apps, () -> apps.relevance.person.showNow(k));
+                break;
+            case ALWAYS_SHOW:
+                relevanceAction(apps, () -> apps.relevance.person.pin("apps", k));
+                break;
+            case END_SNOOZE: {
+                final org.relaychat.agent.relevance.RelevanceEngine.Target t = org.relaychat.agent.relevance.RelevanceAccount.parseTarget(k);
+                if (t != null) relevanceAction(apps, () -> apps.relevance.engine.endSnooze(t));
+                break;
+            }
+            case OPEN: {
+                GridItem it = layoutItemOf.get(k);
+                if (it != null) openItem(it, null);
+                break;
+            }
+        }
     }
 
     /** Debug remote: the plan as the tab shows it. */
@@ -789,6 +790,13 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
                 x.addProperty("reason", h.reason);
                 x.addProperty("until", h.until);
                 x.addProperty("by", h.by);
+                Long backAt = plan.backAt.get(h.key);
+                x.addProperty("back_at", backAt);
+                RelayApps apps = apps();
+                if (apps != null && getParentActivity() != null) {
+                    x.addProperty("back", org.relaychat.agent.relevance.RelevanceBack.label(backAt, apps.relevance.clock.wallMs(),
+                            java.util.TimeZone.getDefault(), android.text.format.DateFormat.is24HourFormat(getParentActivity()), h.reason));
+                }
                 hidden.add(x);
             }
         }
@@ -1282,7 +1290,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         final LayoutState layout = apps.sync.layout();
         final AppManifest.Widget spec = layout.widget(item.app, item.widget);
         if (app == null || spec == null) return;
-        final ItemOptions menu = ItemOptions.makeOptions(this, cell.tile, true).addText(spec.name + " · " + app.name + " · by " + app.botName(), 13);
+        final ItemOptions menu = ItemOptions.makeOptions(this, cell.tile, true).addText(RelayAppsLauncher.named(spec.name, app.name) + " · by " + app.botName(), 13);
         // The app's icon is hidden (§21): the widget's menu opens the app at its root as the icon would, and shows the icon.
         final boolean iconHidden = layout.canShowIcon(item.app);
         if (iconHidden) {

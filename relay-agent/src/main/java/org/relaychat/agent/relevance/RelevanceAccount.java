@@ -80,6 +80,8 @@ public final class RelevanceAccount {
         public final Map<String, AppManifest.Size> sizes;
         public final Map<String, RelevanceCompose.AppsTile> tiles;
         public final Map<String, Relex.Verdict> verdicts;
+        /** hidden key → when it really comes back ({@link RelevanceEngine#backAt}); absent: no time brings it back. */
+        public final Map<String, Long> backAt = new HashMap<String, Long>();
 
         AppsTab(List<GridItem> items, List<RelevanceCompose.Hidden> hidden, Map<String, AppManifest.Size> sizes,
                 Map<String, RelevanceCompose.AppsTile> tiles, Map<String, Relex.Verdict> verdicts) {
@@ -240,7 +242,13 @@ public final class RelevanceAccount {
                 if (s != null) sizes.put(t.key, s);
             }
         }
-        return new AppsTab(out, r.hidden, sizes, tiles, verdicts);
+        AppsTab tab = new AppsTab(out, r.hidden, sizes, tiles, verdicts);
+        long now = clock.wallMs();
+        for (RelevanceCompose.Hidden h : r.hidden) {
+            Long back = engine.backAt(targets, h.key, "apps", h.until, now);
+            if (back != null) tab.backAt.put(h.key, back);
+        }
+        return tab;
     }
 
     /** The engine's target for a grid item (menus, the bridge). */

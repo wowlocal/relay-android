@@ -159,15 +159,29 @@ final class RelayAppsDebug {
             case "compose":
                 done.countDown();
                 break;
+            case "hidden": {
+                // Hidden for Now: open=1 shows the sheet (as a tap on "N hidden for now"), open=0 closes it.
+                final boolean open = !"0".equals(intent.getStringExtra("open"));
+                RelayMain.post(() -> {
+                    RelayAppsTab tab = RelayAppsTab.visible;
+                    if (tab != null) {
+                        if (open) tab.showHiddenSheet();
+                        else if (tab.hiddenSheet != null) tab.hiddenSheet.dismiss();
+                    }
+                    box[0].addProperty("sheet", tab != null && tab.hiddenSheet != null && tab.hiddenSheet.isShowing());
+                    done.countDown();
+                });
+                break;
+            }
             default:
-                extra.addProperty("error", "relevance do=state|explain|set-now|event|pin|snooze|less|show-now|suggestions|sync|compose");
+                extra.addProperty("error", "relevance do=state|explain|set-now|event|pin|snooze|less|show-now|suggestions|sync|compose|hidden");
                 return false;
         }
         if (!done.await(20, java.util.concurrent.TimeUnit.SECONDS)) {
             extra.addProperty("error", "the apps lane did not answer");
             return false;
         }
-        if (!what.equals("state") && !what.equals("explain")) recompose.run();
+        if (!what.equals("state") && !what.equals("explain") && !what.equals("hidden")) recompose.run();
         for (Map.Entry<String, JsonElement> e : box[0].entrySet()) extra.add(e.getKey(), e.getValue());
         // The tab makes its plan on the apps lane: wait for it (at most 5 s).
         JsonObject tab = null;
