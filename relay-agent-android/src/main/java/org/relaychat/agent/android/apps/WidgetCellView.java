@@ -158,7 +158,8 @@ public final class WidgetCellView extends FrameLayout {
         // Always Show's pin straddles the glass's top-trailing corner as the NEW badge does (its centre 2 dp inside the
         // corner, a ring in the background colour); just leading of the badge on the same edge when that shows.
         int box = PinGlyph.box(density);
-        int cx = badge.getVisibility() == VISIBLE ? bx - dp(2) - dp(9) : left + gw - dp(2);
+        // Spaced from the NEW pill: the ring's edge 4 dp before it.
+        int cx = badge.getVisibility() == VISIBLE ? bx - dp(4) - Math.round(10.5f * density) : left + gw - dp(2);
         int cy = dp(2);
         pin.layout(cx - box / 2, cy - box / 2, cx - box / 2 + box, cy - box / 2 + box);
     }
