@@ -8,6 +8,7 @@ import com.google.gson.JsonObject;
 
 import org.relaychat.agent.agentcalls.AgentAnswer;
 import org.relaychat.agent.agentcalls.AgentCalls;
+import org.relaychat.agent.agentcalls.AppTasks;
 import org.relaychat.agent.agentcalls.PresencePolicy;
 import org.relaychat.agent.agentcalls.ResultCache;
 import org.relaychat.agent.agentcalls.TellOutbox;
@@ -39,6 +40,8 @@ final class RelayAppAgent {
     final TellOutbox outbox;
     final ResultCache cache;
     final PresencePolicy presence;
+    /** App tasks (relay.agent.task): their host is set by the coordinator. */
+    final AppTasks tasks;
     private final ExecutorService callPool;
     private final ExecutorService lane;
 
@@ -67,6 +70,8 @@ final class RelayAppAgent {
         cache = new ResultCache(files, dir + "/agent-cache.json");
         outbox = new TellOutbox(transport, files, dir + "/agent-outbox.json", clock, lane);
         calls = new AgentCalls(transport, clock, cache, outbox, lane);
+        tasks = new AppTasks(transport, files, dir + "/task-policies.json");
+        calls.setTasks(tasks);
         presence = new PresencePolicy(transport, state, outbox, deviceId, clock, lane);
     }
 

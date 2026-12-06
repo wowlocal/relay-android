@@ -143,6 +143,7 @@ public final class RelayAgentCoordinator {
         this.browsing = new RelayBrowsing(this, relayAccount.session.userId, session.deviceId(), clock);
         this.screens.browsing = browsing;
         this.agent = new RelayAppAgent(account, RelayApps.safe(relayAccount.session.userId), transport, clock, app, session.deviceId());
+        this.agent.tasks.setHost(new RelayAppTasksHost(this));
         this.apps = new RelayApps(this, relayAccount.session.userId, transport, clock);
         this.session.setApps(apps);
         this.hub = new org.telegram.relay.hub.RelayHub(account, relayAccount.session.userId, transport, clock); // nav §5

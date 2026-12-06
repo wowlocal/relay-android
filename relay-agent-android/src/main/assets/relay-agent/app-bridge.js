@@ -284,6 +284,55 @@
     done: (props) => relevanceRequest('widget.done', {props: props === undefined ? null : props})
   });
   relevanceRequest('widget.relevance', {}).then((v) => { if (v && !relevance) window.__relaySetRelevance(v); }, () => {});
+  // App tasks (docs/relay-widget-tasks.md in the iOS repo): a button sends the bot on a job in its own topic. The same
+  // API as iOS (RelayAppPage.bridgeScript).
+  const taskEnded = (s) => s === 'done' || s === 'failed' || s === 'cancelled';
+  const taskWatch = new Map();
+  const task = (spec) => {
+    const ua = navigator.userActivation;
+    return agentRequest('task', {spec: spec || {}, tapped: ua ? !!(ua.isActive || ua.hasBeenActive) : true});
+  };
+  task.status = (id, opts) => { opts = opts || {}; return agentRequest('task_status', {id: String(id), since: opts.since, wait: opts.wait}, opts); };
+  task.list = () => agentRequest('task_list', {});
+  task.cancel = (id) => agentRequest('task_cancel', {id: String(id)});
+  task.open = (id) => agentRequest('task_open', {id: String(id)});
+  task.policy = () => agentRequest('task_policy', {});
+  const taskFollow = async (id, w) => {
+    let version = -1, failures = 0;
+    while (w.update.size + w.done.size > 0) {
+      let v;
+      try {
+        v = await task.status(id, version < 0 ? {} : {since: version, wait: 20});
+        failures = 0;
+      } catch (e) {
+        // Errors that never clear (an unknown task, an older plugin, a bad id, a refusal): stop following.
+        if (e && (e.code === 'not_found' || e.code === 'unsupported' || e.code === 'bad_args' || /^http_4/.test(e.code))) break;
+        failures += 1;
+        await new Promise((r) => setTimeout(r, Math.min(30000, 1500 * failures)));
+        continue;
+      }
+      if (v.version === version) continue;
+      version = v.version;
+      for (const fn of Array.from(w.update)) { try { fn(v); } catch (e) { console.error(e); } }
+      if (taskEnded(v.state)) {
+        for (const fn of Array.from(w.done)) { try { fn(v); } catch (e) { console.error(e); } }
+        break;
+      }
+    }
+    taskWatch.delete(id);
+  };
+  const taskListen = (kind, id, fn) => {
+    id = String(id);
+    let w = taskWatch.get(id);
+    const start = !w;
+    if (!w) { w = {update: new Set(), done: new Set()}; taskWatch.set(id, w); }
+    w[kind].add(fn);
+    if (start) taskFollow(id, w);
+    return () => { w[kind].delete(fn); };
+  };
+  task.onUpdate = (id, fn) => taskListen('update', id, fn);
+  task.onDone = (id, fn) => taskListen('done', id, fn);
+  relay.agent.task = task;
   window.RelayAgentError = RelayAgentError;
   Object.defineProperty(window, 'relay', {value: relay, configurable: true, writable: true});
 })();

@@ -395,8 +395,9 @@ public final class RelayAppScreen extends BaseFragment {
                                final Runnable beforeLeaving) {
         AppSummary app = apps.sync.app(appId);
         String bot = app != null ? app.botName() : "the bot";
-        return ItemOptions.makeOptions(fragment, anchor)
-                .addText(title, 13)
+        // Automatic Purchases (app tasks) when the app has a stored choice, in every place this menu opens.
+        return RelayAppTasksHost.addMenuItem(ItemOptions.makeOptions(fragment, anchor)
+                .addText(title, 13), apps, appId)
                 .add(org.telegram.messenger.R.drawable.msg_discussion, "Ask " + bot, new Runnable() {
                     @Override
                     public void run() {

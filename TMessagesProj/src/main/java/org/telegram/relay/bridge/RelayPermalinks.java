@@ -130,6 +130,15 @@ public final class RelayPermalinks {
         });
     }
 
+    /** A post's place (app tasks: a task's topic root): the thread (thread true) or the chat at the post. */
+    public static void resolvePost(int account, String postId, boolean thread, RelayThreads.Callback<Destination> callback) {
+        run(account, callback, relayAccount -> {
+            Destination d = postDestination(relayAccount, RelayReadPath.of(relayAccount), postId, thread);
+            d.account = account;
+            return d;
+        });
+    }
+
     /** Joins a public channel ({@code POST /channels/{id}/members}), announces it to the client, then resolves the link again. */
     public static void joinAndResolve(int account, String channelId, RelayLinks.Link link, RelayThreads.Callback<Destination> callback) {
         run(account, callback, relayAccount -> {
