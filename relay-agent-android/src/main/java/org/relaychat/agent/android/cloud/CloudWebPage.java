@@ -1,0 +1,501 @@
+package org.relaychat.agent.android.cloud;
+
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
+import android.webkit.ValueCallback;
+import android.webkit.WebBackForwardList;
+import android.webkit.WebHistoryItem;
+import android.webkit.WebView;
+
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
+
+import org.relaychat.agent.cloud.CloudJson;
+import org.relaychat.agent.cloud.CloudMerge;
+import org.relaychat.agent.cloud.CloudSite;
+import org.relaychat.agent.cloud.CloudSyncState;
+import org.relaychat.agent.cloud.CloudWire;
+
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.WeakHashMap;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * A task page as the hand-off reads and writes it (iOS {@code CloudWebPage} and {@code CloudTransfer}): its snapshot
+ * (cookies of the hosts in play through {@link CloudCookieJar}, storage through transfer.js), the sync hooks' counts,
+ * the fetch/XHR pause, and the take-back ({@link #apply}). Page scripts are evaluated with a wall-clock timeout on the
+ * caller's thread, never through {@code ScriptRuntime}'s watchdog: a slow IndexedDB dump must never mark the agent's
+ * page frozen. Results come back through a slot under a random name per call (the page could read its own storage
+ * anyway). Never called on the main thread, except {@link #installHooks} and {@link #noteVisited}.
+ */
+public final class CloudWebPage {
+    private static final String TAG = "RelayCloud";
+    private static final Map<WebView, CloudWebPage> PAGES = Collections.synchronizedMap(new WeakHashMap<WebView, CloudWebPage>());
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    private final WeakReference<WebView> ref;
+    /** The hooks' name in this WebView's documents. */
+    public final String hooksName = CloudScripts.randomName();
+    private volatile boolean hooksInstalled;
+    private final List<String> visitedHosts = Collections.synchronizedList(new ArrayList<String>());
+    private final Set<String> knownHosts = Collections.synchronizedSet(new TreeSet<String>());
+
+    private CloudWebPage(WebView webView) {
+        this.ref = new WeakReference<WebView>(webView);
+    }
+
+    public static CloudWebPage of(WebView webView) {
+        synchronized (PAGES) {
+            CloudWebPage p = PAGES.get(webView);
+            if (p == null) {
+                p = new CloudWebPage(webView);
+                PAGES.put(webView, p);
+            }
+            return p;
+        }
+    }
+
+    public WebView webView() {
+        return ref.get();
+    }
+
+    // MARK: Hooks
+
+    /**
+     * Main thread: the sync hooks at document start for every later document of this WebView (once), and now in the
+     * current one (the counts start from here).
+     */
+    public void installHooks() {
+        WebView w = ref.get();
+        if (w == null || !CloudScripts.configured()) return;
+        String script = CloudScripts.hooks(hooksName);
+        if (!hooksInstalled) {
+            hooksInstalled = true;
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                try {
+                    WebViewCompat.addDocumentStartJavaScript(w, script, Collections.singleton("*"));
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "cloud hooks at document start", e);
+                }
+            }
+        }
+        try {
+            w.evaluateJavascript(script, null);
+        } catch (RuntimeException ignore) {
+        }
+    }
+
+    public boolean hooksInstalled() {
+        return hooksInstalled;
+    }
+
+    /** A main-frame host the page went through (a sign-in redirect never stays in the back list). Any thread. */
+    public void noteVisited(String host) {
+        if (host == null || host.isEmpty()) return;
+        String h = host.toLowerCase(java.util.Locale.ROOT);
+        synchronized (visitedHosts) {
+            visitedHosts.remove(h);
+            visitedHosts.add(h);
+            while (visitedHosts.size() > 20) visitedHosts.remove(0);
+        }
+    }
+
+    /** The hooks' counts since the last take ({@code storage}, {@code big}, {@code state}); null without hooks. */
+    public JsonObject takeChanges(long timeoutMs) {
+        JsonElement r = evaluate("(function(){var a=window['" + hooksName + "'];return a?a.take():null;})()", timeoutMs);
+        return r != null && r.isJsonObject() ? r.getAsJsonObject() : null;
+    }
+
+    /** Holds (or lets go of) the page's new fetch/XHR calls. Any thread; asynchronous. */
+    public void pause(final boolean on) {
+        final WebView w = ref.get();
+        if (w == null) return;
+        final String js = "(function(){var a=window['" + hooksName + "'];return a?a.pause(" + on + "):null;})()";
+        runOnMain(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    w.evaluateJavascript(js, null);
+                } catch (RuntimeException ignore) {
+                }
+            }
+        });
+    }
+
+    // MARK: Snapshot
+
+    /**
+     * One read of the page: cookies of the hosts in play always; {@code storage}: localStorage, sessionStorage, the page
+     * state and the observed origins; {@code big}: IndexedDB and Cache Storage too. Null when the page is not an http(s)
+     * page or did not answer within {@code timeoutMs}.
+     */
+    public CloudSyncState.Snapshot snapshot(boolean storage, boolean big, long timeoutMs) {
+        final WebView w = ref.get();
+        if (w == null) return null;
+        String[] urlAndHistory = onMain(new Callable<String[]>() {
+            @Override
+            public String[] call() {
+                List<String> back = new ArrayList<String>();
+                try {
+                    WebBackForwardList list = w.copyBackForwardList();
+                    int from = Math.max(0, list.getCurrentIndex() - 5);
+                    for (int i = from; i < list.getCurrentIndex(); i++) {
+                        WebHistoryItem item = list.getItemAtIndex(i);
+                        if (item != null && item.getUrl() != null && item.getUrl().startsWith("http")) back.add(item.getUrl());
+                    }
+                } catch (RuntimeException ignore) {
+                }
+                float density = w.getResources().getDisplayMetrics().density;
+                String[] out = new String[back.size() + 3];
+                out[0] = w.getUrl();
+                out[1] = String.valueOf(Math.round(w.getWidth() / density));
+                out[2] = String.valueOf(Math.round(w.getHeight() / density));
+                for (int i = 0; i < back.size(); i++) out[i + 3] = back.get(i);
+                return out;
+            }
+        }, 3_000);
+        if (urlAndHistory == null || urlAndHistory[0] == null) return null;
+        String url = urlAndHistory[0];
+        String origin = CloudSite.origin(url);
+        if (origin == null) return null;
+        CloudSyncState.Snapshot s = new CloudSyncState.Snapshot(url, origin);
+        List<String> history = new ArrayList<String>();
+        for (int i = 3; i < urlAndHistory.length; i++) history.add(urlAndHistory[i]);
+        Set<String> hosts = new LinkedHashSet<String>();
+        String host = CloudSite.httpHost(url);
+        if (host != null) hosts.add(host);
+        synchronized (visitedHosts) {
+            for (int i = Math.max(0, visitedHosts.size() - 8); i < visitedHosts.size(); i++) hosts.add(visitedHosts.get(i));
+        }
+        for (String h : history) {
+            String hh = CloudSite.httpHost(h);
+            if (hh != null) hosts.add(hh);
+        }
+        synchronized (knownHosts) {
+            hosts.addAll(knownHosts);
+        }
+        if (storage) {
+            String body = CloudScripts.transfer() + "\nconst d = await __relayT.dump({idb: " + big + ", cache: " + big + "});\n"
+                    + "try { d.signature = __relayT.pageSignature(); } catch (e) {}\nreturn d;";
+            JsonElement r = evalAsync(body, timeoutMs);
+            if (r == null || !r.isJsonObject()) return null;
+            JsonObject dump = r.getAsJsonObject();
+            JsonObject observed = CloudJson.obj(dump, "observed");
+            for (String o : CloudJson.strings(CloudJson.arr(observed, "origins"))) {
+                String oh = CloudSite.httpHost(o);
+                if (oh != null) hosts.add(oh);
+            }
+            s.localStorage = CloudJson.stringMap(dump.get("localStorage"));
+            s.sessionStorage = CloudJson.stringMap(dump.get("sessionStorage"));
+            if (big) {
+                s.indexedDB = CloudJson.arr(dump, "indexedDB");
+                s.cacheStorage = CloudJson.arr(dump, "cacheStorage");
+                s.nonExtractableKeys = CloudJson.bool(dump, "nonExtractableKeys", false);
+            }
+            s.misc.put("pageState", dump.has("pageState") ? dump.get("pageState") : JsonNull.INSTANCE);
+            s.misc.put("observed", observed != null ? observed : new JsonObject());
+            s.misc.put("history", CloudJson.array(history));
+            s.misc.put("phoneSignature", dump.has("signature") ? dump.get("signature") : JsonNull.INSTANCE);
+            JsonObject viewport = new JsonObject();
+            viewport.addProperty("width", Integer.parseInt(urlAndHistory[1]));
+            viewport.addProperty("height", Integer.parseInt(urlAndHistory[2]));
+            s.misc.put("viewport", viewport);
+            synchronized (knownHosts) {
+                knownHosts.addAll(hosts);
+                s.misc.put("hosts", CloudJson.array(knownHosts));
+            }
+        }
+        s.cookies.putAll(CloudCookieJar.export(hosts, url, System.currentTimeMillis()));
+        return s;
+    }
+
+    // MARK: The take-back
+
+    /** What {@link #apply} did (counts and names, never values). */
+    public static final class Applied {
+        public int cookiesSet;
+        public int cookiesDeleted;
+        public final List<String> keptPhone = new ArrayList<String>();
+        public final List<String> conflicts = new ArrayList<String>();
+        public int origins;
+        public int stores;
+        public int filtered;
+        public String url;
+        public int fieldsRestored;
+
+        public String summary() {
+            return "cookies " + cookiesSet + " set, " + cookiesDeleted + " deleted; " + origins + " origin(s), " + stores + " store(s); kept on phone "
+                    + keptPhone.size() + ", conflicts " + conflicts.size() + ", filtered " + filtered + (url != null ? "; at " + CloudSite.httpHost(url) : "");
+        }
+    }
+
+    /**
+     * Applies the cloud's final state into {@code webView} (a task's staged page, before its page loads): cookies
+     * three-way against the mirror's values; each origin's storage written from a blank document of it (sessionStorage
+     * lands in this tab), per key against the mirror's hashes, IndexedDB per store and Cache Storage when the cloud
+     * changed it; the final page's origin last. Then the page ({@code page}'s address, else the bundle's) with its
+     * scroll and fields. Only what {@code filter} allows is applied. The caller's thread (never the main thread).
+     */
+    public static Applied apply(CloudWire.Mailbox mailbox, CloudWire.Mailbox.Page page, CloudSyncState.Mirror mirror,
+                                CloudSite.ImportFilter filter, final WebView webView) {
+        Applied applied = new Applied();
+        CloudSyncState.Mirror base = mirror != null ? mirror : new CloudSyncState.Mirror();
+        long now = System.currentTimeMillis();
+        // Cookies (the jar is the app's: once per site).
+        Set<String> hosts = new TreeSet<String>(filter.hosts);
+        for (JsonObject c : mailbox.cookies) {
+            String d = CloudJson.str(c, "domain", "");
+            hosts.add(d.startsWith(".") ? d.substring(1) : d);
+        }
+        for (JsonObject c : mailbox.deleted) {
+            String d = CloudJson.str(c, "domain", "");
+            hosts.add(d.startsWith(".") ? d.substring(1) : d);
+        }
+        Map<String, JsonObject> phoneCookies = CloudCookieJar.export(hosts, null, now);
+        Map<String, String> phoneValues = new HashMap<String, String>();
+        for (Map.Entry<String, JsonObject> e : phoneCookies.entrySet()) phoneValues.put(e.getKey(), CloudJson.str(e.getValue(), "value", ""));
+        CloudMerge.CookieOutcome cookies = CloudMerge.cookies(mailbox.cookies, mailbox.deleted, phoneValues, base.cookieValues, filter);
+        for (JsonObject c : cookies.set) {
+            CloudCookieJar.set(c, now);
+            applied.cookiesSet++;
+        }
+        for (String key : cookies.delete) {
+            JsonObject c = phoneCookies.get(key);
+            if (c != null) {
+                CloudCookieJar.delete(c);
+                applied.cookiesDeleted++;
+            }
+        }
+        CloudCookieJar.flush();
+        for (String k : cookies.keptPhone) applied.keptPhone.add("cookie " + k.split("\\|")[0]);
+        applied.filtered += cookies.filtered;
+        CloudWebPage target = of(webView);
+        String finalUrl = page != null && page.url != null ? page.url : mailbox.url;
+        String finalOrigin = finalUrl != null ? CloudSite.origin(finalUrl) : null;
+        List<String> origins = new ArrayList<String>(mailbox.origins.keySet());
+        Collections.sort(origins);
+        if (finalOrigin != null && origins.remove(finalOrigin)) origins.add(finalOrigin);
+        for (String origin : origins) {
+            JsonObject data = mailbox.origins.get(origin);
+            if (data == null || data.has("error")) continue;
+            if (!filter.allowsOrigin(origin)) {
+                applied.filtered++;
+                continue;
+            }
+            // A path of its own: with the origin root as base URL, a page URL that differs only by its #fragment would be
+            // a same-document navigation and the real page would never load.
+            final String blank = origin + "/__relay_restore__";
+            target.loadAndWait(blank, new Runnable() {
+                @Override
+                public void run() {
+                    webView.loadDataWithBaseURL(blank, "<!doctype html><title>restore</title>", "text/html", "utf-8", null);
+                }
+            }, 15_000);
+            JsonElement phoneDump = target.evalAsync(CloudScripts.transfer() + "\nreturn await __relayT.dump({idb: false, cache: false, page: false});", 15_000);
+            JsonObject phone = phoneDump != null && phoneDump.isJsonObject() ? phoneDump.getAsJsonObject() : new JsonObject();
+            CloudMerge.StorageOutcome local = CloudMerge.storage(CloudJson.stringMap(phone.get("localStorage")), CloudJson.stringMap(data.get("localStorage")),
+                    base.localStorageOf(origin));
+            CloudMerge.StorageOutcome session = CloudMerge.storage(CloudJson.stringMap(phone.get("sessionStorage")), CloudJson.stringMap(data.get("sessionStorage")),
+                    base.sessionStorageOf(origin));
+            for (String k : local.keptPhone) applied.keptPhone.add("storage " + k);
+            for (String k : session.keptPhone) applied.keptPhone.add("storage " + k);
+            applied.conflicts.addAll(local.conflicts);
+            applied.conflicts.addAll(session.conflicts);
+            JsonObject seed = new JsonObject();
+            seed.add("localStorage", CloudJson.toObject(local.merged));
+            seed.add("sessionStorage", CloudJson.toObject(session.merged));
+            JsonArray caches = CloudJson.arr(data, "cacheStorage");
+            if (caches.size() > 0 && !CloudJson.hashJson(caches).equals(base.caches.get(origin))) seed.add("cacheStorage", caches);
+            target.evalAsync(CloudScripts.transfer() + "\nconst data = " + seed + ";\nreturn await __relayT.seed(data, {replace: true});", 20_000);
+            CloudMerge.IndexedDBOutcome stores = CloudMerge.indexedDB(CloudJson.arr(data, "indexedDB"), base.storesOf(origin));
+            if (stores.write.size() > 0) {
+                target.evalAsync(CloudScripts.transfer() + "\nconst dbs = " + stores.write + ";\nreturn await __relayT.seedStores(dbs);", 30_000);
+            }
+            applied.stores += stores.tookCloud.size();
+            applied.origins++;
+        }
+        if (finalUrl != null && filter.allowsUrl(finalUrl)) {
+            final String url = finalUrl;
+            target.loadAndWait(url, new Runnable() {
+                @Override
+                public void run() {
+                    webView.loadUrl(url);
+                }
+            }, 25_000);
+            applied.url = url;
+            JsonElement state = page != null ? page.pageState : null;
+            if (state != null && !state.isJsonNull()) {
+                JsonElement r = target.evalAsync(CloudScripts.transfer() + "\nconst ps = " + state + ";\nreturn await __relayT.restoreState(ps);", 10_000);
+                if (r != null && r.isJsonObject()) applied.fieldsRestored = (int) CloudJson.num(r.getAsJsonObject(), "fields", 0);
+            }
+        }
+        return applied;
+    }
+
+    /** Starts a load on the main thread and waits until it settled on {@code target}'s host and path, or anywhere for 1 s. */
+    void loadAndWait(String target, final Runnable start, long timeoutMs) {
+        final WebView w = ref.get();
+        if (w == null) return;
+        runOnMain(start);
+        String targetHost = CloudSite.httpHost(target);
+        String targetPath = pathOf(target);
+        long end = SystemClock.elapsedRealtime() + timeoutMs;
+        long idleSince = -1;
+        sleep(120);
+        while (SystemClock.elapsedRealtime() < end) {
+            String[] state = onMain(new Callable<String[]>() {
+                @Override
+                public String[] call() {
+                    return new String[]{w.getUrl(), String.valueOf(w.getProgress())};
+                }
+            }, 2_000);
+            if (state == null) return;
+            boolean loaded = "100".equals(state[1]);
+            if (loaded) {
+                String url = state[0];
+                if (url != null && targetHost != null && targetHost.equals(CloudSite.httpHost(url)) && targetPath.equals(pathOf(url))) return;
+                if (idleSince < 0) idleSince = SystemClock.elapsedRealtime();
+                else if (SystemClock.elapsedRealtime() - idleSince > 1_000) return;
+            } else {
+                idleSince = -1;
+            }
+            sleep(60);
+        }
+    }
+
+    private static String pathOf(String url) {
+        try {
+            String p = new java.net.URI(url).getPath();
+            return p == null || p.isEmpty() ? "/" : p;
+        } catch (Exception e) {
+            return "/";
+        }
+    }
+
+    // MARK: Evaluation (wall clock, off the main thread)
+
+    /** An async function body's value ({@code return …}), or null on a timeout or an error. */
+    public JsonElement evalAsync(String functionBody, long timeoutMs) {
+        String slot = CloudScripts.randomName();
+        String start = "(function(){var K='" + slot + "';var put=function(o){try{Object.defineProperty(window,K,{value:JSON.stringify(o),configurable:true,enumerable:false});}catch(e){}};"
+                + "(async function(){\n" + functionBody + "\n})().then(function(v){put({ok:true,value:v===undefined?null:v});},function(e){put({ok:false,error:String(e&&e.name||e)});});return true;})()";
+        String take = "(function(){var K='" + slot + "';if(!Object.prototype.hasOwnProperty.call(window,K))return null;var v=window[K];try{delete window[K];}catch(e){}return v;})()";
+        long end = SystemClock.elapsedRealtime() + timeoutMs;
+        JsonElement started = evaluate(start, Math.min(timeoutMs, 5_000));
+        if (started == null || !started.isJsonPrimitive()) return null;
+        while (SystemClock.elapsedRealtime() < end) {
+            JsonElement r = evaluate(take, Math.max(500, end - SystemClock.elapsedRealtime()));
+            if (r != null && r.isJsonPrimitive()) {
+                JsonElement o;
+                try {
+                    o = JsonParser.parseString(r.getAsString());
+                } catch (RuntimeException e) {
+                    return null;
+                }
+                if (o.isJsonObject() && CloudJson.bool(o.getAsJsonObject(), "ok", false)) return o.getAsJsonObject().get("value");
+                return null;
+            }
+            sleep(50);
+        }
+        return null;
+    }
+
+    /** evaluateJavascript's value (parsed), or null when the page did not answer within {@code timeoutMs}. */
+    public JsonElement evaluate(final String script, long timeoutMs) {
+        final WebView w = ref.get();
+        if (w == null || Looper.myLooper() == Looper.getMainLooper()) return null;
+        final String[] out = new String[1];
+        final CountDownLatch latch = new CountDownLatch(1);
+        runOnMain(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    w.evaluateJavascript(script, new ValueCallback<String>() {
+                        @Override
+                        public void onReceiveValue(String value) {
+                            out[0] = value;
+                            latch.countDown();
+                        }
+                    });
+                } catch (RuntimeException e) {
+                    latch.countDown();
+                }
+            }
+        });
+        try {
+            if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+        if (out[0] == null) return null;
+        try {
+            return JsonParser.parseString(out[0]);
+        } catch (RuntimeException e) {
+            return new JsonPrimitive(out[0]);
+        }
+    }
+
+    static void runOnMain(Runnable r) {
+        if (Looper.myLooper() == Looper.getMainLooper()) r.run();
+        else MAIN.post(r);
+    }
+
+    static <T> T onMain(final Callable<T> body, long timeoutMs) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            try {
+                return body.call();
+            } catch (Exception e) {
+                return null;
+            }
+        }
+        final Object[] out = new Object[1];
+        final CountDownLatch latch = new CountDownLatch(1);
+        MAIN.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    out[0] = body.call();
+                } catch (Throwable t) {
+                    Log.w(TAG, "main-thread call", t);
+                } finally {
+                    latch.countDown();
+                }
+            }
+        });
+        try {
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        @SuppressWarnings("unchecked") T t = (T) out[0];
+        return t;
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}
