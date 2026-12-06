@@ -92,8 +92,14 @@ import java.util.concurrent.Executors;
 @SuppressLint("ViewConstructor")
 public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.Owner {
     private static final String TAG = "RelayAppsDrawer";
-    private static final ExecutorService PICTURES = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "relay-drawer-pictures");
+    /** Disk reads of saved pictures (quick), apart from the refreshes (a page each, seconds). */
+    private static final ExecutorService READS = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "relay-drawer-reads");
+        t.setPriority(Thread.MIN_PRIORITY);
+        return t;
+    });
+    private static final ExecutorService REFRESHES = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "relay-drawer-refresh");
         t.setPriority(Thread.MIN_PRIORITY);
         return t;
     });
@@ -147,6 +153,13 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             if (v instanceof RelayAppsDrawer && !((RelayAppsDrawer) v).closing) return (RelayAppsDrawer) v;
         }
         return null;
+    }
+
+    /** The drawer's card when it is what the person sees (the agent's top page), or null. */
+    static RelayAppCard topCard(int account) {
+        RelayAppsDrawer d = current();
+        if (d == null || d.account != account || d.card == null || !d.card.isOpen()) return null;
+        return org.telegram.ui.LaunchActivity.getSafeLastFragment() == d.host ? d.card : null;
     }
 
     /** The account's drawer on screen now (the debug remote), or null. */
@@ -209,7 +222,8 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         // The app going to the background pauses the root too: only a screen pushed over it closes the drawer.
         if (org.telegram.ui.LaunchActivity.getSafeLastFragment() == d.host) return;
         // The drawer's card going full screen (⤢) pushes too: the drawer goes when the app covers it (cardGone).
-        if (d.card != null) return;
+        if (d.card != null && d.card.isHandingOff()) return;
+        if (d.card != null && d.card.isOpen()) d.card.collapseNow();
         d.removeNow("a screen was pushed");
     }
 
@@ -412,6 +426,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     public void close(boolean animated) {
         if (closing) return;
+        closingRequested = true; // a card collapsing now must not restart refreshes
         if (card != null && card.isOpen()) card.collapseNow();
         AndroidUtilities.hideKeyboard(search);
         if (!animated || detents == null) {
@@ -431,6 +446,22 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     }
 
     private final android.view.ViewTreeObserver.OnGlobalLayoutListener insetWatch = this::updateBottomInset;
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        // A rotation (configChanges keeps the activity): new detents; the sheet goes to its detent there at once.
+        if (oldh > 0 && h != oldh && detents != null && !closing) {
+            post(() -> {
+                if (closing) return;
+                if (animator != null) animator.cancel();
+                makeDetents();
+                AppsDrawerDetents.Detent d = detents.has(detent) ? detent : detents.opening();
+                placeSheet(detents.y(d));
+                settled(d);
+            });
+        }
+    }
 
     @Override
     protected void onAttachedToWindow() {
@@ -453,10 +484,16 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     protected void onDetachedFromWindow() {
         getViewTreeObserver().removeOnGlobalLayoutListener(insetWatch);
         super.onDetachedFromWindow();
-        // Its screen went away with the drawer up (the tabs recreated): nothing keeps it.
+        // Its screen went away with the drawer up (a push removed the root's view, the tabs recreated): nothing keeps
+        // it, nor its card; it leaves the container so nothing finds a dead drawer there later.
         if (animator != null) animator.cancel();
         closing = true;
         hideSiblings(false);
+        if (card != null && card.isOpen()) card.collapseNow();
+        final ViewGroup parent = getParent() instanceof ViewGroup ? (ViewGroup) getParent() : null;
+        if (parent != null) main.post(() -> {
+            if (getParent() == parent) parent.removeView(this);
+        });
     }
 
     // MARK: Geometry
@@ -468,7 +505,11 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         boolean compactHeight = c.screenHeightDp < 480;
         // In px: the rule is unit-free (fractions of the window, a projection time, a band over the window's height)
         // except full's 8 (dp): passed as safeTop + dp(8) - 8.
-        detents = new AppsDrawerDetents(h, safe[0] + dp(8) - 8, safe[1], (float) contentHalfPx(), compactHeight, model.singleDetent);
+        // "Everything fits" (the model: ≤ 8 apps, ≤ 2 widgets) keeps one detent only when its content really fits the
+        // half's 62% cap; otherwise a full detent stays so nothing is cut off (a short phone, a large font).
+        int contentHalf = contentHalfPx();
+        boolean single = model.singleDetent && contentHalf + safe[1] <= 0.62f * h;
+        detents = new AppsDrawerDetents(h, safe[0] + dp(8) - 8, safe[1], (float) contentHalf, compactHeight, single);
         LayoutParams lp = (LayoutParams) sheet.getLayoutParams();
         int sheetH = Math.round(h - (detents.has(AppsDrawerDetents.Detent.FULL) ? detents.fullY : detents.halfY));
         if (lp.height != sheetH) {
@@ -491,10 +532,10 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     /** The content through the top widgets (the half detent's sheet, without the bottom inset), px. */
     private int contentHalfPx() {
-        int header = dp(8 + 5 + 8) + dp(22) + dp(18);
+        int header = dp(8 + 5 + 8) + Math.max(dp(22), title.getLineHeight()) + dp(18);
         int icons = model.suggested.size();
         int rows = (icons + 3) / 4;
-        int h = header + dp(4) + dp(32) + rows * dp(ICON_ROW_DP);
+        int h = header + dp(4) + dp(36) + rows * dp(ICON_ROW_DP);
         if (!model.topWidgets.isEmpty()) h += widgetHeightPx() + dp(12);
         return h + dp(12);
     }
@@ -536,6 +577,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     private void animateTo(final AppsDrawerDetents.Detent target, float velocity) {
         if (detents == null) return;
+        if (closing && target != AppsDrawerDetents.Detent.CLOSED) return; // a close is never undone
         if (animator != null) animator.cancel();
         final float to = detents.y(target);
         if (target == AppsDrawerDetents.Detent.CLOSED) closing = true;
@@ -679,7 +721,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
         @Override
         public boolean onTouchEvent(MotionEvent ev) {
-            if (frozen || detents == null) return false;
+            if (frozen || detents == null || closing) return false;
             switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     begin(ev.getRawY());
@@ -754,6 +796,16 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
         DrawerList(Context c) {
             super(c);
+        }
+
+        @Override
+        public boolean dispatchTouchEvent(MotionEvent e) {
+            // The down position for the hand-off: a touch that starts on a tile never reaches onTouchEvent's DOWN.
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                lastY = e.getRawY();
+                handedOff = false;
+            }
+            return super.dispatchTouchEvent(e);
         }
 
         @Override
@@ -869,7 +921,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 t.setLetterSpacing(0.04f);
                 t.setTextColor(dark ? 0x8CFFFFFF : 0x8C000000);
                 t.setPadding(dp(10), dp(12), dp(10), dp(6));
-                t.setAccessibilityHeading(Build.VERSION.SDK_INT >= 28);
+                androidx.core.view.ViewCompat.setAccessibilityHeading(t, true);
                 v = t;
                 v.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
             } else if (viewType == Row.ICON) {
@@ -1081,7 +1133,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         for (AppsDrawerModel.Item i : visibleWidgets()) if (!pictures.containsKey(i.key)) want.add(i);
         if (want.isEmpty()) return;
         final WidgetHost host = apps.widgets;
-        PICTURES.execute(() -> {
+        READS.execute(() -> {
             for (final AppsDrawerModel.Item i : want) {
                 final WidgetKey key = pictureKey((GridItem) i.tag);
                 final WidgetHost.DiskPicture p = host.diskPicture(key);
@@ -1112,8 +1164,10 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         refreshNext();
     }
 
+    private boolean closingRequested;
+
     private void refreshNext() {
-        if (closing || frozen || !refreshing.isEmpty()) return;
+        if (closing || closingRequested || frozen || !refreshing.isEmpty()) return;
         AppsDrawerModel.Item next = null;
         for (AppsDrawerModel.Item i : visibleWidgets()) {
             if (stalePictures.contains(i.key)) {
@@ -1135,7 +1189,11 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             return;
         }
         note("refresh " + item.key);
-        PICTURES.execute(() -> {
+        REFRESHES.execute(() -> {
+            if (closing) {
+                AndroidUtilities.runOnUIThread(() -> refreshing.remove(item.key));
+                return;
+            }
             Bitmap image = null;
             try {
                 image = host.refreshPicture(key.app, spec, key.size, 8_000);
@@ -1236,7 +1294,13 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         note("full screen " + RelevanceAccount.key(g));
         if (apps.open(g.app, path, morph) == null) {
             openingFullScreen = false;
+            return;
         }
+        // A screen whose morph never runs (its transition did not start): the drawer still goes (RelayAppCard's rule).
+        final AppMorph m = morph;
+        main.postDelayed(() -> {
+            if (!closing && !m.hasMark("morph_start")) removeNow("full screen (no morph)");
+        }, 2_500);
     }
 
     private View viewOf(GridItem g) {
@@ -1317,7 +1381,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     }
 
     @Override
-    public boolean isShown() {
+    public boolean hostShown() {
         return isAttachedToWindow() && !closing;
     }
 

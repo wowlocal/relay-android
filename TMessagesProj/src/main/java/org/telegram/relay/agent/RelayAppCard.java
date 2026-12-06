@@ -54,7 +54,7 @@ final class RelayAppCard implements AppCard.Host {
         void captureRect(RectF r, RelayAppsTab.PictureCallback then);
 
         /** The host is on screen (a morph can land on it). */
-        boolean isShown();
+        boolean hostShown();
 
         void cardGone(RelayAppCard c);
     }
@@ -93,7 +93,7 @@ final class RelayAppCard implements AppCard.Host {
         }
 
         @Override
-        public boolean isShown() {
+        public boolean hostShown() {
             return tab.isTabShown();
         }
 
@@ -164,6 +164,11 @@ final class RelayAppCard implements AppCard.Host {
 
     AppCapsule capsule() {
         return capsule;
+    }
+
+    /** On its way to full screen (⤢ pending, or the page handed to a screen whose morph has not landed yet). */
+    boolean isHandingOff() {
+        return fullScreenPending || (gone && view == null);
     }
 
     /** Up and still the page's owner (not collapsing, not gone full screen). */
@@ -382,7 +387,7 @@ final class RelayAppCard implements AppCard.Host {
         // whole time (its kept relay.browse pages, the browsing context): the card is only let go once the screen has it.
         page.setPresentation("screen");
         AndroidUtilities.removeFromParent(page.webView());
-        final AppMorph morph = owner.isShown() && card.isAttachedToWindow() ? cardMorph(owner, item, new AppMorph.Source(rect, picture, AndroidUtilities.dp(28)), card, this) : null;
+        final AppMorph morph = owner.hostShown() && card.isAttachedToWindow() ? cardMorph(owner, item, new AppMorph.Source(rect, picture, AndroidUtilities.dp(28)), card, this) : null;
         apps.handOff(new RelayApps.Prewarmed(appId, path, page, forward));
         RelayAppScreen screen = apps.open(appId, path, morph);
         if (screen == null) {
@@ -558,6 +563,8 @@ final class RelayAppCard implements AppCard.Host {
     static RelayAppCard top(int account) {
         RelayAppCard chat = RelayChatAppCard.topCard(account); // nav: a card over a chat (the Apps pill)
         if (chat != null) return chat;
+        RelayAppCard drawer = RelayAppsDrawer.topCard(account); // the Apps drawer's card
+        if (drawer != null) return drawer;
         RelayAppsTab t = RelayAppsTab.visible;
         if (t == null || !t.isTabShown() || t.getCurrentAccount() != account) return null;
         RelayAppCard card = t.card();
