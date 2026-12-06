@@ -933,7 +933,7 @@ def layout_files(manifest, index=True):
 def layout(r):
     """--layout (docs relay-apps-layout.md; iOS tools/relay-agent-browser-smoke.py --layout, its numbering):
       1. two apps (smoke-cards: a page, widgets a s|m and b s; smoke-pulse: widget-only, widget x): widgets fill their
-         slot, no name under them (S taller than wide), icons keep theirs; TalkBack keeps "<widget>, <app> widget"
+         slot, no name under them (S square: the home screen's proportions), icons keep theirs; TalkBack keeps "<widget>, <app> widget"
       2. default open modes: widgets expand, icons open full screen
       3. a real tap on widget a expands it in place (a card over the tab, no app screen); the page knows (relay-card,
          relay.presentation, the route); the frame probe
@@ -1034,7 +1034,8 @@ def layout(r):
         time.sleep(2.0)
         t = tiles()
         fa = t.get(f"widget:{app_id}/a:s") or {}
-        r.check("1. a widget fills its slot: S is taller than wide (no name under it)", fa.get("height", 0) > fa.get("width", 0) > 0, fa)
+        # The home screen's proportions (owner 2026-12-06; shared vectors/tile-geometry.json): S is square, no name under it.
+        r.check("1. a widget has no name and the home screen's proportions: S is square", fa.get("width", 0) > 0 and abs(fa.get("height", 0) - fa.get("width", 0)) <= 2, fa)
         nodes = ui_nodes()
         below = []
         for item, f in t.items():

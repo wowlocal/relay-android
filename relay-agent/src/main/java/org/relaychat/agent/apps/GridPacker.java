@@ -288,6 +288,11 @@ public final class GridPacker {
             return rowHeight.length;
         }
 
+        /** The rows and the gaps between them, without the one under the last (the shared fixture's content_height). */
+        public float contentHeight() {
+            return rowHeight.length == 0 ? 0f : height - Metrics.ROW_GAP;
+        }
+
         public float rowTop(int row) {
             return rowTop[row];
         }
