@@ -47,7 +47,10 @@ public final class RelayAgentCoordinator {
     final RelayAppAgent agent;
     /** Foreground and the selected account (§8.1, §8.9). */
     final AgentHost.AppState appState;
+    /** The Hub (nav §5): small bot widgets over the chat list. */
+    final org.telegram.relay.hub.RelayHub hub;
     static final String APP_CHANGED_EVENT = "custom_org.relaychat.browser_app_changed";
+    static final String RELEVANCE_CHANGED_EVENT = "custom_org.relaychat.browser_relevance_changed";
 
     private RelayAgentCoordinator(final RelayAccount relayAccount) {
         this.account = relayAccount.account;
@@ -142,6 +145,9 @@ public final class RelayAgentCoordinator {
         this.agent = new RelayAppAgent(account, RelayApps.safe(relayAccount.session.userId), transport, clock, app, session.deviceId());
         this.apps = new RelayApps(this, relayAccount.session.userId, transport, clock);
         this.session.setApps(apps);
+        this.hub = new org.telegram.relay.hub.RelayHub(account, relayAccount.session.userId, transport, clock); // nav §5
+        this.hub.setRelevance(apps.relevance.hubProvider); // relevance: the Hub's WidgetRelevance (design P3/P4)
+        this.hub.setRelevanceAccount(apps.relevance); // relevance P4: the composed Hub (pins, slots, scenes)
     }
 
     /** Once per process: the page runtime's assets, the foreground signal and the window lookup. */
@@ -184,6 +190,7 @@ public final class RelayAgentCoordinator {
         }
         created.session.start();
         created.apps.pullSoon("launch");
+        org.telegram.relay.hub.RelayHub.start(created.hub);
         // relay.agent: the outbox goes at launch; presence only if Relay is in front for this account (§8.1).
         created.agent.presence.onLaunch();
         Log.i(TAG, "[" + relayAccount.account + "] started, device " + created.session.deviceId());
@@ -200,6 +207,7 @@ public final class RelayAgentCoordinator {
             current.browsing.stop();
             current.apps.stop();
             current.agent.stop();
+            org.telegram.relay.hub.RelayHub.stop(account);
             current.ui.removeBar();
             RelayAgentStage.reap(account);
             Log.i(TAG, "[" + account + "] stopped");
@@ -219,9 +227,13 @@ public final class RelayAgentCoordinator {
         }
         RelayAgentCoordinator c = of(account);
         if (c != null) {
-            if (APP_CHANGED_EVENT.equals(event.event)) {
+            if (org.telegram.relay.hub.RelayHub.EVENT.equals(event.event)) {
+                org.telegram.relay.hub.RelayHub.onEvent(account, event.data); // nav §5.5: hub_changed
+            } else if (APP_CHANGED_EVENT.equals(event.event)) {
                 // A hint (B4): the new head is fetched at once, the open app reloads, then a pull brings the list in step.
                 c.apps.onEvent(event.data);
+            } else if (RELEVANCE_CHANGED_EVENT.equals(event.event)) {
+                c.apps.onRelevanceEvent(event.event, event.data); // relevance: the person's choices, other devices' counters
             } else {
                 c.session.onEvent(event.event, event.data);
             }
@@ -236,6 +248,7 @@ public final class RelayAgentCoordinator {
             c.session.onConnected(resumed);
             // iOS's hello pulls the apps (the outbox and the pull may stay on onConnected, §8.1).
             c.apps.pullSoon(resumed ? "connected (resumed)" : "connected");
+            org.telegram.relay.hub.RelayHub.onConnected(account);
             // Presence only when Relay is in front and this is the selected account (§8.1): PresencePolicy decides.
             c.agent.presence.onConnected();
         }
@@ -247,6 +260,7 @@ public final class RelayAgentCoordinator {
         final RelayAgentCoordinator c = of(UserConfig.selectedAccount);
         if (c != null) {
             c.apps.pullSoon("foreground");
+            org.telegram.relay.hub.RelayHub.onConnected(c.account);
             // After onResume returns: mainInterfacePaused is cleared at its end (presence needs it, §8.1).
             RelayMain.post(new Runnable() {
                 @Override

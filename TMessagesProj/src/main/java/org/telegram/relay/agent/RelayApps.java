@@ -48,6 +48,10 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     /** Who shows the apps (the tab's grid, the tab bar's badge): told on the main thread when anything changed. */
     interface Watcher {
         void appsChanged(int account);
+
+        /** Verdicts changed (the Hub hint, Hidden for now); the Apps grid applies them when it appears. */
+        default void relevanceChanged(int account) {
+        }
     }
 
     private static final CopyOnWriteArrayList<Watcher> watchers = new CopyOnWriteArrayList<Watcher>();
@@ -80,6 +84,8 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         public void request(AppWebPage.NativeCall call) {
             if (call.op.equals("agent")) {
                 owner.agent.handle(call);
+            } else if (call.op.equals("relevance")) {
+                handleRelevance(call);
             } else if (!appNative.handle(call)) {
                 JsonObject o = new JsonObject();
                 o.addProperty("ok", false);
@@ -92,6 +98,23 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
 
     /** The plugin (the benchmark posts its report). */
     final PluginTransport transport;
+    /** Nav (docs relay-nav-activity-hub.md §3): the launcher's recent apps and widgets, fed by opens and widget taps. */
+    final org.relaychat.agent.apps.AppsRecents recents;
+    /** The widget relevance engine (relevance design P3): the store, the person, the engine and its sync. */
+    final org.relaychat.agent.relevance.RelevanceAccount relevance;
+    /** The relevance engine's one timer (posted on the main looper, run on the lane). */
+    private final Runnable relevanceTick = new Runnable() {
+        @Override
+        public void run() {
+            onLane(new Runnable() {
+                @Override
+                public void run() {
+                    // Foreground only (design §4.2): a paused app is evaluated again when it comes back.
+                    if (!ApplicationLoader.mainInterfacePaused) relevance.engine.tick();
+                }
+            });
+        }
+    };
 
     RelayApps(RelayAgentCoordinator owner, String userId, PluginTransport transport, Clock clock) {
         this.owner = owner;
@@ -101,6 +124,35 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         FileStore files = new FileStore.Dir(ApplicationLoader.applicationContext.getFilesDir());
         this.cache = new AppCache(files, safe(userId));
         this.sync = new AppSync(transport, cache, clock, this);
+        this.recents = new org.relaychat.agent.apps.AppsRecents(files, safe(userId), clock);
+        this.relevance = new org.relaychat.agent.relevance.RelevanceAccount(files, safe(userId), owner.session.deviceId(), clock, transport,
+                cache, java.util.TimeZone.getDefault());
+        relevance.engine.setScheduler(new org.relaychat.agent.relevance.RelevanceEngine.Scheduler() {
+            @Override
+            public void schedule(long atWallMs) {
+                RelayMain.cancel(relevanceTick);
+                RelayMain.postDelayed(relevanceTick, Math.max(0, atWallMs - relevance.clock.wallMs()));
+            }
+
+            @Override
+            public void cancel() {
+                RelayMain.cancel(relevanceTick);
+            }
+        });
+        relevance.engine.setListener(new org.relaychat.agent.relevance.RelevanceEngine.Listener() {
+            @Override
+            public void changed(final String surface, final java.util.Set<String> targets) {
+                // Pages redraw their face at once; the grid itself only changes when the tab appears (design §5.3).
+                RelayMain.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        pushRelevanceToPages(targets);
+                        for (Watcher w : watchers) w.relevanceChanged(account);
+                    }
+                });
+            }
+        });
+        relevance.engine.setForeground(true);
         this.appNative = new org.relaychat.agent.android.apps.AppNative(new org.relaychat.agent.android.apps.AppNative.Host() {
             @Override
             public ViewGroup hostView() {
@@ -174,6 +226,17 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
             @Override
             public int[] glassSize(AppManifest.Size size) {
                 return glassSizePx(size);
+            }
+        });
+        this.widgets.setEngagement(new org.relaychat.agent.android.apps.WidgetHost.Engagement() {
+            @Override
+            public void seen(final String app, final String widget) {
+                onLane(() -> relevance.store.recordSeen(app, widget));
+            }
+
+            @Override
+            public void used(final String app, final String widget, final String kind) {
+                onLane(() -> relevance.store.recordUsed(app, widget, kind));
             }
         });
         this.lane = Executors.newSingleThreadExecutor(new ThreadFactory() {
@@ -290,6 +353,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
             public void run() {
                 lastPullReason = reason;
                 sync.pull(reason);
+                syncRelevance(reason);
             }
         });
     }
@@ -299,9 +363,15 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         onLane(new Runnable() {
             @Override
             public void run() {
+                relevance.handleEvent(RelayAgentCoordinator.APP_CHANGED_EVENT, data); // kinds events and state
                 sync.handleEvent(data);
             }
         });
+    }
+
+    /** {@code custom_org.relaychat.browser_relevance_changed {kind: person|counters}} (socket thread). */
+    void onRelevanceEvent(final String event, final JsonObject data) {
+        onLane(() -> relevance.handleEvent(event, data));
     }
 
     boolean isDark() {
@@ -350,6 +420,8 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
 
     @Override
     public void headChanged(final String app) {
+        AppSummary summary = sync.app(app);
+        if (summary != null) relevance.onHead(app, summary.headVersion()); // the head's relevance.lock.json
         RelayMain.post(new Runnable() {
             @Override
             public void run() {
@@ -364,6 +436,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
 
     @Override
     public void dataChanged(final String app) {
+        relevance.onData(app);
         RelayMain.post(new Runnable() {
             @Override
             public void run() {
@@ -390,6 +463,8 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 return null;
             }
         }, null, 3_000);
+        recents.forgetApp(app); // nav: a deleted app leaves the launcher
+        relevance.onRemoved(app);
         JsonObject r = resetHidden(app);
         sync.noteFromHost("storage of removed " + app + ": " + (r != null ? r.toString() : "reset page did not answer"));
     }
@@ -531,6 +606,9 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     void openFromWidget(org.relaychat.agent.apps.WidgetKey key, String path) {
         AppManifest.Widget spec = sync.layout().widget(key.app, key.widget);
         if (spec != null && !spec.opens) return; // the host checked its own spec; the layout's is the newer one
+        noteWidgetUsed(key.app, key.widget); // nav: the launcher's recent widgets
+        final String rApp = key.app, rWidget = key.widget;
+        onLane(() -> relevance.store.recordUsed(rApp, rWidget, "open")); // relevance: a use of the widget
         RelayAppsTab tab = RelayAppsTab.visible;
         if (tab != null && tab.openWidget(key, path)) return;
         open(key.app, path, null);
@@ -639,10 +717,25 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         prewarmed = p;
     }
 
+    /** nav: the launcher's recents, written on the apps lane (a file write per use). */
+    void noteAppUsed(final String app) {
+        onLane(() -> recents.appUsed(app));
+    }
+
+    void noteWidgetUsed(final String app, final String widget) {
+        onLane(() -> recents.widgetUsed(app, widget));
+    }
+
     /** An app's card came up: it counts as the app being open (badges, the browsing context). Main thread. */
     void cardOpened(RelayAppCard c) {
+        // nav: one card at a time (a chat's and the Apps tab's).
+        RelayAppCard chatCard = RelayChatAppCard.currentCard();
+        if (chatCard != null && chatCard != c && chatCard.isOpen()) chatCard.collapseNow();
+        if (card != null && card != c && card.isOpen()) card.collapseNow();
         card = c;
         final String app = c.appId;
+        noteAppUsed(app); // nav: the launcher's recents
+        if (c.item.type == org.relaychat.agent.apps.GridItem.Type.WIDGET) noteWidgetUsed(app, c.item.widget);
         onLane(new Runnable() {
             @Override
             public void run() {
@@ -698,6 +791,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     void screenOpened(RelayAppScreen s) {
         screens.add(s);
         final String app = s.appId;
+        noteAppUsed(app); // nav: the launcher's recents
         onLane(new Runnable() {
             @Override
             public void run() {
@@ -750,6 +844,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     public void pull(String reason) {
         lastPullReason = reason;
         sync.pull(reason);
+        syncRelevance(reason);
     }
 
     @Override
@@ -844,7 +939,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     // MARK: Offscreen snapshots (docs/relay-widget-snapshot.md)
 
     /** The current theme when it is the wanted one, else the other with the same accent. */
-    private org.relaychat.agent.android.apps.WidgetTheme snapshotTheme(boolean dark) {
+    org.relaychat.agent.android.apps.WidgetTheme snapshotTheme(boolean dark) {
         org.relaychat.agent.android.apps.WidgetTheme mine = RelayMain.call(new Callable<org.relaychat.agent.android.apps.WidgetTheme>() {
             @Override
             public org.relaychat.agent.android.apps.WidgetTheme call() {
@@ -856,6 +951,22 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
 
     @Override
     public AgentHost.Snapshot widgetSnapshot(String appId, String widget, String size, boolean[] darks, long timeoutMs) {
+        return widgetSnapshot(appId, widget, size, darks, null, timeoutMs);
+    }
+
+    /** {@code widget_snapshot} with {@code face} (relevance SPEC.md §8): that face's relay.widget.relevance, evaluated now. */
+    @Override
+    public AgentHost.Snapshot widgetSnapshot(String appId, String widget, String size, boolean[] darks, String face, long timeoutMs) {
+        JsonObject faceRelevance = null;
+        if (face != null) {
+            if (widget == null || widget.isEmpty()) return AgentHost.Snapshot.refused("bad_args", "face needs widget");
+            try {
+                faceRelevance = relevance.faceRelevance(appId, widget, face);
+            } catch (RuntimeException e) {
+                faceRelevance = null;
+            }
+            if (faceRelevance == null) return AgentHost.Snapshot.refused("bad_args", "widget " + widget + "'s relevance has no face " + face);
+        }
         AppSnapshot snapshot = sync.headSnapshot(appId);
         if (snapshot == null) return AgentHost.Snapshot.refused("version_not_cached", "the device has no version of " + appId + " yet");
         java.util.List<AppManifest.Widget> specs = new java.util.ArrayList<AppManifest.Widget>();
@@ -876,7 +987,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 if (wanted != null && !spec.sizes.contains(wanted)) {
                     return AgentHost.Snapshot.refused("bad_args", "widget " + spec.id + " does not have size " + wanted.wire);
                 }
-                org.relaychat.agent.android.apps.WidgetHost.Shot shot = widgets.snapshotWidget(appId, spec, chosen, theme, timeoutMs);
+                org.relaychat.agent.android.apps.WidgetHost.Shot shot = widgets.snapshotWidget(appId, spec, chosen, theme, timeoutMs, faceRelevance);
                 shot.report.addProperty("shown_in_tab", placed.containsKey(spec.id));
                 if (placed.containsKey(spec.id)) shot.report.addProperty("placed_size", placed.get(spec.id).wire);
                 reports.add(shot.report);
@@ -889,6 +1000,54 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         JsonObject report = new JsonObject();
         report.add("widgets", reports);
         return new AgentHost.Snapshot(png, px[0], px[1], report);
+    }
+
+    @Override
+    public boolean supportsRelevance() {
+        return true;
+    }
+
+    /** {@code relevance_explain} (relevance SPEC.md §8): evaluated in memory; nothing written. The session's lane. */
+    @Override
+    public JsonObject relevanceExplain(JsonObject args) {
+        return relevance.explainCommand(args, relevanceSurfaces());
+    }
+
+    /** {@code relevance_snapshot} (relevance SPEC.md §8): composed in memory and drawn offscreen; nothing written or shown. */
+    @Override
+    public AgentHost.Snapshot relevanceSnapshot(JsonObject args, long timeoutMs) {
+        return RelayRelevanceSnapshot.render(this, args, timeoutMs);
+    }
+
+    /** The tab's layout as shown, every app's bot and name, the live Hub widgets in the person's order, this device. */
+    org.relaychat.agent.relevance.RelevanceAccount.Surfaces relevanceSurfaces() {
+        org.relaychat.agent.relevance.RelevanceAccount.Surfaces s = new org.relaychat.agent.relevance.RelevanceAccount.Surfaces();
+        org.relaychat.agent.apps.LayoutState layout = sync.layout();
+        s.layout = layout.displayItems();
+        for (AppSummary a : sync.apps()) {
+            s.bots.put(a.id, a.botUserId != null ? a.botUserId : a.id);
+            s.names.put(a.id, a.name);
+            s.widgets.put(a.id, layout.widgets(a.id));
+        }
+        s.tablet = largestDisplaySmallestWidthDp(ApplicationLoader.applicationContext.getResources().getConfiguration()) >= 600;
+        org.telegram.relay.hub.RelayHub hub = org.telegram.relay.hub.RelayHub.of(account);
+        if (hub != null) {
+            long now = relevance.clock.wallMs();
+            java.util.List<org.relaychat.agent.hub.HubWidget> live = new java.util.ArrayList<org.relaychat.agent.hub.HubWidget>();
+            for (org.relaychat.agent.hub.HubWidget w : hub.store.widgets()) if (!w.muted && !w.expired(now)) live.add(w);
+            org.relaychat.agent.hub.HubLayout hl = hub.store.layout();
+            s.hubSmart = hl.smart();
+            s.hubPrevious = hl.lastShown();
+            for (org.relaychat.agent.hub.HubLayout.Tile t : hl.arrange(live, now, org.relaychat.agent.hub.WidgetRelevance.DEFAULT)) {
+                org.relaychat.agent.hub.HubWidget w = t.widget;
+                String personSize = hl.sizeOverride(w.id);
+                if (personSize != null && !w.allowsSize(personSize)) personSize = null;
+                s.hub.add(new org.relaychat.agent.relevance.RelevanceAccount.HubEntry(w.bot, w.slug, w.title, w.sizes, w.size, personSize));
+            }
+        }
+        JsonObject report = relevance.engine.deviceReport(android.os.Build.MODEL);
+        if (report.has("device")) s.device = report.getAsJsonObject("device");
+        return s;
     }
 
     @Override
@@ -971,6 +1130,142 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         o.addProperty("profile", AppProfiles.multiProfile() ? AppProfiles.profileName(safe(userId)) : "default (host-encoded " + AppProfiles.hostTag(safe(userId)) + ")");
         o.addProperty("cacheDir", "files/" + cache.dir);
         o.addProperty("elapsedMs", SystemClock.elapsedRealtime());
+        o.add("relevance", relevance.debugState());
         return o;
+    }
+
+    // MARK: Relevance (design P3)
+
+    /** After a pull (lane): every app's head lock (idempotent), then the relevance sync. */
+    void syncRelevance(String reason) {
+        for (AppSummary a : sync.apps()) relevance.onHead(a.id, a.headVersion());
+        relevance.engine.setForeground(!ApplicationLoader.mainInterfacePaused);
+        relevance.sync(android.os.Build.MODEL, reason);
+    }
+
+    /** The open pages of a widget (main thread): its live widget pages; the faces redraw from the new verdicts. */
+    private void pushRelevanceToPages(java.util.Set<String> targets) {
+        for (String t : targets) {
+            if (!t.startsWith("widget:") || t.indexOf('/') < 0) continue;
+            final String app = t.substring(7, t.indexOf('/')), widget = t.substring(t.indexOf('/') + 1);
+            final List<AppWebPage> pages = widgets.pagesOf(app, widget);
+            if (pages.isEmpty()) continue;
+            onLane(new Runnable() {
+                @Override
+                public void run() {
+                    final String json = org.relaychat.agent.apps.Util.toJson(relevance.widgetRelevance(app, widget, "apps"));
+                    RelayMain.post(() -> {
+                        for (AppWebPage p : pages) p.dispatchRelevance(json);
+                    });
+                }
+            });
+        }
+    }
+
+    /** {@code relay.event}, {@code relay.state.*}, {@code relay.widget.*} from a page (main thread; answered from the lane). */
+    private void handleRelevance(final AppWebPage.NativeCall call) {
+        onLane(new Runnable() {
+            @Override
+            public void run() {
+                JsonObject out = new JsonObject();
+                try {
+                    out = relevanceRequest(call);
+                } catch (RuntimeException e) {
+                    out.addProperty("ok", false);
+                    out.addProperty("error", "failed");
+                    out.addProperty("message", String.valueOf(e.getMessage()));
+                }
+                call.answer(out, null, null);
+            }
+        });
+    }
+
+    private JsonObject relevanceRequest(AppWebPage.NativeCall call) {
+        JsonObject req = call.message.has("request") && call.message.get("request").isJsonObject() ? call.message.getAsJsonObject("request") : new JsonObject();
+        String op = org.relaychat.agent.apps.Util.str(req, "op");
+        String app = call.appId, widget = call.widget;
+        JsonObject out = new JsonObject();
+        out.addProperty("ok", true);
+        if (op == null) op = "";
+        org.relaychat.agent.relevance.RelevanceEngine.Target target = widget != null
+                ? org.relaychat.agent.relevance.RelevanceEngine.Target.widget(app, widget, app, app, null) : null;
+        switch (op) {
+            case "event": {
+                JsonObject props = req.has("props") && req.get("props").isJsonObject() ? req.getAsJsonObject("props") : null;
+                String why = relevance.pageEvent(app, widget, org.relaychat.agent.apps.Util.str(req, "type"), props);
+                if (why != null) return refused(why, "relay.event: " + why);
+                out.add("value", com.google.gson.JsonNull.INSTANCE);
+                return out;
+            }
+            case "state.get": {
+                Object v = relevance.store.state(app).get(org.relaychat.agent.apps.Util.str(req, "key"));
+                out.add("value", org.relaychat.agent.relevance.Relex.toJson(v));
+                return out;
+            }
+            case "state.all": {
+                out.add("value", org.relaychat.agent.relevance.Relex.toJson(relevance.store.state(app)));
+                return out;
+            }
+            case "state.set": {
+                String key = org.relaychat.agent.apps.Util.str(req, "key");
+                String why = relevance.store.putState(app, key, req.get("value"));
+                if (why != null) return refused(why, "relay.state.set: " + why);
+                final String json = org.relaychat.agent.apps.Util.toJson(stateDetail(app));
+                RelayMain.post(() -> dispatchStateTo(call.appId, json));
+                out.add("value", com.google.gson.JsonNull.INSTANCE);
+                return out;
+            }
+            case "widget.relevance": {
+                if (widget == null) return refused("not_a_widget", "relay.widget.relevance is for widget pages");
+                out.add("value", relevance.widgetRelevance(app, widget, "apps"));
+                return out;
+            }
+            case "widget.snooze": {
+                if (target == null) return refused("not_a_widget", "relay.widget.snooze is for widget pages");
+                long now = relevance.clock.wallMs();
+                long until = req.has("until") && !req.get("until").isJsonNull() ? req.get("until").getAsLong()
+                        : req.has("ms") && !req.get("ms").isJsonNull() ? now + req.get("ms").getAsLong() : relevance.person.tomorrowMorning(now);
+                relevance.engine.snooze(target, until);
+                out.addProperty("value", until);
+                return out;
+            }
+            case "widget.dismiss": {
+                if (target == null) return refused("not_a_widget", "relay.widget.dismiss is for widget pages");
+                relevance.engine.dismiss(target);
+                out.add("value", com.google.gson.JsonNull.INSTANCE);
+                return out;
+            }
+            case "widget.done": {
+                if (widget == null) return refused("not_a_widget", "relay.widget.done is for widget pages");
+                JsonObject props = req.has("props") && req.get("props").isJsonObject() ? req.getAsJsonObject("props") : null;
+                String why = relevance.pageEvent(app, widget, widget + ".done", props);
+                if (why != null) return refused(why, "relay.widget.done: " + why);
+                out.add("value", com.google.gson.JsonNull.INSTANCE);
+                return out;
+            }
+            default:
+                return refused("bad_args", "unknown relevance request " + op);
+        }
+    }
+
+    private static JsonObject refused(String error, String message) {
+        JsonObject o = new JsonObject();
+        o.addProperty("ok", false);
+        o.addProperty("error", error);
+        o.addProperty("message", message);
+        return o;
+    }
+
+    private JsonObject stateDetail(String app) {
+        JsonObject d = new JsonObject();
+        d.add("state", org.relaychat.agent.relevance.Relex.toJson(relevance.store.state(app)));
+        return d;
+    }
+
+    /** {@code relay:state} in the app's open pages (main thread). */
+    private void dispatchStateTo(String app, String json) {
+        for (RelayAppScreen s : screens) if (s.appId.equals(app) && s.page() != null) s.page().dispatchState(json);
+        if (card != null && card.appId.equals(app) && card.page() != null) card.page().dispatchState(json);
+        for (AppWebPage p : widgets.pagesOf(app, null)) p.dispatchState(json);
     }
 }

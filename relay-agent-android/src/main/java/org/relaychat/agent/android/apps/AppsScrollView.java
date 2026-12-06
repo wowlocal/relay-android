@@ -66,8 +66,43 @@ public final class AppsScrollView extends ScrollView {
         postDelayed(settle, SETTLE_MS);
     }
 
+    /**
+     * A pull at the top of the grid (the Hub's, docs relay-nav-activity-hub.md §5.1): it sees every touch first (also
+     * over a tile); once it takes the gesture (true), the grid and its tiles get a CANCEL and nothing more until the
+     * finger lifts.
+     */
+    public interface PullHandler {
+        boolean onTouch(MotionEvent ev);
+    }
+
+    private PullHandler pullHandler;
+    private boolean pulled;
+
+    public void setPullHandler(PullHandler handler) {
+        pullHandler = handler;
+    }
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (pullHandler != null) {
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) pulled = false;
+            boolean took = pullHandler.onTouch(ev) || (pulled && action != MotionEvent.ACTION_DOWN);
+            if (took) {
+                if (!pulled) {
+                    pulled = true;
+                    MotionEvent cancel = MotionEvent.obtain(ev);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    super.dispatchTouchEvent(cancel);
+                    cancel.recycle();
+                }
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    pulled = false;
+                    touching = false;
+                }
+                return true;
+            }
+        }
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 touching = true;

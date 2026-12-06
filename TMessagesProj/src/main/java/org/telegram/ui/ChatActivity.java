@@ -3343,6 +3343,10 @@ public class ChatActivity extends BaseFragment implements
 
     @Override
     public void onFragmentDestroy() {
+        if (org.telegram.relay.RelayConfig.ENABLED) {
+            org.telegram.relay.agent.RelayChatAppCard.chatDestroyed(this); // Relay (nav): its app card goes
+            org.telegram.relay.hub.RelayHubPanel.closeIfOpen(fragmentView, true); // and a Hub panel over it
+        }
         super.onFragmentDestroy();
         if (messageMetricsView != null) {
             messageMetricsView.finish();
@@ -19031,6 +19035,8 @@ public class ChatActivity extends BaseFragment implements
                 || child == messagesSearchListContainer
                 || child == topicsPanel // its dim over the cutout too, the panel under the navigation bar
                 || child instanceof SimpleActionBarMenuOverlay // over the header too: the menus grow out of its buttons
+                || child instanceof org.relaychat.agent.android.apps.AppCard // Relay (nav §4.2): an app's card over the chat
+                || child instanceof org.telegram.relay.hub.RelayHubPanel // Relay (nav §5.1): the Hub panel over the chat
             );
         }
 
@@ -35778,6 +35784,9 @@ public class ChatActivity extends BaseFragment implements
 
     @Override
     public boolean onBackPressed(boolean invoked) {
+        if (org.telegram.relay.RelayConfig.ENABLED && (org.telegram.relay.hub.RelayHubPanel.closeIfOpen(fragmentView, invoked) || org.telegram.relay.agent.RelayChatAppCard.onBack(this, invoked))) {
+            return false; // Relay (nav): the Hub panel, then an app's card over the chat, close first
+        }
         // the chat's menu is opened over the topics panel: it closes first
         if (actionBar != null && actionBar.getOpenMenuOverlay() != null) {
             if (invoked) actionBar.closeMenuOverlay(true);

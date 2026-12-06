@@ -2740,6 +2740,18 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
     private MainTabsActivityController mainTabsActivityController;
 
+    /** Relay (nav §5.1): the Hub's pull on the chat list and its title hint. */
+    private final org.telegram.relay.hub.RelayHubPull relayHubPull = new org.telegram.relay.hub.RelayHubPull();
+    private org.telegram.relay.hub.RelayHubHint relayHubHint;
+
+    public org.telegram.relay.hub.RelayHubPull relayHubPull() {
+        return relayHubPull;
+    }
+
+    public org.telegram.relay.hub.RelayHubHint relayHubHint() {
+        return relayHubHint;
+    }
+
     /** Relay: the selected folder (dialog filter id; 0 = "All"), for the Threads tab, which opens on its team. */
     public int relaySelectedFilterId() {
         int tab = filterTabsView != null ? filterTabsView.getCurrentTabId() : -1;
@@ -3455,6 +3467,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 }
                 actionBar.setTitle(ssb, statusDrawable);
                 updateStatus(UserConfig.getInstance(currentAccount).getCurrentUser(), false);
+                if (org.telegram.relay.RelayConfig.ENABLED && folderId == 0 && !onlySelect && initialDialogsType == DIALOGS_TYPE_DEFAULT) {
+                    relayHubHint = org.telegram.relay.hub.RelayHubHint.install(this, actionBar); // Relay (nav §5.1): the Hub hint
+                }
             }
             if (folderId == 0) {
                 actionBar.setSupportsHolidayImage(true);
@@ -4077,6 +4092,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         storiesOverscrollAnimator.removeAllListeners();
                         storiesOverscrollAnimator.cancel();
                     }
+                    if (viewPage.listView.getScrollState() != RecyclerView.SCROLL_STATE_DRAGGING && relayHubPull.active()) {
+                        relayHubPull.release(); // Relay (nav §5.1): the finger lifted: the Hub opens or springs back
+                    }
                     if (viewPage.listView.getScrollState() != RecyclerView.SCROLL_STATE_DRAGGING) {
                         storiesOverscrollAnimator = ValueAnimator.ofFloat(storiesOverscroll, 0);
                         storiesOverscrollAnimator.addUpdateListener(animation -> {
@@ -4109,6 +4127,17 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         }
                     }
                     int measuredDy = dy;
+                    if (relayHubPull.active() && isDragging) {
+                        // Relay (nav §5.1): while the Hub follows the finger, the list stays; back up closes it again.
+                        if (dy <= 0) {
+                            relayHubPull.pull(DialogsActivity.this, viewPage.listView, -dy);
+                            return 0;
+                        }
+                        if (relayHubPull.pullBack(dy)) {
+                            return 0;
+                        }
+                        // back at zero: the pull ended, the list scrolls again
+                    }
                     if (dy > 0 && storiesOverscroll != 0 && !(actionBar != null && actionBar.isActionModeShowed())) {
                         float newOverscroll = storiesOverscroll - dy;
                         if (newOverscroll < 0) {
@@ -4272,6 +4301,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     }
 
                     int scrolled = super.scrollVerticallyBy(measuredDy, recycler, state);
+                    if (org.telegram.relay.RelayConfig.ENABLED && scrolled == 0 && dy < 0 && isDragging && !hasStories && folderId == 0 && !onlySelect
+                            && viewPage.dialogsType == DIALOGS_TYPE_DEFAULT && !rightSlidingDialogContainer.hasFragment() && progressToActionMode == 0
+                            && !(actionBar != null && actionBar.isActionModeShowed()) && !searching) {
+                        relayHubPull.pull(DialogsActivity.this, viewPage.listView, -dy); // Relay (nav §5.1): the stories overscroll path pulls the Hub
+                    }
                     if (scrolled == 0 && dy < 0 && isDragging && !rightSlidingDialogContainer.hasFragment() && hasStories && progressToActionMode == 0) {
                         float newOverScroll = storiesOverscroll - dy * dialogStoriesCell.getOverScrollCoef();
                         setStoriesOvercroll(viewPage, newOverScroll);
@@ -13907,6 +13941,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             return (int) (windowInsetsStateHolder.getAnimatedMaxBottomInset() + dp(9) + chatInputViewsContainer.getInputBubbleHeight() + dp(7) + dp(2));
         } else if (communityId != 0) {
             return navigationBarHeight + dp(12 + 48 + 12);
+        } else if (hasMainTabs && floatingButton3 != null) {
+            // Relay (nav): the last row clears the new-chat button too (48 dp, 14 dp over the tab bar), not only the bar.
+            return navigationBarHeight + Math.max(additionNavigationBarHeight, additionFloatingButtonOffset + dp(14 + 48 + 8));
         } else {
             return navigationBarHeight + additionNavigationBarHeight;
         }

@@ -4518,6 +4518,10 @@ public class ChatActivityEnterView extends FrameLayout implements
         }
         botCommandsMenuButton = new BotCommandsMenuView(getContext());
         botCommandsMenuButton.setOnClickListener(view -> {
+            if (relayAppsMode != 0) { // Relay (nav §4): the Apps icon / pill in Telegram's bot-menu slot
+                org.telegram.relay.agent.RelayChatApps.onTap(parentFragment, botCommandsMenuButton, currentAccount, dialog_id, relayAppsMode);
+                return;
+            }
             boolean open = !botCommandsMenuButton.isOpened();
             botCommandsMenuButton.setOpened(open);
             try {
@@ -4693,6 +4697,19 @@ public class ChatActivityEnterView extends FrameLayout implements
     }
 
     private void checkBotMenu() {
+        if (relayAppsMode != 0 && botCommandsMenuButton != null) {
+            // Relay (nav §4): the pill keeps its label (part of the composer); the icon hides while the keyboard is up.
+            final boolean keyboard = keyboardVisible || waitingForKeyboardOpen || isPopupShowing();
+            final boolean show = relayAppsMode == org.telegram.relay.agent.RelayChatApps.MODE_PILL || !keyboard;
+            final boolean wasShown = botCommandsMenuButton.getTag() != null;
+            botCommandsMenuButton.setExpanded(relayAppsMode == org.telegram.relay.agent.RelayChatApps.MODE_PILL, true);
+            if (wasShown != show) {
+                AndroidUtilities.updateViewVisibilityAnimated(botCommandsMenuButton, show, 0.5f, true);
+                beginDelayedTransition();
+                requestLayout();
+            }
+            return;
+        }
         final boolean shouldBeExpanded = (messageEditText == null || TextUtils.isEmpty(messageEditText.getText())) && !(keyboardVisible || waitingForKeyboardOpen || isPopupShowing());
         if (shouldBeExpanded) {
             createBotCommandsMenuButton();
@@ -6826,6 +6843,9 @@ public class ChatActivityEnterView extends FrameLayout implements
         updateFieldHint(false);
         if (messageEditText != null) {
             updateSendAsButton(parentFragment != null && parentFragment.getFragmentBeginToShow());
+        }
+        if (org.telegram.relay.RelayConfig.ENABLED) {
+            updateBotButton(false); // Relay (nav §4): the Apps slot for this chat
         }
     }
 
@@ -11490,6 +11510,23 @@ public class ChatActivityEnterView extends FrameLayout implements
         return botMenuButtonType == BotMenuButtonType.WEB_VIEW;
     }
 
+    /** Relay (nav §4): 0 none, {@code RelayChatApps.MODE_ICON} or {@code MODE_PILL}. */
+    private int relayAppsMode;
+
+    /** Relay (nav §4): the apps changed or the bot became known: the slot is decided again. */
+    public void relayRefreshAppsSlot() {
+        updateBotButton(true);
+    }
+
+    /** Relay (nav, debug remote `composer-apps`): the slot's mode and view. */
+    public int relayAppsMode() {
+        return relayAppsMode;
+    }
+
+    public View relayAppsSlotView() {
+        return relayAppsMode != 0 ? botCommandsMenuButton : null;
+    }
+
     private void updateBotButton(boolean animated) {
         if (!isChat) {
             return;
@@ -11531,13 +11568,31 @@ public class ChatActivityEnterView extends FrameLayout implements
         if (canShowBotsMenu) {
             createBotCommandsMenuButton();
         }
+        // Relay (nav §4): the slot shows the Apps icon (any chat, the person has apps) or the Apps pill (a bot's DM with
+        // apps for this person) instead of Telegram's bot menu.
+        final int relayMode = org.telegram.relay.RelayConfig.ENABLED ? org.telegram.relay.agent.RelayChatApps.mode(currentAccount, dialog_id, this) : 0;
+        if (relayMode != 0) {
+            createBotCommandsMenuButton();
+        }
+        final boolean relayModeChanged = relayMode != relayAppsMode;
+        relayAppsMode = relayMode;
         boolean changed = (botButton != null && botButton.getVisibility() == VISIBLE) != wasVisible;
-        if (botCommandsMenuButton != null) {
+        if (botCommandsMenuButton != null && relayMode != 0) {
+            botCommandsMenuButton.setRelayIcon(org.telegram.relay.agent.RelayChatApps.icon(getContext()), org.telegram.relay.agent.RelayChatApps.hasDot(currentAccount, dialog_id));
+            boolean textChanged = botCommandsMenuButton.setMenuText(getString(R.string.RelayComposerApps));
+            final boolean keyboard = keyboardVisible || waitingForKeyboardOpen || isPopupShowing();
+            botCommandsMenuButton.setExpanded(relayMode == org.telegram.relay.agent.RelayChatApps.MODE_PILL, animated && !relayModeChanged);
+            AndroidUtilities.updateViewVisibilityAnimated(botCommandsMenuButton, relayMode == org.telegram.relay.agent.RelayChatApps.MODE_PILL || !keyboard, 0.5f, animated);
+            changed = changed || textChanged || relayModeChanged;
+        } else if (botCommandsMenuButton != null) {
+            if (relayModeChanged) {
+                botCommandsMenuButton.setRelayIcon(null, false);
+            }
             boolean wasWebView = botCommandsMenuButton.isWebView;
             botCommandsMenuButton.setWebView(botMenuButtonType == BotMenuButtonType.WEB_VIEW);
             boolean textChanged = botCommandsMenuButton.setMenuText(botMenuButtonType == BotMenuButtonType.COMMANDS ? getString(R.string.BotsMenuTitle) : botMenuWebViewTitle);
             AndroidUtilities.updateViewVisibilityAnimated(botCommandsMenuButton, canShowBotsMenu, 0.5f, animated);
-            changed = changed || textChanged || wasWebView != botCommandsMenuButton.isWebView;
+            changed = changed || textChanged || wasWebView != botCommandsMenuButton.isWebView || relayModeChanged;
         }
         if (changed && animated) {
             beginDelayedTransition();

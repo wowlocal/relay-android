@@ -16,6 +16,9 @@ Device screenshots, the agent's annotated image, smoke-log.json and index.json (
 --one <action> sends one command and prints its result as JSON (with --args, --id, --timeout).
 --v1 drives the plugin with contract v1 (one request held until the result).
 
+--nav: the navigation smoke (tab bar, Activity, Apps button and launcher, composer Apps, the Hub): Tools/relay_nav_smoke.py,
+which takes the remaining arguments (--channel, --bot-dm, --person, --other, --serial, --shots, --hub-bot).
+
 --popups (phase 8): sign-in popups with real taps and the agent's click into a popup (Tools/relay_agent_popups.py).
 
 Offscreen (docs/relay/AGENT-OFFSCREEN.md) is on by default since O4: every run turns the debug switch on first (the
@@ -238,6 +241,12 @@ def token_from_env():
 
 
 def main():
+    if "--nav" in sys.argv[1:]:
+        # The navigation smoke (docs relay-nav-activity-hub.md §6): Tools/relay_nav_smoke.py with the other arguments.
+        spec = importlib.util.spec_from_file_location("relay_nav_smoke", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_nav_smoke.py"))
+        nav = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(nav)
+        sys.exit(nav.main([x for x in sys.argv[1:] if x != "--nav"]))
     ap = argparse.ArgumentParser()
     ap.add_argument("--user", required=True)
     ap.add_argument("--channel", required=True)
@@ -274,6 +283,7 @@ def main():
     ap.add_argument("--shared-channel", default="o7iiycoyqtdq5gmtux7cp4fz1w", help="--context: a shared channel the person is in (default: sandbox)")
     ap.add_argument("--person-dm", default="jg4wm9pjr7nhjde1j1x5r1s7qw", help="--context: the person's DM with another person (default: bob and alice)")
     # Phase 4 (bot apps), Tools/relay_agent_apps.py.
+    ap.add_argument("--relevance", action="store_true", help="the widget relevance engine (Tools/relay_agent_relevance.py): a bot app with a compiled relevance.lock.json, the tab's composition (promoted, Hidden for now), the engine's clock, pins, snoozes, Show Less, Suggestions on Top, events to and from the plugin")
     ap.add_argument("--apps", action="store_true", help="bot apps: create/push/report/open, the agent on an app, reload, data, rollback, rename, Reset Data, storage, offline, the Browser tile, delete (real taps)")
     # Phases 5 and 6 (native helpers, relay.agent), Tools/relay_agent_native.py.
     ap.add_argument("--native-helpers", action="store_true", help="relay.fetch / relay.browse from a bot app, the Browser tile, real sign-ins (no model)")
@@ -320,7 +330,7 @@ def main():
         # No kept page of the person's where the mode relaunches the app (--permissions, --durability, --widgets, --agent: a minimized tab does not survive the
         # process: "untouched" would fail by construction) or opens and minimizes the person's own browsers itself
         # (--apps, --native-helpers: the Browser tile; the end check reads the last minimized browser).
-        person = offscreen_begin(device, a, keep_person_page=not (a.tasks or a.popups or a.context or a.renderer or a.permissions or a.durability or a.widgets or a.widget_only or a.icon_hidden or a.layout or a.agent or a.card_placement or a.apps or a.native_helpers or a.no_person_page))
+        person = offscreen_begin(device, a, keep_person_page=not (a.tasks or a.popups or a.context or a.renderer or a.permissions or a.durability or a.widgets or a.widget_only or a.icon_hidden or a.layout or a.agent or a.card_placement or a.apps or a.relevance or a.native_helpers or a.no_person_page))
     else:
         print("offscreen (comparison run):", device.remote("offscreen", on="0").get("extra"))
     failed_count_end = 0
@@ -412,7 +422,7 @@ def close_leftover_browsers(device):
 
 
 def run_all(a, device, base, token):
-    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "renderer", "context", "apps", "native_helpers", "agent", "widgets", "widget_only", "icon_hidden", "layout", "scrollbench", "popups", "o2", "background", "card_placement", "tasks") if getattr(a, m)]
+    modes = [m for m in ("extras", "permissions", "eval", "durability", "http_auth", "keyboard", "minimized", "renderer", "context", "apps", "native_helpers", "agent", "widgets", "widget_only", "icon_hidden", "layout", "scrollbench", "popups", "o2", "background", "card_placement", "tasks", "relevance") if getattr(a, m)]
     if modes:
         spec = importlib.util.spec_from_file_location("relay_agent_modes", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_modes.py"))
         mods = importlib.util.module_from_spec(spec)
@@ -443,6 +453,12 @@ def run_all(a, device, base, token):
                 continue
             if m == "layout":
                 failed += widgets_mod.layout(run)
+                continue
+            if m == "relevance":
+                rel_spec = importlib.util.spec_from_file_location("relay_agent_relevance", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay_agent_relevance.py"))
+                rel_mod = importlib.util.module_from_spec(rel_spec)
+                rel_spec.loader.exec_module(rel_mod)
+                failed += rel_mod.relevance(run)
                 continue
             if m == "tasks":
                 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

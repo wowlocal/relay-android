@@ -20,6 +20,7 @@ import org.relaychat.agent.apps.GridItem;
 import org.relaychat.agent.page.PageRuntime;
 import org.relaychat.agent.session.AgentHost;
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.LaunchActivity;
 
@@ -36,7 +37,75 @@ import java.util.concurrent.Callable;
  * the card's rect; its way back later lands on the tile. Main thread.
  */
 final class RelayAppCard implements AppCard.Host {
+    /**
+     * Where a card is hosted (nav, docs relay-nav-activity-hub.md §4.2): the Apps tab (over its tile) or a chat (over
+     * the composer, from the Apps pill, {@link RelayChatAppCard}). The card asks it for its tile, the bars and the way
+     * back.
+     */
+    interface Owner {
+        BaseFragment fragment();
+
+        AppMorph.Source tileSource(GridItem item, boolean landing);
+
+        void setMorphHidden(GridItem item, boolean hidden);
+
+        int[] cardBars();
+
+        void captureRect(RectF r, RelayAppsTab.PictureCallback then);
+
+        /** The host is on screen (a morph can land on it). */
+        boolean isShown();
+
+        void cardGone(RelayAppCard c);
+    }
+
+    /** The Apps tab as a card's owner (its package-private API). */
+    private static final class TabOwner implements Owner {
+        final RelayAppsTab tab;
+
+        TabOwner(RelayAppsTab tab) {
+            this.tab = tab;
+        }
+
+        @Override
+        public BaseFragment fragment() {
+            return tab;
+        }
+
+        @Override
+        public AppMorph.Source tileSource(GridItem item, boolean landing) {
+            return tab.tileSource(item, landing);
+        }
+
+        @Override
+        public void setMorphHidden(GridItem item, boolean hidden) {
+            tab.setMorphHidden(item, hidden);
+        }
+
+        @Override
+        public int[] cardBars() {
+            return tab.cardBars();
+        }
+
+        @Override
+        public void captureRect(RectF r, RelayAppsTab.PictureCallback then) {
+            tab.captureRect(r, then);
+        }
+
+        @Override
+        public boolean isShown() {
+            return tab.isTabShown();
+        }
+
+        @Override
+        public void cardGone(RelayAppCard c) {
+            tab.cardGone(c);
+        }
+    }
+
+    /** The Apps tab hosting this card, or null (a chat's card). */
     final RelayAppsTab tab;
+    final Owner owner;
     final RelayApps apps;
     final GridItem item;
     final String appId;
@@ -54,6 +123,25 @@ final class RelayAppCard implements AppCard.Host {
     private boolean fullScreenPending;
 
     RelayAppCard(RelayAppsTab tab, RelayApps apps, GridItem item, String path, AppMorph.Source source) {
+        this(ownerOf(tab), tab, apps, item, path, source);
+    }
+
+    /**
+     * The tab's one owner (kept by the tab): the morph and the hand-off hold their owner only weakly, so a throwaway
+     * owner would be gone before the way back from full screen looks for the tile.
+     */
+    static Owner ownerOf(RelayAppsTab tab) {
+        if (!(tab.cardOwner instanceof TabOwner) || ((TabOwner) tab.cardOwner).tab != tab) tab.cardOwner = new TabOwner(tab);
+        return (Owner) tab.cardOwner;
+    }
+
+    /** A card hosted elsewhere (a chat, nav §4.2). */
+    RelayAppCard(Owner owner, RelayApps apps, GridItem item, String path, AppMorph.Source source) {
+        this(owner, null, apps, item, path, source);
+    }
+
+    private RelayAppCard(Owner owner, RelayAppsTab tab, RelayApps apps, GridItem item, String path, AppMorph.Source source) {
+        this.owner = owner;
         this.tab = tab;
         this.apps = apps;
         this.item = item;
@@ -94,7 +182,7 @@ final class RelayAppCard implements AppCard.Host {
                 RelayMain.post(new Runnable() {
                     @Override
                     public void run() {
-                        if (tab.getParentActivity() != null) org.telegram.messenger.browser.Browser.openUrl(tab.getParentActivity(), url);
+                        if (owner.fragment().getParentActivity() != null) org.telegram.messenger.browser.Browser.openUrl(owner.fragment().getParentActivity(), url);
                     }
                 });
             }
@@ -162,7 +250,7 @@ final class RelayAppCard implements AppCard.Host {
 
     void showMenu() {
         if (capsule == null || gone) return;
-        org.telegram.ui.Components.ItemOptions menu = RelayAppScreen.appMenu(tab, capsule, apps, appId, RelayAppScreen.menuTitle(apps, appId, page),
+        org.telegram.ui.Components.ItemOptions menu = RelayAppScreen.appMenu(owner.fragment(), capsule, apps, appId, RelayAppScreen.menuTitle(apps, appId, page),
                 new Runnable() {
                     @Override
                     public void run() {
@@ -198,17 +286,17 @@ final class RelayAppCard implements AppCard.Host {
 
     @Override
     public AppMorph.Source tile(boolean landing) {
-        return tab.tileSource(item, landing);
+        return owner.tileSource(item, landing);
     }
 
     @Override
     public void setTileHidden(boolean hidden) {
-        tab.setMorphHidden(item, hidden);
+        owner.setMorphHidden(item, hidden);
     }
 
     @Override
     public int[] bars() {
-        return tab.cardBars();
+        return owner.cardBars();
     }
 
     @Override
@@ -244,7 +332,7 @@ final class RelayAppCard implements AppCard.Host {
         gone = true;
         apps.cardClosed(this);
         if (page != null) page.destroy();
-        tab.cardGone(this);
+        owner.cardGone(this);
     }
 
     @Override
@@ -276,7 +364,7 @@ final class RelayAppCard implements AppCard.Host {
         if (!view.snapOpen()) return false;
         fullScreenPending = true;
         final RectF rect = view.restInWindow();
-        tab.captureRect(rect, new RelayAppsTab.PictureCallback() {
+        owner.captureRect(rect, new RelayAppsTab.PictureCallback() {
             @Override
             public void done(Bitmap picture) {
                 handOff(rect, picture);
@@ -294,7 +382,7 @@ final class RelayAppCard implements AppCard.Host {
         // whole time (its kept relay.browse pages, the browsing context): the card is only let go once the screen has it.
         page.setPresentation("screen");
         AndroidUtilities.removeFromParent(page.webView());
-        final AppMorph morph = tab.isTabShown() && card.isAttachedToWindow() ? cardMorph(tab, item, new AppMorph.Source(rect, picture, AndroidUtilities.dp(28)), card, this) : null;
+        final AppMorph morph = owner.isShown() && card.isAttachedToWindow() ? cardMorph(owner, item, new AppMorph.Source(rect, picture, AndroidUtilities.dp(28)), card, this) : null;
         apps.handOff(new RelayApps.Prewarmed(appId, path, page, forward));
         RelayAppScreen screen = apps.open(appId, path, morph);
         if (screen == null) {
@@ -310,23 +398,23 @@ final class RelayAppCard implements AppCard.Host {
             // The page is gone too: the card really goes (the app is closed).
             apps.cardClosed(this);
             card.finishFullScreen();
-            tab.setMorphHidden(item, false);
-            tab.cardGone(this);
+            owner.setMorphHidden(item, false);
+            owner.cardGone(this);
             return;
         }
         // The screen has the page and counts as the app open: the card lets go without closing the app.
         apps.cardHandedOff(this);
         if (morph == null) {
             card.finishFullScreen();
-            tab.setMorphHidden(item, false);
-            tab.cardGone(this);
+            owner.setMorphHidden(item, false);
+            owner.cardGone(this);
             view = null;
             capsule = null;
             return;
         }
         // A screen whose morph never starts (its transition did not run): the card does not stay over the tab. A morph
         // that has started removes it itself when it lands (onOpened).
-        final WeakReference<RelayAppsTab> weakTab = new WeakReference<RelayAppsTab>(tab);
+        final WeakReference<Owner> weakTab = new WeakReference<Owner>(owner);
         final WeakReference<RelayAppCard> weakOwner = new WeakReference<RelayAppCard>(this);
         final WeakReference<AppMorph> weakMorph = new WeakReference<AppMorph>(morph);
         final GridItem it = item;
@@ -336,7 +424,7 @@ final class RelayAppCard implements AppCard.Host {
                 AppMorph m = weakMorph.get();
                 if (card.getParent() == null || (m != null && m.hasMark("morph_start"))) return;
                 card.finishFullScreen();
-                RelayAppsTab t = weakTab.get();
+                Owner t = weakTab.get();
                 RelayAppCard o = weakOwner.get();
                 if (t != null) {
                     t.setMorphHidden(it, false);
@@ -352,14 +440,14 @@ final class RelayAppCard implements AppCard.Host {
      * The morph of a card going full screen: it starts from the card's rect and picture, and its way back (much later)
      * lands on the tile. It holds the tab, the card and its owner weakly, never the card's page or views.
      */
-    private static AppMorph cardMorph(RelayAppsTab tab, final GridItem item, final AppMorph.Source from, AppCard card, RelayAppCard owner) {
-        final WeakReference<RelayAppsTab> weakTab = new WeakReference<RelayAppsTab>(tab);
+    private static AppMorph cardMorph(Owner tab, final GridItem item, final AppMorph.Source from, AppCard card, RelayAppCard owner) {
+        final WeakReference<Owner> weakTab = new WeakReference<Owner>(tab);
         final WeakReference<AppCard> weakCard = new WeakReference<AppCard>(card);
         final WeakReference<RelayAppCard> weakOwner = new WeakReference<RelayAppCard>(owner);
         AppMorph morph = new AppMorph(from, new AppMorph.Tile() {
             @Override
             public AppMorph.Source current(boolean landing) {
-                RelayAppsTab t = weakTab.get();
+                Owner t = weakTab.get();
                 // The open starts from the card's rect; the way back goes to the tile.
                 return !landing ? from : t != null ? t.tileSource(item, true) : null;
             }
@@ -368,14 +456,14 @@ final class RelayAppCard implements AppCard.Host {
             public void setHidden(boolean hidden) {
                 AppCard c = weakCard.get();
                 if (hidden && c != null) c.dropHandoff();
-                RelayAppsTab t = weakTab.get();
+                Owner t = weakTab.get();
                 if (t != null) t.setMorphHidden(item, hidden);
             }
 
             @Override
             public JsonObject debug() {
-                RelayAppsTab t = weakTab.get();
-                return t != null ? t.tileDebug(item) : new JsonObject();
+                Owner t = weakTab.get();
+                return t instanceof TabOwner ? ((TabOwner) t).tab.tileDebug(item) : new JsonObject();
             }
         });
         morph.onOpened = new Runnable() {
@@ -383,7 +471,7 @@ final class RelayAppCard implements AppCard.Host {
             public void run() {
                 AppCard c = weakCard.get();
                 if (c != null) c.finishFullScreen();
-                RelayAppsTab t = weakTab.get();
+                Owner t = weakTab.get();
                 RelayAppCard o = weakOwner.get();
                 if (t != null && o != null) t.cardGone(o);
             }
@@ -468,6 +556,8 @@ final class RelayAppCard implements AppCard.Host {
 
     /** The account's card that is the top of what the person sees (the Apps tab in front, no screen over it), or null. */
     static RelayAppCard top(int account) {
+        RelayAppCard chat = RelayChatAppCard.topCard(account); // nav: a card over a chat (the Apps pill)
+        if (chat != null) return chat;
         RelayAppsTab t = RelayAppsTab.visible;
         if (t == null || !t.isTabShown() || t.getCurrentAccount() != account) return null;
         RelayAppCard card = t.card();

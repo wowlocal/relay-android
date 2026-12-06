@@ -594,6 +594,29 @@ public final class AgentHost {
         default Snapshot appSnapshot(String appId, String path, boolean[] darks, boolean full, long timeoutMs) {
             return null;
         }
+
+        /**
+         * {@code widget_snapshot} with {@code face} (relevance SPEC.md §8): the widget drawn with that face's
+         * {@code relay.widget.relevance}; {@code face} null is the plain snapshot.
+         */
+        default Snapshot widgetSnapshot(String appId, String widget, String size, boolean[] darks, String face, long timeoutMs) {
+            return face == null ? widgetSnapshot(appId, widget, size, darks, timeoutMs) : null;
+        }
+
+        /** This host runs the relevance engine: the ack lists relevance_explain, relevance_snapshot, widget_snapshot_face. */
+        default boolean supportsRelevance() {
+            return false;
+        }
+
+        /** {@code relevance_explain} (SPEC.md §8): the flat answer ({@code ok}, or {@code ok: false, error, detail}); null: unsupported. */
+        default com.google.gson.JsonObject relevanceExplain(com.google.gson.JsonObject args) {
+            return null;
+        }
+
+        /** {@code relevance_snapshot} (SPEC.md §8): the picture and the flat report; null: unsupported. */
+        default Snapshot relevanceSnapshot(com.google.gson.JsonObject args, long timeoutMs) {
+            return null;
+        }
     }
 
     /** An offscreen snapshot: the PNG (null when nothing rendered) and the report (with error/detail on a refusal). */

@@ -3118,3 +3118,107 @@ per app with the person's choice first, `layouts` per bot in the app list, Move 
   the tab bar as on a phone.
 - Tests: `AppsPerDeviceTest`. Smoke `--layout` 12–16 (device report, the other form's revision not applied, the device's
   own applied, per-device open modes, widgets first, generate).
+
+
+## 23. Navigation: Activity tab, Apps button, apps in chats, the Hub (2026-12-05)
+
+Branch `relay-nav-activity-hub` (from `relay-apps-layout` `5f3ccbbe4`). The design is the iOS repo's
+`docs/relay-nav-activity-hub.md` (Fable-reviewed; server plugin 0.13.0, Hermes 0.20.0); §7 there is the Android summary.
+
+- **Tab bar** (`MainTabsActivity`, `org.telegram.relay.nav.RelayNavBar`, `RelayAppsButton`): Chats · Activity · Settings ·
+  Profile, five pages (Chats, Activity, Apps, Settings, Profile). Apps stays a page (`RelayAppsTab`, the card host, the
+  agent's `app_open` unchanged) drawn as a 56 dp round glass button after the bar (a 72 dp view with the bar's 8 dp
+  margins, the bar's glass factory); bar width = min(328 dp, width − button − margins), the group centred. The button:
+  the Apps badge (New / Updated), selected while the Apps page shows; tap = the page (again: scroll to top / collapse
+  the card); touch and hold = the launcher.
+- **Activity** (`RelayActivityTab`): one page hosting the existing pages as segments (`RelayThreadsActivity`,
+  `RelayPostListActivity.mentionsTab()`; each keeps its own header, titled "Activity", with the segment strip
+  `RelayActivitySegments` in a glass pill where the team tabs were). Segments are data (`segments()`: id, title, badge).
+  Threads follows the chat list's team folder; its team switch is a header menu button (any team count). Mentions: rows
+  newer than their channel's `last_viewed_at` get a dot and come first (`RelayMentions.lastViewedAt`). Opens on the last
+  segment used; from the tab bar while it has a badge it opens a segment with unread. Badges: Threads =
+  `RelayThreads.totals`; Mentions = `MentionTotals.total` (relay-mattermost, JVM-tested: the server's mention counts over
+  channels that show a mention badge, `_root` with CRT, DMs/GMs excluded), computed by `RelayMentions` on the bridge
+  executor from the sidebar snapshot (≤ 5 s old) after the chat list's counters move; tab = threads + mentions,
+  "@"-accented when a mention is unread. The old `RelayMainTabs.createTab` is unused.
+- **Launcher** (`RelayAppsLauncher`, `ItemOptions` like the folder selector): two widget peeks (snapshots: the live
+  host's or the PNG on disk; recent widgets first, else the tab's first widgets), up to four recent apps (`AppsRecents`
+  in relay-agent, `relay-apps/<account>/recents.json`, fed by screen and card opens and widget taps; none yet: the
+  bots' apps, newest first), "Hub" (when the Hub has widgets), "All Apps". Opening follows the open mode: a card where
+  one can be hosted (the Apps page, a chat), else full screen.
+- **Apps in chats** (`RelayChatApps`, Telegram's bot-menu slot `BotCommandsMenuView` in `ChatActivityEnterView` with an
+  icon instead of the menu lines): `MODE_ICON` in an ordinary chat while the person has apps (hidden with the keyboard
+  up; tap = launcher); `MODE_PILL` ("Apps", stays with the keyboard, a dot when one of the bot's apps has a badge) in a
+  DM with a bot that has apps (`RelayThreadFollow.isBot`; bot topics included); tap = the bot's menu (its widgets as
+  peeks, its apps, All Apps; one app and no widgets: opens it). Card mode in a chat: `RelayChatAppCard` (the card's new
+  `RelayAppCard.Owner`; the Apps tab is `TabOwner`): grows from the pill, rests on the bottom over the composer (the
+  keyboard dismissed first), collapses into the pill, ⤢ pushes the screen; an Apps-tab card of the app collapses first;
+  Back collapses it.
+- **The Hub** (relay-agent `org.relaychat.agent.hub`: `HubStore`, `HubWidget`, `HubLink`, `HubLayout`, `HubTemplate`,
+  `WidgetRelevance`; app `org.telegram.relay.hub`: `RelayHub`, `RelayHubPanel`, `RelayHubTileView`, `RelayHubPull`,
+  `RelayHubHint`): the store pulls `GET v1/hub` at launch, on every connect and foreground, on panel open, and on
+  `hub_changed` (inline data applied; post / meta / unknown / unmute pull); gated on `hub` in `GET v2/config` (404:
+  off). Tiles are drawn natively from `fields` (falling back to `data`): `stat`, `progress`, `list`; raw html without a
+  template is a title-only tile (no twidget glue on Android). Sizes `s` (half width × 96 dp) / `m` (full width × 96 dp).
+  Layout per device (`relay-hub/<account>/layout.json`): new widgets (first seen after the last move) on top, then the
+  moved ones in order, then the rest by relevance score and newest `created_at`; size overrides when the bot allows
+  them. Expired widgets hide by clock, stale ones dim. Tile menu: Move to Top, Size (Small ⇄ Wide), Open Chat, Remove
+  (`DELETE v1/hub/widgets/{bot}/{slug}`), Mute (`PUT v1/hub/mute`); footer "… muted · Unmute". Links: chat (the bot's
+  DM), post (`<server>/_redirect/pl/<id>` through `RelayLinks`), app (full screen after the panel closed), url (in-app
+  browser). Opening: the pull on the chat list (DialogsActivity's stories overscroll path; 70 dp threshold with one
+  haptic; the panel follows the finger, opens or springs back) and on the Apps grid (`RelayHubPull.attach`), the chat
+  list's title hint (up to three stacked bot avatars + a dot while `rev` > the seen rev), the launcher's Hub row. Closed
+  by a tap on the dim, a swipe up, Back (`MainTabsActivity` / `ChatActivity.onBackPressed`). No `hub_snapshot` here.
+- **Debug remote** `org.relaychat.DEBUG_NAV` (`RelayDebugNav`, answers `files/relay-agent-<rid>.json`): `state`, `tab
+  name=`, `segment id= [team=]`, `apps-button [do=tap|long]`, `launcher [do=show|dismiss|tap] [from=] [kind=]
+  [title=]`, `composer-apps [do=tap]`, `hub-open`, `hub-close`, `hub-state`, `hub-refresh`, `hub-pull px= [release=1]`,
+  `hub-move id=`, `hub-size id= size=s|m|default`, `hub-remove id=`, `hub-mute bot=`, `hub-unmute [bot=]`, `hub-menu
+  id=`, `hub-menu-tap kind=`, `hub-tap id=`. `DEBUG_TABS state` shows the Activity tab's segment and badges.
+- **Smoke** `Tools/relay_nav_smoke.py` (or `Tools/relay-agent-browser-smoke.py --nav …`): the tab bar, segment badges
+  after a seeded thread reply and channel mention, the Apps button's tap and touch and hold, the composer's icon, the
+  bot DM's pill and card, and the Hub with the scripted bot (`tools/relay-hub-bot.py` in the iOS worktree: post →
+  update → second widget on top → Move to Top → Size → the tile menu's Remove (real taps) → Mute → Unmute by the footer →
+  the bot's remove), the pull by a real swipe. `Tools/relay-e2e/test_tabs.py` follows the new bar.
+
+### Relevance P4 on the Hub (2026-12-06)
+
+The relevance design's Hub composition (`~/prototypes/relay-relevance/design.md` §2.6, §5; SPEC §4 scenes) on the
+Android Hub, with the engine of the relevance work (relay-agent `relevance`).
+
+- `HubComposer` (relay-agent `hub`, pure, JVM-tested by `HubComposerTest` incl. catalog scenario 25's checkpoints): the
+  store's widgets (muted and expired out), the person's Hub pins (`hub:<bot>.<slug>`), the per-device layout (manual
+  order, sizes, the **Smart Hub** switch, the tiles shown at the last open) and the engine's verdicts and active scenes
+  into `RelevanceCompose.hub`: pins first, then priority into 6 half-row units (8 on a tablet), smaller sizes tried, the
+  rest behind "N more", hidden ones with reasons. A Hub with no specs composes as the static Hub (no stickiness).
+- `HubStore` keeps the bots' `scenes` from the person's `GET v1/hub` (a `scenes` event pulls); `RelayHub` feeds them to
+  the engine (`setScenes`) with the widgets, and composes on its lane at the panel's touch-down, on changes and after
+  the person's choices (`plan()`); availability, the hint's bots and dot and its **label** (a visible tile with priority
+  90 or more: "The research needs your answer") follow the plan.
+- The panel adopts the plan made while it opens (or after the person's own action) and keeps that order while open
+  (arrivals go on top, marked with a dot); "N more" expands; "Hidden for now (N)" lists each hidden widget with its
+  reason and return time (Show Now, Always Show, End Snooze); the header's "Smart" switch. Tile menu (Smart Hub on):
+  the reason as the title line, Move to Top = pin at the top, Always Show / Stop Always Showing, Hide for Now ▸ 1 Hour /
+  Until Tomorrow / A Week, Show Less Like This; pinned tiles carry a pin glyph.
+- `DEBUG_NAV`: `hub-compose [reopen=1]`, `hub-smart on=0|1`, `hub-scene-state`, `hub-person id= do=pin|unpin|snooze|
+  snooze-tomorrow|less|show-now [ms=]`; `hub-state` has `plan`, the panel's state `moreText`, `hiddenRows`, `smartText`,
+  `frozen`. Smoke: `Tools/relay_nav_smoke.py --relevance-hub` (catalog scenario 25 with `relevance do=set-now`; the
+  Hub records carry data only, so the catalog's event-reading specs read the same facts from data; a bot has at most 6
+  widgets per person, so notes comes from a second bot: `RELAY_HUB_SECOND_TOKEN_FILE`, e.g. tasks-two). Device run
+  (emulator-5554): nav 33/33, `--relevance-hub` 31/31; clips in `~/relay-builds/nav-shots/android-relevance-hub`.
+- Device fixes: the tile menu turns off ItemOptions' hold-and-slide selection (the tall menu could open over the
+  holding finger, and lifting it ran the row under it, e.g. Open Chat); a size change (and every person's action)
+  adopts the first plan composed after it, not the one current when it was asked for.
+- Progress tile at size s, as iOS: the current step (or the percent) with the eta at its right, the dots or the bar,
+  then the caption on one line (before, s drew only the step label, so a bot's "1 stop away" / "About 15 min" update
+  was invisible).
+- iOS parity (Fable's comparison): a tile without a template (raw html) draws its title and up to two scalar fields of
+  its data (`HubTemplate.facts`: value/text/caption/status/state/eta first without their key, then "key: value", one
+  level down, ms times as HH:mm); uniform glass with the tone as a small dot by the title; the bot's avatar bottom right;
+  Always Show is `PinMark` (Material push_pin, white on a dark translucent disc, top-trailing, so it does not cover the
+  widgets' titles; the Apps tiles draw the same). The panel has no title row: footer rows "N more", "N hidden for now ›" (accent), "1 bot muted · Unmute",
+  "Smart Hub: On/Off"; "Nothing here yet…" only when there is no widget at all. The tile menu's title line is
+  "<widget> · <bot>" (+ "Shown: <reason>"), Hide for Now and Size are submenus with a chevron, Show Less and Size have
+  their own icons. Hidden rows say "back …" by the shared rule (`RelevanceEngine.backAt` on the lane, `RelevanceBack.label`).
+  The hint's label is the title's subtitle (under "Relay"). Arrival dots: a widget that arrived while
+  open, or one the last open did not show (none on a first open); the shown tiles are recorded at each adoption (iOS
+  noteShown), not only at a clean close.

@@ -164,6 +164,39 @@ public final class WidgetHost {
     private long snapshotMsTotal;
     private long snapshotMsMax;
 
+    /** Engagement for the relevance engine (design §3.6): a tile on screen for a second, a use. Main thread. */
+    public interface Engagement {
+        void seen(String app, String widget);
+
+        void used(String app, String widget, String kind);
+    }
+
+    /** A widget tile counts as seen after this long on screen, once per appearance. */
+    public static final long SEEN_AFTER_MS = 1000;
+    private Engagement engagement;
+
+    public void setEngagement(Engagement e) {
+        engagement = e;
+    }
+
+    /** One impression per appearance: still the same tile, the tab visible and the person not flinging past it. */
+    private void scheduleSeen(final WidgetKey key, final WidgetTileView tile) {
+        if (engagement == null) return;
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                Entry e = entries.get(key);
+                if (e == null || e.tile != tile || tile.key != key || !tabVisible()) return;
+                if (scrolling) {
+                    main.postDelayed(this, SEEN_AFTER_MS);
+                    return;
+                }
+                Engagement g = engagement;
+                if (g != null) g.seen(key.app, key.widget);
+            }
+        }, SEEN_AFTER_MS);
+    }
+
     public WidgetHost(Environment env) {
         this.env = env;
     }
@@ -369,6 +402,8 @@ public final class WidgetHost {
             @Override
             public void onUsed() {
                 env.used(key.app);
+                Engagement g = engagement;
+                if (g != null) g.used(key.app, key.widget, "action");
             }
         });
         made[0] = page;
@@ -426,6 +461,7 @@ public final class WidgetHost {
         tile.key = key;
         e.lastUsed = SystemClock.elapsedRealtime();
         tile.showSnapshot(e.snapshot);
+        scheduleSeen(key, tile);
         if (e.page != null) {
             if (pagesAway && e.ready != null && e.snapshotFresh && e.snapshot != null) {
                 // The tab is out of the window (or under a morph): the picture, and the page later (bringPagesBack).
@@ -1057,6 +1093,16 @@ public final class WidgetHost {
     }
 
     /** The entry of {@code app/widget} at {@code size}, or (size null) the one with a live page, else any. */
+    /** The live pages of an app's widget ({@code widget} null: all of the app's), any size. Main thread. */
+    public List<AppWebPage> pagesOf(String app, String widget) {
+        List<AppWebPage> out = new ArrayList<AppWebPage>();
+        for (Map.Entry<WidgetKey, Entry> en : entries.entrySet()) {
+            WidgetKey k = en.getKey();
+            if (k.app.equals(app) && (widget == null || k.widget.equals(widget)) && en.getValue().page != null) out.add(en.getValue().page);
+        }
+        return out;
+    }
+
     public WidgetKey find(String app, String widget, AppManifest.Size size) {
         WidgetKey any = null;
         for (Map.Entry<WidgetKey, Entry> me : entries.entrySet()) {
@@ -1379,10 +1425,39 @@ public final class WidgetHost {
      * spends its model or shows the person a sign-in; {@code relay.fetch} goes through.
      */
     AppWebPage.NativeHandler snapshotHandler() {
+        return snapshotHandler(null);
+    }
+
+    /**
+     * {@link #snapshotHandler()} with relevance sandboxed (relevance SPEC.md §8): a snapshot page never writes the app's
+     * log, state or the person's choices ({@code relay.event}, {@code relay.state.set}, {@code relay.widget.snooze /
+     * dismiss / done} answer ok and do nothing); {@code relay.widget.relevance} is {@code relevance} when given (a face,
+     * a verdict at another time), else the live one.
+     */
+    AppWebPage.NativeHandler snapshotHandler(final JsonObject relevance) {
         final AppWebPage.NativeHandler inner = env.nativeHandler();
         return new AppWebPage.NativeHandler() {
             @Override
             public void request(AppWebPage.NativeCall call) {
+                if (call.op.equals("relevance")) {
+                    JsonObject request = call.message != null && call.message.has("request") && call.message.get("request").isJsonObject()
+                            ? call.message.getAsJsonObject("request") : new JsonObject();
+                    String op = Util.str(request, "op");
+                    if ("widget.relevance".equals(op) && relevance != null) {
+                        JsonObject out = new JsonObject();
+                        out.addProperty("ok", true);
+                        out.add("value", relevance.deepCopy());
+                        call.answer(out, null, null);
+                        return;
+                    }
+                    if (!"widget.relevance".equals(op) && !"state.get".equals(op) && !"state.all".equals(op)) {
+                        JsonObject out = new JsonObject();
+                        out.addProperty("ok", true);
+                        out.add("value", com.google.gson.JsonNull.INSTANCE);
+                        call.answer(out, null, null); // nothing a snapshot does is written
+                        return;
+                    }
+                }
                 if (refusedInSnapshot(call.op, call.message)) {
                     JsonObject out = new JsonObject();
                     out.addProperty("ok", false);
@@ -1408,6 +1483,12 @@ public final class WidgetHost {
 
     /** One widget for a bot: a fresh page (never the tile's) in the window-sized back holder, waited ready and settled. Not on main. */
     public Shot snapshotWidget(final String app, final AppManifest.Widget spec, final AppManifest.Size size, final WidgetTheme theme, long timeoutMs) {
+        return snapshotWidget(app, spec, size, theme, timeoutMs, null);
+    }
+
+    /** {@link #snapshotWidget} with {@code relay.widget.relevance} set to {@code relevance} (a face, a verdict at a time). */
+    public Shot snapshotWidget(final String app, final AppManifest.Widget spec, final AppManifest.Size size, final WidgetTheme theme, long timeoutMs,
+                               final JsonObject relevance) {
         long started = SystemClock.elapsedRealtime();
         final int[] px = env.glassSize(size);
         final float density = env.context().getResources().getDisplayMetrics().density;
@@ -1446,7 +1527,7 @@ public final class WidgetHost {
                     public void onUsed() {
                     }
                 });
-                p.setNativeHandler(snapshotHandler());
+                p.setNativeHandler(snapshotHandler(relevance));
                 blockFocus(p.webView());
                 h.addView(p.webView(), new FrameLayout.LayoutParams(px[0], px[1]));
                 made.set(p);

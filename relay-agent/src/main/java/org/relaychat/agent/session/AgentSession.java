@@ -118,7 +118,8 @@ public final class AgentSession implements PluginEvents.Listener {
     /** What a device in the background (or not showing this account) still claims (§8.9). */
     static final Set<String> BACKGROUND = new HashSet<String>(Arrays.asList("page_text", "app_report"));
     /** Offscreen snapshots (docs/relay-widget-snapshot.md): claimed at once, no task page, no queue, nothing shown. */
-    static final Set<String> SNAPSHOTS = new HashSet<String>(Arrays.asList("widget_snapshot", "app_snapshot", "chat_widget_snapshot"));
+    static final Set<String> SNAPSHOTS = new HashSet<String>(Arrays.asList("widget_snapshot", "app_snapshot", "chat_widget_snapshot",
+            "relevance_explain", "relevance_snapshot"));
 
     public static final String CONSENT_DETAIL = "It will open pages, read them and tap and type on them in Relay's browser. Its page reads leave out what you type into password fields. You can take the page over or stop it at any time.";
 
@@ -948,6 +949,11 @@ public final class AgentSession implements PluginEvents.Listener {
      */
     AgentResult runSnapshot(AgentCommand command) {
         long started = clock.elapsedMs();
+        if (command.action.startsWith("relevance_")) {
+            AgentResult r = relevanceResult(command);
+            if (!r.extra.has("total_ms")) r.extra.addProperty("total_ms", clock.elapsedMs() - started);
+            return r;
+        }
         AgentResult result = snapshotResult(command);
         result.extra.addProperty("rendered_on", "phone");
         JsonObject device = new JsonObject();
@@ -987,7 +993,10 @@ public final class AgentSession implements PluginEvents.Listener {
         } else {
             String size = command.string("size");
             if (size != null && !size.isEmpty() && !size.matches("[sml]")) return AgentResult.failure("bad_args", "size is s, m or l");
-            shot = a.widgetSnapshot(appId, command.string("widget"), size == null || size.isEmpty() ? null : size, darks, 5_000);
+            String face = command.string("face");
+            if (face != null && face.isEmpty()) face = null;
+            shot = a.widgetSnapshot(appId, command.string("widget"), size == null || size.isEmpty() ? null : size, darks, face, 5_000);
+            if (shot != null && face != null && !shot.report.has("error")) shot.report.addProperty("face", face);
         }
         if (shot == null) return AgentResult.failure("unsupported", "this Relay cannot render " + command.action);
         if (shot.report.has("error")) {
@@ -1017,6 +1026,43 @@ public final class AgentSession implements PluginEvents.Listener {
         result.extra.addProperty("app", appId);
         result.extra.addProperty("version", cached);
         return result;
+    }
+
+    /**
+     * {@code relevance_explain} and {@code relevance_snapshot} (relevance SPEC.md §8): bot-only, about the bot's own
+     * targets (the plugin checked; {@code args.bot} names it). Flat answers; nothing is written. A lane thread.
+     */
+    private AgentResult relevanceResult(AgentCommand command) {
+        AgentHost.Apps a = apps;
+        if (a == null || !a.supportsRelevance()) return AgentResult.failure("unsupported", "this Relay has no relevance engine");
+        JsonObject args = command.args != null ? command.args.deepCopy() : new JsonObject();
+        if (!args.has("bot") && command.botUserId != null) args.addProperty("bot", command.botUserId);
+        if (command.action.equals("relevance_explain")) {
+            JsonObject out = a.relevanceExplain(args);
+            if (out == null) return AgentResult.failure("unsupported", "this Relay cannot explain relevance");
+            boolean ok = out.has("ok") && out.get("ok").getAsBoolean();
+            AgentResult r = ok ? AgentResult.ok("explained " + args.get("target") + " (nothing was written)")
+                    : AgentResult.failure(out.has("error") ? out.get("error").getAsString() : "failed", out.has("detail") ? out.get("detail").getAsString() : "relevance_explain failed");
+            for (Map.Entry<String, com.google.gson.JsonElement> e : out.entrySet()) if (!e.getKey().equals("ok")) r.extra.add(e.getKey(), e.getValue());
+            return r;
+        }
+        AgentHost.Snapshot shot = a.relevanceSnapshot(args, 15_000);
+        if (shot == null) return AgentResult.failure("unsupported", "this Relay cannot render a relevance snapshot");
+        if (shot.report.has("error") && !(shot.report.has("ok") && shot.report.get("ok").getAsBoolean())) {
+            return AgentResult.failure(shot.report.get("error").getAsString(), shot.report.has("detail") ? shot.report.get("detail").getAsString() : "relevance_snapshot failed");
+        }
+        AgentResult r = shot.png != null ? AgentResult.ok("composed the " + args.get("surface") + " offscreen (nothing shown, nothing written)")
+                : AgentResult.failure("render_failed", "nothing rendered");
+        if (shot.png != null) {
+            r.imageJpeg = shot.png;
+            r.imageMime = "image/png";
+            JsonArray size = new JsonArray();
+            size.add(shot.width);
+            size.add(shot.height);
+            r.extra.add("image_size", size);
+        }
+        for (Map.Entry<String, com.google.gson.JsonElement> e : shot.report.entrySet()) if (!e.getKey().equals("ok")) r.extra.add(e.getKey(), e.getValue());
+        return r;
     }
 
     /** Session thread: this device holds a live page of the task. */
@@ -1130,6 +1176,13 @@ public final class AgentSession implements PluginEvents.Listener {
         JsonArray features = body.has("features") ? body.getAsJsonArray("features") : new JsonArray();
         features.add("widget_snapshot");
         features.add("app_snapshot");
+        AgentHost.Apps host = apps;
+        if (host != null && host.supportsRelevance()) {
+            // The relevance engine's verification commands (relevance SPEC.md §8).
+            features.add("relevance_explain");
+            features.add("relevance_snapshot");
+            features.add("widget_snapshot_face");
+        }
         body.add("features", features);
         byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
         long started = clock.elapsedMs();

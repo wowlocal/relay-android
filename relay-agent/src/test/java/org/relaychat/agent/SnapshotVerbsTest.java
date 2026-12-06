@@ -33,7 +33,7 @@ public class SnapshotVerbsTest {
 
     static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 1, 2, 3};
 
-    static final class Apps extends AppVerbsTest.Apps {
+    static class Apps extends AppVerbsTest.Apps {
         final AtomicInteger widgetCalls = new AtomicInteger();
         final AtomicInteger pageCalls = new AtomicInteger();
         volatile String lastWidget, lastSize, lastPath;

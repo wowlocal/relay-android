@@ -40,6 +40,9 @@ public final class AppTileView extends View {
     private String badge;
     private float pressed;
     private boolean iconHidden;
+    /** Always Show on this device: {@link PinMark} at the icon's top-trailing corner. */
+    private boolean pinned;
+    private int pinRing;
 
     public AppTileView(Context context, GridItem item) {
         super(context);
@@ -184,6 +187,7 @@ public final class AppTileView extends View {
         float w = getWidth();
         RectF icon = iconRect();
         if (!iconHidden) drawIcon(canvas, icon, 1f - 0.08f * pressed, (int) (255 * (1f - 0.15f * pressed)));
+
         if (badge != null) {
             String text = badge.toUpperCase(java.util.Locale.ROOT);
             float tw = badgePaint.measureText(text) + dp(10);
@@ -194,6 +198,13 @@ public final class AppTileView extends View {
             canvas.drawRoundRect(rect, dp(8), dp(8), badgeFill);
             Paint.FontMetrics fm = badgePaint.getFontMetrics();
             canvas.drawText(text, rect.centerX(), rect.centerY() - (fm.ascent + fm.descent) / 2f, badgePaint);
+        }
+        if (pinned && !iconHidden) {
+            // Always Show's pin straddles the icon's top-trailing corner as the badge does (its centre 2 dp inside the
+            // corner, a ring in the background colour); just leading of the badge on the same edge when one shows.
+            float cx = badge != null ? rect.left - dp(2) - dp(9) : icon.right - dp(2);
+            float cy = icon.top + dp(2);
+            PinMark.drawOnCorner(canvas, cx + dp(2), cy - dp(2), dp(9), dp(2), pinRing, dp(1.5f));
         }
         float y = icon.bottom + dp(6);
         CharSequence shown = TextUtils.ellipsize(name, namePaint, w + dp(12), TextUtils.TruncateAt.END);
@@ -221,6 +232,26 @@ public final class AppTileView extends View {
     }
 
     /** The morph flies this icon's picture: the icon hides meanwhile (its name and status stay). */
+    /** The person pinned the app on this device (Always Show): the pin at the icon's top-trailing corner, as widgets. */
+    public void setPinned(boolean pinned) {
+        if (this.pinned == pinned) return;
+        this.pinned = pinned;
+        String d = String.valueOf(getContentDescription() != null ? getContentDescription() : "").replace(", always shown", "");
+        setContentDescription(pinned ? d + ", always shown" : d);
+        invalidate();
+    }
+
+    public boolean isPinned() {
+        return pinned;
+    }
+
+    /** The pin's ring: the colour behind the tiles (the tab's background). */
+    public void setPinRing(int color) {
+        if (pinRing == color) return;
+        pinRing = color;
+        invalidate();
+    }
+
     public void setIconHidden(boolean hidden) {
         if (iconHidden != hidden) {
             iconHidden = hidden;

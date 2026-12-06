@@ -39,6 +39,8 @@ public final class WidgetCellView extends FrameLayout {
     public final GridItem item;
     public final WidgetTileView tile;
     private final TextView badge;
+    /** Always Show (relevance design §5.2): a small pin glyph in the glass's top-left corner. */
+    private final PinGlyph pin;
     private final float density;
     private float glassW, glassH;
     private boolean interactive;
@@ -84,6 +86,10 @@ public final class WidgetCellView extends FrameLayout {
         badge.setVisibility(GONE);
         badge.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         addView(badge);
+        pin = new PinGlyph(context);
+        pin.setVisibility(GONE);
+        pin.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addView(pin);
         setClickable(true);
     }
 
@@ -110,6 +116,16 @@ public final class WidgetCellView extends FrameLayout {
         requestLayout();
     }
 
+    /** The person pinned the widget on this device (Always Show). */
+    public void setPinned(boolean pinned) {
+        pin.setVisibility(pinned ? VISIBLE : GONE);
+        setContentDescription(String.valueOf(getContentDescription()).replace(", always shown", "") + (pinned ? ", always shown" : ""));
+    }
+
+    public boolean isPinned() {
+        return pin.getVisibility() == VISIBLE;
+    }
+
     public boolean isFresh() {
         return badge.getVisibility() == VISIBLE;
     }
@@ -126,6 +142,7 @@ public final class WidgetCellView extends FrameLayout {
         int gh = glassH > 0 ? Math.round(glassH) : w;
         tile.measure(MeasureSpec.makeMeasureSpec(gw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(gh, MeasureSpec.EXACTLY));
         badge.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), MeasureSpec.makeMeasureSpec(dp(16), MeasureSpec.EXACTLY));
+        pin.measure(MeasureSpec.makeMeasureSpec(PinGlyph.box(density), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(PinGlyph.box(density), MeasureSpec.EXACTLY));
         setMeasuredDimension(w, h);
     }
 
@@ -138,6 +155,44 @@ public final class WidgetCellView extends FrameLayout {
         int bw = Math.max(dp(16), badge.getMeasuredWidth());
         int bx = left + gw - bw + dp(6);
         badge.layout(bx, -dp(6), bx + bw, -dp(6) + dp(16));
+        // Always Show's pin straddles the glass's top-trailing corner as the NEW badge does (its centre 2 dp inside the
+        // corner, a ring in the background colour); just leading of the badge on the same edge when that shows.
+        int box = PinGlyph.box(density);
+        int cx = badge.getVisibility() == VISIBLE ? bx - dp(2) - dp(9) : left + gw - dp(2);
+        int cy = dp(2);
+        pin.layout(cx - box / 2, cy - box / 2, cx - box / 2 + box, cy - box / 2 + box);
+    }
+
+    /** Always Show's mark ({@link PinMark}: the same on Hub and Apps tiles), an 18 dp disc in a 1.5 dp background ring. */
+    static final class PinGlyph extends android.view.View {
+        private final android.graphics.Paint ring = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        PinGlyph(Context c) {
+            super(c);
+            ring.setColor(0);
+        }
+
+        /** The view's side: the disc (18 dp) and its ring (1.5 dp each side). */
+        static int box(float density) {
+            return Math.round(21f * density);
+        }
+
+        void setRing(int color) {
+            ring.setColor(color);
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas canvas) {
+            float w = getWidth(), h = getHeight(), d = getResources().getDisplayMetrics().density;
+            // The view is centred on the pin; drawOnCorner takes the corner 2 dp out from that centre.
+            PinMark.drawOnCorner(canvas, w / 2f + 2f * d, h / 2f - 2f * d, 9f * d, 2f * d, ring.getColor(), 1.5f * d);
+        }
+    }
+
+    /** The pin's ring: the colour behind the tiles (the tab's background). */
+    public void setPinRing(int color) {
+        pin.setRing(color);
     }
 
     /** The glass's rect in this cell (the morph's source, taps). */

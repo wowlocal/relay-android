@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Relay for Android: the main tab bar Chats · Threads · Mentions · Settings · Profile, e2e against the local Mattermost.
+"""Relay for Android: the main tab bar Chats · Activity · Settings · Profile + the round Apps button, e2e against the local
+Mattermost. Since the navigation redesign (docs relay-nav-activity-hub.md) Threads and Mentions are the Activity tab's
+segments: "the Threads tab" below means Activity ▸ Threads (a tap on Activity, then the segment), likewise Mentions.
 
 Run from the repo root (debug APK built, emulator up, local Mattermost on :8065):
 
@@ -38,9 +40,10 @@ from test_a4_live import Rest, wait_until, read_app_file  # noqa: E402
 from test_a7a_threads_links import ui_state, has_text  # noqa: E402
 
 PROBE = "[relay-e2e tabs]"
-# Apps (bot apps, docs/relay/AGENT-BROWSER.md §4.12) is the sixth tab since the Agent Browser port (phase 4).
-LABELS = ("Chats", "Threads", "Mentions", "Apps", "Settings", "Profile", "Contacts", "Calls")
-BAR = ["Chats", "Threads", "Mentions", "Apps", "Settings", "Profile"]
+# Nav (docs relay-nav-activity-hub.md §1): Chats · Activity · Settings · Profile; Apps is the round button after the bar.
+LABELS = ("Chats", "Activity", "Threads", "Mentions", "Apps", "Settings", "Profile", "Contacts", "Calls")
+BAR = ["Chats", "Activity", "Settings", "Profile"]
+SEGMENTS = {"Threads": "threads", "Mentions": "mentions"}
 
 
 def shot(d, name):
@@ -62,6 +65,8 @@ def tabs_state(d):
     for line in read_app_file(d, "relay-tabs.txt").splitlines():
         parts = line.split("\t")
         state[parts[0]] = parts[1:] if len(parts) > 2 else (parts[1] if len(parts) > 1 else "")
+    if state.get("page") == "RelayActivityTab" and state.get("activity_page"):
+        state["page"] = state["activity_page"]  # the Activity tab's selected segment page
     return state
 
 
@@ -100,6 +105,15 @@ def bar(d, nodes=None):
 
 
 def tap_tab(d, label, wait=2.0):
+    if label in SEGMENTS:
+        # Activity ▸ Threads / Mentions: a tap on Activity, then the segment (DEBUG_NAV segment) when another one shows.
+        if not tap_tab(d, "Activity", wait=1.5):
+            return False
+        st = tabs_state(d)
+        if st.get("segment") != SEGMENTS[label]:
+            d.broadcast("org.relaychat.DEBUG_NAV", op="segment", id=SEGMENTS[label], rid="tabs")
+        time.sleep(wait)
+        return True
     for _ in range(3):
         _, tabs = bar(d)
         node = next((n for n in tabs if n.text == label), None)
@@ -238,11 +252,12 @@ def main():
         h = screen_height(d)
         nodes = d.dump()
         labels, _ = bar(d, nodes)
-        check.ok("tab bar: Chats · Threads · Mentions · Apps · Settings · Profile", labels == BAR, str(labels))
+        check.ok("tab bar: Chats · Activity · Settings · Profile", labels == BAR, str(labels))
+        check.ok("the round Apps button after the bar", any(n.desc.startswith("Apps") and n.bounds[1] > h * 0.8 for n in nodes))
         header_threads = [n for n in nodes if (n.desc.startswith("Threads") or n.text == "Threads") and n.bounds[3] < h * 0.8]
         check.ok("chat list header has no Threads button", not header_threads, str(header_threads))
-        threads_tab = next((n for n in nodes if n.desc.startswith("Threads") and n.bounds[1] > h * 0.8), None)
-        check.ok("Threads tab reads its badge (\"Threads, N unread\" or \"Threads\")", threads_tab is not None, repr(threads_tab))
+        threads_tab = next((n for n in nodes if n.desc.startswith("Activity") and n.bounds[1] > h * 0.8), None)
+        check.ok("Activity tab reads its badge (\"Activity, N unread\" or \"Activity\")", threads_tab is not None, repr(threads_tab))
         shot(d, "chats")
 
         tap_tab(d, "Settings")
@@ -284,8 +299,7 @@ def main():
         app = set(thread_rows(st))
         check.ok("Threads rows = the server's followed threads of the team", app == rest and root["id"] in app,
                  "missing=%s extra=%s" % (sorted(rest - app)[:5], sorted(app - rest)[:5]))
-        team_tab = d.find(desc="Design")
-        check.ok("team tabs in the Threads header", team_tab is not None and d.find(desc="Engineering") is not None)
+        check.ok("the team switch is a menu button in the Activity header (Threads)", d.find(desc="Team") is not None)
         shot(d, "threads")
 
         # MARK: 3. Live badge, row → thread, back.
@@ -295,14 +309,14 @@ def main():
         st = wait_until(lambda: (lambda s: s if badge_count(s) == b0 + 1 else None)(tabs_state(d)), timeout=20)
         check.ok("bob's reply raises the Threads badge live (+1)", st is not None, "before %d after %s" % (b0, tabs_state(d).get("badge")))
         st = st or tabs_state(d)
-        check.ok("the tab's description carries the badge", st.get("badge", "-") in (st.get("threads_desc") or ""), str(st.get("threads_desc")))
+        check.ok("the tab's description carries the badge (threads + mentions)", st.get("activity_badge", "-") in (st.get("threads_desc") or ""), str(st.get("threads_desc")))
         st = wait_until(lambda: (lambda s: s if thread_rows(s).get(root["id"], (0, 0))[0] >= 1 else None)(tabs_state(d)), timeout=10) or st
         check.ok("the row shows the new reply live", thread_rows(st).get(root["id"], (0, 0))[0] >= 1, str(thread_rows(st).get(root["id"])))
         post(bob, sandbox["id"], "@%s please look %d" % (alice.me["username"], t0), root["id"])
         st = wait_until(lambda: (lambda s: s if (s.get("badge") or "").startswith("@") else None)(tabs_state(d)), timeout=20)
         check.ok("an @alice reply puts \"@\" in front of the badge", st is not None, str(tabs_state(d).get("badge")))
-        desc = next((n.desc for n in d.dump() if n.desc.startswith("Threads,")), "")
-        check.ok("Threads tab reads \"Threads, @N unread\"", re.match(r"Threads, @\d+ unread", desc) is not None, desc)
+        desc = next((n.desc for n in d.dump() if n.desc.startswith("Activity,")), "")
+        check.ok("Activity tab reads \"Activity, @N unread\"", re.match(r"Activity, @\d+ unread", desc) is not None, desc)
         shot(d, "threads-badge")
 
         row = wait_until(lambda: d.find(text="tabs thread root %d" % t0, contains=True), timeout=10)
@@ -333,13 +347,13 @@ def main():
         time.sleep(8)  # the mention's heads-up notification goes first
         shot(d, "mentions")
         # The rows are drawn cells (no text nodes): tap the first one, under the header (the new mention is first).
-        title = d.find(text="Recent Mentions")
+        title = d.find(text="Activity")
         node = title if st is not None and title is not None else None
         if node:
             m = re.findall(r"(\d+)", d.shell("wm density"))
             density = int(m[-1]) / 160.0 if m else 2.0
             for _ in range(2):  # a live reload of the list can swallow a tap
-                d.tap(title.center[0], title.bounds[3] + int(52 * density))
+                d.tap(title.center[0], title.bounds[3] + int((52 + 46) * density))  # under the header and the segment strip
                 time.sleep(3.5)
                 ui = ui_state(d)
                 if ui["fragment"] == "ChatActivity":
@@ -427,7 +441,7 @@ def main():
             bob_teams = [t["id"] for t in bob.get("/users/me/teams")]
             want = expected_badge(bob, bob_teams)
             st = wait_until(lambda: (lambda s: s if s.get("badge") == want else None)(tabs_state(d)), timeout=20) or tabs_state(d)
-            check.ok("bob's account: the Threads badge is bob's", st.get("badge") == want and want in (st.get("threads_desc") or "") + "-",
+            check.ok("bob's account: the Threads badge is bob's", st.get("badge") == want,
                      "app %s / %s, server %s" % (st.get("badge"), st.get("threads_desc"), want))
             tap_tab(d, "Chats")
             tap_folder(d, "Engineering")

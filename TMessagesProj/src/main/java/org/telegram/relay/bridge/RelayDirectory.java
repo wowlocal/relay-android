@@ -328,11 +328,8 @@ final class RelayDirectory {
 
     /** The mention badge: channels only (every DM/GM post counts as a mention in Mattermost, so iOS shows none there). */
     static int mentionCount(Snapshot snapshot, Channel channel, ChannelMember member) {
-        if (member == null || channel.isDirect() || channel.isGroup()) {
-            return 0;
-        }
-        long count = snapshot.collapsedThreads ? member.mentionCountRoot : member.mentionCount;
-        return (int) Math.max(0, Math.min(Integer.MAX_VALUE, count));
+        // Nav (Activity tab, docs relay-nav-activity-hub.md §2.1): the same rule sums the Mentions badge.
+        return org.telegram.relay.mattermost.model.MentionTotals.channelMentions(channel, member, snapshot.collapsedThreads);
     }
 
     /** Channels of the snapshot sorted by id (stable iteration). */

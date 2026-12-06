@@ -143,7 +143,8 @@
   const relay = window.relay || {};
   const opens = W.opens !== false;
   const noOpen = 'relay.widget.open: this widget does not open its app (relay.json page: false / opens: false)';
-  relay.widget = {
+  // Merged into the bridge's relay.widget (it holds relevance, onRelevance, snooze, dismiss, done).
+  relay.widget = Object.assign(relay.widget || {}, {
     id: W.id, size: W.size, interactive: !!W.interactive, opens: opens,
     ready: () => { requestAnimationFrame(() => requestAnimationFrame(() => report('signal'))); },
     onRefresh: (fn) => { if (typeof fn === 'function') window.__relayRefresh.push(fn); },
@@ -152,7 +153,7 @@
       if (!opens) { console.warn(noOpen); return; }
       post({type: 'widget-open', path: path == null ? W.open : String(path)});
     }
-  };
+  });
   const controls = 'a, button, input, select, textarea, label, summary, [data-relay-action], [role=button], [onclick], [contenteditable]';
   const onClick = (e) => {
     const t = e.target && e.target.closest ? e.target.closest(controls) : null;

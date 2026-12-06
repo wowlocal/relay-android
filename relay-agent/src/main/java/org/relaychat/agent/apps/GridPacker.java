@@ -46,18 +46,43 @@ public final class GridPacker {
     }
 
     public static List<Placement> pack(List<GridItem> items, int columns) {
+        return pack(items, columns, 0);
+    }
+
+    /** {@link #pack(int[][], int, int)} over grid items. */
+    public static List<Placement> pack(List<GridItem> items, int columns, int front) {
         int[][] spans = new int[items.size()][];
         for (int i = 0; i < items.size(); i++) {
             spans[i] = new int[]{items.get(i).columns(), items.get(i).rows()};
         }
-        return pack(spans, columns);
+        return pack(spans, columns, front);
     }
 
     /** {@code spans[i] = {columns, rows}}. */
     public static List<Placement> pack(int[][] spans, int columns) {
+        return pack(spans, columns, 0);
+    }
+
+    /**
+     * {@code front}: the leading items (relevance design §2.5: the Browser, a leading run of pinned tiles and the
+     * promoted tiles). An item after the front is never placed in a row above the top row of the front's highest widget
+     * (or of its last tile when it has no widget), so no icon is back-filled above a promoted M on the first rows; from
+     * that row on first-fit back-fills as iOS does, so the cells beside the Browser and a promoted S fill up. 0: plain
+     * first-fit.
+     */
+    public static List<Placement> pack(int[][] spans, int columns, int front) {
         List<boolean[]> occupied = new ArrayList<boolean[]>();
         List<Placement> result = new ArrayList<Placement>();
-        for (int[] span : spans) {
+        int floorRow = -1;
+        for (int i = 0; i < spans.length; i++) {
+            int[] span = spans[i];
+            if (i == front && front > 0 && !result.isEmpty()) {
+                floorRow = result.get(result.size() - 1).row;
+                for (int k = 0; k < result.size(); k++) {
+                    Placement p = result.get(k);
+                    if (p.columns > 1 || p.rows > 1) floorRow = Math.min(floorRow, p.row);
+                }
+            }
             int w = Math.min(span[0], columns);
             int h = Math.max(1, span[1]);
             // Where a tile of this width may start.
@@ -65,6 +90,7 @@ public final class GridPacker {
             Placement placed = null;
             for (int row = 0; placed == null; row++) {
                 for (int column = 0; column + w <= columns; column += step) {
+                    if (row < floorRow) continue;
                     if (free(occupied, columns, column, row, w, h)) {
                         placed = new Placement(column, row, w, h);
                         break;

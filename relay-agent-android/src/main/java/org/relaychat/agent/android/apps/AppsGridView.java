@@ -47,6 +47,15 @@ public final class AppsGridView extends ViewGroup {
         requestLayout();
     }
 
+    /** The leading items nothing may be packed ahead of (the Browser, leading pins, promoted tiles); 0: none. */
+    private int front;
+
+    public void setFront(int front) {
+        if (this.front == front) return;
+        this.front = front;
+        requestLayout();
+    }
+
     public List<View> tiles() {
         return new ArrayList<View>(tiles);
     }
@@ -107,7 +116,7 @@ public final class AppsGridView extends ViewGroup {
         int width = MeasureSpec.getSize(widthMeasureSpec);
         float widthDp = width / density;
         metrics = new GridPacker.Metrics(Math.max(320f, widthDp) - GridPacker.Metrics.GUTTER * 2f);
-        placements = GridPacker.pack(items, metrics.columns);
+        placements = GridPacker.pack(items, metrics.columns, front);
         int rows = 0;
         for (GridPacker.Placement p : placements) rows = Math.max(rows, p.row + p.rows);
         for (int i = 0; i < tiles.size() && i < placements.size(); i++) {

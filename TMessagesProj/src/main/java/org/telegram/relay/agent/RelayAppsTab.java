@@ -79,6 +79,16 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
     private LinearLayout column;
     private TextView statusLabel;
     private TextView emptyLabel;
+    /** "3 hidden for now ›" under the grid (relevance design §5.1), only when something is hidden. */
+    private TextView hiddenLabel;
+    /**
+     * The relevance composition (design §2.5) is made when the tab appears (and after the person's own relevance
+     * action), then held while the tab is on screen: verdicts never move tiles under the person's eyes (§5.3).
+     */
+    private boolean relevanceFresh = true;
+    private org.relaychat.agent.relevance.RelevanceAccount.AppsTab relevancePlan;
+    /** A shown item's key → the stored layout's item (the composition may show a widget at another size). */
+    private final Map<String, GridItem> layoutItemOf = new HashMap<String, GridItem>();
     private AppsGridView grid;
     private View titleTouch;
     /** The grid's views by item (kept across rebuilds: a widget's web view must not leave the window). */
@@ -103,6 +113,8 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
     private final Map<String, RectF> lastRects = new HashMap<String, RectF>();
     /** The app expanded in place (docs relay-apps-layout.md), while it is up. */
     private RelayAppCard card;
+    /** nav: the card's owner for this tab (RelayAppCard.ownerOf), kept for the way back after a hand-off. */
+    Object cardOwner;
     /** A tile's long-press menu is up (a bot's new layout waits). */
     private boolean menuShown;
     /** What the sync was last told: a card, a morph or a menu is up. */
@@ -247,7 +259,16 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         emptyLabel.setVisibility(View.GONE);
         column.addView(emptyLabel, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 32, 40, 32, 0));
 
+        hiddenLabel = new TextView(context);
+        hiddenLabel.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        hiddenLabel.setGravity(Gravity.CENTER);
+        hiddenLabel.setPadding(dp(16), dp(12), dp(16), dp(12));
+        hiddenLabel.setVisibility(View.GONE);
+        hiddenLabel.setOnClickListener(v -> showHiddenSheet());
+        column.addView(hiddenLabel, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 4, 16, 24));
+
         contentView.addView(scrollView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        org.telegram.relay.hub.RelayHubPull.attach(scrollView, this); // nav §5.1: a pull on the grid opens the Hub
         // The header ("Apps"): the glass helper adds it only over a list, so it goes in here, over the grid.
         org.telegram.messenger.AndroidUtilities.removeFromParent(simpleActionBar);
         simpleActionBar.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, resourceProvider));
@@ -306,6 +327,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         super.onResume();
         shown = true;
         visible = this;
+        relevanceFresh = true; // the tab appears: verdicts apply now (design §5.3)
         RelayApps apps = apps();
         if (apps != null) {
             apps.pullSoon("tab");
@@ -401,6 +423,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         // The shown order: widgets first when the applied revision says so (docs relay-apps-layout.md §2b).
         List<GridItem> list = benchItems != null ? new ArrayList<GridItem>(benchItems) : layout != null ? layout.displayItems() : new ArrayList<GridItem>();
         if (!list.contains(GridItem.BROWSER)) list.add(0, GridItem.BROWSER);
+        if (apps != null && benchItems == null) list = composeRelevance(apps, layout, list);
         boolean backdropChanged = updateBackdrop(apps, list, bg);
         long now = System.currentTimeMillis();
         int appCount = 0;
@@ -428,6 +451,9 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
                     cell.tile.setTag(Boolean.valueOf(dark));
                 }
                 cell.setListener(cellListener);
+                cell.setPinRing(bg);
+                cell.setPinned(apps != null && benchItems == null && apps.relevance.person.pinned("apps",
+                        org.relaychat.agent.relevance.RelevanceAccount.key(item)));
                 cell.tile.setMorphHidden(item.equals(morphHidden));
                 if (existing != cell || cell.tile.key == null) toDisplay.add(cell);
                 items.add(item);
@@ -446,6 +472,8 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
                 // A widget-only app's icon is only here when none of its widgets is (the fallback): a tap brings them back.
                 final boolean fallback = layout != null && !layout.hasPage(item.app);
                 tile.configure(app, benchItems != null ? null : apps.sync.badge(app.id), text, secondary, now);
+                tile.setPinRing(bg);
+                tile.setPinned(benchItems == null && apps.relevance.person.pinned("apps", org.relaychat.agent.relevance.RelevanceAccount.key(item)));
                 tile.setOnClickListener(v -> openItem(item, null));
                 tile.setOnLongClickListener(v -> {
                     if (benchItems == null) showMenu(v, app.id);
@@ -470,6 +498,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         views.putAll(kept);
         order.clear();
         order.addAll(next);
+        grid.setFront(relevanceFront(items));
         grid.setTiles(items, next);
         if (!toDisplay.isEmpty() && apps != null) {
             final List<WidgetCellView> cells = toDisplay;
@@ -500,6 +529,290 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         statusLabel.setText("Offline · apps open from this device");
         statusLabel.setTextColor(0xFFFF9500);
         statusLabel.setVisibility(offline ? View.VISIBLE : View.GONE);
+        int hiddenCount = relevancePlan != null && benchItems == null ? relevancePlan.hidden.size() : 0;
+        hiddenLabel.setTextColor(secondary);
+        hiddenLabel.setText(hiddenCount + " hidden for now ›");
+        hiddenLabel.setVisibility(hiddenCount > 0 ? View.VISIBLE : View.GONE);
+    }
+
+    // MARK: Relevance (design §2.5, §5)
+
+    /**
+     * The stored layout's items as relevance shows them: hidden tiles leave, promoted ones go to the front, demoted ones
+     * to the end, sizes follow the verdict. The plan is made when the tab appears; while it is on screen, items new since
+     * then keep their layout place and nothing else moves. A failure shows the layout as it is (fail open).
+     */
+    private List<GridItem> composeRelevance(RelayApps apps, LayoutState layout, List<GridItem> list) {
+        layoutItemOf.clear();
+        for (GridItem it : list) layoutItemOf.put(org.relaychat.agent.relevance.RelevanceAccount.key(it), it);
+        if (relevanceFresh && relevancePlan != null) {
+            // The tab appeared: the plan is made on the apps lane (the engine never runs on the main thread once there is
+            // a plan) and applied in one step when it is ready; meanwhile the last plan stands.
+            requestPlan(apps, layout, new ArrayList<GridItem>(list));
+            relevanceFresh = false;
+        }
+        if (relevancePlan == null) {
+            Map<String, String> bots = new HashMap<String, String>(), names = new HashMap<String, String>();
+            Map<String, List<AppManifest.Widget>> widgets = new HashMap<String, List<AppManifest.Widget>>();
+            for (GridItem it : list) {
+                if (it.app == null || bots.containsKey(it.app)) continue;
+                AppSummary a = apps.sync.app(it.app);
+                bots.put(it.app, a != null && a.botUserId != null ? a.botUserId : it.app);
+                names.put(it.app, a != null ? a.name : it.app);
+                if (layout != null) widgets.put(it.app, layout.widgets(it.app));
+            }
+            android.content.res.Configuration config = getParentActivity() != null ? getParentActivity().getResources().getConfiguration()
+                    : org.telegram.messenger.ApplicationLoader.applicationContext.getResources().getConfiguration();
+            boolean tablet = RelayApps.largestDisplaySmallestWidthDp(config) >= 600;
+            try {
+                relevancePlan = apps.relevance.composeApps(list, bots, names, widgets, tablet);
+            } catch (RuntimeException e) {
+                android.util.Log.w("RelayAppsTab", "relevance compose failed: " + e);
+                relevancePlan = null;
+                return list;
+            }
+            relevanceFresh = false;
+        }
+        org.relaychat.agent.relevance.RelevanceAccount.AppsTab plan = relevancePlan;
+        Map<String, Integer> rank = new HashMap<String, Integer>();
+        for (int i = 0; i < plan.items.size(); i++) rank.put(org.relaychat.agent.relevance.RelevanceAccount.key(plan.items.get(i)), i);
+        java.util.Set<String> hidden = new java.util.HashSet<String>();
+        for (org.relaychat.agent.relevance.RelevanceCompose.Hidden h : plan.hidden) hidden.add(h.key);
+        List<GridItem> kept = new ArrayList<GridItem>();
+        for (GridItem it : list) if (!hidden.contains(org.relaychat.agent.relevance.RelevanceAccount.key(it))) kept.add(it);
+        List<GridItem> inPlan = new ArrayList<GridItem>();
+        for (GridItem it : kept) if (rank.containsKey(org.relaychat.agent.relevance.RelevanceAccount.key(it))) inPlan.add(it);
+        java.util.Collections.sort(inPlan, (a, b) -> Integer.compare(rank.get(org.relaychat.agent.relevance.RelevanceAccount.key(a)),
+                rank.get(org.relaychat.agent.relevance.RelevanceAccount.key(b))));
+        List<GridItem> out = new ArrayList<GridItem>(inPlan);
+        for (int i = 0; i < kept.size(); i++) {
+            GridItem it = kept.get(i);
+            if (!rank.containsKey(org.relaychat.agent.relevance.RelevanceAccount.key(it))) out.add(Math.min(i, out.size()), it);
+        }
+        for (int i = 0; i < out.size(); i++) {
+            GridItem it = out.get(i);
+            AppManifest.Size size = plan.sizes.get(org.relaychat.agent.relevance.RelevanceAccount.key(it));
+            if (it.type == GridItem.Type.WIDGET && size != null) out.set(i, GridItem.widget(it.app, it.widget, size));
+        }
+        return out;
+    }
+
+    private boolean planRequested;
+
+    /** Makes the relevance plan on the apps lane and applies it on the main thread (one refresh). */
+    private void requestPlan(final RelayApps apps, final LayoutState layout, final List<GridItem> list) {
+        if (planRequested) return;
+        planRequested = true;
+        final Map<String, String> bots = new HashMap<String, String>(), names = new HashMap<String, String>();
+        final Map<String, List<AppManifest.Widget>> widgets = new HashMap<String, List<AppManifest.Widget>>();
+        for (GridItem it : list) {
+            if (it.app == null || bots.containsKey(it.app)) continue;
+            AppSummary a = apps.sync.app(it.app);
+            bots.put(it.app, a != null && a.botUserId != null ? a.botUserId : it.app);
+            names.put(it.app, a != null ? a.name : it.app);
+            if (layout != null) widgets.put(it.app, layout.widgets(it.app));
+        }
+        android.content.res.Configuration config = getParentActivity() != null ? getParentActivity().getResources().getConfiguration()
+                : org.telegram.messenger.ApplicationLoader.applicationContext.getResources().getConfiguration();
+        final boolean tablet = RelayApps.largestDisplaySmallestWidthDp(config) >= 600;
+        apps.onLane(() -> {
+            org.relaychat.agent.relevance.RelevanceAccount.AppsTab plan = null;
+            try {
+                plan = apps.relevance.composeApps(list, bots, names, widgets, tablet);
+            } catch (RuntimeException e) {
+                android.util.Log.w("RelayAppsTab", "relevance compose failed: " + e);
+            }
+            final org.relaychat.agent.relevance.RelevanceAccount.AppsTab made = plan;
+            AndroidUtilities.runOnUIThread(() -> {
+                planRequested = false;
+                if (made != null) relevancePlan = made;
+                refresh();
+            });
+        });
+    }
+
+    /**
+     * The grid's front (design §2.5): up to and including the last promoted tile, so no icon is packed ahead of a promoted
+     * tile; 0 when nothing is promoted (plain packing).
+     */
+    private int relevanceFront(List<GridItem> items) {
+        org.relaychat.agent.relevance.RelevanceAccount.AppsTab plan = relevancePlan;
+        if (plan == null || benchItems != null) return 0;
+        int front = 0;
+        for (int i = 0; i < items.size(); i++) {
+            org.relaychat.agent.relevance.RelevanceCompose.AppsTile t = plan.tiles.get(org.relaychat.agent.relevance.RelevanceAccount.key(items.get(i)));
+            if (t != null && t.promoted) front = i + 1;
+        }
+        return front;
+    }
+
+    /** The stored layout's item for a shown one (layout actions: Move to Top, Size). */
+    private GridItem layoutItem(GridItem shown) {
+        GridItem it = layoutItemOf.get(org.relaychat.agent.relevance.RelevanceAccount.key(shown));
+        return it != null ? it : shown;
+    }
+
+    /** A relevance action of the person: it applies at once (their own action is expected, design §5.3). */
+    private void relevanceAction(final RelayApps apps, final Runnable onLane) {
+        apps.onLane(() -> {
+            onLane.run();
+            AndroidUtilities.runOnUIThread(() -> {
+                relevanceFresh = true;
+                refresh();
+            });
+        });
+    }
+
+    /** The tile menu's relevance items (design §5.2): the reason, Always Show, Hide for Now ▸, Show Less Like This. */
+    private void relevanceMenu(final ItemOptions menu, final RelayApps apps, final GridItem item) {
+        final String key = org.relaychat.agent.relevance.RelevanceAccount.key(item);
+        AppSummary app = apps.sync.app(item.app);
+        final org.relaychat.agent.relevance.RelevanceEngine.Target target = org.relaychat.agent.relevance.RelevanceAccount.target(item,
+                app != null && app.botUserId != null ? app.botUserId : item.app, app != null ? app.name : item.app);
+        org.relaychat.agent.relevance.Relex.Verdict v = relevancePlan != null ? relevancePlan.verdicts.get(key) : null;
+        if (v != null && v.reason != null && v.show && ("rule".equals(v.by) || "pin".equals(v.by))) menu.addText("Shown: " + v.reason, 13);
+        final boolean pinned = apps.relevance.person.pinned("apps", key);
+        menu.add(org.telegram.messenger.R.drawable.msg_pin, pinned ? "Stop Always Showing" : "Always Show", () -> relevanceAction(apps, () -> {
+            if (pinned) apps.relevance.person.unpin("apps", key);
+            else apps.relevance.person.pin("apps", key);
+        }));
+        final ItemOptions sub = menu.makeSwipeback();
+        sub.add(org.telegram.messenger.R.drawable.ic_ab_back, "Back", menu::closeSwipeback);
+        sub.addGap();
+        sub.add("1 Hour", () -> {
+            menu.dismiss();
+            relevanceAction(apps, () -> apps.relevance.engine.snooze(target, apps.relevance.clock.wallMs() + 3_600_000L));
+        });
+        sub.add("Until Tomorrow", () -> {
+            menu.dismiss();
+            relevanceAction(apps, () -> apps.relevance.engine.snooze(target, apps.relevance.person.tomorrowMorning(apps.relevance.clock.wallMs())));
+        });
+        sub.add("A Week", () -> {
+            menu.dismiss();
+            relevanceAction(apps, () -> apps.relevance.engine.snooze(target, apps.relevance.clock.wallMs() + 7 * 86_400_000L));
+        });
+        menu.add(org.telegram.messenger.R.drawable.msg_mute, "Hide for Now", () -> menu.openSwipeback(sub));
+        if (item.type == GridItem.Type.WIDGET && apps.relevance.person.lessLevel(key) < org.relaychat.agent.relevance.RelevancePerson.MAX_LESS) {
+            menu.add(org.telegram.messenger.R.drawable.msg_report, "Show Less Like This", () -> relevanceAction(apps, () -> apps.relevance.person.showLess(key)));
+        }
+    }
+
+    /** "Hidden for now" (design §5.1): each row's reason and return; Show Now, Always Show, End Snooze. */
+    /**
+     * "Hidden for Now" (relevance design §5.1, as iOS): a bottom sheet with each hidden tile's picture, name and bot, the
+     * reason and when it really comes back; Show Now, Always Show, End Snooze, Open; Suggestions on Top at the bottom.
+     */
+    void showHiddenSheet() {
+        final RelayApps apps = apps();
+        final org.relaychat.agent.relevance.RelevanceAccount.AppsTab plan = relevancePlan;
+        if (apps == null || plan == null || getParentActivity() == null) return;
+        long now = apps.relevance.clock.wallMs();
+        boolean is24h = android.text.format.DateFormat.is24HourFormat(getParentActivity());
+        java.util.TimeZone zone = java.util.TimeZone.getDefault();
+        List<RelayAppsHiddenSheet.Row> rows = new ArrayList<RelayAppsHiddenSheet.Row>();
+        for (org.relaychat.agent.relevance.RelevanceCompose.Hidden h : plan.hidden) {
+            GridItem it = layoutItemOf.get(h.key);
+            AppSummary a = it != null ? apps.sync.app(it.app) : null;
+            AppManifest.Widget w = it != null && it.type == GridItem.Type.WIDGET ? apps.sync.layout().widget(it.app, it.widget) : null;
+            String appName = a != null ? a.name : it != null ? it.app : h.key;
+            String title = w != null ? w.name : appName;
+            String botName = a != null ? a.botName() : null;
+            String bot = a == null ? null : w != null && !appName.equals(w.name) && !appName.equals(botName) ? appName + " · " + botName : botName;
+            String glyph = a != null && a.icon != null && !a.icon.isEmpty() ? a.icon : appName.isEmpty() ? "?" : appName.substring(0, 1).toUpperCase(java.util.Locale.ROOT);
+            int color = org.relaychat.agent.android.apps.AppTileView.color(a != null ? a.color : null, it != null ? it.app : h.key);
+            String back = org.relaychat.agent.relevance.RelevanceBack.label(plan.backAt.get(h.key), now, zone, is24h, h.reason);
+            rows.add(new RelayAppsHiddenSheet.Row(h.key, title, bot, h.reason, back, "snooze".equals(h.by), color, glyph, w != null));
+        }
+        final boolean on = apps.relevance.suggestionsOnTop();
+        hiddenSheet = new RelayAppsHiddenSheet(getParentActivity(), rows, on, new RelayAppsHiddenSheet.Listener() {
+            @Override
+            public void onAction(String key, RelayAppsHiddenSheet.Action action) {
+                hiddenAction(apps, key, action);
+            }
+
+            @Override
+            public void onSuggestionsOnTop(boolean value) {
+                relevanceAction(apps, () -> apps.relevance.setSuggestionsOnTop(value));
+            }
+        });
+        showDialog(hiddenSheet);
+    }
+
+    /** The sheet shown now (the debug remote acts through it); null when closed. */
+    RelayAppsHiddenSheet hiddenSheet;
+
+    /** A Hidden for Now row's action (the sheet's buttons and the debug remote). */
+    void hiddenAction(final RelayApps apps, String key, RelayAppsHiddenSheet.Action action) {
+        final String k = key;
+        switch (action) {
+            case SHOW_NOW:
+                relevanceAction(apps, () -> apps.relevance.person.showNow(k));
+                break;
+            case ALWAYS_SHOW:
+                relevanceAction(apps, () -> apps.relevance.person.pin("apps", k));
+                break;
+            case END_SNOOZE: {
+                final org.relaychat.agent.relevance.RelevanceEngine.Target t = org.relaychat.agent.relevance.RelevanceAccount.parseTarget(k);
+                if (t != null) relevanceAction(apps, () -> apps.relevance.engine.endSnooze(t));
+                break;
+            }
+            case OPEN: {
+                GridItem it = layoutItemOf.get(k);
+                if (it != null) openItem(it, null);
+                break;
+            }
+        }
+    }
+
+    /** Debug remote: the plan as the tab shows it. */
+    JsonObject debugRelevance() {
+        JsonObject o = new JsonObject();
+        org.relaychat.agent.relevance.RelevanceAccount.AppsTab plan = relevancePlan;
+        JsonArray items = new JsonArray();
+        JsonArray hidden = new JsonArray();
+        if (plan != null) {
+            for (GridItem it : plan.items) {
+                String k = org.relaychat.agent.relevance.RelevanceAccount.key(it);
+                JsonObject x = new JsonObject();
+                x.addProperty("key", k);
+                org.relaychat.agent.relevance.RelevanceCompose.AppsTile t = plan.tiles.get(k);
+                if (t != null) {
+                    x.addProperty("size", t.size);
+                    x.addProperty("priority", t.priority);
+                    x.addProperty("pinned", t.pinned);
+                    x.addProperty("promoted", t.promoted);
+                    x.addProperty("demoted", t.demoted);
+                    x.addProperty("reason", t.reason);
+                }
+                items.add(x);
+            }
+            for (org.relaychat.agent.relevance.RelevanceCompose.Hidden h : plan.hidden) {
+                JsonObject x = new JsonObject();
+                x.addProperty("key", h.key);
+                x.addProperty("reason", h.reason);
+                x.addProperty("until", h.until);
+                x.addProperty("by", h.by);
+                Long backAt = plan.backAt.get(h.key);
+                x.addProperty("back_at", backAt);
+                RelayApps apps = apps();
+                if (apps != null && getParentActivity() != null) {
+                    x.addProperty("back", org.relaychat.agent.relevance.RelevanceBack.label(backAt, apps.relevance.clock.wallMs(),
+                            java.util.TimeZone.getDefault(), android.text.format.DateFormat.is24HourFormat(getParentActivity()), h.reason));
+                }
+                hidden.add(x);
+            }
+        }
+        o.add("items", items);
+        o.add("hidden", hidden);
+        o.addProperty("fresh", relevanceFresh);
+        o.addProperty("pending", planRequested);
+        return o;
+    }
+
+    /** Debug remote: compose again now (as if the tab appeared). */
+    void debugRecompose() {
+        relevanceFresh = true;
+        refresh();
     }
 
     /** The static backdrop from the first apps' colours, rendered once per theme, size and colours. True when it changed. */
@@ -577,6 +890,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         public void onTap(WidgetCellView cell) {
             RelayApps apps = apps();
             AppManifest.Widget spec = apps != null ? specOf(apps, cell.item, apps.sync.layout()) : null;
+            if (apps != null && benchItems == null && cell.item.type == GridItem.Type.WIDGET) apps.noteWidgetUsed(cell.item.app, cell.item.widget); // nav: launcher recents
             if (spec != null && !spec.opens) {
                 if (benchItems == null) apps.tappedWithoutOpen(cell.item.app, cell.item.widget);
                 return;
@@ -930,6 +1244,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         // Tap Opens ▸ (apps with a page) and Move to Top (docs relay-apps-layout.md).
         if (layout.hasPage(appId)) tapOpensMenu(menu, apps, appId, true);
         moveMenu(menu, apps, layout, GridItem.app(appId));
+        relevanceMenu(menu, apps, GridItem.app(appId));
         appChildren(menu, apps, app);
         showTileMenu(menu);
     }
@@ -972,12 +1287,12 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
     void showWidgetMenu(WidgetCellView cell) {
         final RelayApps apps = apps();
         if (apps == null) return;
-        final GridItem item = cell.item;
+        final GridItem item = layoutItem(cell.item);
         final AppSummary app = apps.sync.app(item.app);
         final LayoutState layout = apps.sync.layout();
         final AppManifest.Widget spec = layout.widget(item.app, item.widget);
         if (app == null || spec == null) return;
-        final ItemOptions menu = ItemOptions.makeOptions(this, cell.tile, true).addText(spec.name + " · " + app.name + " · by " + app.botName(), 13);
+        final ItemOptions menu = ItemOptions.makeOptions(this, cell.tile, true).addText(RelayAppsLauncher.named(spec.name, app.name) + " · by " + app.botName(), 13);
         // The app's icon is hidden (§21): the widget's menu opens the app at its root as the icon would, and shows the icon.
         final boolean iconHidden = layout.canShowIcon(item.app);
         if (iconHidden) {
@@ -998,6 +1313,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         // Tap Opens ▸ for a widget that opens its app; Move to Top (docs relay-apps-layout.md).
         if (spec.opens) tapOpensMenu(menu, apps, item.app, false);
         moveMenu(menu, apps, layout, item);
+        relevanceMenu(menu, apps, item);
         menu.add(org.telegram.messenger.R.drawable.msg_remove, "Remove Widget", () -> apps.onLane(() -> apps.sync.removeWidget(item.app, item.widget)));
         if (iconHidden) {
             menu.add(org.telegram.messenger.R.drawable.msg_archive_show, "Show Icon", () -> apps.onLane(() -> apps.sync.setIconChoice(item.app, true)));
