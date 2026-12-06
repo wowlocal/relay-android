@@ -2804,6 +2804,11 @@ public final class AgentSession implements PluginEvents.Listener {
         public final List<String[]> interrupted = new ArrayList<String[]>();
         /** Claimed by this device, not started: the plugin re-targets them. */
         public final List<String> released = new ArrayList<String>();
+        /**
+         * Task key → its eval grant at the commit (the wire's {@code sites[].tasks[].eval}): the same rule the device
+         * uses to run the bot's code without asking, and the origins the person allowed the bot.
+         */
+        public final Map<String, org.relaychat.agent.cloud.CloudWire.EvalGrant> eval = new HashMap<String, org.relaychat.agent.cloud.CloudWire.EvalGrant>();
     }
 
     /**
@@ -2827,6 +2832,9 @@ public final class AgentSession implements PluginEvents.Listener {
                     }
                     t.queue.clear();
                     if (t.running != null) parts.interrupted.add(new String[]{t.running.id, "executing"});
+                    // Evaluated before anything changes (the bot still holds the page here).
+                    parts.eval.put(key, new org.relaychat.agent.cloud.CloudWire.EvalGrant(
+                            EvalGrants.isTrusted(t.botKey, allowedBots, effectivePermissions()), evalGrants.sites(t.botKey)));
                     note("cloud: " + key + " committed (" + parts.released.size() + " released, " + parts.interrupted.size() + " interrupted)");
                 }
                 updatePresence();

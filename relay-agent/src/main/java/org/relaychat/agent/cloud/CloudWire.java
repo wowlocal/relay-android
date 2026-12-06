@@ -389,17 +389,46 @@ public final class CloudWire {
 
     // MARK: Hide and open
 
+    /**
+     * What a committed task's bot may run without asking, as the phone decided it (relay-cloud-wire.md, the commit):
+     * {@code trusted} (Always Allow, the bot still holds a page, not stopped or ask-next) or the {@code origins} the
+     * person allowed it. The cloud runs {@code eval} only within it and answers anything else {@code needs_person}.
+     */
+    public static final class EvalGrant {
+        public final boolean trusted;
+        public final List<String> origins;
+
+        public EvalGrant(boolean trusted, List<String> origins) {
+            this.trusted = trusted;
+            this.origins = origins != null ? new ArrayList<String>(origins) : new ArrayList<String>();
+        }
+
+        public JsonObject encode() {
+            JsonObject o = new JsonObject();
+            o.addProperty("trusted", trusted);
+            o.add("origins", CloudJson.array(origins));
+            return o;
+        }
+    }
+
     public static final class CommitTask {
         public final String bot;
         public final String task;
         public final String title;
         public final String url;
+        /** The task's eval grant; null: none sent (the cloud asks). */
+        public final EvalGrant eval;
 
         public CommitTask(String bot, String task, String title, String url) {
+            this(bot, task, title, url, null);
+        }
+
+        public CommitTask(String bot, String task, String title, String url, EvalGrant eval) {
             this.bot = bot;
             this.task = task;
             this.title = title != null ? title : "";
             this.url = url != null ? url : "";
+            this.eval = eval;
         }
     }
 
@@ -431,6 +460,7 @@ public final class CloudWire {
                 task.addProperty("task", t.task);
                 task.addProperty("title", t.title);
                 task.addProperty("url", t.url);
+                if (t.eval != null) task.add("eval", t.eval.encode());
                 tasks.add(task);
             }
             site.add("tasks", tasks);

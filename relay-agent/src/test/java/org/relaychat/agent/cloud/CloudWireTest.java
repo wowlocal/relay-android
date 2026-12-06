@@ -97,6 +97,17 @@ public class CloudWireTest {
         assertEquals("{\"device_id\":\"d1\",\"hide_at\":99,\"sites\":[{\"site\":\"github.com\",\"tasks\":[{\"bot\":\"b\",\"task\":\"pr\",\"title\":\"PR 12\",\"url\":\"https://github.com/x\"}]}],"
                 + "\"interrupted\":[{\"id\":\"c1\",\"phase\":\"executing\"}],\"released\":[\"c2\"]}", commit.toString());
         assertEquals("{\"device_id\":\"d1\",\"sites\":[\"a.com\"]}", CloudWire.unfenceRequest("d1", Collections.singletonList("a.com")).toString());
+        // Each task carries its eval grant (relay-cloud-wire.md, the commit); a task without one carries none (it asks).
+        Map<String, List<CloudWire.CommitTask>> withEval = new LinkedHashMap<String, List<CloudWire.CommitTask>>();
+        withEval.put("github.com", Arrays.asList(
+                new CloudWire.CommitTask("b", "pr", "PR 12", "https://github.com/x", new CloudWire.EvalGrant(false, Arrays.asList("https://github.com", "https://gist.github.com"))),
+                new CloudWire.CommitTask("b2", "t", "", "https://github.com/y", new CloudWire.EvalGrant(true, null)),
+                new CloudWire.CommitTask("b3", "u", "", "https://github.com/z")));
+        JsonObject body = CloudWire.commitRequest("d1", 99, withEval, null, null);
+        com.google.gson.JsonArray tasks = body.getAsJsonArray("sites").get(0).getAsJsonObject().getAsJsonArray("tasks");
+        assertEquals("{\"trusted\":false,\"origins\":[\"https://github.com\",\"https://gist.github.com\"]}", tasks.get(0).getAsJsonObject().get("eval").toString());
+        assertEquals("{\"trusted\":true,\"origins\":[]}", tasks.get(1).getAsJsonObject().get("eval").toString());
+        assertFalse(tasks.get(2).getAsJsonObject().has("eval"));
         assertEquals("{\"device_id\":\"d1\",\"site\":\"a.com\",\"reason\":\"idle\"}", CloudWire.bringBackRequest("d1", "a.com", "idle").toString());
         assertEquals("{\"bot\":\"b\",\"task\":\"t\"}", CloudWire.stopRequest("b", "t").toString());
     }

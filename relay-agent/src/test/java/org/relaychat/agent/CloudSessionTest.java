@@ -129,6 +129,11 @@ public class CloudSessionTest {
         assertTrue(facts.get(0).livePage);
         assertTrue(facts.get(0).busy);
         AgentSession.CloudCommitParts parts = d.session.cloudCommit(Collections.singletonList(FakePlugin.BOT + "/a"));
+        // Allowed once (not Always Allow), no site grant: the eval grant rides the commit, untrusted and with no origins.
+        CloudWire.EvalGrant grant = parts.eval.get(FakePlugin.BOT + "/a");
+        assertNotNull(grant);
+        assertFalse(grant.trusted);
+        assertTrue(grant.origins.isEmpty());
         assertEquals(Collections.singletonList(queued.id), parts.released);
         assertEquals(1, parts.interrupted.size());
         assertEquals(running.id, parts.interrupted.get(0)[0]);
@@ -147,6 +152,35 @@ public class CloudSessionTest {
         assertTrue(res.toString(), res.get("ok").getAsBoolean());
         FakePlugin.Record again = send(plugin, "a", "snapshot", null);
         assertTrue(result(again, 10_000).get("ok").getAsBoolean());
+    }
+
+    @Test
+    public void theCommitCarriesTheBotsEvalGrant() {
+        // A site grant ("Allow on This Site") of a bot allowed once.
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device d = device(plugin);
+        d.ui.evalAnswer = AgentHost.EvalAnswer.SITE;
+        assertTrue(result(send(plugin, "a", "open", "{\"url\":\"https://shop.example/a\"}"), 10_000).get("ok").getAsBoolean());
+        JsonObject ev = result(send(plugin, "a", "eval", "{\"code\":\"return 1\",\"purpose\":\"p\"}"), 10_000);
+        assertTrue(ev.toString(), ev.get("ok").getAsBoolean());
+        AgentSession.CloudCommitParts parts = d.session.cloudCommit(Collections.singletonList(FakePlugin.BOT + "/a"));
+        CloudWire.EvalGrant grant = parts.eval.get(FakePlugin.BOT + "/a");
+        assertFalse(grant.trusted);
+        assertEquals(Collections.singletonList("https://shop.example"), grant.origins);
+
+        // Always Allow: trusted while the bot holds its page.
+        FakePlugin plugin2 = new FakePlugin();
+        Fakes.Device d2 = device(plugin2);
+        d2.ui.answer = AgentHost.ConsentAnswer.ALWAYS;
+        assertTrue(result(send(plugin2, "a", "open", "{\"url\":\"https://shop.example/a\"}"), 10_000).get("ok").getAsBoolean());
+        CloudWire.EvalGrant trusted = d2.session.cloudCommit(Collections.singletonList(FakePlugin.BOT + "/a")).eval.get(FakePlugin.BOT + "/a");
+        assertTrue(trusted.trusted);
+        // The body the plugin gets.
+        java.util.Map<String, List<CloudWire.CommitTask>> sites = new java.util.LinkedHashMap<String, List<CloudWire.CommitTask>>();
+        sites.put("shop.example", Collections.singletonList(new CloudWire.CommitTask(FakePlugin.BOT, "a", "T a", "https://shop.example/a", grant)));
+        JsonObject task = CloudWire.commitRequest("d", 1, sites, null, null).getAsJsonArray("sites").get(0).getAsJsonObject()
+                .getAsJsonArray("tasks").get(0).getAsJsonObject();
+        assertEquals("{\"trusted\":false,\"origins\":[\"https://shop.example\"]}", task.get("eval").toString());
     }
 
     @Test

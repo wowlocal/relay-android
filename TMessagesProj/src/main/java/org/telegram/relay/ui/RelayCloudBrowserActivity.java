@@ -104,10 +104,12 @@ public class RelayCloudBrowserActivity extends UniversalFragment {
         items.add(UItem.asCheck(ID_SWITCH, "Cloud browser").setChecked(s.enabled).setEnabled(s.usable && !busy));
         items.add(UItem.asShadow((s.note != null ? s.note + ". " : "") + PARAGRAPH));
         items.add(UItem.asHeader("Engine"));
-        items.add(UItem.asRadio(ID_AUTO, "Automatic", "Standard, remembering sites that need Reliable").setChecked("auto".equals(s.tier)).setEnabled(s.usable));
+        // Plain radio rows (asRadio with a value draws the value over the title), the explanation below the group as
+        // on iOS.
+        items.add(UItem.asRadio(ID_AUTO, "Automatic").setChecked("auto".equals(s.tier)).setEnabled(s.usable));
         items.add(UItem.asRadio(ID_STANDARD, "Standard").setChecked("standard".equals(s.tier)).setEnabled(s.usable));
         items.add(UItem.asRadio(ID_RELIABLE, "Reliable").setChecked("reliable".equals(s.tier)).setEnabled(s.usable));
-        items.add(UItem.asShadow(null));
+        items.add(UItem.asShadow("Automatic uses Standard, and Reliable for a site that did not stay signed in on Standard before."));
         items.add(UItem.asButton(ID_STATUS, "Status", s.status));
         items.add(UItem.asShadow(null));
         items.add(UItem.asHeader("Sites kept on the phone"));

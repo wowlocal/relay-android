@@ -105,6 +105,12 @@ public final class EvalGrants {
         return origins != null && origins.contains(origin);
     }
 
+    /** The origins the person allowed {@code bot} ("Allow on This Site"), sorted; empty when none. */
+    public synchronized List<String> sites(String bot) {
+        Set<String> origins = siteGrants.get(bot);
+        return origins != null ? new ArrayList<String>(origins) : new ArrayList<String>();
+    }
+
     /** The bot's {@code close}: its grants end with its browser permission. */
     public synchronized void clearBot(String bot) {
         siteGrants.remove(bot);

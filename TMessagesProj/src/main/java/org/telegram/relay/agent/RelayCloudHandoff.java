@@ -558,7 +558,8 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         Map<String, List<CloudWire.CommitTask>> body = new LinkedHashMap<String, List<CloudWire.CommitTask>>();
         for (Map.Entry<String, List<AgentSession.CloudFacts>> e : sites.entrySet()) {
             List<CloudWire.CommitTask> tasks = new ArrayList<CloudWire.CommitTask>();
-            for (AgentSession.CloudFacts f : e.getValue()) tasks.add(new CloudWire.CommitTask(f.bot, f.task, f.title, f.url));
+            // Each task carries the bot's eval grant as the phone decided it (else every eval in the cloud asks).
+            for (AgentSession.CloudFacts f : e.getValue()) tasks.add(new CloudWire.CommitTask(f.bot, f.task, f.title, f.url, parts.eval.get(f.key)));
             body.put(e.getKey(), tasks);
         }
         List<CloudWire.Interrupted> interrupted = new ArrayList<CloudWire.Interrupted>();

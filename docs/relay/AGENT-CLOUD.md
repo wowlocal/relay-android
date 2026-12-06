@@ -65,6 +65,10 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
   the restored page gets the request card and a person-wait under that `id` (`AgentSession.cloudHandOver`); Done, I
   can't and Stop end it with `POST /v2/handovers/{id}/end`, which also clears it from the route. The pointed element
   (`index`) is not ringed yet (the restored page has no snapshot of the cloud's indexes).
+- **The eval grant rides the commit**: each task of `POST /v2/cloud/commit` carries `eval: {trusted, origins}`, taken
+  on the session thread at the commit (`EvalGrants.isTrusted`: Always Allow, the bot holds a page, not stopped or
+  ask-next; and the bot's "Allow on This Site" origins), so the cloud runs the bot's code within it instead of
+  answering `needs_person`.
 - **`hide_at`** is the commit time on Android (after the service's cap), and the 10 s takeover minimum counts from it.
 - **Known limit: cookies are read per URL.** WebView cannot list its jar, so a cookie of a host no longer "in play" is
   not seen, and its deletion is not synced.
