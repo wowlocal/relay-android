@@ -118,9 +118,17 @@ class Nav:
         out = self.d.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'", check=False)
         out = out.decode(errors="replace") if isinstance(out, bytes) else out
         focus = next((l.strip() for l in out.splitlines() if "mCurrentFocus" in l), "")
-        if not focus or "null" in focus.split("mCurrentFocus=")[-1][:6]:
+        win = focus.split("mCurrentFocus=")[-1]
+        if not focus or win.startswith("null"):
             return None
-        return None if relaye2e.PACKAGE in focus else focus
+        if relaye2e.PACKAGE in win:
+            return None
+        # Another app's activity window ("u0 com.android.permissioncontroller/…"), a system dialog or an ANR / crash
+        # window is foreign; Relay's own popups ("PopupWindow:…", the launcher, menus) carry no package.
+        system = ("permissioncontroller", "systemui", "Application Not Responding", "Application Error", "android/")
+        if "/" in win or any(x in win for x in system):
+            return focus
+        return None
 
     def shot(self, name, caption, step):
         if not self.shots:
