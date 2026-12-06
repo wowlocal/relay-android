@@ -138,6 +138,9 @@ final class RelayHandlers {
         map.put(TLRPC.TL_messages_deleteMessages.class, (bridge, account, req) -> RelayWrite.of(bridge, account).deleteMessages((TLRPC.TL_messages_deleteMessages) req));
         map.put(TLRPC.TL_channels_deleteMessages.class, (bridge, account, req) -> RelayWrite.of(bridge, account).deleteChannelMessages((TLRPC.TL_channels_deleteMessages) req));
         map.put(TLRPC.TL_messages_sendReaction.class, (bridge, account, req) -> RelayWrite.of(bridge, account).sendReaction((TLRPC.TL_messages_sendReaction) req));
+        // A chat widget's request to its bot → the plugin's widget queries (RelayWidgetQueries).
+        map.put(TLRPC.TL_messages_getBotWidgetQueryAnswer.class, (bridge, account, req) -> RelayWidgetQueries.answer(bridge, account, (TLRPC.TL_messages_getBotWidgetQueryAnswer) req));
+        map.put(TLRPC.TL_messages_getBotWidgetQueryAnswer_layer233.class, (bridge, account, req) -> RelayWidgetQueries.answer(bridge, account, (TLRPC.TL_messages_getBotWidgetQueryAnswer) req));
         map.put(TLRPC.TL_messages_forwardMessages.class, (bridge, account, req) -> RelayWrite.of(bridge, account).forwardMessages((TLRPC.TL_messages_forwardMessages) req));
         map.put(TLRPC.TL_messages_markDialogUnread.class, (bridge, account, req) -> RelayWrite.of(bridge, account).markDialogUnread((TLRPC.TL_messages_markDialogUnread) req));
         // Upload parts are buffered on disk (transfer pool); the file goes to Mattermost with sendMedia/uploadMedia.

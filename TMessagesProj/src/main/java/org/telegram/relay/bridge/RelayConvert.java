@@ -198,6 +198,13 @@ final class RelayConvert {
         }
 
         FileInfo file = layout.file(part);
+        if (file == null && part == layout.textPart && forwarded == null) {
+            TLRPC.TL_messageMediaWidget widget = widgetMedia(post, account);
+            if (widget != null) {
+                m.media = widget;
+                m.flags |= TLObject.FLAG_9;
+            }
+        }
         if (file != null) {
             m.media = files.media(file, date);
             markVoice(forwarded != null ? forwarded : post, layout, file, m.media);
@@ -256,6 +263,74 @@ final class RelayConvert {
             }
         }
         return m;
+    }
+
+    /**
+     * A bot's chat widget (iOS docs/relay-telegram-widgets.md §3.1): {@code props.relay_widget {v, html, width, height,
+     * public_data?, chat_data?, allow_queries}} on a post written by a bot account is drawn natively as Telegram's
+     * widget message ({@code messageMediaWidget}, Telegram-Android's own twidget renderer), the post's text as its
+     * caption. The payload is the HTML zlib-compressed at level 9, as Telegram's server sends it. A state edit arrives
+     * as {@code post_edited} and converts again. With {@code allow_queries} the widget's requests reach the bot
+     * ({@code can_query}; RelayWidgetQueries). Null when the post carries no valid widget.
+     */
+    static TLRPC.TL_messageMediaWidget widgetMedia(Post post, RelayAccount account) {
+        if (post.props == null || !post.props.has("relay_widget") || !post.props.get("relay_widget").isJsonObject()) {
+            return null;
+        }
+        // Who wrote it is the post's own user_id (iOS §3.1): the author's account decides when it is known; the
+        // server's from_bot prop only while the author is not cached yet.
+        org.telegram.relay.mattermost.model.User user = account != null ? account.cachedUser(post.userId) : null;
+        boolean bot = user != null ? user.isBot : post.isFromBot();
+        if (!bot) {
+            return null; // only bots' widgets render (Telegram's rule, as on iOS): a person's shows its caption
+        }
+        JsonObject w = post.props.getAsJsonObject("relay_widget");
+        String html = string(w, "html");
+        if (html == null || html.isEmpty() || html.length() > 32 * 1024 * 4) {
+            return null;
+        }
+        byte[] raw = html.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (raw.length > 32 * 1024) {
+            return null;
+        }
+        java.util.zip.Deflater deflater = new java.util.zip.Deflater(9);
+        deflater.setInput(raw);
+        deflater.finish();
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(raw.length / 2 + 64);
+        byte[] buf = new byte[8192];
+        while (!deflater.finished()) {
+            out.write(buf, 0, deflater.deflate(buf));
+        }
+        deflater.end();
+        TLRPC.TL_messageMediaWidget media = new TLRPC.TL_messageMediaWidget();
+        media.width = anchor(w, "width");
+        media.height = anchor(w, "height");
+        media.payload = out.toByteArray();
+        String publicData = string(w, "public_data");
+        if (publicData != null && !publicData.isEmpty()) {
+            media.public_data = publicData;
+            media.flags |= TLObject.FLAG_3;
+        }
+        String chatData = string(w, "chat_data");
+        if (chatData != null && !chatData.isEmpty()) {
+            media.chat_data = chatData;
+            media.flags |= TLObject.FLAG_4;
+        }
+        // Requests reach the bot through the plugin (RelayWidgetQueries) when the bot allowed them; a forward never
+        // shows a widget, so no copy can ask.
+        JsonElement allow = w.get("allow_queries");
+        media.can_query = allow != null && allow.isJsonPrimitive() && allow.getAsJsonPrimitive().isBoolean() && allow.getAsBoolean();
+        return media;
+    }
+
+    private static int anchor(JsonObject o, String key) {
+        try {
+            JsonElement e = o.get(key);
+            int v = e != null && e.isJsonPrimitive() ? e.getAsInt() : 0;
+            return Math.max(0, Math.min(v, 600));
+        } catch (RuntimeException e) {
+            return 0;
+        }
     }
 
     /**
