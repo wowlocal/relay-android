@@ -158,25 +158,16 @@ public final class WidgetCellView extends FrameLayout {
         pin.layout(left - dp(5), -dp(5), left - dp(5) + dp(18), -dp(5) + dp(18));
     }
 
-    /** A pin: a round head on a short needle, white on a dark disc. */
+    /** Always Show's mark ({@link PinMark}: the same on Hub and Apps tiles). */
     static final class PinGlyph extends android.view.View {
-        private final android.graphics.Paint disc = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        private final android.graphics.Paint mark = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-
         PinGlyph(Context c) {
             super(c);
-            disc.setColor(0xCC1C1C1E);
-            mark.setColor(0xFFFFFFFF);
-            mark.setStrokeCap(android.graphics.Paint.Cap.ROUND);
         }
 
         @Override
         protected void onDraw(android.graphics.Canvas canvas) {
-            float w = getWidth(), h = getHeight(), r = Math.min(w, h) / 2f;
-            canvas.drawCircle(w / 2f, h / 2f, r, disc);
-            mark.setStrokeWidth(r * 0.18f);
-            canvas.drawCircle(w / 2f + r * 0.18f, h / 2f - r * 0.18f, r * 0.30f, mark);
-            canvas.drawLine(w / 2f + r * 0.1f, h / 2f - r * 0.1f, w / 2f - r * 0.42f, h / 2f + r * 0.42f, mark);
+            float w = getWidth(), h = getHeight();
+            PinMark.draw(canvas, w / 2f, h / 2f, Math.min(w, h) / 2f);
         }
     }
 
