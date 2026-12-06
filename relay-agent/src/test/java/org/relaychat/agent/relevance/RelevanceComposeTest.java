@@ -489,4 +489,34 @@ public class RelevanceComposeTest {
         ctx.put("events", events);
         return ctx;
     }
+
+    static final List<String> M = Collections.singletonList("m");
+
+    @Test
+    public void hubBackFillPullsTheNextSmallTileIntoAHalfRowHole() {
+        // s(90) m(80) m(70) s(60) s(50): s60 comes up beside s90; m tiles never move; s50 stays (one hole, one move).
+        List<RelevanceCompose.HubItem> items = Arrays.asList(hub("a", "x", S, "s"), hub("b", "x", M, "m"), hub("c", "x", M, "m"),
+                hub("d", "y", S, "s"), hub("e", "y", S, "s"));
+        RelevanceCompose.HubOptions o = new RelevanceCompose.HubOptions();
+        o.capacity = 10;
+        Map<String, Relex.Verdict> vs = map("a", v(true, 90), "b", v(true, 80), "c", v(true, 70), "d", v(true, 60), "e", v(true, 50));
+        assertEquals(Arrays.asList("a", "d", "b", "c", "e"), RelevanceCompose.hub(items, vs, o).ids());
+        // Smart off: the person's order as it is.
+        o.smart = false;
+        assertEquals(Arrays.asList("a", "b", "c", "d", "e"), RelevanceCompose.hub(items, vs, o).ids());
+    }
+
+    @Test
+    public void hubBackFillNeverLiftsAnUnpinnedTileAboveAPin() {
+        // Pins p1 (s), p2 (m), p3 (s): p3 fills the hole after p1; then the unpinned s may not climb into the pins.
+        List<RelevanceCompose.HubItem> items = Arrays.asList(hub("p1", "x", S, "s").pinned(true), hub("p2", "x", M, "m").pinned(true),
+                hub("p3", "x", S, "s").pinned(true), hub("q", "y", S, "s").pinned(true), hub("w", "y", M, "m").pinned(true),
+                hub("a", "z", S, "s"));
+        RelevanceCompose.HubOptions o = new RelevanceCompose.HubOptions();
+        o.capacity = 10;
+        o.pinOrder = Arrays.asList("p1", "p2", "p3", "q", "w");
+        Map<String, Relex.Verdict> vs = map("a", v(true, 95));
+        // p1 p3 | p2 | q _ | w | a  — q's hole takes no unpinned a.
+        assertEquals(Arrays.asList("p1", "p3", "p2", "q", "w", "a"), RelevanceCompose.hub(items, vs, o).ids());
+    }
 }
