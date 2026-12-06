@@ -325,10 +325,11 @@ public final class RelayAppScreen extends BaseFragment {
             public void morphFade(float alpha) {
                 // The off-screen way back: the strip fades with the card (pass 9: it held the page's colour ~185 ms).
                 if (stage == null || getParentActivity() == null) return;
-                int target = pageNav(), below = belowNav();
-                if (target == 0 || below == 0) return;
-                // The card is centred and scaled, not over the strip: the strip is the dim (the card's alpha with it).
-                applyNav(stripBase());
+                // The card still covers the strip as it fades (centred, 0.85–1 of the screen): the page's colour at the
+                // card's alpha over the dim (pass 11: the dim alone snapped in while the app was still opaque).
+                int target = pageNav(), base = stripBase();
+                if (target == 0 || base == 0) return;
+                applyNav(androidx.core.graphics.ColorUtils.blendARGB(base, target, Math.max(0f, Math.min(1f, alpha))));
             }
 
             @Override
@@ -339,7 +340,12 @@ public final class RelayAppScreen extends BaseFragment {
                 int target = pageNav(), base = stripBase();
                 if (target == 0 || base == 0) return;
                 int nav = Math.max(1, AndroidUtilities.navigationBarHeight);
-                float f = Math.max(0f, Math.min(1f, (cardBottom - (stage.getHeight() - nav)) / nav));
+                // In window coordinates (pass 11: from the stage's own height the blend began ~24 px early).
+                int[] at = new int[2];
+                stage.getLocationInWindow(at);
+                View root = stage.getRootView();
+                float stripTop = (root != null ? root.getHeight() : stage.getHeight() + at[1]) - nav;
+                float f = Math.max(0f, Math.min(1f, (cardBottom + at[1] - stripTop) / nav));
                 // The dim over what shows through (as above the strip), then the page as the card's edge covers it.
                 applyNav(androidx.core.graphics.ColorUtils.blendARGB(base, target, f));
             }

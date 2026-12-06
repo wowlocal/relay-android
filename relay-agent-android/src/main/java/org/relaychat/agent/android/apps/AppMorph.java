@@ -75,6 +75,8 @@ public final class AppMorph {
          * flying picture ended in a dark band and a hard line).
          */
         public Bitmap restPicture;
+        /** The tile's background where the drawer's fade covers it (0: none): the card's plate near the slot. */
+        public int restPlate;
 
         public Source(RectF rect, Bitmap picture, float radius) {
             this(rect, picture, radius, null, 0);

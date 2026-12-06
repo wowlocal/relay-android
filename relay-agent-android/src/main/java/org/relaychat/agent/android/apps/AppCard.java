@@ -106,6 +106,7 @@ public final class AppCard extends FrameLayout {
     private final ImageView picture;
     /** The picture as it is at rest in the slot (the drawer's fade over it), over {@link #picture} near the slot only. */
     private final ImageView restPicture;
+    private int plate, restPlate;
     private ImageView handoff;
     private final GradientDrawable background = new GradientDrawable();
     private final AppMorph.Source source;
@@ -283,6 +284,8 @@ public final class AppCard extends FrameLayout {
         tileRadius = source.radius;
         // The tile's own background (pass 5, M2: the dark plate snapped from the tile's slate to black in one frame).
         background.setColor(source.plate != 0 ? source.plate : host.isDark() ? 0xFF000000 : 0xFFFFFFFF);
+        plate = source.plate;
+        restPlate = source.restPlate;
         reduced = motionReduced(getContext());
         host.setTileHidden(true);
         // Hidden while the tile's picture shows, even when the page was ready before the open (A-N4/M2): apply
@@ -583,6 +586,11 @@ public final class AppCard extends FrameLayout {
             picture.setAlpha(1f);
             content.setAlpha(0f);
         }
+        // Near the slot the card's plate is the faded tile's colour (pass 11: the plain plate showed as a lighter lip
+        // under the rest picture on the way back).
+        if (restPlate != 0 && plate != 0 && !scaleAway) {
+            background.setColor(blendColor(plate, restPlate, Math.max(0f, Math.min(1f, 1f - p / 0.35f))));
+        }
         // The slot's own look (the drawer's fade) only near the slot: gone over the first 20% of the flight (pass 8).
         if (restPicture.getDrawable() != null && picture.getVisibility() == VISIBLE) {
             restPicture.setImageMatrix(pictureMatrix);
@@ -598,6 +606,12 @@ public final class AppCard extends FrameLayout {
     }
 
     private final android.graphics.Matrix pictureMatrix = new android.graphics.Matrix();
+
+    private static int blendColor(int a, int b, float f) {
+        float g = 1f - f;
+        return 0xFF000000 | ((int) (((a >> 16) & 0xFF) * g + ((b >> 16) & 0xFF) * f) << 16)
+                | ((int) (((a >> 8) & 0xFF) * g + ((b >> 8) & 0xFF) * f) << 8) | (int) ((a & 0xFF) * g + (b & 0xFF) * f);
+    }
 
     /**
      * The picture over the card's visible part ({@code w} × {@code h} of the card's own px): one scale for both axes,
@@ -709,6 +723,8 @@ public final class AppCard extends FrameLayout {
             scaleAway = false;
             if (target.picture != null) picture.setImageBitmap(target.picture);
             restPicture.setImageBitmap(target.restPicture);
+            restPlate = target.restPlate;
+            plate = target.plate != 0 ? target.plate : plate;
             picture.setVisibility(target.picture != null || source.picture != null ? VISIBLE : GONE);
             // It lands on the tile's own background (M2: the landing plate was black where the tile is slate).
             if (target.plate != 0) background.setColor(target.plate);

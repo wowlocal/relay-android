@@ -1848,6 +1848,8 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 mask.setShader(new LinearGradient(0, top, 0, top + dp(24), 0x00000000, 0xFF000000, Shader.TileMode.CLAMP));
                 mc.drawRect(0, 0, rest.getWidth(), rest.getHeight(), mask);
                 src.restPicture = rest;
+                // The faded tile's own colour at its bottom (the card's plate there near the slot).
+                src.restPlate = rest.getPixel(rest.getWidth() / 2, rest.getHeight() - 1) | 0xFF000000;
             } else {
                 rest.recycle();
             }
