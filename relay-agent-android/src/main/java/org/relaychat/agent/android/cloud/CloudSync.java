@@ -699,7 +699,7 @@ public final class CloudSync {
                 boolean storage = forceStorage || full || wasDirty || changes == null
                         || CloudJson.num(changes, "storage", 0) > 0 || CloudJson.num(changes, "state", 0) > 0;
                 boolean big = full || bigDirty || (changes != null && CloudJson.num(changes, "big", 0) > 0);
-                final CloudSyncState.Snapshot snapshot = page.snapshot(storage || big, big, 10_000);
+                final CloudSyncState.Snapshot snapshot = page.snapshot(storage || big, big, forceStorage, 10_000);
                 final boolean readBig = big;
                 post(new Runnable() {
                     @Override

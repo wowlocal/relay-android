@@ -21,6 +21,7 @@ import com.google.gson.JsonPrimitive;
 
 import org.relaychat.agent.cloud.CloudJson;
 import org.relaychat.agent.cloud.CloudMerge;
+import org.relaychat.agent.cloud.CloudSignals;
 import org.relaychat.agent.cloud.CloudSite;
 import org.relaychat.agent.cloud.CloudSyncState;
 import org.relaychat.agent.cloud.CloudWire;
@@ -58,6 +59,11 @@ public final class CloudWebPage {
     private volatile boolean hooksInstalled;
     private final List<String> visitedHosts = Collections.synchronizedList(new ArrayList<String>());
     private final Set<String> knownHosts = Collections.synchronizedSet(new TreeSet<String>());
+    /** The last generic signals (phoneSignature) and when they were read: the script waits for the page's API calls to
+     * settle and reads its links and HTML, so it runs at most every 10 s, on a navigation, and for the commit's delta. */
+    private volatile JsonObject lastSignals;
+    private volatile long lastSignalsAt = -1;
+    static final long SIGNALS_EVERY_MS = 10_000;
 
     private CloudWebPage(WebView webView) {
         this.ref = new WeakReference<WebView>(webView);
@@ -149,6 +155,11 @@ public final class CloudWebPage {
      * page or did not answer within {@code timeoutMs}.
      */
     public CloudSyncState.Snapshot snapshot(boolean storage, boolean big, long timeoutMs) {
+        return snapshot(storage, big, false, timeoutMs);
+    }
+
+    /** As above; {@code freshSignals}: the phoneSignature is read now (the commit's last delta). */
+    public CloudSyncState.Snapshot snapshot(boolean storage, boolean big, boolean freshSignals, long timeoutMs) {
         final WebView w = ref.get();
         if (w == null) return null;
         String[] urlAndHistory = onMain(new Callable<String[]>() {
@@ -219,7 +230,19 @@ public final class CloudWebPage {
             s.misc.put("pageState", dump.has("pageState") ? dump.get("pageState") : JsonNull.INSTANCE);
             s.misc.put("observed", observed != null ? observed : new JsonObject());
             s.misc.put("history", CloudJson.array(history));
-            s.misc.put("phoneSignature", dump.has("signature") ? dump.get("signature") : JsonNull.INSTANCE);
+            // The signed-in check's signals, as the service computes them (its GENERIC_SIGNALS text): booleans and codes.
+            JsonObject sig = lastSignals;
+            long nowSig = SystemClock.elapsedRealtime();
+            if (sig == null || freshSignals || big || lastSignalsAt < 0 || nowSig - lastSignalsAt >= SIGNALS_EVERY_MS) {
+                JsonObject read = CloudSignals.phoneSignature(evalAsync(CloudScripts.transfer() + "\n" + CloudScripts.signals(), 5_000));
+                if (read != null) {
+                    sig = read;
+                    lastSignals = read;
+                    lastSignalsAt = nowSig;
+                }
+            }
+            if (sig == null) sig = CloudSignals.phoneSignature(dump.get("signature"));
+            s.misc.put("phoneSignature", sig != null ? sig : JsonNull.INSTANCE);
             JsonObject viewport = new JsonObject();
             viewport.addProperty("width", Integer.parseInt(urlAndHistory[1]));
             viewport.addProperty("height", Integer.parseInt(urlAndHistory[2]));

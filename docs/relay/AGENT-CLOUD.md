@@ -123,6 +123,13 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
   `wordpress_logged_in_*` (path /) and the `/wp-admin` auth cookie are collected, host-only, not Secure, and the take-back
   filter admits them. Neither the cookie scope nor the cleartext rule (which concerns the service's URL only) drops them.
 
+- **The signed-in check's phone side**: the `phoneSignature` the device syncs carries the service's generic signals
+  (`loginAffordance`, `logoutAffordance`, `signedOutText`, `authFailures`, `apiCalls`, `lastAuth`, `wall`) beside
+  transfer.js `pageSignature()`, computed by the service's own GENERIC_SIGNALS text (asset `cloud-signals.js`, as of
+  a3f6f10ab6) so every signal is compared again (strict). `CloudSignals.phoneSignature` keeps booleans, counts and the
+  codes (`ok`/`denied`, a listed wall marker) only. The script waits for the page's calls to settle and reads its links
+  and HTML, so it runs at most every 10 s, on a navigation, and for the commit's last delta.
+
 ## DEBUG remote (`org.relaychat.DEBUG_AGENT`)
 
 `cloud-state` (settings, routes, remote tasks, committed/fenced/kept, the sync's pages and log), `cloud-commit` (commit

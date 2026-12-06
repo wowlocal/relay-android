@@ -15,6 +15,7 @@ import java.security.SecureRandom;
 public final class CloudScripts {
     private static String transfer;
     private static String hooks;
+    private static String signals;
 
     private CloudScripts() {
     }
@@ -24,6 +25,7 @@ public final class CloudScripts {
         if (transfer != null) return;
         transfer = asset(context, "relay-agent/cloud-transfer.js");
         hooks = asset(context, "relay-agent/cloud-hooks.js");
+        signals = asset(context, "relay-agent/cloud-signals.js");
     }
 
     public static synchronized boolean configured() {
@@ -33,6 +35,14 @@ public final class CloudScripts {
     /** transfer.js, to be followed by statements of an async function body ({@code return await __relayT.dump(…)}). */
     public static synchronized String transfer() {
         return transfer != null ? transfer : "";
+    }
+
+    /**
+     * The signed-in check's generic signals (the service's GENERIC_SIGNALS text), to follow {@link #transfer} in an
+     * async function body; it returns the signature.
+     */
+    public static synchronized String signals() {
+        return signals != null ? signals : "return __relayT.pageSignature();";
     }
 
     /** The sync hooks under {@code name}. */
