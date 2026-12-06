@@ -434,6 +434,8 @@ def main(argv=None):
                     nav.remote("hub-unmute")
                 panel = wait_for(lambda: (lambda p: p if wid in [t.get("id") for t in p.get("tiles") or []] else None)(nav.hub().get("panel") or {}), 15) or {}
                 check.ok("Unmute (a real tap on the footer) brings the widget back", wid in [t.get("id") for t in panel.get("tiles") or []], json.dumps(panel)[:300])
+                # Move to Top pinned it (the Smart Hub): the pin goes with the widget, nothing is left for the person.
+                nav.remote("hub-person", id=wid, **{"do": "unpin"})
                 r = bot.run("remove", "--slug", slug_a)
                 gone = wait_for(lambda: (lambda h: h if wid not in (h.get("widgets") or []) else None)(nav.state().get("hub") or {}), 15)
                 check.ok("the bot removes its widget: gone from the Hub", bool(gone) and r.get("ok"), json.dumps(r)[:200])
