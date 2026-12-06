@@ -559,8 +559,10 @@ public final class AppCard extends FrameLayout {
             // Pass 6: the page goes first (p 0.75 → 0.45), the picture comes in just after it passes ~20% (p 0.55 →
             // 0.3): a short real cross-fade, both faint where they meet, never doubled text; the plate between them is
             // the tile's own colour.
+            // Pass 9: a faint overlap only (the page over p 0.75 → 0.45, the picture over 0.55 → 0.25: both about 17%
+            // where they cross): no text over text at strength, and no blank card frame between them.
             if (picture.getVisibility() == VISIBLE) {
-                picture.setAlpha(Math.max(0f, Math.min(1f, (0.55f - p) / 0.25f)));
+                picture.setAlpha(Math.max(0f, Math.min(1f, (0.55f - p) / 0.3f)));
                 content.setAlpha(Math.max(0f, Math.min(1f, (p - 0.45f) / 0.3f)));
             }
         } else if (!revealOnLoad) {
@@ -584,7 +586,8 @@ public final class AppCard extends FrameLayout {
         // The slot's own look (the drawer's fade) only near the slot: gone over the first 20% of the flight (pass 8).
         if (restPicture.getDrawable() != null && picture.getVisibility() == VISIBLE) {
             restPicture.setImageMatrix(pictureMatrix);
-            restPicture.setAlpha(picture.getAlpha() * Math.max(0f, Math.min(1f, 1f - p / 0.2f)));
+            // Only the last 10% of the way (pass 9: from 20% its hard edge showed as a band for ~140 ms).
+            restPicture.setAlpha(picture.getAlpha() * Math.max(0f, Math.min(1f, 1f - p / 0.1f)));
         } else {
             restPicture.setAlpha(0f);
         }

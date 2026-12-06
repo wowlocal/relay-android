@@ -241,6 +241,14 @@ public final class AppMorph {
              */
             default void morphFrame(float cardBottom, boolean closing) {
             }
+
+            /**
+             * Each frame of the off-screen way back (no tile: the card scales down and fades out over the screen below):
+             * {@code alpha} how much of the card still shows, so the strip goes back with it (pass 9: it stayed the page's
+             * colour until the end).
+             */
+            default void morphFade(float alpha) {
+            }
         }
 
         public final FrameLayout card;
@@ -572,6 +580,7 @@ public final class AppMorph {
                 float a = Math.max(0f, Math.min(1f, (p - 0.7f) / 0.3f));
                 card.setAlpha(a);
                 dim.setAlpha(a);
+                if (host != null) host.morphFade(a);
                 clipH = h;
                 radius = endRadius;
                 card.invalidateOutline();

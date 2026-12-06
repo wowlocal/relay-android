@@ -194,8 +194,16 @@ public final class RelayAppScreen extends BaseFragment {
         }
     }
 
+    /**
+     * The strip's colour before the card covers it: what showed there at the tap. The screen below draws edge to edge (the
+     * drawer's sheet, the tab's content show through the strip), so it is clear (its colour with no alpha) and the page's
+     * colour comes in over it (pass 9: an opaque strip of the below screen's colour snapped in at the tap).
+     */
     private int belowNav() {
-        if (belowNav == 0) belowNav = belowNavigationBarColor();
+        if (belowNav == 0) {
+            int c = belowNavigationBarColor();
+            belowNav = c != 0 ? (c & 0x00FFFFFF) | 0x01000000 : 0;
+        }
         return belowNav;
     }
 
@@ -293,6 +301,15 @@ public final class RelayAppScreen extends BaseFragment {
             @Override
             public int dimColor() {
                 return dimColor;
+            }
+
+            @Override
+            public void morphFade(float alpha) {
+                // The off-screen way back: the strip fades with the card (pass 9: it held the page's colour ~185 ms).
+                if (stage == null || getParentActivity() == null) return;
+                int target = pageNav(), below = belowNav();
+                if (target == 0 || below == 0) return;
+                applyNav(androidx.core.graphics.ColorUtils.blendARGB(below, target, Math.max(0f, Math.min(1f, alpha))));
             }
 
             @Override
