@@ -168,7 +168,9 @@ in-page pause not awaited. Now (`CloudCommitSequence`, JVM-tested):
 1. **fence**, awaited: every request answered 204, and the hooks' pause in place (`CloudFence.fenceAndWait`);
 2. **settle**: the hooks count fetch/XHR dispatched and not finished (held ones not); wait until none for 300 ms, at
    most 2 s;
-3. the **final delta**, storage and cookies (and fresh signals), acknowledged; the mirror saved;
+3. the **final delta**, storage and cookies (and fresh signals), all pages in parallel, each waiting for the service's
+   ack at most 2 s (`FINAL_DELTA_MS`); on no ack (the socket blackholed at the hide) the commit goes on: the shadow is
+   a little behind and the take-back's merge covers it, as on iOS. The mirror saved (the last acknowledged shadow);
 4. the **commit**.
 
 A refresh fired after the fence (`visibilitychange`) stays held on the phone.

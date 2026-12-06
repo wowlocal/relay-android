@@ -639,7 +639,8 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         List<String> keys = new ArrayList<String>();
         for (List<AgentSession.CloudFacts> list : sites.values()) for (AgentSession.CloudFacts f : list) keys.add(f.key);
         // The order of a commit (CloudCommitSequence; the lab's rotate case): fence (awaited), settle the page's
-        // fetch/XHR in flight (300 ms quiet, at most 2 s), the final delta with storage and cookies, then the commit.
+        // fetch/XHR in flight (300 ms quiet, at most 2 s), the final delta with storage and cookies (pages in parallel, the
+        // ack awaited at most 2 s: the commit never waits on the service), then the commit.
         final Map<String, Object[]> pageViews = views;
         final AgentSession.CloudCommitParts[] partsOut = new AgentSession.CloudCommitParts[1];
         final Map<String, List<AgentSession.CloudFacts>> siteFacts = sites;
@@ -670,17 +671,18 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
             }
 
             @Override
-            public void finalDelta(List<String> ks) {
-                // Storage and cookies (and fresh signals), acknowledged; the page's script runs, only its network is fenced.
-                for (String key : ks) sc.syncNow(key, true, 3_000);
-                for (String key : ks) {
-                    CloudSyncState.Mirror m = sc.mirror(key);
-                    if (m != null) keepMirror(key, m); // the base, saved at the commit
-                }
+            public boolean finalDelta(String key, long timeoutMs) {
+                // Storage and cookies (and fresh signals); the page's script runs, only its network is fenced. The ack is
+                // awaited at most timeoutMs: a socket down at the hide must not hold the commit.
+                return sc.syncNow(key, true, timeoutMs);
             }
 
             @Override
             public void commit(List<String> ks) {
+                for (String key : ks) {
+                    CloudSyncState.Mirror m = sc.mirror(key);
+                    if (m != null) keepMirror(key, m); // the base, saved at the commit (the last acknowledged shadow)
+                }
                 postCommit(siteFacts, ks, partsOut[0], why);
             }
         }, CLOCK);
