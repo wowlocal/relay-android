@@ -135,9 +135,8 @@ final class RelayRelevanceSnapshot {
             items.add(plan.draw.get(i).item);
             if (plan.draw.get(i).promoted) front = i + 1;
         }
-        final List<GridPacker.Placement> placements = GridPacker.pack(items, m.columns, front);
-        int rows = 0;
-        for (GridPacker.Placement p : placements) rows = Math.max(rows, p.row + p.rows);
+        final GridPacker.Layout grid = GridPacker.Layout.of(m, items, front);
+        final List<GridPacker.Placement> placements = grid.placements;
         // The bot's widgets first, off the main thread: each a fresh offscreen page with its verdict at `at`.
         final Map<Integer, Bitmap> shots = new HashMap<Integer, Bitmap>();
         WidgetTheme theme = apps.snapshotTheme(plan.dark);
@@ -154,7 +153,7 @@ final class RelayRelevanceSnapshot {
             if (shot.image != null) shots.put(i, shot.image);
         }
         final int width = Math.round(viewDp * s);
-        final int height = Math.round((PAD * 2 + rows * (GridPacker.Metrics.ICON_ROW_HEIGHT + GridPacker.Metrics.ROW_GAP)) * s);
+        final int height = Math.round((PAD * 2 + grid.height) * s);
         final long now = apps.relevance.clock.wallMs();
         return RelayMain.call(new Callable<Bitmap>() {
             @Override
@@ -167,7 +166,7 @@ final class RelayRelevanceSnapshot {
                 int text = plan.dark ? 0xFFFFFFFF : 0xFF000000;
                 for (int i = 0; i < plan.draw.size() && i < placements.size(); i++) {
                     RelevanceAccount.DrawTile d = plan.draw.get(i);
-                    float[] f = m.frame(placements.get(i), viewDp);
+                    float[] f = grid.frame(i, viewDp, d.item.type == GridItem.Type.WIDGET ? d.item.size : null);
                     RectF slot = new RectF(f[0] * s, (f[1] + PAD) * s, (f[0] + f[2]) * s, (f[1] + PAD + f[3]) * s);
                     if (d.item.type == GridItem.Type.WIDGET) {
                         float radius = GridPacker.Metrics.cornerRadius(d.item.size) * s;

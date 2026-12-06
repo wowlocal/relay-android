@@ -21,6 +21,7 @@ public final class AppsGridView extends ViewGroup {
     private final List<GridItem> items = new ArrayList<GridItem>();
     private List<GridPacker.Placement> placements = new ArrayList<GridPacker.Placement>();
     private GridPacker.Metrics metrics;
+    private GridPacker.Layout layout;
 
     public AppsGridView(Context context) {
         super(context);
@@ -89,8 +90,8 @@ public final class AppsGridView extends ViewGroup {
 
     /** The slot of item {@code index} in this view's coordinates (px), or null. */
     public android.graphics.Rect slotFrame(int index) {
-        if (metrics == null || index < 0 || index >= placements.size()) return null;
-        float[] f = metrics.frame(placements.get(index), getWidth() / density);
+        if (layout == null || index < 0 || index >= placements.size()) return null;
+        float[] f = layout.slot(index, getWidth() / density);
         int x = Math.round(f[0] * density);
         int y = Math.round(f[1] * density) + getPaddingTop();
         return new android.graphics.Rect(x, y, x + Math.round(f[2] * density), y + Math.round(f[3] * density));
@@ -111,20 +112,31 @@ public final class AppsGridView extends ViewGroup {
         return new android.graphics.Rect(left, slot.top, left + icon, slot.top + icon);
     }
 
+    /** A tile's frame (dp): a widget's glass at its slot's top, an icon's slot. */
+    private float[] frameOf(int i, float widthDp) {
+        GridItem item = i < items.size() ? items.get(i) : null;
+        return layout.frame(i, widthDp, item != null && item.type == GridItem.Type.WIDGET ? item.size : null);
+    }
+
+    /** The grid's rows (dp) for the debug state: tops and heights. */
+    public GridPacker.Layout layout() {
+        return layout;
+    }
+
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         int width = MeasureSpec.getSize(widthMeasureSpec);
         float widthDp = width / density;
         metrics = new GridPacker.Metrics(Math.max(320f, widthDp) - GridPacker.Metrics.GUTTER * 2f);
-        placements = GridPacker.pack(items, metrics.columns, front);
-        int rows = 0;
-        for (GridPacker.Placement p : placements) rows = Math.max(rows, p.row + p.rows);
+        // Rows sized to what they hold (the home screen's proportions: a widget is never taller than its glass).
+        layout = GridPacker.Layout.of(metrics, items, front);
+        placements = layout.placements;
         for (int i = 0; i < tiles.size() && i < placements.size(); i++) {
-            float[] f = metrics.frame(placements.get(i), widthDp);
+            float[] f = frameOf(i, widthDp);
             tiles.get(i).measure(MeasureSpec.makeMeasureSpec(Math.round(f[2] * density), MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(Math.round(f[3] * density), MeasureSpec.EXACTLY));
         }
-        float height = rows == 0 ? 0 : rows * (GridPacker.Metrics.ICON_ROW_HEIGHT + GridPacker.Metrics.ROW_GAP);
+        float height = placements.isEmpty() ? 0 : layout.height;
         setMeasuredDimension(width, Math.round(height * density) + getPaddingTop() + getPaddingBottom());
     }
 
@@ -132,7 +144,7 @@ public final class AppsGridView extends ViewGroup {
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         float widthDp = (r - l) / density;
         for (int i = 0; i < tiles.size() && i < placements.size(); i++) {
-            float[] f = metrics.frame(placements.get(i), widthDp);
+            float[] f = frameOf(i, widthDp);
             int x = Math.round(f[0] * density);
             int y = Math.round(f[1] * density) + getPaddingTop();
             View v = tiles.get(i);

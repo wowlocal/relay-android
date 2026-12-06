@@ -640,20 +640,13 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     private static final int ICON_ROW_DP = 104; // the icon, two lines of name
 
-    /** A widget tile's height: half the row at the Apps grid's S aspect. */
+    /**
+     * A widget tile's height: its width, the S widget's square (the home screen's proportions; owner 2026-12-06: the
+     * tiles had grown taller than wide once their names went).
+     */
     private int widgetHeightPx() {
         int w = (getWidth() > 0 ? getWidth() : container.getWidth()) - dp(10) * 2;
-        int col = w / 2 - dp(12);
-        int[] s = sGlass();
-        return s != null && s[0] > 0 ? Math.round(col * (s[1] / (float) s[0])) : Math.round(col * 1.2f);
-    }
-
-    private int[] sGlass() {
-        try {
-            return RelayApps.glassSizePx(AppManifest.Size.S);
-        } catch (RuntimeException e) {
-            return null;
-        }
+        return w / 2 - dp(12);
     }
 
     private void placeSheet(float y) {

@@ -782,6 +782,9 @@ public final class WidgetHost {
             if (image == null) return null;
             AppSummary app = summary(key.app);
             boolean stale = app != null && meta.staleFor(app.headVersion(), app.dataEtag != null ? app.dataEtag : "");
+            // A picture of another size (the tiles' proportions changed) is shown until it is re-rendered, never kept.
+            int[] px = env.glassSize(key.size);
+            if (px != null && meta.sizeDiffers(px[0], px[1])) stale = true;
             return new DiskPicture(image, stale);
         } catch (Exception ex) {
             return null;
