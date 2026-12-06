@@ -411,7 +411,9 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
 
     /** Rebuilds the grid from the layout (main thread), keeping the views of items that stay. */
     void refresh() {
-        if (grid == null) return;
+        // The tab's view can be gone while the grid is still held (after theme switches): an apps change arriving then
+        // crashed in new WidgetCellView(fragmentView.getContext()) (seen on the device, 2026-12-06).
+        if (grid == null || fragmentView == null) return;
         final RelayApps apps = apps();
         int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourceProvider);
         int secondary = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourceProvider);
