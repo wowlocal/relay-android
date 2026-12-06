@@ -589,7 +589,9 @@ public final class AppCard extends FrameLayout {
         // Near the slot the card's plate is the faded tile's colour (pass 11: the plain plate showed as a lighter lip
         // under the rest picture on the way back).
         if (restPlate != 0 && plate != 0 && !scaleAway) {
-            background.setColor(blendColor(plate, restPlate, Math.max(0f, Math.min(1f, 1f - p / 0.35f))));
+            // On the rest picture's own timing (the last 10%): the plate matches the picture's bottom above it at every
+            // frame (on 0.35 it led the picture and showed as a darker band under the clean one).
+            background.setColor(blendColor(plate, restPlate, Math.max(0f, Math.min(1f, 1f - p / 0.1f))));
         }
         // The slot's own look (the drawer's fade) only near the slot: gone over the first 20% of the flight (pass 8).
         if (restPicture.getDrawable() != null && picture.getVisibility() == VISIBLE) {
