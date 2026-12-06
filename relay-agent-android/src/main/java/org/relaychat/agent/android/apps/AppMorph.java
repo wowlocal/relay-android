@@ -175,6 +175,7 @@ public final class AppMorph {
         final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
         private final RectF glyphRect = new RectF();
         private final android.graphics.Rect src = new android.graphics.Rect();
+        private final RectF dst = new RectF();
 
         Picture(Context c) {
             super(c);
@@ -184,16 +185,25 @@ public final class AppMorph {
         @Override
         protected void onDraw(Canvas canvas) {
             if (bitmap != null && !bitmap.isRecycled() && rect.width() > 0 && rect.height() > 0) {
-                // Uniform scale (pass 7): the part of the picture with the rect's aspect, centred across, from its top.
-                float bw = bitmap.getWidth(), bh = bitmap.getHeight(), ra = rect.width() / rect.height();
-                if (bw / bh > ra) {
-                    float sw = bh * ra;
-                    src.set(Math.round((bw - sw) / 2f), 0, Math.round((bw + sw) / 2f), (int) bh);
-                } else {
-                    src.set(0, 0, (int) bw, Math.max(1, Math.round(bw / ra)));
+                // Uniform scale, fitted to the rect's width from its top (iOS parity): a short picture leaves the card
+                // below it; a tall one is cut at the bottom of the rect, never at the sides.
+                float bw = bitmap.getWidth(), bh = bitmap.getHeight();
+                if (bw <= 16 && bh <= 16) {
+                    // A flat colour plate (an icon's): it fills the card.
+                    canvas.drawBitmap(bitmap, null, rect, paint);
+                    drawGlyph(canvas);
+                    return;
                 }
-                canvas.drawBitmap(bitmap, src, rect, paint);
+                float k = rect.width() / bw;
+                float shown = Math.min(bh, rect.height() / k);
+                src.set(0, 0, (int) bw, Math.max(1, Math.round(shown)));
+                dst.set(rect.left, rect.top, rect.right, rect.top + shown * k);
+                canvas.drawBitmap(bitmap, src, dst, paint);
             }
+            drawGlyph(canvas);
+        }
+
+        private void drawGlyph(Canvas canvas) {
             if (glyph != null && !glyph.isRecycled() && scale > 0f) {
                 float gw = glyph.getWidth() / scale, gh = glyph.getHeight() / scale;
                 glyphRect.set(rect.centerX() - gw / 2f, rect.centerY() - gh / 2f, rect.centerX() + gw / 2f, rect.centerY() + gh / 2f);

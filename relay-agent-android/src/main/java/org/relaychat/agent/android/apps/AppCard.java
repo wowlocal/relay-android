@@ -186,8 +186,8 @@ public final class AppCard extends FrameLayout {
         glp.topMargin = Math.round(6 * density);
         card.addView(grabber, glp);
         picture = new ImageView(context);
-        // Uniform scale only (pass 7: FIT_XY with a vertical scale stretched the picture ×1.1–1.2 in flight): an
-        // aspect fill of the card's visible part, centred across, from its top (fillPicture).
+        // Uniform scale only (pass 7: FIT_XY with a vertical scale stretched the picture ×1.1–1.2 in flight): fitted to
+        // the card's width, from its top (fillPicture; iOS's rule).
         picture.setScaleType(ImageView.ScaleType.MATRIX);
         picture.setPivotX(0);
         picture.setPivotY(0);
@@ -583,15 +583,16 @@ public final class AppCard extends FrameLayout {
 
     /**
      * The picture over the card's visible part ({@code w} × {@code h} of the card's own px): one scale for both axes,
-     * large enough to fill it, centred horizontally and from the top (the part a widget's picture shows is its top).
+     * the card's width, from the top (iOS: fit to width, top-aligned; never stretched, never cropped at the sides).
      */
     private void fillPicture(float w, float h) {
         android.graphics.drawable.Drawable d = picture.getDrawable();
         if (d == null || d.getIntrinsicWidth() <= 0 || d.getIntrinsicHeight() <= 0 || w <= 0 || h <= 0) return;
-        float bw = d.getIntrinsicWidth(), bh = d.getIntrinsicHeight();
-        float k = Math.max(w / bw, h / bh);
+        float bw = d.getIntrinsicWidth();
+        // Fit to width, from the top (iOS parity): nothing of the widget is cropped at the sides; on a card taller than
+        // the picture the card's own plate shows below it.
+        float k = w / bw;
         pictureMatrix.setScale(k, k);
-        pictureMatrix.postTranslate((w - bw * k) / 2f, 0f);
         picture.setImageMatrix(pictureMatrix);
     }
 
