@@ -486,4 +486,38 @@ public class CloudSessionTest {
         }
         return false;
     }
+
+    @Test
+    public void theBotsCloseSendsTheLastStateWhileThePageLivesAndBeforeItAnswers() throws Exception {
+        // The pcp after-check rotates a token and the bot closes the page; the runner may end Relay right after the close
+        // answers: the hand-off's flush must run before that answer, while the page still lives.
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        assertTrue(result(send(plugin, "a", "open", "{\"url\":\"https://shop.example/a\"}"), 10_000).get("ok").getAsBoolean());
+        final java.util.concurrent.atomic.AtomicReference<FakePlugin.Record> closeRec = new java.util.concurrent.atomic.AtomicReference<FakePlugin.Record>();
+        final List<String> seen = Collections.synchronizedList(new ArrayList<String>());
+        d.session.setCloudPageClosing(new AgentSession.CloudPageClosing() {
+            @Override
+            public void beforeClose(String key, AgentHost.BrowserPage page) {
+                for (int i = 0; i < 50 && closeRec.get() == null; i++) {
+                    try {
+                        Thread.sleep(20);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+                try {
+                    Thread.sleep(300); // the flush takes a while: the bot waits
+                } catch (InterruptedException e) {
+                    return;
+                }
+                FakePlugin.Record r = closeRec.get();
+                seen.add(key + " open=" + (((Fakes.Page) page).closed == 0) + " answered=" + (r != null && r.result != null));
+            }
+        });
+        closeRec.set(send(plugin, "a", "close", null));
+        assertTrue(result(closeRec.get(), 10_000).get("ok").getAsBoolean());
+        assertEquals(Collections.singletonList(FakePlugin.BOT + "/a open=true answered=false"), seen);
+        assertTrue(((Fakes.Page) d.screens.agent).closed > 0);
+    }
 }

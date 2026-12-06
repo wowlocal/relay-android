@@ -79,11 +79,14 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
   every read of a page also covers the hosts and addresses of the site's other followed pages
   (`CloudSyncState.siblingScope`): one page's full sync (its first, or after an ack that never came) no longer drops
   another page's sign-in, such as WordPress's `/wp-admin` cookie, from the shadow.
-- **A followed page sends its last state before it closes** (the bot's close, a Stop, an eviction, the task's end):
-  the host's page close goes through `RelayCloudHandoff.closeAfterFlush`, which, for a page the warm sync follows, not
-  fenced and not frozen (`CloudPolicy.flushOnClose`), runs `CloudSync.flushBeforeClose` (storage and cookies read
-  while the page lives, the ack awaited at most 2 s) on a thread of its own, then closes the page whatever came of it;
-  an unregister or a stop of the sync waits for it. Without it a refresh token the bot's last step rotated on the
+- **A followed page sends its last state before it closes.** The bot's close does it on the command's thread before
+  the close answers the bot (`AgentSession.CloudPageClosing`, `RelayCloudHandoff.beforeBotClose`): the bot, or the
+  test runner, may end Relay right after that answer, and a flush on a thread of its own then never ran. Other closes
+  (a Stop, an eviction, the task's end, close all: the session thread) go through `RelayCloudHandoff.closeAfterFlush`
+  on a thread of its own, then close. Both run `flushClosing`: for a page the warm sync follows, not fenced and not
+  frozen (`CloudPolicy.flushOnClose`), `CloudSync.flushBeforeClose` (storage and cookies read while the page lives, the
+  ack awaited at most 2 s); the decision is logged for every page of the hand-off ("close …: last state
+  acknowledged / not acknowledged / not sent (why) / already sent"). An unregister or a stop of the sync waits for it. Without it a refresh token the bot's last step rotated on the
   phone stayed out of the shadow (the poll is every 2 s, the close came 100 ms later) and the next cloud start used the
   spent one. iOS sends on every storage write (30 ms debounce), so it got there by timing, not by a flush.
 - **A task brought back from the cloud** has its address read when the restore ends (`AgentSession.cloudRestoring`):

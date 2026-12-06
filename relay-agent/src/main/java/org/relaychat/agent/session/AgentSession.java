@@ -2962,6 +2962,20 @@ public final class AgentSession implements PluginEvents.Listener {
     private List<String> lastAllowedBots;
     private List<String> lastContinueTasks;
 
+    /**
+     * The host's side of a task page the bot closes: called on the command's thread before the page closes and before the
+     * close answers the bot (the cloud hand-off sends the page's last state there, bounded). Never for a frozen page.
+     */
+    public interface CloudPageClosing {
+        void beforeClose(String key, AgentHost.BrowserPage page);
+    }
+
+    private volatile CloudPageClosing cloudPageClosing;
+
+    public void setCloudPageClosing(CloudPageClosing c) {
+        cloudPageClosing = c;
+    }
+
     public void setCloudAllowedBotsListener(CloudAllowedBotsListener l) {
         allowedBotsListener = l;
         post(new Runnable() {
@@ -4272,6 +4286,16 @@ public final class AgentSession implements PluginEvents.Listener {
                 }
             });
             if (page != null) {
+                // The page's last state goes to the cloud's shadow before the close answers the bot (its last step may
+                // have rotated a refresh token; the bot, or whatever follows, may end Relay right after the answer).
+                CloudPageClosing closing = cloudPageClosing;
+                if (!frozen && closing != null) {
+                    try {
+                        closing.beforeClose(key, page);
+                    } catch (RuntimeException e) {
+                        note("cloud: before close of " + key + ": " + e);
+                    }
+                }
                 page.close(frozen);
             }
         }

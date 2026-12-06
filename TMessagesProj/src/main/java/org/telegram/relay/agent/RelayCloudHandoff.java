@@ -156,16 +156,56 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         }
     }
 
+    /** WebViews whose last state was just sent (the bot's close), so the host's close does not send it again. */
+    private final java.util.Map<WebView, Long> flushedAt = java.util.Collections.synchronizedMap(new java.util.WeakHashMap<WebView, Long>());
+
     /**
-     * The host is about to close a task page ({@code viewer}): when the warm sync follows it (CloudPolicy.flushOnClose),
-     * its last state is sent first (CloudSync.flushBeforeClose, read while the page lives, at most
-     * CloudPolicy.CLOSE_FLUSH_MS), then {@code close} runs, on a thread of its own, whatever came of the flush. True when
-     * this took the close over; false: the caller closes now (the hand-off off, or no sync).
+     * A task page about to close: when the warm sync follows it (CloudPolicy.flushOnClose), its last state is sent
+     * (CloudSync.flushBeforeClose, read while the page lives, at most CloudPolicy.CLOSE_FLUSH_MS). The decision is logged
+     * for every page the sync follows or the commit fenced. Not on the main thread; blocks at most about 2 s.
+     */
+    private void flushClosing(WebView w, String what) {
+        CloudSync s = sync;
+        if (s == null || w == null) return;
+        boolean followed = s.follows(w);
+        boolean fenced = CloudFence.isFenced(w);
+        if (!followed && !fenced) return; // not a page of the hand-off: nothing to say
+        Long at = flushedAt.get(w);
+        if (at != null && SystemClock.elapsedRealtime() - at < 5_000) {
+            note("close " + what + ": last state already sent");
+            return;
+        }
+        if (!CloudPolicy.flushOnClose(isOn(), followed, fenced, false)) {
+            note("close " + what + ": last state not sent (" + (!isOn() ? "hand-off off" : fenced ? "fenced: the commit carried it" : "not followed") + ")");
+            return;
+        }
+        long t0 = SystemClock.elapsedRealtime();
+        boolean acked = s.flushBeforeClose(w, CloudPolicy.CLOSE_FLUSH_MS);
+        flushedAt.put(w, SystemClock.elapsedRealtime());
+        note("close " + what + ": last state " + (acked ? "acknowledged" : "not acknowledged") + " in " + (SystemClock.elapsedRealtime() - t0) + " ms");
+    }
+
+    /** The bot's close (AgentSession.CloudPageClosing, the command's thread): sent before the close answers the bot. */
+    void beforeBotClose(String key, AgentHost.BrowserPage page) {
+        if (!(page instanceof RelayBrowserHost.Page)) return;
+        final ArticleViewer viewer = ((RelayBrowserHost.Page) page).viewer;
+        WebView w = RelayMain.call(new Callable<WebView>() {
+            @Override
+            public WebView call() {
+                return RelayBrowserHost.webView(viewer);
+            }
+        }, null);
+        flushClosing(w, key + " (the bot's close)");
+    }
+
+    /**
+     * The host is about to close a task page ({@code viewer}) on a path that must not wait (the session thread: an
+     * eviction, close all, a Stop, the task's end): the flush (flushClosing) runs on a thread of its own, then
+     * {@code close}, whatever came of it. True when this took the close over; false: the caller closes now.
      */
     static boolean closeAfterFlush(int account, final ArticleViewer viewer, final Runnable close) {
         final RelayCloudHandoff h = of(account);
-        final CloudSync s = h != null ? h.sync : null;
-        if (h == null || s == null || !h.isOn() || viewer == null) return false;
+        if (h == null || h.sync == null || viewer == null) return false;
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -176,9 +216,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
                             return RelayBrowserHost.webView(viewer);
                         }
                     }, null);
-                    if (w != null && CloudPolicy.flushOnClose(true, s.follows(w), CloudFence.isFenced(w), false)) {
-                        s.flushBeforeClose(w, CloudPolicy.CLOSE_FLUSH_MS);
-                    }
+                    h.flushClosing(w, "of a task page");
                 } catch (Throwable t) {
                     Log.w(TAG, "close flush", t);
                 } finally {
@@ -202,6 +240,12 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
             instances[account] = this;
         }
         session.setCloudTasks(this);
+        session.setCloudPageClosing(new AgentSession.CloudPageClosing() {
+            @Override
+            public void beforeClose(String key, AgentHost.BrowserPage page) {
+                beforeBotClose(key, page);
+            }
+        });
         session.setCloudAllowedBotsListener(new AgentSession.CloudAllowedBotsListener() {
             @Override
             public void allowedBotsChanged(List<String> bots, List<String> continueTasks) {
