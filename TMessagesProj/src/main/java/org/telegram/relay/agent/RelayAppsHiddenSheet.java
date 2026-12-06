@@ -137,18 +137,18 @@ final class RelayAppsHiddenSheet extends BottomSheet {
         detail.setEllipsize(TextUtils.TruncateAt.END);
         text.addView(detail, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
 
-        LinearLayout actions = new LinearLayout(context);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
+        Wrap actions = new Wrap(context);
         if (row.snoozed) actions.addView(action(context, "End Snooze", () -> act(listener, row.key, Action.END_SNOOZE)));
         actions.addView(action(context, "Show Now", () -> act(listener, row.key, Action.SHOW_NOW)));
         actions.addView(action(context, "Always Show", () -> act(listener, row.key, Action.ALWAYS_SHOW)));
         actions.addView(action(context, "Open", () -> act(listener, row.key, Action.OPEN)));
-        android.widget.HorizontalScrollView strip = new android.widget.HorizontalScrollView(context);
-        strip.setHorizontalScrollBarEnabled(false);
-        strip.addView(actions);
-        text.addView(strip, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, -8, 4, 0, 0));
+        // The actions wrap onto a second line on a narrow screen (never cut off).
+        text.addView(actions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, -8, 4, 0, 0));
 
         r.addView(text, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        // A tap on the row opens it too (as iOS's row).
+        r.setBackground(Theme.getSelectorDrawable(false));
+        r.setOnClickListener(v -> act(listener, row.key, Action.OPEN));
         return r;
     }
 
@@ -168,6 +168,47 @@ final class RelayAppsHiddenSheet extends BottomSheet {
         t.setBackground(Theme.createRadSelectorDrawable(Theme.multAlpha(Theme.getColor(Theme.key_dialogTextBlue2), 0.12f), 8, 8));
         t.setOnClickListener(v -> run.run());
         return t;
+    }
+
+    /** Children left to right, wrapping onto the next line when the next one does not fit. */
+    private static final class Wrap extends android.view.ViewGroup {
+        Wrap(Context context) {
+            super(context);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int max = MeasureSpec.getSize(widthMeasureSpec);
+            int x = 0, y = 0, line = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                View c = getChildAt(i);
+                c.measure(MeasureSpec.makeMeasureSpec(max, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+                if (x > 0 && x + c.getMeasuredWidth() > max) {
+                    x = 0;
+                    y += line;
+                    line = 0;
+                }
+                x += c.getMeasuredWidth();
+                line = Math.max(line, c.getMeasuredHeight());
+            }
+            setMeasuredDimension(max, y + line);
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int max = r - l, x = 0, y = 0, line = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                View c = getChildAt(i);
+                if (x > 0 && x + c.getMeasuredWidth() > max) {
+                    x = 0;
+                    y += line;
+                    line = 0;
+                }
+                c.layout(x, y, x + c.getMeasuredWidth(), y + c.getMeasuredHeight());
+                x += c.getMeasuredWidth();
+                line = Math.max(line, c.getMeasuredHeight());
+            }
+        }
     }
 
     /** The tile's picture: the app's emoji on its colour (a widget's a little wider, as its glass). */
