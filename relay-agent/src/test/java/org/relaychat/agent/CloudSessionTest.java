@@ -445,4 +445,22 @@ public class CloudSessionTest {
         assertTrue(snap.toString(), snap.get("ok").getAsBoolean());
         assertEquals("no second card after Bring back", 1, d.ui.asked.get());
     }
+
+    @Test
+    public void aTaskBroughtBackKnowsItsPagesAddressBeforeAnyCommand() throws Exception {
+        // A relaunch: the task comes back from the cloud on a blank stage page and the take-back loads its page (no
+        // command does). Its address (the site the hand-off matches it by) must be known once the restore ends, or a
+        // later takeover of the site would not close its phone page.
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        d.session.setCloudTasks(tasksOf(routes("cloud", "gitea")));
+        String[] why = new String[1];
+        AgentHost.BrowserPage back = d.session.cloudAdopt(FakePlugin.BOT, "gitea", "gitea", "Vitalik", FakePlugin.CHANNEL, "about:blank", why);
+        assertNotNull(why[0], back);
+        ((Fakes.Page) back).runtime.url = "http://gitea.127.0.0.1.sslip.io:8981/ch-alice/handoff-test"; // the take-back's load
+        d.session.cloudRestoring(FakePlugin.BOT + "/gitea", false);
+        List<AgentSession.CloudFacts> facts = d.session.cloudFacts();
+        assertEquals(1, facts.size());
+        assertEquals("http://gitea.127.0.0.1.sslip.io:8981/ch-alice/handoff-test", facts.get(0).url);
+    }
 }

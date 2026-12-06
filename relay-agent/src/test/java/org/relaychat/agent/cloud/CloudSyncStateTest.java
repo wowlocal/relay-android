@@ -170,4 +170,55 @@ public class CloudSyncStateTest {
         assertEquals(3, CloudSyncState.hostsInPlay(URL, Collections.singletonList("login.idp.net"),
                 Collections.singletonList("https://api.example.com"), null).size());
     }
+
+    @Test
+    public void aPagesReadCarriesTheCookiesOfItsSitesOtherPagesSoAFullSyncKeepsTheirSignIn() {
+        // Two followed pages of one site (127.0.0.1.sslip.io): WordPress signed in at /wp-admin/, gitea on its own host.
+        // The shadow's jar is one per site and a full sync replaces it: gitea's full sync (after an ack that never came)
+        // must still carry WordPress's /wp-admin auth cookie, readable only at an address under /wp-admin.
+        final String wp = "wp.127.0.0.1.sslip.io", gitea = "gitea.127.0.0.1.sslip.io";
+        CloudSyncState.PageSync wpPage = new CloudSyncState.PageSync("b/wp", "127.0.0.1.sslip.io");
+        CloudSyncState.PageSync giteaPage = new CloudSyncState.PageSync("b/gitea", "127.0.0.1.sslip.io");
+        CloudSyncState.PageSync other = new CloudSyncState.PageSync("b/shop", "shop.example");
+        wpPage.prepare(new CloudSyncState.Snapshot("http://" + wp + ":8982/wp-admin/", "http://" + wp + ":8982"), 1_000);
+        giteaPage.prepare(new CloudSyncState.Snapshot("http://" + gitea + ":8981/ch-alice/handoff-test", "http://" + gitea + ":8981"), 1_000);
+        other.prepare(new CloudSyncState.Snapshot("https://shop.example/cart", "https://shop.example"), 1_000);
+        CloudSyncState.Scope scope = CloudSyncState.siblingScope(giteaPage, java.util.Arrays.asList(wpPage, giteaPage, other));
+        assertEquals(Collections.singleton(wp), scope.hosts);
+        assertEquals(Collections.singletonList("http://" + wp + ":8982/wp-admin/"), scope.urls);
+        assertTrue("its own page is not a sibling", CloudSyncState.siblingScope(other, java.util.Arrays.asList(wpPage, giteaPage, other)).hosts.isEmpty());
+        CloudCookies.Source jar = new CloudCookies.Source() {
+            @Override
+            public boolean infoSupported() {
+                return true;
+            }
+
+            @Override
+            public java.util.List<String> info(String url) {
+                java.util.List<String> out = new java.util.ArrayList<String>();
+                if (url.contains(gitea)) out.add("i_like_gitea=s1; domain=" + gitea + "; path=/; httponly");
+                if (url.contains(wp)) {
+                    out.add("wordpress_logged_in_5c0e=admin%7Ctok; domain=" + wp + "; path=/; httponly");
+                    if (url.contains("/wp-admin")) out.add("wordpress_5c0e=admin%7Cauth; domain=" + wp + "; path=/wp-admin; httponly");
+                }
+                return out;
+            }
+
+            @Override
+            public String header(String url) {
+                return null;
+            }
+        };
+        java.util.Set<String> hosts = new java.util.LinkedHashSet<String>(Collections.singletonList(gitea));
+        hosts.addAll(scope.hosts);
+        Map<String, JsonObject> cookies = CloudCookies.collect(hosts, "http://" + gitea + ":8981/ch-alice/handoff-test", scope.urls, jar, 1_000);
+        java.util.Set<String> names = new java.util.TreeSet<String>();
+        for (JsonObject c : cookies.values()) names.add(c.get("name").getAsString() + " " + c.get("path").getAsString());
+        assertTrue(names.toString(), names.contains("wordpress_5c0e /wp-admin"));
+        assertTrue(names.toString(), names.contains("wordpress_logged_in_5c0e /"));
+        assertTrue(names.toString(), names.contains("i_like_gitea /"));
+        // Without the scope (as before) gitea's full sync carried only its own: WordPress's sign-in left the shadow.
+        Map<String, JsonObject> alone = CloudCookies.collect(Collections.singletonList(gitea), "http://" + gitea + ":8981/ch-alice/handoff-test", null, jar, 1_000);
+        assertEquals(1, alone.size());
+    }
 }

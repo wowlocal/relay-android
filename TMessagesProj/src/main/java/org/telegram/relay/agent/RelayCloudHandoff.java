@@ -403,7 +403,9 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
             if (!route.tasks.isEmpty()) rememberAway(route);
             // The cloud holds the site: the phone's copies of its task pages close (no cap slot; a remote task now).
             for (AgentSession.CloudFacts f : session.cloudFacts()) {
-                if (!route.site.equals(siteOf(f))) continue;
+                // Its page's address, or the site this device committed it to (a page brought back from the cloud has no
+                // address of its own until a command ran: it must close all the same).
+                if (!route.site.equals(siteOf(f)) && !route.site.equals(committed.get(f.key))) continue;
                 CloudSync s = sync;
                 CloudSyncState.Mirror m = s != null ? s.mirror(f.key) : null;
                 if (m != null) keepMirror(f.key, m);

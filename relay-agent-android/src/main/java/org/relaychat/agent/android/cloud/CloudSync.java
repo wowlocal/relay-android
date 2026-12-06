@@ -717,6 +717,10 @@ public final class CloudSync {
         e.dirty = false;
         final boolean full = e.sync.needFull;
         final boolean bigDirty = e.sync.bigDirty;
+        // The site's other followed pages: their cookies ride along (the shadow's jar is one per site).
+        List<CloudSyncState.PageSync> all = new ArrayList<CloudSyncState.PageSync>();
+        for (Entry o : pages.values()) all.add(o.sync);
+        final CloudSyncState.Scope siblings = CloudSyncState.siblingScope(e.sync, all);
         reads.execute(new Runnable() {
             @Override
             public void run() {
@@ -725,7 +729,7 @@ public final class CloudSync {
                 boolean storage = forceStorage || full || wasDirty || changes == null
                         || CloudJson.num(changes, "storage", 0) > 0 || CloudJson.num(changes, "state", 0) > 0;
                 boolean big = full || bigDirty || (changes != null && CloudJson.num(changes, "big", 0) > 0);
-                final CloudSyncState.Snapshot snapshot = page.snapshot(storage || big, big, forceStorage, 10_000);
+                final CloudSyncState.Snapshot snapshot = page.snapshot(storage || big, big, forceStorage, siblings, 10_000);
                 final boolean readBig = big;
                 post(new Runnable() {
                     @Override

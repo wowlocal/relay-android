@@ -204,6 +204,14 @@ public final class CloudWebPage {
 
     /** As above; {@code freshSignals}: the phoneSignature is read now (the commit's last delta). */
     public CloudSyncState.Snapshot snapshot(boolean storage, boolean big, boolean freshSignals, long timeoutMs) {
+        return snapshot(storage, big, freshSignals, null, timeoutMs);
+    }
+
+    /**
+     * As above; {@code siblings}: the hosts and addresses of the other followed pages of the site, whose cookies this
+     * read carries too (CloudSyncState.siblingScope: the shadow's jar is one per site).
+     */
+    public CloudSyncState.Snapshot snapshot(boolean storage, boolean big, boolean freshSignals, CloudSyncState.Scope siblings, long timeoutMs) {
         final WebView w = ref.get();
         if (w == null) return null;
         String[] urlAndHistory = onMain(new Callable<String[]>() {
@@ -306,7 +314,15 @@ public final class CloudWebPage {
                 s.misc.put("hosts", CloudJson.array(named));
             }
         }
-        s.cookies.putAll(CloudCookieJar.export(hosts, url, history, System.currentTimeMillis()));
+        Set<String> cookieHosts = hosts;
+        List<String> cookieUrls = history;
+        if (siblings != null && (!siblings.hosts.isEmpty() || !siblings.urls.isEmpty())) {
+            cookieHosts = new LinkedHashSet<String>(hosts);
+            cookieHosts.addAll(siblings.hosts);
+            cookieUrls = new ArrayList<String>(history);
+            for (String u : siblings.urls) if (!cookieUrls.contains(u)) cookieUrls.add(u);
+        }
+        s.cookies.putAll(CloudCookieJar.export(cookieHosts, url, cookieUrls, System.currentTimeMillis()));
         return s;
     }
 

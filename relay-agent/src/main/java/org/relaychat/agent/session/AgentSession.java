@@ -2921,6 +2921,21 @@ public final class AgentSession implements PluginEvents.Listener {
 
     /** The cloud's state is applied to the task's page ({@code on}) or done: its commands wait meanwhile, bounded. */
     public void cloudRestoring(final String key, final boolean on) {
+        if (!on && Thread.currentThread() != sessionThread) {
+            // The take-back loaded the page, not a command: its address (the task's site, CloudFacts.url) is read now, off
+            // the session thread (the host's main thread answers), or the task has no site until its next command and a
+            // takeover of the site would leave its phone page open.
+            try {
+                Task t0 = onSession(new Callable<Task>() {
+                    @Override
+                    public Task call() {
+                        return tasks.get(key);
+                    }
+                });
+                if (t0 != null) t0.pageUrl();
+            } catch (RuntimeException ignore) {
+            }
+        }
         post(new Runnable() {
             @Override
             public void run() {

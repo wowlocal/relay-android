@@ -75,7 +75,14 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
   answering `needs_person`.
 - **`hide_at`** is the commit time on Android (after the service's cap), and the 10 s takeover minimum counts from it.
 - **Known limit: cookies are read per URL.** WebView cannot list its jar, so a cookie of a host no longer "in play" is
-  not seen, and its deletion is not synced.
+  not seen, and its deletion is not synced. The service keeps one cookie jar per site and a full sync replaces it, so
+  every read of a page also covers the hosts and addresses of the site's other followed pages
+  (`CloudSyncState.siblingScope`): one page's full sync (its first, or after an ack that never came) no longer drops
+  another page's sign-in, such as WordPress's `/wp-admin` cookie, from the shadow.
+- **A task brought back from the cloud** has its address read when the restore ends (`AgentSession.cloudRestoring`):
+  the take-back loaded its page, not a command, and without an address the task had no site. A takeover of the site
+  then left its phone page open, and that page joined the next commit of the site. The route's matching also takes the
+  site this device committed the task to.
 
 ## The review round (client fixes, 2026-12-06)
 

@@ -401,6 +401,34 @@ public final class CloudSyncState {
 
     // MARK: One page's sync
 
+    /** The hosts and addresses whose cookies a page's read covers besides its own. */
+    public static final class Scope {
+        public final Set<String> hosts = new TreeSet<String>();
+        public final List<String> urls = new ArrayList<String>();
+    }
+
+    /**
+     * What a read of {@code self} covers of the other followed pages of its site: their hosts and their addresses (a path
+     * cookie, WordPress's {@code /wp-admin} one, is read only at an address under its path). The shadow keeps one
+     * cookie jar per site and a full sync replaces it, so a page's read carries the site's cookies its siblings hold
+     * too; else one page's full sync (its first, or after an acknowledgement that never came) would drop another
+     * page's sign-in from the shadow, and a takeover would land signed out.
+     */
+    public static Scope siblingScope(PageSync self, Iterable<PageSync> pages) {
+        Scope out = new Scope();
+        if (self == null || self.site == null) return out;
+        for (PageSync p : pages) {
+            if (p == null || p == self || !self.site.equals(p.site)) continue;
+            out.hosts.addAll(p.mirror.hosts);
+            String h = p.lastUrl != null ? CloudSite.httpHost(p.lastUrl) : null;
+            if (h != null) {
+                out.hosts.add(h);
+                if (!out.urls.contains(p.lastUrl)) out.urls.add(p.lastUrl);
+            }
+        }
+        return out;
+    }
+
     /**
      * One task page's warm sync, as the engine drives it: {@link #prepare} reads a snapshot into the frame to send
      * (or a budget refusal), {@link #sent} records it, and the service's {@code synced} ({@link #acked}),
@@ -428,6 +456,8 @@ public final class CloudSyncState {
         public boolean bigDirty = true;
         /** The shadow is behind since a refresh in flight at the commit (the cloud re-reads that origin). */
         public boolean dirtyAtCommit;
+        /** The page's address at its last read (its siblings read its path cookies there: {@link #siblingScope}). */
+        public String lastUrl;
 
         public PageSync(String key, String site) {
             this.key = key;
@@ -463,6 +493,7 @@ public final class CloudSyncState {
 
         /** Builds the next frame from {@code snapshot}; null frame when nothing changed. */
         public Outgoing prepare(Snapshot snapshot, long nowMs) {
+            lastUrl = snapshot.url;
             boolean full = needFull;
             Delta d = compute(snapshot, mirror, full);
             if (d.isEmpty() && !full) return new Outgoing(null, null, false, 0, snapshot.origin, d);
