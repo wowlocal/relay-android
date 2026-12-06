@@ -385,6 +385,19 @@ public final class RelevanceStore {
     }
 
     /** The last server sequence merged (for {@code ?after=}). */
+    /** Debug: per app {events, seq, state_etag} (a footprint the P5 smoke compares before and after). */
+    public synchronized JsonObject debugFootprint() {
+        JsonObject o = new JsonObject();
+        for (String app : new java.util.TreeSet<String>(apps.keySet())) {
+            JsonObject x = new JsonObject();
+            x.addProperty("events", eventList(app).size());
+            x.addProperty("seq", eventsSeq(app));
+            x.addProperty("state_etag", stateEtag(app));
+            o.add(app, x);
+        }
+        return o;
+    }
+
     public synchronized long eventsSeq(String app) {
         return log(app).seq;
     }

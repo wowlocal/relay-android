@@ -770,6 +770,8 @@ public final class RelevanceAccount {
         o.add("errors", errors);
         o.addProperty("outbox", store.outbox().size());
         o.addProperty("sync_unsupported", sync.unsupported());
+        o.add("stores", store.debugFootprint());
+        o.add("person", person.debugChoices());
         JsonArray log = new JsonArray();
         for (String l : sync.log()) log.add(l);
         o.add("sync_log", log);

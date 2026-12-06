@@ -368,6 +368,20 @@ public final class RelevancePerson {
      * {@code {targets: {"<target>": {snoozed_until: ms | null, show_less: 0..3, t}}}} for {@code PUT
      * /v1/relevance/person} (SPEC.md §7; the transport adds {@code device}). An ended snooze is sent as null.
      */
+    /** Debug: every choice as stored (pins, Show Now, snoozes, Show Less). */
+    public synchronized JsonObject debugChoices() {
+        JsonObject o = new JsonObject();
+        o.addProperty("pins", String.valueOf(pins));
+        o.addProperty("shown_now", String.valueOf(shownNow));
+        JsonObject sn = new JsonObject();
+        for (Map.Entry<String, long[]> e : snoozes.entrySet()) sn.addProperty(e.getKey(), java.util.Arrays.toString(e.getValue()));
+        o.add("snoozes", sn);
+        JsonObject ls = new JsonObject();
+        for (Map.Entry<String, long[]> e : less.entrySet()) ls.addProperty(e.getKey(), java.util.Arrays.toString(e.getValue()));
+        o.add("less", ls);
+        return o;
+    }
+
     public synchronized JsonObject syncPayload() {
         JsonObject targets = new JsonObject();
         List<String> keys = new ArrayList<String>(snoozes.keySet());

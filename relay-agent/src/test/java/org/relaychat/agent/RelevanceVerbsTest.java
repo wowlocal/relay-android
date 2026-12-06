@@ -122,6 +122,7 @@ public class RelevanceVerbsTest {
         assertTrue(r.toString(), r.get("ok").getAsBoolean());
         assertEquals("image/png", str(r, "image_mime"));
         assertEquals("hub", str(r, "surface"));
+        assertEquals(400, r.getAsJsonArray("image_size").get(0).getAsInt());
         assertTrue(r.has("total_ms"));
         assertNull("nothing shown", apps.open);
     }

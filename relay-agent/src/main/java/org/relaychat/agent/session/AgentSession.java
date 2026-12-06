@@ -1056,6 +1056,10 @@ public final class AgentSession implements PluginEvents.Listener {
         if (shot.png != null) {
             r.imageJpeg = shot.png;
             r.imageMime = "image/png";
+            JsonArray size = new JsonArray();
+            size.add(shot.width);
+            size.add(shot.height);
+            r.extra.add("image_size", size);
         }
         for (Map.Entry<String, com.google.gson.JsonElement> e : shot.report.entrySet()) if (!e.getKey().equals("ok")) r.extra.add(e.getKey(), e.getValue());
         return r;
