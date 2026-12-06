@@ -359,6 +359,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
             if (routes.route(site) == null && !bringing.contains(site)) localUnfence(site);
         }
         takeBackReturned();
+        for (CloudWire.Route p : routes.pendingTakebacks()) takeBackPending(p);
         session.cloudChanged();
         // The set as the session sees it now that the remote tasks are known (it counts their bots).
         if (pendingAllowedBots != null) putAllowedBots(session.cloudAllowedBots());
@@ -374,7 +375,13 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         run("route", new Runnable() {
             @Override
             public void run() {
-                note("route " + route.site + ": " + route.state.wire() + " (" + route.device + ", epoch " + route.epoch + ", " + route.tasks.size() + " task(s))");
+                note("route " + route.site + ": " + route.state.wire() + " (" + route.device + ", epoch " + route.epoch + ", " + route.tasks.size() + " task(s))"
+                        + (route.pendingTakeback ? " pending take-back" : ""));
+                if (route.pendingTakeback) {
+                    takeBackPending(route);
+                    session.cloudChanged();
+                    return;
+                }
                 afterRoute(route);
                 session.cloudChanged();
             }
@@ -681,6 +688,36 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
             bringing.add(site);
             finishBringBack(site, true);
         }
+    }
+
+    /**
+     * Worker: a site the cloud handed back that no device adopted yet ({@code pending_takeback}: the bot's task ran, and
+     * maybe handed over, in the cloud while Relay was closed). This device claims it with {@code POST /v2/cloud/adopted}
+     * (409: another device did, skipped), then takes it back as a Bring back: the mailbox, the tasks' pages through the
+     * cap, the hand-over card.
+     */
+    private void takeBackPending(CloudWire.Route route) {
+        if (bringing.contains(route.site) || !isOn()) return;
+        byte[] body = CloudWire.adoptedRequest(deviceId, route.site, route.epoch).toString().getBytes(StandardCharsets.UTF_8);
+        PluginTransport.Response r = transport.request("POST", CloudWire.ADOPTED, body, 15_000);
+        if (r == null) {
+            note("take back " + route.site + ": adopted got no answer; tried again on the next routes");
+            return;
+        }
+        if (r.status == 409) {
+            note("take back " + route.site + ": another device adopted it");
+            routes.takenBack(route.site);
+            return;
+        }
+        if (r.status >= 300 && r.status != 404) {
+            note("take back " + route.site + ": adopted " + r.status);
+            return;
+        }
+        note("take back " + route.site + " (pending, epoch " + route.epoch + ", " + route.tasks.size() + " task(s))");
+        routes.takenBack(route.site);
+        if (!route.tasks.isEmpty()) rememberAway(route);
+        bringing.add(route.site);
+        finishBringBack(route.site);
     }
 
     /** The page left the phone (committed, or the cloud took it): its base kept for the take-back, also on disk. */

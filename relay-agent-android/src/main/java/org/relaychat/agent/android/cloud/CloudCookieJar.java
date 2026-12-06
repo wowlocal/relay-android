@@ -39,53 +39,33 @@ public final class CloudCookieJar {
 
     /** The cookies of {@code hosts} (and the page's own URL, for its path cookies): key → the wire's cookie object. */
     public static Map<String, JsonObject> export(Collection<String> hosts, String pageUrl, long nowMs) {
-        Map<String, JsonObject> out = new LinkedHashMap<String, JsonObject>();
-        CookieManager cm;
+        return export(hosts, pageUrl, null, nowMs);
+    }
+
+    /** As above, reading also {@code alsoUrls} (the page's back list: path cookies of the sections it went through). */
+    public static Map<String, JsonObject> export(Collection<String> hosts, String pageUrl, Collection<String> alsoUrls, long nowMs) {
+        final CookieManager cm;
         try {
             cm = CookieManager.getInstance();
         } catch (Throwable t) {
-            return out;
+            return new java.util.LinkedHashMap<String, JsonObject>();
         }
-        boolean info = infoSupported();
-        String pageHost = CloudSite.httpHost(pageUrl);
-        for (String host : hosts) {
-            if (host == null || host.isEmpty()) continue;
-            List<String> urls = new ArrayList<String>();
-            urls.add("https://" + host + "/");
-            urls.add("http://" + host + "/");
-            if (host.equals(pageHost) && pageUrl != null) urls.add(pageUrl);
-            for (String url : urls) {
-                if (info) {
-                    List<String> lines;
-                    try {
-                        lines = CookieManagerCompat.getCookieInfo(cm, url);
-                    } catch (Throwable t) {
-                        lines = new ArrayList<String>();
-                    }
-                    for (String line : lines) add(out, CloudCookies.parseSetCookie(line, host, nowMs));
-                } else {
-                    String header;
-                    try {
-                        header = cm.getCookie(url);
-                    } catch (Throwable t) {
-                        header = null;
-                    }
-                    if (header == null) continue;
-                    for (String pair : header.split(";")) {
-                        String p = pair.trim();
-                        if (p.isEmpty()) continue;
-                        add(out, CloudCookies.parseSetCookie(p, host, nowMs));
-                    }
-                }
+        return CloudCookies.collect(hosts, pageUrl, alsoUrls, new CloudCookies.Source() {
+            @Override
+            public boolean infoSupported() {
+                return CloudCookieJar.infoSupported();
             }
-        }
-        return out;
-    }
 
-    private static void add(Map<String, JsonObject> out, JsonObject c) {
-        if (c == null) return;
-        String key = CloudCookies.key(c);
-        if (!out.containsKey(key)) out.put(key, c);
+            @Override
+            public List<String> info(String url) {
+                return CookieManagerCompat.getCookieInfo(cm, url);
+            }
+
+            @Override
+            public String header(String url) {
+                return cm.getCookie(url);
+            }
+        }, nowMs);
     }
 
     /** Writes the wire's cookie (an expired one is a deletion). */

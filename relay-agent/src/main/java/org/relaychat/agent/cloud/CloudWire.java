@@ -364,6 +364,12 @@ public final class CloudWire {
          * continue in the cloud: kept on the phone 24 hours), {@code cloud_full}, {@code cloud_restarted} (transient).
          */
         public String failed;
+        /**
+         * A phone route the cloud handed back that no device has adopted yet (the site's task ran and maybe handed over
+         * in the cloud while Relay was closed): the device takes it back like a Bring back, then {@code POST}s
+         * {@link #ADOPTED}.
+         */
+        public boolean pendingTakeback;
 
         public static Route decode(JsonObject o) {
             Route r = new Route();
@@ -381,6 +387,7 @@ public final class CloudWire {
             r.refused = CloudJson.optStr(o, "refused");
             r.reason = CloudJson.optStr(o, "reason");
             r.failed = CloudJson.optStr(o, "failed");
+            r.pendingTakeback = CloudJson.bool(o, "pending_takeback", false);
             return r;
         }
 
@@ -561,6 +568,17 @@ public final class CloudWire {
         o.add("interrupted", i);
         o.add("released", CloudJson.array(released != null ? released : new ArrayList<String>()));
         if (allowedBots != null) o.add(ALLOWED_BOTS_FIELD, CloudJson.array(allowedBots));
+        return o;
+    }
+
+    /** {@code POST /v2/cloud/adopted}: this device takes back a {@code pending_takeback} site (409: another did). */
+    public static final String ADOPTED = "v2/cloud/adopted";
+
+    public static JsonObject adoptedRequest(String deviceId, String site, long epoch) {
+        JsonObject o = new JsonObject();
+        o.addProperty("device_id", deviceId);
+        o.addProperty("site", site);
+        o.addProperty("epoch", epoch);
         return o;
     }
 

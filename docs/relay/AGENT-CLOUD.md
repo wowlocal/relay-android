@@ -109,6 +109,20 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
   routes are read (a list without a bot takes its cloud tasks out). No new prompt anywhere; a bot the plugin refuses
   `needs_person` hears it, the person sees nothing new.
 
+## After the emulator runs (2026-12-06)
+
+- **A site handed back while Relay was closed** (`pending_takeback` on `GET /v2/cloud/routes` and `cloud_route`): at
+  launch, on every routes refresh and on such an event the device claims it with `POST /v2/cloud/adopted {device_id,
+  site, epoch}` (409: another device did, skipped; no answer: tried again on the next routes) and takes it back as a
+  Bring back: the mailbox, the tasks' pages through the cap, the hand-over card.
+- **Cookie export**: WebView's `getCookieInfo` writes a host-only cookie as `domain=<host>` without a dot (Chromium
+  keeps a domain cookie's dot); it was read as a domain cookie (`.host`), and is host-only now, as the service reads it
+  (a leading dot means a domain cookie). Our own Set-Cookie lines keep a domain cookie's dot. Path cookies are read at
+  the page's address and at its same-host back-list addresses (WordPress's `wordpress_<hash>` lives on `/wp-admin`).
+  A JVM test feeds Chromium-format lines of the lab's WordPress (`wp.127.0.0.1.sslip.io:8982`, plain http): both
+  `wordpress_logged_in_*` (path /) and the `/wp-admin` auth cookie are collected, host-only, not Secure, and the take-back
+  filter admits them. Neither the cookie scope nor the cleartext rule (which concerns the service's URL only) drops them.
+
 ## DEBUG remote (`org.relaychat.DEBUG_AGENT`)
 
 `cloud-state` (settings, routes, remote tasks, committed/fenced/kept, the sync's pages and log), `cloud-commit` (commit

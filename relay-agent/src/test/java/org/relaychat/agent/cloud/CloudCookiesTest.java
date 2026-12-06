@@ -57,10 +57,87 @@ public class CloudCookiesTest {
     public void roundTripThroughALine() {
         JsonObject c = CloudCookies.parseSetCookie("a=b; Domain=.site.org; Path=/; Expires=Wed, 21 Oct 2026 07:28:00 GMT; HttpOnly; SameSite=Strict", "x.site.org", NOW);
         String line = CloudCookies.toSetCookie(c);
-        assertEquals("a=b; Domain=site.org; Path=/; Expires=Wed, 21 Oct 2026 07:28:00 GMT; HttpOnly; SameSite=Strict", line);
+        assertEquals("a=b; Domain=.site.org; Path=/; Expires=Wed, 21 Oct 2026 07:28:00 GMT; HttpOnly; SameSite=Strict", line);
         JsonObject again = CloudCookies.parseSetCookie(line, "x.site.org", NOW);
         assertEquals(CloudJson.canonical(c), CloudJson.canonical(again));
         assertEquals("http://site.org/", CloudCookies.urlFor(c));
+    }
+
+    /**
+     * WordPress on the lab's plain-http host (the emulator's refusal: "the cloud's page offers sign-in"): what export
+     * collects from WebView's getCookieInfo lines, in Chromium's format (BuildCookieAttributesLine: a host-only cookie is
+     * "domain=<host>" without a dot).
+     */
+    @Test
+    public void wordpressCookiesOfAPlainHttpPageAreCollected() {
+        final String host = "wp.127.0.0.1.sslip.io";
+        final String page = "http://wp.127.0.0.1.sslip.io:8982/wp-admin/";
+        final java.util.List<String> asked = new java.util.ArrayList<String>();
+        CloudCookies.Source jar = new CloudCookies.Source() {
+            @Override
+            public boolean infoSupported() {
+                return true;
+            }
+
+            @Override
+            public java.util.List<String> info(String url) {
+                asked.add(url);
+                java.util.List<String> out = new java.util.ArrayList<String>();
+                // Cookies ignore the scheme (not Secure) and the port: every URL of the host gets the path-/ ones.
+                out.add("wordpress_logged_in_5c0e=admin%7C1796%7Ctok%7Chmac; domain=" + host + "; path=/; httponly");
+                out.add("wordpress_test_cookie=WP%20Cookie%20check; domain=" + host + "; path=/");
+                if (url.contains("/wp-admin")) out.add("wordpress_5c0e=admin%7C1796%7Ctok%7Cauth; domain=" + host + "; path=/wp-admin; httponly");
+                return out;
+            }
+
+            @Override
+            public String header(String url) {
+                return null;
+            }
+        };
+        java.util.Map<String, JsonObject> got = CloudCookies.collect(java.util.Collections.singletonList(host), page, jar, NOW);
+        assertTrue(asked.toString(), asked.contains(page));
+        assertEquals(got.keySet().toString(), 3, got.size());
+        JsonObject loggedIn = got.get("wordpress_logged_in_5c0e|" + host + "|/");
+        JsonObject auth = got.get("wordpress_5c0e|" + host + "|/wp-admin");
+        assertEquals("admin%7C1796%7Ctok%7Chmac", loggedIn.get("value").getAsString());
+        assertTrue("host-only, as WordPress set it", loggedIn.get("hostOnly").getAsBoolean());
+        assertEquals(host, loggedIn.get("domain").getAsString());
+        assertTrue(loggedIn.get("httpOnly").getAsBoolean());
+        assertFalse(loggedIn.get("secure").getAsBoolean());
+        assertEquals("/wp-admin", auth.get("path").getAsString());
+        // Written back as host-only on http (no Domain attribute, no Secure).
+        assertEquals("wordpress_5c0e=admin%7C1796%7Ctok%7Cauth; Path=/wp-admin; HttpOnly", CloudCookies.toSetCookie(auth));
+        assertEquals("http://" + host + "/wp-admin", CloudCookies.urlFor(auth));
+        // The take-back's filter lets them in (the route's site is 127.0.0.1.sslip.io, the plugin's rule).
+        CloudSite.ImportFilter filter = new CloudSite.ImportFilter(java.util.Collections.singletonList(CloudSite.siteOfUrl(page)), null);
+        assertEquals("127.0.0.1.sslip.io", CloudSite.siteOfUrl(page));
+        assertTrue(filter.allowsCookieDomain(host));
+        // The page at / after /wp-admin: the auth cookie (path /wp-admin) comes from the back list's address.
+        asked.clear();
+        java.util.Map<String, JsonObject> fromRoot = CloudCookies.collect(java.util.Collections.singletonList(host), "http://" + host + ":8982/",
+                java.util.Collections.singletonList(page), jar, NOW);
+        assertTrue(fromRoot.containsKey("wordpress_5c0e|" + host + "|/wp-admin"));
+        assertFalse(CloudCookies.collect(java.util.Collections.singletonList(host), "http://" + host + ":8982/", jar, NOW)
+                .containsKey("wordpress_5c0e|" + host + "|/wp-admin"));
+        // Without getCookieInfo: names and values from the header.
+        java.util.Map<String, JsonObject> fallback = CloudCookies.collect(java.util.Collections.singletonList(host), page, new CloudCookies.Source() {
+            @Override
+            public boolean infoSupported() {
+                return false;
+            }
+
+            @Override
+            public java.util.List<String> info(String url) {
+                return null;
+            }
+
+            @Override
+            public String header(String url) {
+                return "wordpress_logged_in_5c0e=v1; wordpress_test_cookie=v2";
+            }
+        }, NOW);
+        assertEquals(2, fallback.size());
     }
 
     @Test

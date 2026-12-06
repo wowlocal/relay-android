@@ -59,6 +59,8 @@ public final class CloudRoutes {
     }
 
     private final Map<String, CloudWire.Route> routes = new LinkedHashMap<String, CloudWire.Route>();
+    /** Phone routes the cloud handed back that no device has adopted yet ({@code pending_takeback}), by site. */
+    private final Map<String, CloudWire.Route> pending = new LinkedHashMap<String, CloudWire.Route>();
     /** Site → the newest epoch seen (kept when the route went back to phone): an older event never replaces a newer one. */
     private final Map<String, Long> epochs = new java.util.HashMap<String, Long>();
     /** The full list was read at least once (the lease waits for it at launch). */
@@ -68,6 +70,7 @@ public final class CloudRoutes {
     public synchronized void replaceAll(List<CloudWire.Route> list) {
         Map<String, CloudWire.Route> known = new LinkedHashMap<String, CloudWire.Route>(routes);
         routes.clear();
+        pending.clear();
         for (CloudWire.Route r : list) {
             if (r.site.isEmpty()) continue;
             Long seen = epochs.get(r.site);
@@ -79,6 +82,7 @@ public final class CloudRoutes {
             }
             epochs.put(r.site, r.epoch);
             if (r.state != CloudWire.RouteState.PHONE) routes.put(r.site, r);
+            else if (r.pendingTakeback) pending.put(r.site, r);
         }
         loaded = true;
         notifyAll();
@@ -92,11 +96,24 @@ public final class CloudRoutes {
         epochs.put(route.site, route.epoch);
         if (route.state == CloudWire.RouteState.PHONE) {
             routes.remove(route.site);
+            if (route.pendingTakeback) pending.put(route.site, route);
+            else pending.remove(route.site);
         } else {
             routes.put(route.site, route);
+            pending.remove(route.site);
         }
         notifyAll();
         return true;
+    }
+
+    /** The {@code pending_takeback} routes (handed back to the phone, not adopted yet). */
+    public synchronized List<CloudWire.Route> pendingTakebacks() {
+        return new ArrayList<CloudWire.Route>(pending.values());
+    }
+
+    /** The site was taken back (or another device did): no longer pending. */
+    public synchronized void takenBack(String site) {
+        pending.remove(site);
     }
 
     public synchronized void remove(String site) {
@@ -106,6 +123,7 @@ public final class CloudRoutes {
 
     public synchronized void clear() {
         routes.clear();
+        pending.clear();
         epochs.clear();
         loaded = false;
     }

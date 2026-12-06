@@ -230,7 +230,7 @@ public final class CloudWebPage {
                 s.misc.put("hosts", CloudJson.array(knownHosts));
             }
         }
-        s.cookies.putAll(CloudCookieJar.export(hosts, url, System.currentTimeMillis()));
+        s.cookies.putAll(CloudCookieJar.export(hosts, url, history, System.currentTimeMillis()));
         return s;
     }
 

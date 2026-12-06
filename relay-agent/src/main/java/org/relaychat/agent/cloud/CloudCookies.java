@@ -70,10 +70,11 @@ public final class CloudCookies {
             }
         }
         if (maxAge != null) expires = (nowMs / 1000.0) + maxAge;
-        boolean hostOnly = domain == null;
+        // WebView's getCookieInfo writes a host-only cookie as "domain=<host>" (Chromium keeps a domain cookie's domain
+        // with its leading dot): no dot is host-only. A Set-Cookie without Domain is host-only for the request host.
+        boolean hostOnly = domain == null || !domain.startsWith(".");
         String host = requestHost != null ? requestHost.toLowerCase(Locale.ROOT) : "";
         if (domain == null) domain = host;
-        else if (!domain.startsWith(".")) domain = "." + domain;
         if (name.startsWith("__Host-")) {
             hostOnly = true;
             domain = domain.startsWith(".") ? domain.substring(1) : domain;
@@ -92,6 +93,79 @@ public final class CloudCookies {
         if (sameSite != null) o.addProperty("sameSite", sameSite);
         if (partitioned && requestHost != null) o.addProperty("partition", CloudSite.siteOfHost(requestHost));
         return o;
+    }
+
+    /** Where {@link #collect} reads cookies (Android: {@code CookieManagerCompat.getCookieInfo} / {@code CookieManager.getCookie}). */
+    public interface Source {
+        /** {@code getCookieInfo} is available (else {@link #header} is the fallback). */
+        boolean infoSupported();
+
+        /** The cookies a request to {@code url} carries, each as a Set-Cookie line with its attributes. */
+        java.util.List<String> info(String url);
+
+        /** The {@code Cookie} header for {@code url} (names and values only), or null. */
+        String header(String url);
+    }
+
+    /**
+     * The cookies of {@code hosts} as the wire's objects (key → cookie): each host read at {@code https://host/} and
+     * {@code http://host/}, and the page's own URL for its host (a cookie with a path under it, such as WordPress's
+     * {@code wordpress_<hash>} on {@code /wp-admin}, is sent only there). Without {@code getCookieInfo} the header gives
+     * names and values only (host-only, path /, session).
+     */
+    public static java.util.Map<String, JsonObject> collect(Iterable<String> hosts, String pageUrl, Source source, long nowMs) {
+        return collect(hosts, pageUrl, null, source, nowMs);
+    }
+
+    /**
+     * As above; {@code alsoUrls}: more addresses of those hosts to read (the page's back list): a path cookie of a
+     * section the page went through (WordPress's {@code /wp-admin} auth cookie, read from {@code /}) is collected too.
+     */
+    public static java.util.Map<String, JsonObject> collect(Iterable<String> hosts, String pageUrl, Iterable<String> alsoUrls, Source source, long nowMs) {
+        java.util.Map<String, JsonObject> out = new java.util.LinkedHashMap<String, JsonObject>();
+        boolean info = source.infoSupported();
+        String pageHost = CloudSite.httpHost(pageUrl);
+        for (String host : hosts) {
+            if (host == null || host.isEmpty()) continue;
+            java.util.List<String> urls = new java.util.ArrayList<String>();
+            urls.add("https://" + host + "/");
+            urls.add("http://" + host + "/");
+            if (host.equals(pageHost) && pageUrl != null) urls.add(pageUrl);
+            if (alsoUrls != null) {
+                for (String u : alsoUrls) if (u != null && host.equals(CloudSite.httpHost(u)) && !urls.contains(u)) urls.add(u);
+            }
+            for (String url : urls) {
+                if (info) {
+                    java.util.List<String> lines;
+                    try {
+                        lines = source.info(url);
+                    } catch (RuntimeException e) {
+                        lines = null;
+                    }
+                    if (lines == null) continue;
+                    for (String line : lines) add(out, parseSetCookie(line, host, nowMs));
+                } else {
+                    String header;
+                    try {
+                        header = source.header(url);
+                    } catch (RuntimeException e) {
+                        header = null;
+                    }
+                    if (header == null) continue;
+                    for (String pair : header.split(";")) {
+                        String p = pair.trim();
+                        if (!p.isEmpty()) add(out, parseSetCookie(p, host, nowMs));
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    private static void add(java.util.Map<String, JsonObject> out, JsonObject c) {
+        if (c == null) return;
+        String key = key(c);
+        if (!out.containsKey(key)) out.put(key, c);
     }
 
     /** The cookie's key ({@link CloudSite#cookieKey}). */
@@ -143,7 +217,8 @@ public final class CloudCookies {
         String path = name.startsWith("__Host-") ? "/" : CloudJson.str(cookie, "path", "/");
         StringBuilder b = new StringBuilder();
         b.append(name).append('=').append(value);
-        if (!hostOnly && !domain.isEmpty()) b.append("; Domain=").append(domain.startsWith(".") ? domain.substring(1) : domain);
+        // A domain cookie keeps its leading dot (Set-Cookie ignores it; getCookieInfo reads it back as a domain cookie).
+        if (!hostOnly && !domain.isEmpty()) b.append("; Domain=").append(domain.startsWith(".") ? domain : "." + domain);
         b.append("; Path=").append(path.isEmpty() ? "/" : path);
         if (delete) {
             b.append("; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT");

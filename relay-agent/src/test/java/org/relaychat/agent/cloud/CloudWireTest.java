@@ -131,6 +131,8 @@ public class CloudWireTest {
         assertEquals("v2/cloud/allowed-bots", CloudWire.ALLOWED_BOTS);
         assertEquals("{\"device_id\":\"d1\",\"site\":\"a.com\",\"reason\":\"idle\"}", CloudWire.bringBackRequest("d1", "a.com", "idle").toString());
         assertEquals("{\"bot\":\"b\",\"task\":\"t\"}", CloudWire.stopRequest("b", "t").toString());
+        assertEquals("{\"device_id\":\"d1\",\"site\":\"wp.example\",\"epoch\":12}", CloudWire.adoptedRequest("d1", "wp.example", 12).toString());
+        assertEquals("v2/cloud/adopted", CloudWire.ADOPTED);
     }
 
     @Test

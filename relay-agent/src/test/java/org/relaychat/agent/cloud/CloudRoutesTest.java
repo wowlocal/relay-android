@@ -63,6 +63,31 @@ public class CloudRoutesTest {
     }
 
     @Test
+    public void aSiteHandedBackWhileRelayWasClosedIsPendingUntilTakenBack() {
+        CloudRoutes r = new CloudRoutes();
+        CloudWire.Route back = CloudWire.Route.decode(CloudJson.parseObject("{\"site\":\"wp.example\",\"state\":\"phone\",\"device\":\"d1\",\"epoch\":12,"
+                + "\"pending_takeback\":true,\"tasks\":[{\"bot\":\"b1\",\"bot_name\":\"Vitalik\",\"task\":\"post\",\"url\":\"https://wp.example/wp-admin/\","
+                + "\"handover\":{\"id\":\"h9\",\"message\":\"Sign in\"}}]}"));
+        assertTrue(back.pendingTakeback);
+        // GET /v2/cloud/routes at launch lists it beside the others; it is no lease (the phone holds the site).
+        r.replaceAll(Arrays.asList(back, route("github.com", "cloud", "cloud:reliable", 4, 200, "pr")));
+        assertEquals(1, r.pendingTakebacks().size());
+        assertEquals("h9", r.pendingTakebacks().get(0).tasks.get(0).handover.id);
+        assertNull(r.route("wp.example"));
+        assertNull(r.lease("wp.example", "d2"));
+        r.takenBack("wp.example");
+        assertTrue(r.pendingTakebacks().isEmpty());
+        // The same flag on a cloud_route event; a later change of the site clears it.
+        assertTrue(r.apply(back));
+        assertEquals(1, r.pendingTakebacks().size());
+        assertTrue(r.apply(route("wp.example", "committed", "d1", 13, 300, "post")));
+        assertTrue(r.pendingTakebacks().isEmpty());
+        // A plain phone route is not pending.
+        assertTrue(r.apply(route("wp.example", "phone", "d1", 14, 300)));
+        assertTrue(r.pendingTakebacks().isEmpty());
+    }
+
+    @Test
     public void leaseAndRemoteTasks() {
         CloudRoutes r = new CloudRoutes();
         r.replaceAll(Arrays.asList(
