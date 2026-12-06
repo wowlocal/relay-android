@@ -242,8 +242,18 @@ public class CloudSessionTest {
             }
         }, 3_000));
         assertEquals(Collections.singletonList(FakePlugin.BOT), d.session.cloudAllowedBots());
-        // The person's Stop of the task: the bot asks again, so it is not allowed any more.
+        // Two tasks; Stop on one ends only that one: the bot keeps its other task, so it stays in the set.
+        assertTrue(result(send(plugin, "b", "open", "{\"url\":\"https://shop.example/b\"}"), 10_000).get("ok").getAsBoolean());
         d.session.stopTask(FakePlugin.BOT + "/a", false);
+        Thread.sleep(300);
+        assertEquals("a bot with a live task stays allowed after Stop on another", Collections.singletonList(FakePlugin.BOT), d.session.cloudAllowedBots());
+        // A task in the cloud counts too (as after a relaunch), stop-marked or not.
+        d.session.setCloudTasks(tasksOf(routes("cloud", "flights")));
+        d.session.stopTask(FakePlugin.BOT + "/b", false);
+        Thread.sleep(300);
+        assertEquals(Collections.singletonList(FakePlugin.BOT), d.session.cloudAllowedBots());
+        // Its last live task ends: the set drops it (and the host sends the PUT again).
+        d.session.setCloudTasks(tasksOf(new CloudRoutes()));
         assertTrue(Fakes.await(new Fakes.Condition() {
             @Override
             public boolean holds() {

@@ -360,6 +360,8 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         }
         takeBackReturned();
         session.cloudChanged();
+        // The set as the session sees it now that the remote tasks are known (it counts their bots).
+        if (pendingAllowedBots != null) putAllowedBots(session.cloudAllowedBots());
         return true;
     }
 
@@ -423,10 +425,21 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
     // MARK: The bots the person allowed (the wire's allowed_bots)
 
     private List<String> allowedBotsSent;
+    /** The set waiting for the routes (sent after the first GET /v2/cloud/routes). */
+    private List<String> pendingAllowedBots;
 
-    /** Worker: {@code PUT /v2/cloud/allowed-bots} when the set changed (exactly the Allow / Always Allow state). */
+    /**
+     * Worker: {@code PUT /v2/cloud/allowed-bots} when the set changed (the phone's permission mirrored: Allow / Always
+     * Allow, not stopped, plus every bot with a live task here or in the cloud). Answer {@code {"bots": [...]}}.
+     */
     private void putAllowedBots(List<String> bots) {
         if (!isOn() || bots.equals(allowedBotsSent)) return;
+        // Not before the routes are known: a list without a bot whose task is in the cloud takes that task out of it.
+        if (!routes.isLoaded()) {
+            pendingAllowedBots = bots;
+            return;
+        }
+        pendingAllowedBots = null;
         byte[] body = CloudWire.allowedBotsRequest(deviceId, bots).toString().getBytes(StandardCharsets.UTF_8);
         PluginTransport.Response r = transport.request(CloudWire.ALLOWED_BOTS_METHOD, CloudWire.ALLOWED_BOTS, body, 10_000);
         if (r != null && r.status < 300) allowedBotsSent = new ArrayList<String>(bots);

@@ -2882,8 +2882,11 @@ public final class AgentSession implements PluginEvents.Listener {
     }
 
     /**
-     * Session thread: the bots the device lets drive pages without asking right now, exactly the Allow / Always Allow
-     * state the consent card uses: allowed this session or Always Allow, and not stopped (ask again) or ask-next.
+     * Session thread: the bots the device lets drive pages without asking right now, mirroring the phone exactly
+     * (relay-cloud-wire.md, "Allowed bots"): allowed this session or Always Allow, and not stopped (ask again) or
+     * ask-next; plus every bot that still holds a live task, here or in the cloud. A per-task Stop ends only that task:
+     * the bot's other tasks go on (as on the phone), and only a new task of a stopped bot asks. After a relaunch a bot
+     * with a task in the cloud counts too. The set drops a bot when its last live task ends.
      */
     private List<String> cloudAllowedBotsNow() {
         java.util.TreeSet<String> out = new java.util.TreeSet<String>();
@@ -2892,6 +2895,8 @@ public final class AgentSession implements PluginEvents.Listener {
         out.addAll(p.alwaysAllowed);
         out.removeAll(askAgain);
         out.removeAll(p.askNextTime);
+        for (Task t : tasks.values()) if (t.hasLivePage()) out.add(t.botKey);
+        for (org.relaychat.agent.cloud.CloudRoutes.RemoteTask t : remoteTasksNow()) out.add(t.bot);
         return new ArrayList<String>(out);
     }
 

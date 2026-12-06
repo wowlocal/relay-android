@@ -101,10 +101,13 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
   mailboxes.
 - **Epochs**: the newest epoch per site is kept also after its route went back to phone; an older event or an older
   `GET` answer never replaces it.
-- **The bots the person allowed** (`allowed_bots` on the commit, `PUT /v2/cloud/allowed-bots` when the set changes;
-  names in `CloudWire.ALLOWED_BOTS*`): exactly the consent state (allowed this session or Always Allow, and not
-  stopped or ask-next). No new prompt anywhere; a bot the plugin refuses `needs_person` hears it, the person sees
-  nothing new.
+- **The bots the person allowed** (`allowed_bots`, required on the commit, and `PUT /v2/cloud/allowed-bots
+  {device_id, bots}` → `{"bots"}` when the set changes; names in `CloudWire.ALLOWED_BOTS*`): the phone's permission
+  mirrored: allowed this session or Always Allow and not stopped or ask-next, **plus every bot with a live task here
+  or in the cloud** (a per-task Stop ends that task only, the bot's others go on; after a relaunch a bot with a task in
+  the cloud counts). The set drops a bot when its last live task ends, and the PUT follows. No PUT before the first
+  routes are read (a list without a bot takes its cloud tasks out). No new prompt anywhere; a bot the plugin refuses
+  `needs_person` hears it, the person sees nothing new.
 
 ## DEBUG remote (`org.relaychat.DEBUG_AGENT`)
 

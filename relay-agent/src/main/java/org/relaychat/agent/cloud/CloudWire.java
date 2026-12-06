@@ -30,9 +30,11 @@ public final class CloudWire {
     public static final String BRING_BACK = "v2/cloud/bringback";
     public static final String STOP = "v2/cloud/stop";
     /**
-     * The bots the device lets drive pages without asking right now (allowed this session or Always Allow, and not
-     * stopped or ask-next): sent on the commit ({@link #ALLOWED_BOTS_FIELD}) and to {@link #ALLOWED_BOTS} whenever the
-     * set changes; the plugin answers other bots {@code needs_person}. One place for the names (the server may adjust).
+     * The bots the device lets drive pages without asking right now (relay-cloud-wire.md, "Allowed bots": allowed this
+     * session or Always Allow, not stopped or ask-next, plus every bot with a live task here or in the cloud): required
+     * on the commit ({@link #ALLOWED_BOTS_FIELD}, absent means none; it replaces the plugin's list), and
+     * {@code PUT {device_id, bots}} → {@code {"bots": [...]}} to {@link #ALLOWED_BOTS} whenever the set changes. The
+     * plugin answers other bots {@code needs_person} for a site the cloud holds (the person sees nothing new).
      */
     public static final String ALLOWED_BOTS = "v2/cloud/allowed-bots";
     public static final String ALLOWED_BOTS_FIELD = "allowed_bots";
