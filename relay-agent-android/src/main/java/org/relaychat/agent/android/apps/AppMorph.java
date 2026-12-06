@@ -64,16 +64,26 @@ public final class AppMorph {
          * while the picture shows (pass 4, S3: a glyph-less plate). Null: none.
          */
         public final Bitmap glyph;
+        /**
+         * The tile's own background as it shows on screen (opaque; 0: unknown): the card's plate while the picture
+         * fades, so the plate is never a stock black or white the tile does not have (pass 5, M2).
+         */
+        public final int plate;
 
         public Source(RectF rect, Bitmap picture, float radius) {
-            this(rect, picture, radius, null);
+            this(rect, picture, radius, null, 0);
         }
 
         public Source(RectF rect, Bitmap picture, float radius, Bitmap glyph) {
+            this(rect, picture, radius, glyph, 0);
+        }
+
+        public Source(RectF rect, Bitmap picture, float radius, Bitmap glyph, int plate) {
             this.rect = rect;
             this.picture = picture;
             this.radius = radius;
             this.glyph = glyph;
+            this.plate = plate;
         }
     }
 
@@ -98,6 +108,11 @@ public final class AppMorph {
     public Runnable onOpened;
     private final long tappedAt = SystemClock.elapsedRealtime();
     private final Map<String, Long> marks = new LinkedHashMap<String, Long>();
+
+    /** The tile's own background (opaque; 0: unknown): the screen's card starts in it (pass 5). */
+    public int plate() {
+        return source.plate;
+    }
 
     public AppMorph(Source source, Tile tile) {
         this.source = source;

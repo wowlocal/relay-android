@@ -111,10 +111,29 @@ class Nav:
         self.d.shell("am broadcast -a org.relaychat.DEBUG_OPEN_CHAT -p %s --es channel %s" % (PACKAGE, channel), check=False)
         time.sleep(2.5)
 
+    check = None
+
+    def foreign_window(self):
+        """The focused window when it is not Relay's (a system dialog such as a permission prompt), else None."""
+        out = self.d.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'", check=False)
+        out = out.decode(errors="replace") if isinstance(out, bytes) else out
+        focus = next((l.strip() for l in out.splitlines() if "mCurrentFocus" in l), "")
+        if not focus or "null" in focus.split("mCurrentFocus=")[-1][:6]:
+            return None
+        return None if relaye2e.PACKAGE in focus else focus
+
     def shot(self, name, caption, step):
         if not self.shots:
             return
         path = os.path.join(self.shots, "nav-%s.png" % name)
+        # Nothing of the system over the capture (pass 5: a fresh install's "Allow … photos and videos" prompt covered
+        # nav-01..03): a foreign focused window fails the check and the picture is kept aside as evidence.
+        foreign = self.foreign_window()
+        if self.check is not None:
+            self.check.ok("no system window over nav-%s" % name, foreign is None, foreign or "")
+        if foreign:
+            self.d.screenshot(os.path.join(self.shots, "nav-%s-blocked.png" % name))
+            return
         self.d.screenshot(path)
         self.index.append({"file": os.path.basename(path), "caption": caption, "step": step})
 
@@ -205,6 +224,7 @@ def main(argv=None):
     other, other_me = Rest.login(base, a.other, password)
     nav = Nav(a.serial, a.shots)
     check = relaye2e.Check("nav")
+    nav.check = check
     seeded = []
 
     if not a.relevance_hub and not a.channel:
@@ -222,7 +242,7 @@ def main(argv=None):
                 bot2=HubBot(a.hub_bot, base, second, a.person) if second else None)
         if a.shots:
             with open(os.path.join(a.shots, "index.json"), "w") as f:
-                json.dump(nav.index, f, indent=1)
+                json.dump(sorted(nav.index, key=lambda e: e["file"]), f, indent=1)
         print(check.summary())
         return 0 if check.passed else 1
     try:
@@ -463,7 +483,7 @@ def main(argv=None):
                 client.call("DELETE", "/api/v4/posts/" + post_id)
         if a.shots:
             with open(os.path.join(a.shots, "index.json"), "w") as f:
-                json.dump(nav.index, f, indent=1)
+                json.dump(sorted(nav.index, key=lambda e: e["file"]), f, indent=1)
     print(check.summary())
     return 0 if check.passed else 1
 

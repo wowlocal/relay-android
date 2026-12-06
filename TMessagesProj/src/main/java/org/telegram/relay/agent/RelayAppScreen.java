@@ -181,6 +181,21 @@ public final class RelayAppScreen extends BaseFragment {
         }
     }
 
+    /**
+     * The bars of the screen under this one, in the frame the close morph ends (pass 5: the nav-bar strip kept the
+     * page's colour for about 130 ms after the app had gone, until the stack restored it).
+     */
+    private void restoreBarsBelow() {
+        if (getParentActivity() == null || getParentLayout() == null) return;
+        java.util.List<BaseFragment> stack = getParentLayout().getFragmentStack();
+        int i = stack.indexOf(this);
+        BaseFragment below = i > 0 ? stack.get(i - 1) : null;
+        if (below == null) return;
+        pageColor = 0;
+        setNavigationBarColor(below.getNavigationBarColor());
+        AndroidUtilities.setLightStatusBar(getParentActivity().getWindow(), below.isLightStatusBar());
+    }
+
     /** "rgb(r, g, b)" / "rgba(r, g, b, a)" (a JSON string) → an opaque colour, 0 when it is none. */
     static int parseCssColor(String json) {
         if (json == null) return 0;
@@ -198,7 +213,10 @@ public final class RelayAppScreen extends BaseFragment {
         // The stage: transparent while it morphs, so the live tab shows under the app; the app is its card.
         stage = new AppMorph.Stage(context);
         Integer seen = PAGE_COLORS.get(colorKey());
-        stage.setCardBackground(seen != null ? seen : dark ? 0xFF000000 : 0xFFFFFFFF);
+        // The page's colour when known, else the tile's own (pass 5: the dark morph started from a pure black plate and
+        // a black strip under the status bar until the page colour came).
+        int plate = morph != null ? morph.plate() : 0;
+        stage.setCardBackground(seen != null ? seen : plate != 0 ? plate : dark ? 0xFF000000 : 0xFFFFFFFF);
         final int dimColor = Theme.getColor(Theme.key_windowBackgroundWhite);
         stage.setHost(new AppMorph.Stage.Host() {
             @Override
@@ -248,6 +266,7 @@ public final class RelayAppScreen extends BaseFragment {
                     @Override
                     public void run() {
                         if (stage != null) stage.appLoaded();
+                        samplePageColor(); // at once: the strip under the status bar takes it before the morph lands
                     }
                 });
             }
@@ -293,6 +312,7 @@ public final class RelayAppScreen extends BaseFragment {
             page.load();
         } else if (page.loads() > 0) {
             stage.appLoaded();
+            stage.post(this::samplePageColor);
         }
         if (morph == null) {
             stage.plain();
@@ -379,6 +399,7 @@ public final class RelayAppScreen extends BaseFragment {
                     stage.startClose(new Runnable() {
                         @Override
                         public void run() {
+                            restoreBarsBelow();
                             callback.run();
                             apps.widgets.setMorphing(false);
                         }

@@ -793,6 +793,31 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     // MARK: Gestures (one pan drives the sheet: Fable's decisions)
 
+    /** The sheet's frosted gradient, top and bottom (a light variant for the light theme). */
+    private int[] sheetColors() {
+        return dark ? new int[]{0xF5303E4E, 0xF8201E34} : new int[]{0xF7F4F6FA, 0xF8E9E8F3};
+    }
+
+    /** A widget tile's glass over the sheet. */
+    private int glassColor() {
+        return dark ? 0x17FFFFFF : 0x0D000000;
+    }
+
+    /**
+     * What a widget tile's background is on screen at {@code v} (opaque): the sheet's gradient there with the tile's
+     * glass over it. The card's plate and the tile's picture use it (pass 5, M2: they were a stock black where the
+     * tile is slate).
+     */
+    private int tilePlate(View v) {
+        int[] c = sheetColors();
+        int[] lv = new int[2], ls = new int[2];
+        v.getLocationInWindow(lv);
+        sheet.getLocationInWindow(ls);
+        float f = sheet.getHeight() > 0 ? (lv[1] + v.getHeight() / 2f - ls[1]) / sheet.getHeight() : 0f;
+        int base = androidx.core.graphics.ColorUtils.blendARGB(c[0], c[1], Math.max(0f, Math.min(1f, f))) | 0xFF000000;
+        return androidx.core.graphics.ColorUtils.compositeColors(glassColor(), base);
+    }
+
     private final class Sheet extends FrameLayout {
         private final int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
         private final Path clip = new Path();
@@ -822,7 +847,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         protected void onDraw(@NonNull Canvas canvas) {
             // The mock's frosted gradient (a light variant for the light theme).
             if (bg.getShader() == null || bg.getShader() instanceof LinearGradient && getTag() != (Object) getHeight()) {
-                int[] colors = dark ? new int[]{0xF5303E4E, 0xF8201E34} : new int[]{0xF7F4F6FA, 0xF8E9E8F3};
+                int[] colors = sheetColors();
                 bg.setShader(new LinearGradient(0, 0, 0, Math.max(1, getHeight()), colors[0], colors[1], Shader.TileMode.CLAMP));
                 setTag(getHeight());
             }
@@ -1284,7 +1309,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
         WidgetView(Context c) {
             super(c);
-            glass.setColor(dark ? 0x17FFFFFF : 0x0D000000);
+            glass.setColor(glassColor());
             stroke.setStyle(Paint.Style.STROKE);
             stroke.setStrokeWidth(dp(1));
             stroke.setColor(dark ? 0x1FFFFFFF : 0x14000000);
@@ -1309,6 +1334,11 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         Bitmap picture() {
             RectF t = tileRect();
             Bitmap b = Bitmap.createBitmap(Math.max(1, Math.round(t.width())), Math.max(1, Math.round(t.height())), Bitmap.Config.ARGB_8888);
+            // Opaque, on the tile's own background (the sheet with its glass), as the tile shows: the card scales it
+            // over its plate, and a transparent picture showed that plate (black in dark) where the tile is slate.
+            b.eraseColor(tilePlate(this));
+            int glassWas = glass.getColor();
+            glass.setColor(0);
             Canvas c = new Canvas(b);
             c.translate(-t.left, -t.top);
             boolean h = hidden;
@@ -1317,6 +1347,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             // its own rounded corners, scaled up in a card with a smaller radius, left the card's plate showing in the
             // corners (pass 4, S4: black wedges in dark).
             drawTile(c, t, 0f);
+            glass.setColor(glassWas);
             hidden = h;
             return b;
         }
@@ -1528,8 +1559,9 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         // The drawer behind the card is blurred (A2, as iOS): no sharp fragments or nested corners ring the card. Before
         // Android 12 there is no blur: the card's full dim instead of the lighter one.
         if (Build.VERSION.SDK_INT >= 31) {
-            // DECAL: the sheet's own edges and top corners blur too (A2: no crisp corners beside the card).
-            sheet.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(dp(18), dp(18), Shader.TileMode.DECAL));
+            // DECAL: the sheet's own edges and top corners blur too (A2: no crisp corners beside the card). It ramps in
+            // with the card (pass 5: it cut in on the first frame while the close ramped it out).
+            animateBlur(dp(18), 200);
             if (c.view() != null) c.view().setDimScale(0.55f);
         }
         note("card " + RelevanceAccount.key(g));
@@ -1601,6 +1633,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         RectF r;
         Bitmap pic;
         Bitmap glyph = null;
+        int plate;
         float radius;
         if (v instanceof IconView) {
             RectF ic = ((IconView) v).iconRect();
@@ -1609,17 +1642,19 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             // shape, with no pixelated squircle in a square and no giant glyph ghosting over the page.
             pic = ((IconView) v).plate();
             glyph = ((IconView) v).glyphPicture();
+            plate = ((IconView) v).color | 0xFF000000;
             radius = dp(15);
         } else {
             RectF t = ((WidgetView) v).tileRect();
             r = new RectF(loc[0] + t.left, loc[1] + t.top, loc[0] + t.right, loc[1] + t.bottom);
             pic = ((WidgetView) v).picture();
+            plate = tilePlate(v);
             radius = dp(20);
         }
         int[] l = new int[2];
         list.getLocationInWindow(l);
         if (r.bottom < l[1] || r.top > l[1] + list.getHeight()) return null;
-        return new AppMorph.Source(r, pic, radius, glyph);
+        return new AppMorph.Source(r, pic, radius, glyph, plate);
     }
 
     @Override
@@ -1662,19 +1697,41 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         return isAttachedToWindow() && !closing;
     }
 
+    private float blurRadius;
+    private ValueAnimator blurAnimator;
+
+    /** The sheet's blur behind a card, ramped (API 31+; none before). */
+    private void animateBlur(float to, long ms) {
+        if (Build.VERSION.SDK_INT < 31) return;
+        if (blurAnimator != null) blurAnimator.cancel();
+        if (Math.abs(blurRadius - to) < 0.5f) {
+            blurRadius = to;
+            sheet.setRenderEffect(to > 0.5f ? android.graphics.RenderEffect.createBlurEffect(to, to, Shader.TileMode.DECAL) : null);
+            return;
+        }
+        ValueAnimator a = ValueAnimator.ofFloat(blurRadius, to);
+        a.setDuration(ms);
+        a.addUpdateListener(an -> {
+            blurRadius = (float) an.getAnimatedValue();
+            float rr = blurRadius;
+            sheet.setRenderEffect(rr > 0.5f ? android.graphics.RenderEffect.createBlurEffect(rr, rr, Shader.TileMode.DECAL) : null);
+        });
+        blurAnimator = a;
+        a.start();
+    }
+
+    @Override
+    public void cardClosing(RelayAppCard c) {
+        // The blur clears while the card flies back, done before it lands (pass 5: the landed tile went sharp, blurred,
+        // sharp when the blur cleared only after the card was gone).
+        animateBlur(0f, 240);
+    }
+
     @Override
     public void cardGone(RelayAppCard c) {
         if (card == c) card = null;
-        if (Build.VERSION.SDK_INT >= 31) {
-            // The blur goes over 200 ms, not in one frame (A-N5).
-            ValueAnimator a = ValueAnimator.ofFloat(dp(18), 0f);
-            a.setDuration(200);
-            a.addUpdateListener(an -> {
-                float rr = (float) an.getAnimatedValue();
-                sheet.setRenderEffect(rr > 0.5f ? android.graphics.RenderEffect.createBlurEffect(rr, rr, Shader.TileMode.DECAL) : null);
-            });
-            a.start();
-        }
+        animateBlur(0f, 120); // a card closed at once (no close flight): the blur still goes
+
         if (org.telegram.ui.LaunchActivity.getSafeLastFragment() instanceof RelayAppScreen) {
             // The card went full screen and the app covers the root now: the drawer goes without animation.
             removeNow("card went full screen");

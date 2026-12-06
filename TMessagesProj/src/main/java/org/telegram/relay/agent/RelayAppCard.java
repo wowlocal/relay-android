@@ -57,6 +57,10 @@ final class RelayAppCard implements AppCard.Host {
         boolean hostShown();
 
         void cardGone(RelayAppCard c);
+
+        /** The card starts its way back to the tile (its landing follows in the close's duration). */
+        default void cardClosing(RelayAppCard c) {
+        }
     }
 
     /** The Apps tab as a card's owner (its package-private API). */
@@ -291,6 +295,8 @@ final class RelayAppCard implements AppCard.Host {
 
     @Override
     public AppMorph.Source tile(boolean landing) {
+        // landing: asked once, as the close starts (AppCard.startClose).
+        if (landing) owner.cardClosing(this);
         return owner.tileSource(item, landing);
     }
 

@@ -267,7 +267,8 @@ public final class AppCard extends FrameLayout {
         layoutCard(rest);
         tile = local(source.rect);
         tileRadius = source.radius;
-        background.setColor(host.isDark() ? 0xFF000000 : 0xFFFFFFFF);
+        // The tile's own background (pass 5, M2: the dark plate snapped from the tile's slate to black in one frame).
+        background.setColor(source.plate != 0 ? source.plate : host.isDark() ? 0xFF000000 : 0xFFFFFFFF);
         reduced = motionReduced(getContext());
         host.setTileHidden(true);
         // Hidden while the tile's picture shows, even when the page was ready before the open (A-N4/M2): apply
@@ -537,10 +538,12 @@ public final class AppCard extends FrameLayout {
             // A cross-fade with no empty plate (pass 4, S1): the page stays opaque underneath while the tile's picture
             // (above it, covering the card) fades in over p 0.6 → 0.25; the page goes only under the opaque picture.
             // Before, the page faded out first and the bare card plate (white, or near-black in dark) showed between.
+            // Pass 5: the page fades out faster than the picture comes in (gone at 60% of the picture's fade), so the two
+            // are never both near full opacity; between them is the tile's own plate, not a stock white or black.
             float pa = Math.max(0f, Math.min(1f, (0.6f - p) / 0.35f));
             if (picture.getVisibility() == VISIBLE) {
                 picture.setAlpha(pa);
-                content.setAlpha(pa >= 1f ? 0f : 1f);
+                content.setAlpha(Math.max(0f, 1f - pa / 0.6f));
             }
         } else if (!revealOnLoad) {
             float pa = Math.max(0f, Math.min(1f, 1f - p / 0.35f));
@@ -654,6 +657,8 @@ public final class AppCard extends FrameLayout {
             scaleAway = false;
             if (target.picture != null) picture.setImageBitmap(target.picture);
             picture.setVisibility(target.picture != null || source.picture != null ? VISIBLE : GONE);
+            // It lands on the tile's own background (M2: the landing plate was black where the tile is slate).
+            if (target.plate != 0) background.setColor(target.plate);
         } else {
             scaleAway = true;
         }
