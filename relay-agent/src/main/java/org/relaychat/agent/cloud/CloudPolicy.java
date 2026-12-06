@@ -1,0 +1,238 @@
+package org.relaychat.agent.cloud;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * The decisions of a hand-off on Android (docs relay-cloud-handoff.md, "What moves, and when" and "The device ›
+ * Android"; iOS {@code CloudFence}): which task pages may move (the committable rule), when Android commits them (the
+ * foreground service's cap, the service turned off, no service at all; never at {@code onStop} while the service keeps
+ * the page running), when a page on the phone is fenced and let go again (the 2 s socket fence), and what the phone
+ * does with a site the cloud holds when Relay is open again (the lazy return). Pure; the glue applies them.
+ */
+public final class CloudPolicy {
+    private CloudPolicy() {
+    }
+
+    /** A page whose sync socket has been down this long fences itself (finding 2). */
+    public static final long SOCKET_DOWN_FENCE_MS = 2_000;
+    /** A site the cloud took over comes back after this long without a command (finding 14). */
+    public static final long IDLE_RETURN_MS = 180_000;
+    /** A site that refused the cloud stays on the phone this long. */
+    public static final long REFUSAL_MEMORY_MS = 24 * 3_600_000L;
+    /** A command running at the commit gets this long to finish and deliver; then it is {@code interrupted}. */
+    public static final long RUNNING_COMMAND_GRACE_MS = 5_000;
+    /** Cookies are polled this often while a page is synced (WebView has no cookie observer). */
+    public static final long COOKIE_POLL_MS = 2_000;
+    /**
+     * Android: with no run of the task holding the foreground service, Relay in the background this long commits the
+     * page (a system dialog or a picker pauses the activity for a moment; that never moves anything).
+     */
+    public static final long COMMIT_DEBOUNCE_MS = 3_000;
+
+    // MARK: Committable (finding 5)
+
+    /** What the session knows of a task page when it would commit. */
+    public static final class PageFacts {
+        public boolean hasLivePage = true;
+        /** A hand-over or Take over. */
+        public boolean personHasPage;
+        /** A consent or eval question of the task is up. */
+        public boolean questionUp;
+        /** Watched or unwatched right now (the page moves between the stage and the screen). */
+        public boolean inTransit;
+        /** The task has popups over its page. */
+        public boolean hasPopupStack;
+        /** A bot app ({@code relayapp://}), a widget page or a {@code relay.browse} page. */
+        public boolean isAppOrWidget;
+        public String site;
+        /** The person keeps the site on the phone (Settings, or the row's Keep on phone). */
+        public boolean keptOnPhone;
+        /** When the site last refused the cloud (Unix ms), or -1. */
+        public long refusedAt = -1;
+        /** The budgets kept it on the phone ("too much page data …"), else null. */
+        public String overBudget;
+        /** The shadow has the page: at least one sync went through and none is owed in full. */
+        public boolean synced;
+    }
+
+    /** null: committable; else why the page stays on the phone (the row's words). */
+    public static String keptReason(PageFacts f, long nowMs) {
+        if (!f.hasLivePage || f.site == null || f.site.isEmpty()) return "no page";
+        if (f.isAppOrWidget) return "a bot app's page";
+        if (f.personHasPage) return "you have the page";
+        if (f.questionUp) return "a question is waiting for you";
+        if (f.inTransit) return "the page was moving on screen";
+        if (f.hasPopupStack) return "the page has a popup open";
+        if (f.keptOnPhone) return "you keep " + f.site + " on the phone";
+        if (f.refusedAt >= 0 && nowMs - f.refusedAt < REFUSAL_MEMORY_MS) return "the site wouldn't continue in the cloud";
+        if (f.overBudget != null) return f.overBudget;
+        if (!f.synced) return "the cloud has not got the page yet";
+        return null;
+    }
+
+    public static boolean committable(PageFacts f, long nowMs) {
+        return keptReason(f, nowMs) == null;
+    }
+
+    // MARK: When Android commits (design "The device › Android")
+
+    /**
+     * Whether a committable task page should be committed now, and why. Android's foreground service already runs a
+     * working task for minutes without a reload, so a short absence keeps the page on the phone. A page moves when
+     * Relay is in the background and the service no longer keeps it running:
+     * <ul>
+     * <li>{@code service_off}: the task's run still holds but the service is not up (the person turned it off, or
+     *     Android refused to start it);</li>
+     * <li>{@code service_cap}: the task's run ended in the background (the 180 s gap, a deadline): the service would
+     *     stop at its cap;</li>
+     * <li>{@code no_service}: no run of the task holds and Relay has been in the background {@link #COMMIT_DEBOUNCE_MS}
+     *     (its page would only be paused there).</li>
+     * </ul>
+     * Process death has no commit: the plugin's dead-man rule and the phone's socket fence cover it. Null: stay.
+     */
+    public static String commitReason(boolean foreground, long backgroundForMs, boolean runHolds, boolean fgsUp, boolean runEndedInBackground) {
+        if (foreground) return null;
+        if (runHolds) return fgsUp ? null : "service_off";
+        if (runEndedInBackground) return "service_cap";
+        return backgroundForMs >= COMMIT_DEBOUNCE_MS ? "no_service" : null;
+    }
+
+    // MARK: Open → phone (the lazy return)
+
+    public enum ReturnKind {
+        /** No route (or this phone's): nothing to do; a page fenced here may resume. */
+        RESUME_HERE,
+        /** Committed by this device and not taken over: {@code POST /v2/cloud/unfence}, nothing reloads. */
+        UNFENCE,
+        /** The cloud has it: bring it back ({@link ReturnAction#reason}). */
+        BRING_BACK,
+        /** The cloud has it (or is taking it over) and keeps it for now: a remote task. */
+        STAY,
+        /** Another of the person's devices holds it: this phone's copy waits. */
+        ELSEWHERE
+    }
+
+    public static final class ReturnAction {
+        public final ReturnKind kind;
+        /** {@code person}, {@code handover}, {@code task_end} or {@code idle} for BRING_BACK. */
+        public final String reason;
+
+        ReturnAction(ReturnKind kind, String reason) {
+            this.kind = kind;
+            this.reason = reason;
+        }
+
+        static ReturnAction of(ReturnKind k) {
+            return new ReturnAction(k, null);
+        }
+
+        static ReturnAction bringBack(String reason) {
+            return new ReturnAction(ReturnKind.BRING_BACK, reason);
+        }
+
+        @Override
+        public String toString() {
+            return kind.name().toLowerCase(java.util.Locale.ROOT) + (reason != null ? "(" + reason + ")" : "");
+        }
+    }
+
+    /**
+     * What the phone does with a site's route while Relay is open (in front, at launch, on every route event and every
+     * idle check): un-fence a committed site at once; keep a site the cloud took over until Bring back
+     * ({@code personAsked}), a hand-over, the task's end, or 180 s without a command ({@code nowMs}: Unix ms).
+     */
+    public static ReturnAction returnAction(CloudWire.Route route, String deviceId, long nowMs, boolean personAsked) {
+        if (route == null) return ReturnAction.of(ReturnKind.RESUME_HERE);
+        switch (route.state) {
+            case PHONE:
+                return ReturnAction.of(route.heldBy(deviceId) ? ReturnKind.RESUME_HERE : ReturnKind.ELSEWHERE);
+            case COMMITTED:
+                return ReturnAction.of(route.device.equals(deviceId) || route.device.isEmpty() ? ReturnKind.UNFENCE : ReturnKind.ELSEWHERE);
+            case MOVING:
+                // The takeover runs (at most 20 s): Bring back waits for it to land.
+                return personAsked ? ReturnAction.bringBack("person") : ReturnAction.of(ReturnKind.STAY);
+            case CLOUD:
+            default:
+                if (personAsked) return ReturnAction.bringBack("person");
+                for (CloudWire.RouteTask t : route.tasks) if (t.handover != null) return ReturnAction.bringBack("handover");
+                if (route.tasks.isEmpty()) return ReturnAction.bringBack("task_end");
+                long last = 0;
+                for (CloudWire.RouteTask t : route.tasks) if (t.lastCommandAt != null) last = Math.max(last, t.lastCommandAt);
+                if (last == 0 && route.since != null) last = route.since;
+                if (last > 0 && nowMs - last >= IDLE_RETURN_MS) return ReturnAction.bringBack("idle");
+                return ReturnAction.of(ReturnKind.STAY);
+        }
+    }
+
+    // MARK: The socket fence (finding 2)
+
+    public enum SocketAction {
+        NONE,
+        /** Pause the synced pages (as a commit does). */
+        FENCE,
+        /** Fenced by the socket: ask the plugin who holds the sites before resuming. */
+        CHECK_ROUTES
+    }
+
+    /**
+     * A synced page whose socket has been down 2 s fences itself; once fenced it asks the plugin who holds its site
+     * ({@code routesChecked}: asked since the socket went down) and resumes only when the answer is the phone.
+     * {@code socketDownSinceMs} -1: the socket is up (or not wanted).
+     */
+    public static SocketAction socketAction(long socketDownSinceMs, long nowMs, boolean hasSyncedPages, boolean fencedBySocket, boolean routesChecked) {
+        if (!hasSyncedPages || socketDownSinceMs < 0) return SocketAction.NONE;
+        if (fencedBySocket) return routesChecked ? SocketAction.NONE : SocketAction.CHECK_ROUTES;
+        if (routesChecked) return SocketAction.NONE; // resumed after the plugin said the phone holds the sites
+        return nowMs - socketDownSinceMs >= SOCKET_DOWN_FENCE_MS ? SocketAction.FENCE : SocketAction.NONE;
+    }
+
+    // MARK: Sites that refused the cloud (remembered 24 h)
+
+    /** Site → when it refused the cloud (Unix ms); persisted as JSON in the account's kv. */
+    public static final class Refusals {
+        private final Map<String, Long> at = new LinkedHashMap<String, Long>();
+
+        public synchronized void refused(String site, long nowMs) {
+            if (site != null && !site.isEmpty()) at.put(site, nowMs);
+        }
+
+        /** When the site last refused (within the memory), else -1. */
+        public synchronized long refusedAt(String site, long nowMs) {
+            Long t = site != null ? at.get(site) : null;
+            if (t == null) return -1;
+            if (nowMs - t >= REFUSAL_MEMORY_MS) {
+                at.remove(site);
+                return -1;
+            }
+            return t;
+        }
+
+        public synchronized String encode(long nowMs) {
+            JsonObject o = new JsonObject();
+            for (Iterator<Map.Entry<String, Long>> it = at.entrySet().iterator(); it.hasNext(); ) {
+                Map.Entry<String, Long> e = it.next();
+                if (nowMs - e.getValue() >= REFUSAL_MEMORY_MS) it.remove();
+                else o.addProperty(e.getKey(), e.getValue());
+            }
+            return o.toString();
+        }
+
+        public static Refusals decode(String text) {
+            Refusals r = new Refusals();
+            JsonObject o = CloudJson.parseObject(text);
+            for (Map.Entry<String, JsonElement> e : o.entrySet()) {
+                try {
+                    r.at.put(e.getKey(), e.getValue().getAsLong());
+                } catch (RuntimeException ignore) {
+                    // a bad entry is dropped
+                }
+            }
+            return r;
+        }
+    }
+}

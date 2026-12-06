@@ -1,0 +1,75 @@
+package org.relaychat.agent.cloud;
+
+import org.junit.Test;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/** Routes and remote tasks: GET /v2/cloud/routes, the cloud_route event, the lease, the status line. */
+public class CloudRoutesTest {
+    static CloudWire.Route route(String site, String state, String device, long epoch, long since, String... tasks) {
+        StringBuilder t = new StringBuilder();
+        for (int i = 0; i < tasks.length; i++) {
+            if (i > 0) t.append(',');
+            t.append("{\"bot\":\"b1\",\"bot_name\":\"Vitalik\",\"task\":\"").append(tasks[i]).append("\",\"title\":\"").append(tasks[i]).append("\"}");
+        }
+        String json = "{\"site\":\"" + site + "\",\"state\":\"" + state + "\",\"device\":\"" + device + "\",\"epoch\":" + epoch
+                + ",\"since\":" + since + ",\"tasks\":[" + t + "]}";
+        return CloudWire.Route.decode(CloudJson.parseObject(json));
+    }
+
+    @Test
+    public void replaceApplyAndEpochs() {
+        CloudRoutes r = new CloudRoutes();
+        assertFalse(r.isLoaded());
+        r.replaceAll(Arrays.asList(route("github.com", "cloud", "cloud:reliable", 4, 100, "pr"), route("a.com", "phone", "d1", 2, 50)));
+        assertTrue(r.isLoaded());
+        assertNull(r.route("a.com")); // a phone route is no route
+        assertEquals(CloudWire.RouteState.CLOUD, r.route("github.com").state);
+        assertFalse(r.apply(route("github.com", "committed", "d1", 3, 100))); // older
+        assertTrue(r.apply(route("github.com", "phone", "d1", 5, 100)));
+        assertNull(r.route("github.com"));
+        assertTrue(r.apply(route("x.org", "moving", "cloud:standard", 1, 10, "t")));
+        assertNotNull(r.routeForUrl("https://www.x.org/a"));
+        assertTrue(r.awaitLoaded(0));
+    }
+
+    @Test
+    public void leaseAndRemoteTasks() {
+        CloudRoutes r = new CloudRoutes();
+        r.replaceAll(Arrays.asList(
+                route("github.com", "cloud", "cloud:reliable", 4, 200, "pr", "issues"),
+                route("flights.example", "moving", "cloud:standard", 2, 100, "flights"),
+                route("mine.com", "committed", "d1", 3, 300, "m"),
+                route("other.com", "committed", "d2", 3, 300, "o")));
+        assertNotNull(r.lease("github.com", "d1"));
+        assertNotNull(r.lease("mine.com", "d1")); // until the un-fence lands
+        assertNotNull(r.lease("other.com", "d1"));
+        assertNull(r.lease("free.com", "d1"));
+        List<CloudRoutes.RemoteTask> tasks = r.remoteTasks();
+        assertEquals(3, tasks.size());
+        assertEquals("b1/flights", tasks.get(0).key); // the oldest site first
+        assertEquals("Vitalik · flights", tasks.get(0).label());
+        assertEquals("github.com", tasks.get(1).site);
+        assertTrue(r.botInCloud("b1"));
+        assertFalse(r.botInCloud("b2"));
+        assertEquals(Arrays.asList("flights.example", "github.com"), r.cloudSites());
+        assertNotNull(r.remoteTask("b1/issues"));
+    }
+
+    @Test
+    public void statusLine() {
+        assertEquals("Off", CloudRoutes.statusLine(false, false, null));
+        assertEquals("Cloud unreachable · pages stay on the phone", CloudRoutes.statusLine(true, true, null));
+        assertEquals("On · nothing in the cloud", CloudRoutes.statusLine(true, false, Collections.<String>emptyList()));
+        assertEquals("On · 2 pages in the cloud (github.com, flights.example)", CloudRoutes.statusLine(true, false, Arrays.asList("github.com", "flights.example")));
+        assertEquals("On · 1 page in the cloud (github.com)", CloudRoutes.statusLine(true, false, Collections.singletonList("github.com")));
+    }
+}
