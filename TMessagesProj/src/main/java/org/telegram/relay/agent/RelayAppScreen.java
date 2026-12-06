@@ -136,9 +136,48 @@ public final class RelayAppScreen extends BaseFragment {
         return false;
     }
 
+    /** The page's own background colour (A13): the status and navigation bars match it; 0 until it is known. */
+    private int pageColor;
+
     @Override
     public boolean isLightStatusBar() {
+        if (pageColor != 0) return androidx.core.graphics.ColorUtils.calculateLuminance(pageColor) > 0.5;
         return !dark;
+    }
+
+    @Override
+    public int getNavigationBarColor() {
+        return pageColor != 0 ? pageColor : super.getNavigationBarColor();
+    }
+
+    /**
+     * Reads the page's background (body, else html) and paints the strips under the status and navigation bars with
+     * it, with matching icon colours, so a mint page has no white or grey band above and below it (Fable A13).
+     */
+    private void samplePageColor() {
+        if (page == null || page.isDestroyed() || webContainer == null) return;
+        try {
+            page.webView().evaluateJavascript("(function(){function c(e){if(!e)return '';var v=getComputedStyle(e).backgroundColor;"
+                    + "return (!v||v==='transparent'||/rgba\\(.*,\\s*0\\)$/.test(v))?'':v;}return c(document.body)||c(document.documentElement);})()", value -> {
+                int color = parseCssColor(value);
+                if (color == 0 || color == pageColor || getParentActivity() == null) return;
+                pageColor = color;
+                webContainer.setBackgroundColor(color);
+                if (stage != null) stage.setCardBackground(color);
+                AndroidUtilities.setLightStatusBar(getParentActivity().getWindow(), isLightStatusBar());
+                setNavigationBarColor(color);
+            });
+        } catch (RuntimeException ignore) {
+        }
+    }
+
+    /** "rgb(r, g, b)" / "rgba(r, g, b, a)" (a JSON string) → an opaque colour, 0 when it is none. */
+    static int parseCssColor(String json) {
+        if (json == null) return 0;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([0-9.]+))?\\)").matcher(json);
+        if (!m.find()) return 0;
+        if (m.group(4) != null && Float.parseFloat(m.group(4)) < 0.95f) return 0;
+        return 0xFF000000 | (Integer.parseInt(m.group(1)) << 16) | (Integer.parseInt(m.group(2)) << 8) | Integer.parseInt(m.group(3));
     }
 
     @Override
@@ -324,6 +363,11 @@ public final class RelayAppScreen extends BaseFragment {
     public void onResume() {
         super.onResume();
         if (page != null && !page.isDestroyed()) page.webView().onResume();
+        // The page's colour once it has drawn (and again a little later: a page that paints after its first load).
+        if (fragmentView != null) {
+            fragmentView.postDelayed(this::samplePageColor, 700);
+            fragmentView.postDelayed(this::samplePageColor, 2500);
+        }
     }
 
     @Override
