@@ -142,7 +142,7 @@ public final class WidgetCellView extends FrameLayout {
         int gh = glassH > 0 ? Math.round(glassH) : w;
         tile.measure(MeasureSpec.makeMeasureSpec(gw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(gh, MeasureSpec.EXACTLY));
         badge.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), MeasureSpec.makeMeasureSpec(dp(16), MeasureSpec.EXACTLY));
-        pin.measure(MeasureSpec.makeMeasureSpec(dp(18), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(18), MeasureSpec.EXACTLY));
+        pin.measure(MeasureSpec.makeMeasureSpec(PinGlyph.box(density), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(PinGlyph.box(density), MeasureSpec.EXACTLY));
         setMeasuredDimension(w, h);
     }
 
@@ -155,23 +155,44 @@ public final class WidgetCellView extends FrameLayout {
         int bw = Math.max(dp(16), badge.getMeasuredWidth());
         int bx = left + gw - bw + dp(6);
         badge.layout(bx, -dp(6), bx + bw, -dp(6) + dp(16));
-        // Always Show's pin at the glass's top-trailing corner (it would cover the widget's own title at top-leading);
-        // beside the fresh badge when that shows.
-        int px = badge.getVisibility() == VISIBLE ? bx - dp(4) - dp(18) : left + gw + dp(5) - dp(18);
-        pin.layout(px, -dp(5), px + dp(18), -dp(5) + dp(18));
+        // Always Show's pin straddles the glass's top-trailing corner as the NEW badge does (its centre 2 dp inside the
+        // corner, a ring in the background colour); just leading of the badge on the same edge when that shows.
+        int box = PinGlyph.box(density);
+        int cx = badge.getVisibility() == VISIBLE ? bx - dp(2) - dp(9) : left + gw - dp(2);
+        int cy = dp(2);
+        pin.layout(cx - box / 2, cy - box / 2, cx - box / 2 + box, cy - box / 2 + box);
     }
 
-    /** Always Show's mark ({@link PinMark}: the same on Hub and Apps tiles). */
+    /** Always Show's mark ({@link PinMark}: the same on Hub and Apps tiles), an 18 dp disc in a 1.5 dp background ring. */
     static final class PinGlyph extends android.view.View {
+        private final android.graphics.Paint ring = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
         PinGlyph(Context c) {
             super(c);
+            ring.setColor(0);
+        }
+
+        /** The view's side: the disc (18 dp) and its ring (1.5 dp each side). */
+        static int box(float density) {
+            return Math.round(21f * density);
+        }
+
+        void setRing(int color) {
+            ring.setColor(color);
+            invalidate();
         }
 
         @Override
         protected void onDraw(android.graphics.Canvas canvas) {
-            float w = getWidth(), h = getHeight();
-            PinMark.draw(canvas, w / 2f, h / 2f, Math.min(w, h) / 2f);
+            float w = getWidth(), h = getHeight(), d = getResources().getDisplayMetrics().density;
+            if (ring.getColor() != 0) canvas.drawCircle(w / 2f, h / 2f, 10.5f * d, ring);
+            PinMark.draw(canvas, w / 2f, h / 2f, 9f * d);
         }
+    }
+
+    /** The pin's ring: the colour behind the tiles (the tab's background). */
+    public void setPinRing(int color) {
+        pin.setRing(color);
     }
 
     /** The glass's rect in this cell (the morph's source, taps). */

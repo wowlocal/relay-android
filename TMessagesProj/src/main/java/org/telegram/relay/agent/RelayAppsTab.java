@@ -451,6 +451,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
                     cell.tile.setTag(Boolean.valueOf(dark));
                 }
                 cell.setListener(cellListener);
+                cell.setPinRing(bg);
                 cell.setPinned(apps != null && benchItems == null && apps.relevance.person.pinned("apps",
                         org.relaychat.agent.relevance.RelevanceAccount.key(item)));
                 cell.tile.setMorphHidden(item.equals(morphHidden));
@@ -471,6 +472,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
                 // A widget-only app's icon is only here when none of its widgets is (the fallback): a tap brings them back.
                 final boolean fallback = layout != null && !layout.hasPage(item.app);
                 tile.configure(app, benchItems != null ? null : apps.sync.badge(app.id), text, secondary, now);
+                tile.setPinRing(bg);
                 tile.setPinned(benchItems == null && apps.relevance.person.pinned("apps", org.relaychat.agent.relevance.RelevanceAccount.key(item)));
                 tile.setOnClickListener(v -> openItem(item, null));
                 tile.setOnLongClickListener(v -> {

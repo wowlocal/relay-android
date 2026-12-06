@@ -42,6 +42,8 @@ public final class AppTileView extends View {
     private boolean iconHidden;
     /** Always Show on this device: {@link PinMark} at the icon's top-trailing corner. */
     private boolean pinned;
+    private int pinRing;
+    private final Paint pinRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public AppTileView(Context context, GridItem item) {
         super(context);
@@ -199,9 +201,15 @@ public final class AppTileView extends View {
             canvas.drawText(text, rect.centerX(), rect.centerY() - (fm.ascent + fm.descent) / 2f, badgePaint);
         }
         if (pinned && !iconHidden) {
-            // Always Show's pin at the icon's top-trailing corner, as on widgets; beside the badge when one shows.
-            float cx = badge != null ? rect.left - dp(4) - dp(9) : icon.right + dp(5) - dp(9);
-            PinMark.draw(canvas, cx, icon.top - dp(5) + dp(9), dp(9));
+            // Always Show's pin straddles the icon's top-trailing corner as the badge does (its centre 2 dp inside the
+            // corner, a ring in the background colour); just leading of the badge on the same edge when one shows.
+            float cx = badge != null ? rect.left - dp(2) - dp(9) : icon.right - dp(2);
+            float cy = icon.top + dp(2);
+            if (pinRing != 0) {
+                pinRingPaint.setColor(pinRing);
+                canvas.drawCircle(cx, cy, dp(10.5f), pinRingPaint);
+            }
+            PinMark.draw(canvas, cx, cy, dp(9));
         }
         float y = icon.bottom + dp(6);
         CharSequence shown = TextUtils.ellipsize(name, namePaint, w + dp(12), TextUtils.TruncateAt.END);
@@ -240,6 +248,13 @@ public final class AppTileView extends View {
 
     public boolean isPinned() {
         return pinned;
+    }
+
+    /** The pin's ring: the colour behind the tiles (the tab's background). */
+    public void setPinRing(int color) {
+        if (pinRing == color) return;
+        pinRing = color;
+        invalidate();
     }
 
     public void setIconHidden(boolean hidden) {
