@@ -427,9 +427,11 @@ public class RelevanceComposeTest {
         // 07:00 the commute enters at medium size.
         assertTrue(at.get("06:55").ids().indexOf("commute") < 0);
         assertEquals("m", tile(at.get("07:00"), "commute").size);
-        // 10:55 the meeting grows to medium and takes the top (after the pin).
+        // 10:55 the meeting grows to medium and takes the first whole row; the pill tile back-fills the half row beside the
+        // pin (SPEC.md §4, back-fill).
         assertEquals("notes", at.get("10:55").tiles.get(0).id);
-        assertEquals("meeting", at.get("10:55").tiles.get(1).id);
+        assertEquals("pills", at.get("10:55").tiles.get(1).id);
+        assertEquals("meeting", at.get("10:55").tiles.get(2).id);
         assertEquals("m", tile(at.get("10:55"), "meeting").size);
         // 11:00 rain pushes the weather tile to medium; the water tile no longer fits and waits behind "1 more".
         assertEquals("m", tile(at.get("11:00"), "weather").size);
@@ -438,8 +440,10 @@ public class RelevanceComposeTest {
         assertEquals(6, at.get("11:00").units);
         // 13:40 the research task needs the person and jumps above everything but the pin.
         assertEquals("notes", at.get("13:40").tiles.get(0).id);
-        assertEquals("research", at.get("13:40").tiles.get(1).id);
-        assertEquals(97, at.get("13:40").tiles.get(1).priority);
+        RelevanceCompose.HubTile firstWide = null;
+        for (RelevanceCompose.HubTile tl : at.get("13:40").tiles) if (firstWide == null && !"s".equals(tl.size)) firstWide = tl;
+        assertEquals("research", firstWide.id);
+        assertEquals(97, firstWide.priority);
         assertEquals("The research needs your answer", at.get("13:40").hint.label);
         // 21:00 the Hub is down to three small tiles: one and a half rows.
         assertEquals(3, at.get("21:00").tiles.size());
@@ -518,5 +522,74 @@ public class RelevanceComposeTest {
         Map<String, Relex.Verdict> vs = map("a", v(true, 95));
         // p1 p3 | p2 | q _ | w | a  — q's hole takes no unpinned a.
         assertEquals(Arrays.asList("p1", "p3", "p2", "q", "w", "a"), RelevanceCompose.hub(items, vs, o).ids());
+    }
+
+    /** The shared Hub back-fill vectors (vectors/compose-hub.json, SPEC.md §4), as iOS RelevanceComposeTests reads them. */
+    @Test
+    @SuppressWarnings("unchecked")
+    public void hubComposeVectors() throws Exception {
+        Map<String, Object> file = RelevanceVectorsTest.json("/relevance/vectors/compose-hub.json");
+        List<Object> cases = (List<Object>) file.get("cases");
+        assertTrue(cases.size() >= 7);
+        int beforeChecked = 0;
+        for (Object co : cases) {
+            Map<String, Object> c = (Map<String, Object>) co;
+            String name = (String) c.get("name");
+            List<RelevanceCompose.HubItem> items = new ArrayList<RelevanceCompose.HubItem>();
+            for (Object io : (List<Object>) c.get("items")) {
+                Map<String, Object> it = (Map<String, Object>) io;
+                List<String> sizes = new ArrayList<String>();
+                for (Object z : (List<Object>) it.get("sizes")) sizes.add((String) z);
+                items.add(hub((String) it.get("id"), (String) it.get("bot"), sizes, (String) it.get("size")).pinned(Boolean.TRUE.equals(it.get("pinned"))));
+            }
+            Map<String, Relex.Verdict> vs = new java.util.HashMap<String, Relex.Verdict>();
+            Map<String, Object> vj = (Map<String, Object>) c.get("verdicts");
+            if (vj != null) {
+                for (Map.Entry<String, Object> en : vj.entrySet()) {
+                    Map<String, Object> x = (Map<String, Object>) en.getValue();
+                    Relex.Verdict v = v(Boolean.TRUE.equals(x.get("show")), ((Number) x.get("priority")).intValue());
+                    v.size = (String) x.get("size");
+                    v.reason = (String) x.get("reason");
+                    vs.put(en.getKey(), v);
+                }
+            }
+            RelevanceCompose.HubOptions o = new RelevanceCompose.HubOptions();
+            o.capacity = ((Number) c.get("capacity")).intValue();
+            o.smart = !Boolean.FALSE.equals(c.get("smart"));
+            List<String> pins = new ArrayList<String>();
+            for (RelevanceCompose.HubItem it : items) if (it.pinned) pins.add(it.id);
+            o.pinOrder = pins;
+            Map<String, Object> expect = (Map<String, Object>) c.get("expect");
+            RelevanceCompose.HubResult r = RelevanceCompose.hub(items, vs, o);
+            assertEquals(name, pairs((List<Object>) expect.get("tiles")), tilePairs(r.tiles));
+            assertEquals(name + " units", ((Number) expect.get("units")).intValue(), r.units);
+            List<String> more = new ArrayList<String>();
+            for (RelevanceCompose.HubTile t : r.more) more.add(t.id);
+            assertEquals(name + " more", expect.get("more") != null ? expect.get("more") : Collections.emptyList(), more);
+            if (c.get("before_backfill") != null) {
+                o.backfill = false;
+                Object before = c.get("before_backfill");
+                List<Object> tiles = before instanceof Map ? (List<Object>) ((Map<String, Object>) before).get("tiles") : (List<Object>) before;
+                assertEquals(name + " before back-fill", pairs(tiles), tilePairs(RelevanceCompose.hub(items, vs, o).tiles));
+                beforeChecked++;
+            }
+        }
+        assertTrue(beforeChecked >= 1);
+    }
+
+    @SuppressWarnings("unchecked")
+    static List<String> pairs(List<Object> tiles) {
+        List<String> out = new ArrayList<String>();
+        for (Object t : tiles) {
+            List<Object> p = (List<Object>) t;
+            out.add(p.get(0) + ":" + p.get(1));
+        }
+        return out;
+    }
+
+    static List<String> tilePairs(List<RelevanceCompose.HubTile> tiles) {
+        List<String> out = new ArrayList<String>();
+        for (RelevanceCompose.HubTile t : tiles) out.add(t.id + ":" + t.size);
+        return out;
     }
 }

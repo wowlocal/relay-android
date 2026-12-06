@@ -87,6 +87,7 @@ public class RelevanceVectorsTest {
         List<String> mismatches = new ArrayList<String>();
         for (String file : manifest().keySet()) {
             if (!file.startsWith("vectors/")) continue;
+            if (file.equals("vectors/compose-hub.json")) continue; // composition, not the evaluator: RelevanceComposeTest
             Map<String, Object> doc = json("/relevance/" + file);
             if (doc.containsKey("specs") && doc.containsKey("vectors")) {
                 Map<String, Object> specs = (Map<String, Object>) doc.get("specs");

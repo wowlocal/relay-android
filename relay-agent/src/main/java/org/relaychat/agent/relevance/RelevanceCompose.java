@@ -383,6 +383,8 @@ public final class RelevanceCompose {
         public int capacity = CAPACITY_PHONE;
         /** Smart Hub on (default). Off: every widget in the person's order; nothing hidden or resized by rules. */
         public boolean smart = true;
+        /** The half-row back-fill (on; off only to see the plain priority order, as the shared vectors' before_backfill). */
+        public boolean backfill = true;
         /** The ids shown at the last open (stickiness, the hint's dot). */
         public List<String> previous = Collections.emptyList();
         public int sticky = STICKY;
@@ -572,44 +574,40 @@ public final class RelevanceCompose {
                 more.add(new HubTile(c.it.id, c.it.bot, options.get(options.size() - 1), "more", c.v.priority, c.v.reason, entered));
             }
         }
-        return new HubResult(backfill(tiles), more, hidden, used, hint(tiles, o));
+        return new HubResult(o.backfill ? backfill(tiles) : tiles, more, hidden, used, hint(tiles, o));
     }
 
     /**
-     * The Hub's back-fill (coordinator decision, SPEC.md): the panel puts two S tiles side by side and every other size
-     * on a whole row, so an S followed by a wider tile leaves a half-row hole. The first S after the hole that may move
-     * is pulled up into it. Only S tiles move, each at most once and only into that one hole; M and L never move. An
-     * unpinned tile never moves above a pinned one: a hole among the pinned tiles takes only a pinned S (the pinned S
-     * tiles keep their order among themselves), a hole among the others only an unpinned S. Smart Hub only.
+     * The Hub's back-fill (SPEC.md §4 "Hub composition: back-fill"; iOS {@code RelevanceCompose.backfill}): the panel puts
+     * two S tiles side by side and every other size on a whole row, so an S followed by a wider tile leaves a half-row
+     * hole. The scan from the hole takes the first S not moved yet that is pinned itself or has passed no pinned tile, and
+     * moves it into the hole: only S tiles move, each at most once and only into that hole; M and L never move; an
+     * unpinned tile never passes a pin (a pinned S may pass a pinned M). Smart Hub only.
      */
     static List<HubTile> backfill(List<HubTile> in) {
         List<HubTile> out = new ArrayList<HubTile>(in);
         java.util.Set<String> moved = new java.util.HashSet<String>();
-        boolean rowOpen = false;
-        for (int i = 0; i < out.size(); i++) {
-            HubTile t = out.get(i);
-            if (!"s".equals(t.size)) {
-                rowOpen = false;
-                continue;
-            }
-            if (rowOpen) {
-                rowOpen = false;
-                continue;
-            }
-            rowOpen = true;
-            if (i + 1 >= out.size() || "s".equals(out.get(i + 1).size)) continue;
-            boolean pinnedHole = "pinned".equals(t.section);
-            for (int j = i + 2; j < out.size(); j++) {
-                HubTile c = out.get(j);
-                if (!"s".equals(c.size) || moved.contains(c.id) || "pinned".equals(c.section) != pinnedHole) continue;
-                out.remove(j);
-                out.add(i + 1, c);
-                moved.add(c.id);
-                // The S now beside t closes the row.
-                rowOpen = false;
+        int i = 0;
+        while (i < out.size()) {
+            if (!"s".equals(out.get(i).size)) {
                 i++;
-                break;
+                continue;
             }
+            if (i + 1 < out.size() && !"s".equals(out.get(i + 1).size)) {
+                boolean passedPinned = false;
+                for (int j = i + 1; j < out.size(); j++) {
+                    HubTile c = out.get(j);
+                    boolean pinned = "pinned".equals(c.section);
+                    if ("s".equals(c.size) && !moved.contains(c.id) && (pinned || !passedPinned)) {
+                        out.remove(j);
+                        out.add(i + 1, c);
+                        moved.add(c.id);
+                        break;
+                    }
+                    if (pinned) passedPinned = true;
+                }
+            }
+            i += i + 1 < out.size() && "s".equals(out.get(i + 1).size) ? 2 : 1;
         }
         return out;
     }

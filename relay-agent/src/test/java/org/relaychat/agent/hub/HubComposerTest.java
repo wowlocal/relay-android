@@ -107,7 +107,8 @@ public class HubComposerTest {
         verdict(water, show(80, null, "Time for a glass of water"));
         verdict(pills, show(67, null, "Pills for 5 more days"));
         HubComposer.Plan p = compose();
-        assertEquals(Arrays.asList("notes:s", "meeting:m", "weather:m", "water:s"), slugs(p.tiles));
+        // The water tile back-fills the half row beside the pinned notes (SPEC.md §4, back-fill).
+        assertEquals(Arrays.asList("notes:s", "water:s", "meeting:m", "weather:m"), slugs(p.tiles));
         assertEquals("pinned", p.tiles.get(0).section);
         assertEquals(Arrays.asList("pills:s"), slugs(p.more));
         assertEquals(6, p.units);
@@ -253,21 +254,24 @@ public class HubComposerTest {
         verdict(research, hide("No research running", null));
         verdict(pills, show(67, null, "Pills for 5 more days"));
         HubComposer.Plan p = compose();
-        assertEquals(Arrays.asList("notes:s", "commute:m", "pills:s", "weather:s"), slugs(p.tiles));
+        // The pill tile back-fills the half row beside the pinned notes (SPEC.md §4, back-fill).
+        assertEquals(Arrays.asList("notes:s", "pills:s", "commute:m", "weather:s"), slugs(p.tiles));
         layout.setLastShown(p.shownTargets());
-        // 10:55: the meeting grows to medium and takes the top.
+        // 10:55: the meeting grows to medium and takes the first whole row; a small tile back-fills beside the pin.
         verdict(commute, hide("Back on the next weekday at 07:00", null));
         verdict(meeting, show(93, "m", "Design review"));
         verdict(water, show(80, null, "Time for a glass of water"));
         p = compose();
-        assertEquals("meeting:m", slugs(p.tiles).get(1));
+        assertEquals("meeting:m", firstWide(p));
+        assertEquals("s", p.tiles.get(1).size);
         assertTrue(p.more.isEmpty());
         layout.setLastShown(p.shownTargets());
         // 11:00: rain makes the weather medium; something no longer fits and waits behind "1 more".
         verdict(weather, show(84, "m", "Rain is likely within three hours"));
         p = compose();
         // Priorities are banded to 5 (84 → 80): weather and water tie and keep the manual order between them.
-        assertEquals(Arrays.asList("notes:s", "meeting:m"), slugs(p.tiles).subList(0, 2));
+        assertEquals("notes:s", slugs(p.tiles).get(0));
+        assertEquals("meeting:m", firstWide(p));
         assertTrue(slugs(p.tiles).containsAll(Arrays.asList("weather:m", "water:s")));
         assertEquals(Arrays.asList("pills:s"), slugs(p.more));
         layout.setLastShown(p.shownTargets());
@@ -275,7 +279,7 @@ public class HubComposerTest {
         verdict(meeting, hide("No meeting within half an hour", null));
         verdict(research, show(97, "m", "The research needs your answer"));
         p = compose();
-        assertEquals("research:m", slugs(p.tiles).get(1));
+        assertEquals("research:m", firstWide(p));
         assertEquals("pinned", p.tiles.get(0).section);
         assertEquals("The research needs your answer", p.hintLabel);
         layout.setLastShown(p.shownTargets());
@@ -287,5 +291,11 @@ public class HubComposerTest {
         assertEquals(Arrays.asList("notes:s", "pills:s", "weather:s"), slugs(p.tiles));
         assertEquals(3, p.units);
         assertNull(p.hintLabel);
+    }
+
+    /** The first tile on a whole row (M or L): what "takes the top" means once small tiles back-fill beside the pin. */
+    static String firstWide(HubComposer.Plan p) {
+        for (String t : slugs(p.tiles)) if (!t.endsWith(":s")) return t;
+        return null;
     }
 }
