@@ -245,15 +245,34 @@ public final class CloudPolicy {
 
     /** Site → when it refused the cloud (Unix ms); persisted as JSON in the account's kv. */
     public static final class Refusals {
+        /** The encoded key of {@link #counted} (a site never starts with {@code #}). */
+        static final String EPOCHS_KEY = "#epochs";
+        /** Sites whose counted epoch is kept (the oldest dropped beyond). */
+        static final int MAX_COUNTED = 64;
         private final Map<String, Long> at = new LinkedHashMap<String, Long>();
+        /**
+         * Site → the route epoch whose {@code failed: refused} was recorded. The plugin keeps {@code failed} on a route
+         * until its next state change and publishes the route again at the same epoch on every task-list change (and a
+         * route read after a relaunch shows it again): only a newer epoch is a new refusal. Persisted, and kept when the
+         * refusal expires or is forgotten ({@link #clear}), so an old {@code failed} is never recorded again.
+         */
+        private final LinkedHashMap<String, Long> counted = new LinkedHashMap<String, Long>();
 
         public synchronized void refused(String site, long nowMs) {
             if (site != null && !site.isEmpty()) at.put(site, nowMs);
         }
 
-        /** A route change: remembered when the site refused the cloud ({@code failed: refused}). True when it was. */
-        public boolean noteRoute(CloudWire.Route route, long nowMs) {
-            if (route == null || !route.siteRefusedCloud()) return false;
+        /**
+         * A route (an event or a route read): remembered when the site refused the cloud ({@code failed: refused}) at an
+         * epoch newer than the one already recorded for it. True when it was recorded now.
+         */
+        public synchronized boolean noteRoute(CloudWire.Route route, long nowMs) {
+            if (route == null || !route.siteRefusedCloud() || route.site == null || route.site.isEmpty()) return false;
+            Long seen = counted.get(route.site);
+            if (seen != null && seen >= route.epoch) return false;
+            counted.remove(route.site);
+            counted.put(route.site, route.epoch);
+            while (counted.size() > MAX_COUNTED) counted.remove(counted.keySet().iterator().next());
             refused(route.site, nowMs);
             return true;
         }
@@ -269,7 +288,7 @@ public final class CloudPolicy {
             return t;
         }
 
-        /** Forgets every site (debug: the lab's cases share one site). */
+        /** Forgets every site's refusal (debug: the lab's cases share one site); the counted epochs stay. */
         public synchronized void clear() {
             at.clear();
         }
@@ -281,6 +300,11 @@ public final class CloudPolicy {
                 if (nowMs - e.getValue() >= REFUSAL_MEMORY_MS) it.remove();
                 else o.addProperty(e.getKey(), e.getValue());
             }
+            if (!counted.isEmpty()) {
+                JsonObject epochs = new JsonObject();
+                for (Map.Entry<String, Long> e : counted.entrySet()) epochs.addProperty(e.getKey(), e.getValue());
+                o.add(EPOCHS_KEY, epochs);
+            }
             return o.toString();
         }
 
@@ -289,6 +313,18 @@ public final class CloudPolicy {
             JsonObject o = CloudJson.parseObject(text);
             for (Map.Entry<String, JsonElement> e : o.entrySet()) {
                 try {
+                    if (EPOCHS_KEY.equals(e.getKey())) {
+                        if (e.getValue().isJsonObject()) {
+                            for (Map.Entry<String, JsonElement> c : e.getValue().getAsJsonObject().entrySet()) {
+                                try {
+                                    r.counted.put(c.getKey(), c.getValue().getAsLong());
+                                } catch (RuntimeException ignore) {
+                                    // a bad entry is dropped
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     r.at.put(e.getKey(), e.getValue().getAsLong());
                 } catch (RuntimeException ignore) {
                     // a bad entry is dropped

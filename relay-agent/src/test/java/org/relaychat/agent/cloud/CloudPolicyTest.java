@@ -165,4 +165,35 @@ public class CloudPolicyTest {
         assertEquals(-1, again.refusedAt("bank.example", NOW + CloudPolicy.REFUSAL_MEMORY_MS));
         assertTrue(CloudPolicy.Refusals.decode(again.encode(NOW + CloudPolicy.REFUSAL_MEMORY_MS)).refusedAt("bank.example", NOW) < 0);
     }
+
+    static CloudWire.Route refusedRoute(String site, long epoch, String tasks) {
+        return CloudWire.Route.decode(CloudJson.parseObject("{\"site\":\"" + site + "\",\"state\":\"phone\",\"epoch\":" + epoch
+                + ",\"reason\":\"refused\",\"failed\":\"refused\",\"tasks\":" + tasks + "}"));
+    }
+
+    @Test
+    public void aRefusalIsRecordedOncePerEpochNotOnEveryRepublishReadOrRelaunch() {
+        CloudPolicy.Refusals r = new CloudPolicy.Refusals();
+        assertTrue(r.noteRoute(refusedRoute("lab.example", 7, "[]"), NOW));
+        // The plugin keeps failed on the route and publishes it again at the same epoch on a task-list change.
+        assertFalse(r.noteRoute(refusedRoute("lab.example", 7, "[{\"bot\":\"b\",\"task\":\"t\"}]"), NOW + 60_000));
+        assertEquals("the refusal's time is the first one", NOW, r.refusedAt("lab.example", NOW + 60_000));
+        // The refusal forgotten (the lab's cloud-forget-refused): the old failed on a route read does not bring it back.
+        r.clear();
+        assertFalse(r.noteRoute(refusedRoute("lab.example", 7, "[]"), NOW + 120_000));
+        assertEquals(-1, r.refusedAt("lab.example", NOW + 120_000));
+        // Nor after a relaunch (the memory persisted), nor once the 24 hours are over.
+        CloudPolicy.Refusals relaunched = CloudPolicy.Refusals.decode(r.encode(NOW + 180_000));
+        assertFalse(relaunched.noteRoute(refusedRoute("lab.example", 7, "[]"), NOW + 180_000));
+        assertFalse(relaunched.noteRoute(refusedRoute("lab.example", 6, "[]"), NOW + 180_000));
+        assertEquals(-1, relaunched.refusedAt("lab.example", NOW + 180_000));
+        // A new refusal (a newer epoch) is recorded.
+        assertTrue(relaunched.noteRoute(refusedRoute("lab.example", 9, "[]"), NOW + 240_000));
+        assertEquals(NOW + 240_000, relaunched.refusedAt("lab.example", NOW + 240_000));
+        CloudPolicy.Refusals day = CloudPolicy.Refusals.decode(relaunched.encode(NOW + 240_000 + CloudPolicy.REFUSAL_MEMORY_MS));
+        assertEquals(-1, day.refusedAt("lab.example", NOW + 240_000 + CloudPolicy.REFUSAL_MEMORY_MS));
+        assertFalse(day.noteRoute(refusedRoute("lab.example", 9, "[]"), NOW + 240_000 + CloudPolicy.REFUSAL_MEMORY_MS));
+        // A memory written before the counted epochs (a flat map) still reads.
+        assertEquals(NOW, CloudPolicy.Refusals.decode("{\"old.example\":" + NOW + "}").refusedAt("old.example", NOW + 1));
+    }
 }

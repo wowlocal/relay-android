@@ -60,7 +60,11 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
 - **A site that refused the cloud** is read from the route's `failed` code (relay-cloud-wire.md, "What a device reads
   on a route"): a change to `phone` with `failed: refused` puts the site in the 24-hour kept-on-phone memory (account
   kv `cloud_refusals`); `cloud_full` and `cloud_restarted` are transient, and the top-level `refused` (the commit's
-  answer, cleared by the plugin on the next change) is never read as a cloud refusal.
+  answer, cleared by the plugin on the next change) is never read as a cloud refusal. A refusal is recorded once per
+  route epoch: the plugin keeps `failed` until the route's next state change and publishes the route again at the same
+  epoch on every task-list change, and a route read after a relaunch shows it again. The memory keeps the epoch it
+  recorded per site (`#epochs` in the same kv entry, kept when the refusal expires or `cloud-forget-refused` clears it),
+  and only a newer epoch counts again, for events and route reads alike (iOS: `epochBefore < route.epoch`).
 - **A hand-over made in the cloud**: when a site comes back and its route task carries `handover {id, message, index}`,
   the restored page gets the request card and a person-wait under that `id` (`AgentSession.cloudHandOver`); Done, I
   can't and Stop end it with `POST /v2/handovers/{id}/end`, which also clears it from the route. The pointed element
