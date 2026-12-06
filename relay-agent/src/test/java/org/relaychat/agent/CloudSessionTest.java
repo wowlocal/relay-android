@@ -188,7 +188,14 @@ public class CloudSessionTest {
         FakePlugin plugin = new FakePlugin();
         final Fakes.Device d = device(plugin);
         assertTrue(result(send(plugin, "a", "open", "{\"url\":\"https://shop.example/a\"}"), 10_000).get("ok").getAsBoolean());
-        FakePlugin.Record running = send(plugin, "a", "wait", "{\"seconds\":1}");
+        final FakePlugin.Record running = send(plugin, "a", "wait", "{\"seconds\":2}");
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return "claimed".equals(running.state);
+            }
+        }, 3_000));
+        Thread.sleep(300);
         final FakePlugin.Record queued = send(plugin, "a", "snapshot", null);
         assertTrue(Fakes.await(new Fakes.Condition() {
             @Override
@@ -207,6 +214,14 @@ public class CloudSessionTest {
         assertFalse(d.session.cloudFacts().get(0).fenced);
         // A landed commit keeps them the plugin's (nothing comes back).
         final FakePlugin.Record q2 = send(plugin, "a", "wait", "{\"seconds\":3}");
+        // q3 only once q2 runs (claims go on a lane of three threads: sent together, q3 could be queued first).
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return "claimed".equals(q2.state);
+            }
+        }, 3_000));
+        Thread.sleep(300);
         final FakePlugin.Record q3 = send(plugin, "a", "snapshot", null);
         assertTrue(Fakes.await(new Fakes.Condition() {
             @Override
