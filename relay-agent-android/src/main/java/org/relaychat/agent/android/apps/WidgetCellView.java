@@ -155,7 +155,10 @@ public final class WidgetCellView extends FrameLayout {
         int bw = Math.max(dp(16), badge.getMeasuredWidth());
         int bx = left + gw - bw + dp(6);
         badge.layout(bx, -dp(6), bx + bw, -dp(6) + dp(16));
-        pin.layout(left - dp(5), -dp(5), left - dp(5) + dp(18), -dp(5) + dp(18));
+        // Always Show's pin at the glass's top-trailing corner (it would cover the widget's own title at top-leading);
+        // beside the fresh badge when that shows.
+        int px = badge.getVisibility() == VISIBLE ? bx - dp(4) - dp(18) : left + gw + dp(5) - dp(18);
+        pin.layout(px, -dp(5), px + dp(18), -dp(5) + dp(18));
     }
 
     /** Always Show's mark ({@link PinMark}: the same on Hub and Apps tiles). */

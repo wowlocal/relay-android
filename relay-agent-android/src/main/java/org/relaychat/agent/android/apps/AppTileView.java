@@ -40,7 +40,7 @@ public final class AppTileView extends View {
     private String badge;
     private float pressed;
     private boolean iconHidden;
-    /** Always Show on this device: {@link PinMark} at the icon's top-leading corner. */
+    /** Always Show on this device: {@link PinMark} at the icon's top-trailing corner. */
     private boolean pinned;
 
     public AppTileView(Context context, GridItem item) {
@@ -186,7 +186,7 @@ public final class AppTileView extends View {
         float w = getWidth();
         RectF icon = iconRect();
         if (!iconHidden) drawIcon(canvas, icon, 1f - 0.08f * pressed, (int) (255 * (1f - 0.15f * pressed)));
-        if (pinned && !iconHidden) PinMark.draw(canvas, icon.left - dp(5) + dp(9), icon.top - dp(5) + dp(9), dp(9));
+
         if (badge != null) {
             String text = badge.toUpperCase(java.util.Locale.ROOT);
             float tw = badgePaint.measureText(text) + dp(10);
@@ -197,6 +197,11 @@ public final class AppTileView extends View {
             canvas.drawRoundRect(rect, dp(8), dp(8), badgeFill);
             Paint.FontMetrics fm = badgePaint.getFontMetrics();
             canvas.drawText(text, rect.centerX(), rect.centerY() - (fm.ascent + fm.descent) / 2f, badgePaint);
+        }
+        if (pinned && !iconHidden) {
+            // Always Show's pin at the icon's top-trailing corner, as on widgets; beside the badge when one shows.
+            float cx = badge != null ? rect.left - dp(4) - dp(9) : icon.right + dp(5) - dp(9);
+            PinMark.draw(canvas, cx, icon.top - dp(5) + dp(9), dp(9));
         }
         float y = icon.bottom + dp(6);
         CharSequence shown = TextUtils.ellipsize(name, namePaint, w + dp(12), TextUtils.TruncateAt.END);
@@ -224,7 +229,7 @@ public final class AppTileView extends View {
     }
 
     /** The morph flies this icon's picture: the icon hides meanwhile (its name and status stay). */
-    /** The person pinned the app on this device (Always Show): the pin at the icon's top-leading corner, as widgets. */
+    /** The person pinned the app on this device (Always Show): the pin at the icon's top-trailing corner, as widgets. */
     public void setPinned(boolean pinned) {
         if (this.pinned == pinned) return;
         this.pinned = pinned;
