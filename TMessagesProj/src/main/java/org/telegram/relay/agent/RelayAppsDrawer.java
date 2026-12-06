@@ -681,6 +681,13 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
      * (cheap to show and to fade); null when it cannot be drawn in software.
      */
     private static Bitmap blurredPicture(java.util.List<View> views, int w, int h, int shrink, int radius, boolean atPlace) {
+        Bitmap b = smallPicture(views, w, h, shrink, atPlace);
+        if (b != null) org.telegram.messenger.Utilities.stackBlurBitmap(b, radius);
+        return b;
+    }
+
+    /** {@link #blurredPicture} without the blur (main thread: the views draw); the blur can then run elsewhere. */
+    private static Bitmap smallPicture(java.util.List<View> views, int w, int h, int shrink, boolean atPlace) {
         if (w <= 0 || h <= 0) return null;
         try {
             Bitmap b = Bitmap.createBitmap(Math.max(1, w / shrink), Math.max(1, h / shrink), Bitmap.Config.ARGB_8888);
@@ -693,7 +700,6 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 v.draw(c);
                 c.restoreToCount(save);
             }
-            org.telegram.messenger.Utilities.stackBlurBitmap(b, radius);
             return b;
         } catch (Throwable t) {
             android.util.Log.w(TAG, "blurred picture: " + t);
@@ -780,24 +786,41 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     }
 
     /** The sheet frosted behind a card: in ({@code on}) or out over {@code ms}. */
-    private void frostSheet(boolean on, long ms) {
+    private static final java.util.concurrent.ExecutorService FROST = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private int frostToken;
+
+    private void frostSheet(boolean on, final long ms) {
         if (Build.VERSION.SDK_INT < 31) return;
         frost.animate().cancel();
         if (on) {
             releasePicture(frost);
-            Bitmap b = blurredPicture(java.util.Collections.singletonList((View) sheet), sheet.getWidth(), sheet.getHeight(), 6, 6, false);
+            // Drawn small here (a few ms), blurred off the main thread (pass 8: the open's first frames waited for the
+            // blur), then faded in: the card's flight starts at once.
+            final Bitmap b = smallPicture(java.util.Collections.singletonList((View) sheet), sheet.getWidth(), sheet.getHeight(), 6, false);
             if (b == null) return;
-            // The picture is of the sheet at its own origin: placed where the sheet is (it does not move under a card).
-            frost.setImageBitmap(b);
-            frost.setTranslationY(sheet.getTranslationY());
-            frost.setVisibility(VISIBLE);
-            if (ms <= 0) {
-                frost.setAlpha(1f);
-            } else {
-                frost.setAlpha(0f);
-                frost.animate().alpha(1f).setDuration(ms).start();
-            }
-        } else if (frost.getVisibility() == VISIBLE) {
+            final int token = ++frostToken;
+            final float at = sheet.getTranslationY();
+            FROST.execute(() -> {
+                org.telegram.messenger.Utilities.stackBlurBitmap(b, 6);
+                main.post(() -> {
+                    if (token != frostToken || closing || card == null) {
+                        b.recycle();
+                        return;
+                    }
+                    // The picture is of the sheet at its own origin: placed where the sheet is (it does not move under a card).
+                    frost.setImageBitmap(b);
+                    frost.setTranslationY(at);
+                    frost.setVisibility(VISIBLE);
+                    if (ms <= 0) {
+                        frost.setAlpha(1f);
+                    } else {
+                        frost.setAlpha(0f);
+                        frost.animate().alpha(1f).setDuration(ms).start();
+                    }
+                });
+            });
+        } else if (frost.getVisibility() == VISIBLE || frostToken > 0) {
+            frostToken++; // a blur still on its way is dropped
             frost.animate().alpha(0f).setDuration(ms).withEndAction(() -> {
                 frost.setVisibility(GONE);
                 releasePicture(frost);
@@ -947,20 +970,21 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
      * The drawer's bottom fade over a tile's picture where the tile sits under it (pass 6, S4: the card's plate, above
      * the fade, jumped brighter with a hard edge at the tap and on landing).
      */
-    private void scrimOver(Bitmap b, View v, RectF t) {
+    private boolean scrimOver(Bitmap b, View v, RectF t) {
         android.graphics.drawable.Drawable d = bottomScrim.getBackground();
-        if (d == null || bottomScrim.getAlpha() <= 0f || bottomScrim.getHeight() <= 0) return;
+        if (d == null || bottomScrim.getAlpha() <= 0f || bottomScrim.getHeight() <= 0) return false;
         int[] lv = new int[2], ls = new int[2];
         v.getLocationInWindow(lv);
         bottomScrim.getLocationInWindow(ls);
         float dx = ls[0] - (lv[0] + t.left), dy = ls[1] - (lv[1] + t.top);
-        if (dy >= b.getHeight()) return;
+        if (dy >= b.getHeight()) return false;
         Canvas c = new Canvas(b);
         c.translate(dx, dy);
         c.saveLayerAlpha(0, 0, bottomScrim.getWidth(), bottomScrim.getHeight(), Math.round(255 * bottomScrim.getAlpha()));
         d.setBounds(0, 0, bottomScrim.getWidth(), bottomScrim.getHeight());
         d.draw(c);
         c.restore();
+        return true;
     }
 
     private final class Sheet extends FrameLayout {
@@ -1494,7 +1518,6 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             drawTile(c, t, 0f);
             glass.setColor(glassWas);
             hidden = h;
-            scrimOver(b, this, t);
             return b;
         }
 
@@ -1510,8 +1533,8 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 clip.addRoundRect(t, radius, radius, Path.Direction.CW);
                 canvas.save();
                 canvas.clipPath(clip);
-                // Fill: scaled to cover the tile (an S picture fits; an M or L one is the placed picture scaled).
-                float scale = Math.max(t.width() / pic.getWidth(), t.height() / pic.getHeight());
+                // Fit to width from the top (pass 8): one scale, never stretched; an S picture fits exactly.
+                float scale = t.width() / pic.getWidth();
                 float w = pic.getWidth() * scale, h = pic.getHeight() * scale;
                 RectF dst = new RectF(t.centerX() - w / 2f, t.top, t.centerX() + w / 2f, t.top + h);
                 canvas.drawBitmap(pic, null, dst, bitmapPaint);
@@ -1803,7 +1826,14 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         int[] l = new int[2];
         list.getLocationInWindow(l);
         if (r.bottom < l[1] || r.top > l[1] + list.getHeight()) return null;
-        return new AppMorph.Source(r, pic, radius, glyph, plate);
+        AppMorph.Source src = new AppMorph.Source(r, pic, radius, glyph, plate);
+        if (v instanceof WidgetView && pic != null) {
+            // The tile under the drawer's bottom fade: its at-rest look, shown only near the slot (pass 8).
+            Bitmap rest = pic.copy(Bitmap.Config.ARGB_8888, true);
+            if (scrimOver(rest, v, ((WidgetView) v).tileRect())) src.restPicture = rest;
+            else rest.recycle();
+        }
+        return src;
     }
 
     @Override

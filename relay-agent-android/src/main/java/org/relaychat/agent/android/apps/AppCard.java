@@ -104,6 +104,8 @@ public final class AppCard extends FrameLayout {
     public final FrameLayout content;
     private final View grabber;
     private final ImageView picture;
+    /** The picture as it is at rest in the slot (the drawer's fade over it), over {@link #picture} near the slot only. */
+    private final ImageView restPicture;
     private ImageView handoff;
     private final GradientDrawable background = new GradientDrawable();
     private final AppMorph.Source source;
@@ -194,6 +196,12 @@ public final class AppCard extends FrameLayout {
         picture.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         if (source.picture != null) picture.setImageBitmap(source.picture);
         card.addView(picture, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        restPicture = new ImageView(context);
+        restPicture.setScaleType(ImageView.ScaleType.MATRIX);
+        restPicture.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        restPicture.setAlpha(0f);
+        if (source.restPicture != null) restPicture.setImageBitmap(source.restPicture);
+        card.addView(restPicture, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     // MARK: Opening
@@ -573,6 +581,13 @@ public final class AppCard extends FrameLayout {
             picture.setAlpha(1f);
             content.setAlpha(0f);
         }
+        // The slot's own look (the drawer's fade) only near the slot: gone over the first 20% of the flight (pass 8).
+        if (restPicture.getDrawable() != null && picture.getVisibility() == VISIBLE) {
+            restPicture.setImageMatrix(pictureMatrix);
+            restPicture.setAlpha(picture.getAlpha() * Math.max(0f, Math.min(1f, 1f - p / 0.2f)));
+        } else {
+            restPicture.setAlpha(0f);
+        }
         // Never text over text (pass 7): while the picture is above 30%, the page stays at 30% or less.
         if (!revealing && picture.getVisibility() == VISIBLE && picture.getAlpha() > 0.3f && content.getAlpha() > 0.3f) {
             content.setAlpha(0.3f);
@@ -690,6 +705,7 @@ public final class AppCard extends FrameLayout {
             tileRadius = target.radius;
             scaleAway = false;
             if (target.picture != null) picture.setImageBitmap(target.picture);
+            restPicture.setImageBitmap(target.restPicture);
             picture.setVisibility(target.picture != null || source.picture != null ? VISIBLE : GONE);
             // It lands on the tile's own background (M2: the landing plate was black where the tile is slate).
             if (target.plate != 0) background.setColor(target.plate);

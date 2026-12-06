@@ -216,8 +216,15 @@ public final class WidgetReports {
         public final long takenAt;
         public final int rev;
         public final boolean settled;
+        /** The screen density it was rendered at (0: not recorded, an older picture). */
+        public final float density;
 
         public SnapshotMeta(String version, String dataEtag, int width, int height, long takenAt, int rev, boolean settled) {
+            this(version, dataEtag, width, height, takenAt, rev, settled, 0f);
+        }
+
+        public SnapshotMeta(String version, String dataEtag, int width, int height, long takenAt, int rev, boolean settled, float density) {
+            this.density = density;
             this.version = version != null ? version : "";
             this.dataEtag = dataEtag != null ? dataEtag : "";
             this.width = width;
@@ -236,6 +243,7 @@ public final class WidgetReports {
             o.addProperty("takenAt", takenAt);
             o.addProperty("rev", rev);
             o.addProperty("settled", settled);
+            if (density > 0f) o.addProperty("density", density);
             return o;
         }
 
@@ -243,7 +251,15 @@ public final class WidgetReports {
         public static SnapshotMeta fromJson(JsonObject o) {
             if (o == null || (int) Util.num(o, "rev", 0) != REVISION) return null;
             return new SnapshotMeta(Util.str(o, "version"), Util.str(o, "dataEtag"), (int) Util.num(o, "width", 0), (int) Util.num(o, "height", 0),
-                    (long) Util.num(o, "takenAt", 0), REVISION, Util.bool(o, "settled", true));
+                    (long) Util.num(o, "takenAt", 0), REVISION, Util.bool(o, "settled", true), (float) Util.num(o, "density", 0));
+        }
+
+        /**
+         * Rendered at another density than {@code density} (or not recorded): the page's content is laid out at the other
+         * scale, though the picture has the tile's pixel size (pass 8: a Coffee tile at 0.76× after a density change).
+         */
+        public boolean densityDiffers(float density) {
+            return this.density <= 0f || Math.abs(this.density - density) > 0.01f;
         }
 
         /** It no longer shows the head or the data. */

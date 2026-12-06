@@ -50,7 +50,9 @@ public final class WidgetTileView extends FrameLayout {
         webContainer = new FrameLayout(context);
         clip.addView(webContainer, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         snapshotView = new ImageView(context);
-        snapshotView.setScaleType(ImageView.ScaleType.FIT_XY);
+        // Fit to width from the top (pass 8): a picture of another size is never stretched (it is stale and re-rendered).
+        snapshotView.setScaleType(ImageView.ScaleType.MATRIX);
+        snapshotView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> fitSnapshot());
         snapshotView.setAlpha(0f);
         snapshotView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         clip.addView(snapshotView, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -119,6 +121,7 @@ public final class WidgetTileView extends FrameLayout {
         placeholder.animate().cancel();
         if (image != null) {
             snapshotView.setImageBitmap(image);
+            fitSnapshot();
             snapshotView.setAlpha(1f);
             placeholder.setAlpha(0f);
         } else {
@@ -128,10 +131,22 @@ public final class WidgetTileView extends FrameLayout {
         }
     }
 
+    private final android.graphics.Matrix snapshotMatrix = new android.graphics.Matrix();
+
+    private void fitSnapshot() {
+        android.graphics.drawable.Drawable d = snapshotView.getDrawable();
+        int w = snapshotView.getWidth();
+        if (d == null || d.getIntrinsicWidth() <= 0 || w <= 0) return;
+        float k = w / (float) d.getIntrinsicWidth();
+        snapshotMatrix.setScale(k, k);
+        snapshotView.setImageMatrix(snapshotMatrix);
+    }
+
     /** A newer snapshot; what shows does not change. */
     public void updateSnapshot(Bitmap image) {
         if (image == null) return;
         snapshotView.setImageBitmap(image);
+        fitSnapshot();
         if (!liveShown) {
             snapshotView.setAlpha(1f);
             placeholder.setAlpha(0f);

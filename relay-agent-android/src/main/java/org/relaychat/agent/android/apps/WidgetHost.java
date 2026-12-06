@@ -543,7 +543,34 @@ public final class WidgetHost {
         return new ArrayList<WidgetKey>(window);
     }
 
+    /** The screen density now (the context's: a display-size change updates it). */
+    private float density() {
+        return env.context().getResources().getDisplayMetrics().density;
+    }
+
+    private float pagesDensity;
+
+    /**
+     * The density changed (display size, a wm override): pages made at the old one lay their content out at the old scale
+     * (pass 8: a tile's picture at 0.76×), so they are made again and every picture is stale.
+     */
+    private void checkDensity() {
+        float d = density();
+        if (pagesDensity == 0f) {
+            pagesDensity = d;
+            return;
+        }
+        if (Math.abs(d - pagesDensity) < 0.01f) return;
+        note("density " + pagesDensity + " → " + d + ": pages made again, pictures stale");
+        pagesDensity = d;
+        for (Entry e : new ArrayList<Entry>(entries.values())) {
+            if (e.page != null) teardown(e);
+            e.stale = true;
+        }
+    }
+
     private void applyWindow() {
+        checkDensity();
         // No WebView is made or torn down while the grid scrolls (creating one costs the main thread tens of ms), nor
         // while a card, the drawer or a morph animates (render holds: applied again when they end).
         if (scrolling || rendersHeld) return;
@@ -760,7 +787,7 @@ public final class WidgetHost {
                 e.snapshotFresh = settled && request == e.snapshotRequest;
                 AppSummary app = summary(e.key.app);
                 e.snapshotMeta = new WidgetReports.SnapshotMeta(page.pinnedVersion(), app != null ? app.dataEtag : "", e.width, e.height,
-                        System.currentTimeMillis(), WidgetReports.SnapshotMeta.REVISION, settled);
+                        System.currentTimeMillis(), WidgetReports.SnapshotMeta.REVISION, settled, density());
                 e.stale = false;
                 if (e.tile != null) e.tile.updateSnapshot(image);
                 count("snapshots");
@@ -852,6 +879,7 @@ public final class WidgetHost {
         AppSummary app = summary(e.key.app);
         if (app != null && meta.staleFor(app.headVersion(), app.dataEtag != null ? app.dataEtag : "")) e.stale = true;
         if (meta.sizeDiffers(e.width, e.height)) e.stale = true;
+        if (meta.densityDiffers(density())) e.stale = true;
     }
 
     // MARK: The Apps drawer's pictures (docs relay-apps-drawer.md: pictures only, no grid, no live pages)
@@ -895,6 +923,7 @@ public final class WidgetHost {
             // A picture of another size (the tiles' proportions changed) is shown until it is re-rendered, never kept.
             int[] px = env.glassSize(key.size);
             if (px != null && meta.sizeDiffers(px[0], px[1])) stale = true;
+            if (meta.densityDiffers(density())) stale = true;
             return new DiskPicture(image, stale);
         } catch (Exception ex) {
             return null;
@@ -916,7 +945,7 @@ public final class WidgetHost {
         AppSummary summary = summary(app);
         int[] px = env.glassSize(size);
         WidgetReports.SnapshotMeta meta = new WidgetReports.SnapshotMeta(summary != null ? summary.headVersion() : "",
-                summary != null ? summary.dataEtag : "", px[0], px[1], System.currentTimeMillis(), WidgetReports.SnapshotMeta.REVISION, true);
+                summary != null ? summary.dataEtag : "", px[0], px[1], System.currentTimeMillis(), WidgetReports.SnapshotMeta.REVISION, true, density());
         writeFiles(new WidgetKey(app, spec.id, size), t.name(), shot.image, meta);
         return shot.image;
     }

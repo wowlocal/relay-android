@@ -69,6 +69,12 @@ public final class AppMorph {
          * fades, so the plate is never a stock black or white the tile does not have (pass 5, M2).
          */
         public final int plate;
+        /**
+         * The picture as the tile shows at rest when that differs (the drawer's bottom fade over it), or null: shown over
+         * {@link #picture} only near the slot (the first and last 20% of a card's flight; pass 8: the fade baked into the
+         * flying picture ended in a dark band and a hard line).
+         */
+        public Bitmap restPicture;
 
         public Source(RectF rect, Bitmap picture, float radius) {
             this(rect, picture, radius, null, 0);
@@ -229,10 +235,11 @@ public final class AppMorph {
             int dimColor();
 
             /**
-             * Each frame of the way back: the card's visible bottom edge (px, in the stage), so the host can give the
-             * navigation bar's strip back to the screen below as the card leaves it (pass 6, S4).
+             * Each frame of the morph (open and way back): the card's visible bottom edge (px, in the stage), so the host
+             * gives the navigation bar's strip the page's colour as the card covers it, and back as it leaves it (pass 6
+             * S4, pass 8 MUST A). {@code closing}: the way back.
              */
-            default void closeFrame(float cardBottom) {
+            default void morphFrame(float cardBottom, boolean closing) {
             }
         }
 
@@ -319,6 +326,11 @@ public final class AppMorph {
         }
 
         private int cardColor;
+
+        /** The card's colour now (the page's, the tile's or the theme's; mid-fade the blend). */
+        public int cardColor() {
+            return cardColor;
+        }
 
         static int blend(int a, int b, float f) {
             float g = 1f - f;
@@ -590,7 +602,9 @@ public final class AppMorph {
             picture.setAlpha(Math.max(0f, 1f - p / 0.35f));
             picture.invalidate();
             dim.setAlpha(Math.min(1f, p));
-            if ("closing".equals(state) && host != null) host.closeFrame(ty * (1f - p) + visibleH);
+            if (host != null && ("closing".equals(state) || "opening".equals(state) || "waiting".equals(state))) {
+                host.morphFrame(ty * (1f - p) + visibleH, "closing".equals(state));
+            }
         }
 
         /** The card's visible rect in window coordinates. */
