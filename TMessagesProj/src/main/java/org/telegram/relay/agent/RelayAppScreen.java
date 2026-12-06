@@ -177,6 +177,8 @@ public final class RelayAppScreen extends BaseFragment {
 
     /** The navigation bar strip's colour now (it follows the card during the morph), 0 before any. */
     private int navNow;
+    /** No page colour known for this app and theme yet (a first open): the card leaves the icon's colour early. */
+    private boolean coldColor;
     private int belowNav;
 
     /**
@@ -269,6 +271,7 @@ public final class RelayAppScreen extends BaseFragment {
         // Known from the start: the card, the strip under the status bar and the navigation bar are the page's colour
         // from the first frame (pass 7, MUST 1: the icon's green lagged the growth on a cold cache).
         if (seen != null) pageColor = seen;
+        coldColor = seen == null;
         // The strip keeps the screen below's colour at the tap (pass 8: it snapped while the drawer still showed).
         if (morph != null) navNow = belowNav();
         // The page's colour when known, else the tile's own (pass 5: the dark morph started from a pure black plate and
@@ -424,6 +427,11 @@ public final class RelayAppScreen extends BaseFragment {
         if (isOpen) {
             stage.prepareOpen(morph);
             if (belowNav() != 0) applyNav(belowNav()); // the strip follows the card from the screen below's colour
+            if (coldColor && pageColor == 0) {
+                // A first open (pass 8): the card goes from the icon's colour to the theme's plain page colour over the
+                // first 30% of the growth (no icon-coloured slab), then to the page's own when it is sampled.
+                stage.changeCardBackground(Theme.getColor(Theme.key_windowBackgroundWhite), Math.round(AppMorph.DURATION_MS * 0.3f));
+            }
             // The page colour as early as it can be read (a prewarmed page has loaded): the fade to it ends early.
             if (page != null && page.loads() > 0) samplePageColor();
             // Shown once the card is placed on the tile (a stage not laid out yet places it in its first layout).
