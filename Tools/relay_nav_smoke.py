@@ -625,10 +625,10 @@ def drawer_seeded_search(nav, check, btn, drawer, seed):
             time.sleep(1.2)
             d = drawer()
         check.ok("from %d apps: full height has the search field" % SEARCH_MIN_APPS, d.get("detent") == "full" and d.get("searchShown"), json.dumps({k: d.get(k) for k in ("detent", "appCount", "searchShown")}))
-        q = "Seed"
+        q = "Seed"  # widget-only seeded apps (no page) are not search results (the shared rule): at least one matches
         d = drawer("drawer-search", q=q)
         shown = [t for t in d.get("tiles") or []]
-        check.ok("search filters apps only (%r)" % q, len(d.get("allApps") or []) >= count and not d.get("moreWidgets") and all(q.lower() in t["name"].lower() for t in shown if t["kind"] != "widget"),
+        check.ok("search filters apps only (%r)" % q, len(d.get("allApps") or []) >= 1 and not d.get("moreWidgets") and all(q.lower() in t["name"].lower() for t in shown if t["kind"] != "widget"),
                  json.dumps({"allApps": len(d.get("allApps") or []), "moreWidgets": d.get("moreWidgets"), "tiles": [t["name"] for t in shown][:8]}))
         nav.shot("13-drawer-search", "Search above 16 apps: apps only", "drawer")
         drawer("drawer-search", q="")
