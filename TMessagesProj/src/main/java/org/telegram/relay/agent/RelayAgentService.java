@@ -174,6 +174,7 @@ public class RelayAgentService extends Service {
         foreground = false;
         instance = null;
         RelayAgentAwake.serviceState(false, "");
+        RelayCloudHandoff.poke(); // cloud hand-off: a working page without its service moves to the cloud (docs/relay/AGENT-CLOUD.md)
         Log.i(TAG, "agent service: stopped");
         super.onDestroy();
     }

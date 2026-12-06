@@ -594,6 +594,42 @@ public final class RelayAgentHooks {
         }
     }
 
+    // MARK: Cloud hand-off (docs/relay/AGENT-CLOUD.md)
+
+    /**
+     * BWVC's {@code shouldInterceptRequest} (a WebView thread): a fenced task page gets an empty 204 for every request
+     * (the commit, the socket fence); the person's browser on a site the cloud holds gets the lease page in place of
+     * the main frame. Null: load as usual.
+     */
+    public static android.webkit.WebResourceResponse cloudIntercept(WebView view, android.webkit.WebResourceRequest request) {
+        try {
+            if (request == null) return null;
+            android.webkit.WebResourceResponse fenced = org.relaychat.agent.android.cloud.CloudFence.intercept(view);
+            if (fenced != null) return fenced;
+            if (!request.isForMainFrame()) return null;
+            String url = request.getUrl() != null ? request.getUrl().toString() : null;
+            if (everAgent(view)) {
+                String host = org.relaychat.agent.cloud.CloudSite.httpHost(url);
+                if (host != null) org.relaychat.agent.android.cloud.CloudWebPage.of(view).noteVisited(host);
+                return null;
+            }
+            return RelayCloudHandoff.leaseFor(url);
+        } catch (Throwable t) {
+            Log.e(TAG, "cloud intercept", t);
+            return null;
+        }
+    }
+
+    /** BWVC's {@code shouldOverrideUrlLoading}: the lease page's Use here ({@code relaycloud://use-here}). */
+    public static boolean cloudOverride(WebView view, String url) {
+        try {
+            return url != null && url.startsWith(RelayCloudHandoff.USE_HERE_SCHEME + ":") && RelayCloudHandoff.useHere(view, url);
+        } catch (Throwable t) {
+            Log.e(TAG, "cloud use here", t);
+            return url != null && url.startsWith(RelayCloudHandoff.USE_HERE_SCHEME + ":");
+        }
+    }
+
     /** BWVC.destroyWebView: its "This page stopped" goes with it. */
     public static void onContainerDestroyed(BotWebViewContainer container) {
         try {

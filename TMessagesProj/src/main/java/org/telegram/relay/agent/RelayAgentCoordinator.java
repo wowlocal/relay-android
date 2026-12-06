@@ -49,6 +49,8 @@ public final class RelayAgentCoordinator {
     final AgentHost.AppState appState;
     /** The Hub (nav §5): small bot widgets over the chat list. */
     final org.telegram.relay.hub.RelayHub hub;
+    /** The cloud browser hand-off (docs/relay/AGENT-CLOUD.md). */
+    final RelayCloudHandoff cloud;
     static final String APP_CHANGED_EVENT = "custom_org.relaychat.browser_app_changed";
     static final String RELEVANCE_CHANGED_EVENT = "custom_org.relaychat.browser_relevance_changed";
 
@@ -149,6 +151,7 @@ public final class RelayAgentCoordinator {
         this.hub = new org.telegram.relay.hub.RelayHub(account, relayAccount.session.userId, transport, clock); // nav §5
         this.hub.setRelevance(apps.relevance.hubProvider); // relevance: the Hub's WidgetRelevance (design P3/P4)
         this.hub.setRelevanceAccount(apps.relevance); // relevance P4: the composed Hub (pins, slots, scenes)
+        this.cloud = new RelayCloudHandoff(this, transport, accountKv); // cloud hand-off: routes, sync, commit, Bring back
     }
 
     /** Once per process: the page runtime's assets, the foreground signal and the window lookup. */
@@ -184,12 +187,14 @@ public final class RelayAgentCoordinator {
                 current.browsing.stop();
                 current.apps.stop();
                 current.agent.stop();
+                current.cloud.stop();
                 RelayAgentStage.reap(relayAccount.account); // its agent pages have no session any more (review Important 6)
             }
             created = new RelayAgentCoordinator(relayAccount);
             instances[relayAccount.account] = created;
         }
         created.session.start();
+        created.cloud.start();
         created.apps.pullSoon("launch");
         org.telegram.relay.hub.RelayHub.start(created.hub);
         // relay.agent: the outbox goes at launch; presence only if Relay is in front for this account (§8.1).
@@ -208,6 +213,7 @@ public final class RelayAgentCoordinator {
             current.browsing.stop();
             current.apps.stop();
             current.agent.stop();
+            current.cloud.stop();
             org.telegram.relay.hub.RelayHub.stop(account);
             current.ui.removeBar();
             RelayAgentStage.reap(account);
@@ -233,6 +239,8 @@ public final class RelayAgentCoordinator {
             } else if (APP_CHANGED_EVENT.equals(event.event)) {
                 // A hint (B4): the new head is fetched at once, the open app reloads, then a pull brings the list in step.
                 c.apps.onEvent(event.data);
+            } else if (org.relaychat.agent.cloud.CloudWire.ROUTE_EVENT.equals(event.event)) {
+                c.cloud.onRouteEvent(event.data); // cloud hand-off: a route changed
             } else if (RELEVANCE_CHANGED_EVENT.equals(event.event)) {
                 c.apps.onRelevanceEvent(event.event, event.data); // relevance: the person's choices, other devices' counters
             } else {
@@ -247,6 +255,7 @@ public final class RelayAgentCoordinator {
         RelayAgentCoordinator c = of(account);
         if (c != null) {
             c.session.onConnected(resumed);
+            c.cloud.onConnected();
             // iOS's hello pulls the apps (the outbox and the pull may stay on onConnected, §8.1).
             c.apps.pullSoon(resumed ? "connected (resumed)" : "connected");
             org.telegram.relay.hub.RelayHub.onConnected(account);
@@ -258,6 +267,7 @@ public final class RelayAgentCoordinator {
     /** Relay came to the front (LaunchActivity.onResume): the selected account's apps are pulled. */
     static void onForeground() {
         RelayAgentAwake.foreground(true);
+        for (RelayCloudHandoff h : RelayCloudHandoff.all()) if (h != null) h.onForeground(); // cloud hand-off: routes before held sites load
         final RelayAgentCoordinator c = of(UserConfig.selectedAccount);
         if (c != null) {
             c.apps.pullSoon("foreground");
@@ -284,6 +294,7 @@ public final class RelayAgentCoordinator {
         }
         for (RelayAgentCoordinator c : all) {
             if (c != null) c.agent.presence.onBackground();
+            if (c != null) c.cloud.onBackground();
         }
         RelayAgentAwake.foreground(false);
     }

@@ -4138,6 +4138,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                     d("shouldInterceptRequest " + (request == null ? null : request.getUrl()));
+                    if (!bot) { WebResourceResponse relayCloud = org.telegram.relay.agent.RelayAgentHooks.cloudIntercept(view, request); if (relayCloud != null) return relayCloud; } // Relay: a fenced task page, or a site the cloud holds (docs/relay/AGENT-CLOUD.md)
                     if (request != null && isTonsite(request.getUrl())) {
                         d("proxying ton");
                         firstRequest = false;
@@ -4315,6 +4316,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, String url) {
                     if (url == null) return false;
+                    if (!bot && org.telegram.relay.agent.RelayAgentHooks.cloudOverride(view, url)) return true; // Relay: the lease page's Use here
                     if (!bot && org.telegram.relay.agent.RelayAgentHooks.headless(MyWebView.this)) return org.telegram.relay.agent.RelayAgentHooks.headlessUrl(MyWebView.this, url); // Relay: a staged page never opens another app (review B5)
                     if (url.trim().startsWith("sms:")) {
                         return false;

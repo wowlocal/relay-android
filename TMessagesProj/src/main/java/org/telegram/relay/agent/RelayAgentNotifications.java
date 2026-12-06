@@ -33,6 +33,8 @@ final class RelayAgentNotifications {
     static final int ID_EVAL = 0x52414735;
     static final int ID_HEADS_UP = 0x52414736;
     static final int ID_CONSENT = 0x52414737;
+    /** Cloud hand-off: "<bot> continues in the cloud: <site>" (replaces "paused" for a task that moved). */
+    static final int ID_CLOUD = 0x52414738;
     static final String ACTION_WATCH = "org.relaychat.AGENT_WATCH";
     static final String EXTRA_ACCOUNT = "relay_agent_account";
     static final String EXTRA_WHAT = "relay_agent_what";
@@ -223,6 +225,24 @@ final class RelayAgentNotifications {
         host = cleanHost(host);
         post(ID_PAUSED, plain(c, CH_BROWSING, bot + " paused", "Relay is in the background, so the task on " + (host.isEmpty() ? "the page" : host)
                 + " is paused. Open Relay to let it continue.").setContentIntent(watchIntent(c, account, "open")).build());
+    }
+
+    /**
+     * Cloud hand-off (docs relay-cloud-handoff.md, "Indicators"): one notification when pages move; it replaces the
+     * "paused" (and "stopped") notification for a task that moved.
+     */
+    static void continuesInCloud(int account, String bot, String sites) {
+        Context c = context();
+        bot = botName(bot);
+        cancel(ID_PAUSED);
+        cancel(ID_STOPPED);
+        post(ID_CLOUD, plain(c, CH_BROWSING, bot + " continues in the cloud: " + sites, "Relay is in the background, so " + bot
+                + " goes on in your cloud browser. Open Relay to watch it, bring it back or stop it.")
+                .setContentIntent(watchIntent(c, account, "open")).setTimeoutAfter(60 * 60_000L).build());
+    }
+
+    static void cancelCloud() {
+        cancel(ID_CLOUD);
     }
 
     /** Review minor: a run ended by the gap while Relay is in the background. */

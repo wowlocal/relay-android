@@ -1,0 +1,72 @@
+# Relay for Android — the cloud browser hand-off (as built, track A)
+
+The design and the wire are the iOS repo's `docs/relay-cloud-handoff.md` and `docs/relay-cloud-wire.md` (with its
+"Plugin decisions where the wire was silent", plugin 0.16.0). This file records what Android builds, where, and how it
+differs. Branch `relay-cloud-handoff` (worktree `relay-android-wt/cloud-handoff`), from `relay-newera` 1c71a01e0.
+
+**Status: built and JVM-tested; nothing here has run on a device or against the service yet.**
+
+## When pages move on Android
+
+Android's foreground service already keeps a working task page running in the background (forceVisible, the wake lock),
+so a short absence never moves anything. A task page is **committed** only while Relay is in the background and the
+service no longer keeps it running (`CloudPolicy.commitReason`):
+
+| Reason | When |
+| --- | --- |
+| `service_cap` | the task's keep-awake run ended in the background (the 180 s gap, a deadline): the service stops at its cap |
+| `service_off` | the run still holds but the service is not up (the person stopped it, or Android refused to start it) |
+| `no_service` | no run of the task holds, Relay has been in the background 3 s (`COMMIT_DEBOUNCE_MS`: a system dialog or picker pauses the activity for a moment) |
+
+Process death has no commit: the plugin's dead-man rule (presence) and the phone's 2 s socket fence cover it. A
+relaunch reads `GET /v2/cloud/routes` before a page of a held site loads in the person's browser (the lease waits up to
+2 s for the first list), and rebuilds remote tasks from it.
+
+Opening Relay: routes are read again; a site this device committed and the cloud did not take is un-fenced (nothing
+reloads); a site the cloud took stays a remote task until Bring back, a hand-over, the task's end or 180 s idle
+(`CloudPolicy.returnAction`, checked every second while in front).
+
+## Where
+
+| Piece | Files |
+| --- | --- |
+| Core (plain Java, JVM tests) | `relay-agent/…/cloud/`: `CloudSite` (the site rule, the plugin's: `localhost`, sslip/nip), `CloudWire`, `CloudCookies` (Set-Cookie lines ↔ the wire's cookie), `CloudMerge` (three-way cookies, per-key storage against hashes, IndexedDB per store), `CloudSyncState` (deltas, 256 KB/origin/min and 2 MB/origin, need_full, acks), `CloudRoutes` (routes, remote tasks, lease, status line), `CloudPolicy` (committable, commit reasons, lazy return, socket fence, 24 h refusals), `CloudJson` |
+| Session | `AgentSession` "Cloud hand-off" section: remote tasks as pill/list rows (`Presence.cloud`) and for the bot's permission (also after a relaunch, unless `ask_next`); `cloudFacts`, `cloudCommit` (fence, released, interrupted), `cloudUnfence`, `cloudRelease` (the cloud took over: the phone's copy closes, no cap slot), `cloudAdopt` (Bring back through the cap); claims of a fenced task are left to the plugin; a claim refused 409 `routed_elsewhere` forgets the id (`CommandStore.forgetSeen`) so the re-publish with the same id is accepted |
+| Library | `relay-agent-android/…/cloud/`: `CloudCookieJar` (`CookieManagerCompat.getCookieInfo`, feature `GET_COOKIE_INFO` checked at run time; `getCookie` fallback without attributes), `CloudWebPage` (reads with a wall-clock timeout, the take-back), `CloudFence` (204 for every request of a fenced WebView), `CloudSync` (OkHttp WebSocket, ticket, 2 s poll, heartbeat, socket fence, mailbox/frames), `CloudScripts`; assets `cloud-transfer.js` (transfer.js v4, the iOS port's), `cloud-hooks.js` |
+| Glue | `TMessagesProj/…/relay/agent/`: `RelayCloudHandoff` (per account), `RelayCloudUi` (row menu, Watch, the lease page), `RelayCloudSettings`; `relay/ui/RelayCloudBrowserActivity` (Settings › Cloud browser); one-line hooks in `RelayAgentCoordinator`, `RelayAgentAwake.applyNow`, `RelayAgentService.onDestroy`, `RelayAgentHooks`, `RelayAgentPresence`, `RelayAgentNotifications`, BWVC `shouldInterceptRequest`/`shouldOverrideUrlLoading`, `SettingsActivity.fillRelayItems` |
+
+## Android choices
+
+- **Cookies are polled** every 2 s per followed page (WebView has no cookie observer), for the hosts in play: the page's,
+  recent main-frame hosts (`noteVisited` from the intercept), the back list, and the origins the page talked to.
+- **Page reads never use ScriptRuntime's watchdog**: its foreground-only budget waits forever in the background, and a
+  timeout marks the agent's page frozen. Cloud reads evaluate with their own wall-clock timeout; the result comes back
+  through a slot under a random name per call.
+- **The sync hooks have no native channel** (as the prelude): they count storage/IndexedDB/Cache/scroll/input changes
+  under a random name per WebView; the 2 s poll takes the counts and reads storage only when they moved.
+- **The fence**: no content rule list on Android, so `shouldInterceptRequest` answers every request of a fenced WebView
+  with an empty 204, and the hooks hold new fetch/XHR. WebSocket frames and service-worker fetches are not reached.
+- **The socket stays up in the background** (iOS drops it): the service keeps a working page running and its state
+  changing; the heartbeat says `background`.
+- **The lease** is a page served in place of the person's main-frame request ("☁ <bot> is using <site> in the cloud ·
+  Use here"); Use here (`relaycloud://use-here`) un-fences or brings the site back, then loads the address.
+  `relay.fetch` and `relay.browse` are not gated yet.
+- **Watch** shows the cloud's last frame (`/v1/frames/…`), refreshed every 2 s, with Bring back and Stop.
+- **The take-back's base** (the mirror) is in memory: after a process death the merge has no base (both sides count as
+  changed: the cloud's value wins on a conflict), and the import filter knows only the site.
+
+## DEBUG remote (`org.relaychat.DEBUG_AGENT`)
+
+`cloud-state` (settings, routes, remote tasks, committed/fenced/kept, the sync's pages and log), `cloud-commit` (commit
+every committable page now, whatever the foreground), `cloud-bringback site=` (un-fence a committed site or bring a
+cloud one back), `cloud-fence on=1|0` (the local fence only), `cloud-settings [enabled=1|0] [tier=]`.
+
+## Tests
+
+`cd relay-agent && ./gradlew test` (or `tools/relay-agent-check.sh --jvm`): `cloud/*Test` (site, cookies, merges, sync
+state, routes, policy, wire) and `CloudSessionTest` (remote rows and permission, commit's released/interrupted and the
+claim fence, `routed_elsewhere` re-acceptance, takeover and Bring back through the cap).
+
+Unverified (device, service): every WebView path (getCookieInfo's line format, the 204 fence, hooks at document
+start, the blank-document restore with `loadDataWithBaseURL`), the commit timing with the service's cap, the socket
+over `wss`, Watch frames, the lease page, the settings screen.

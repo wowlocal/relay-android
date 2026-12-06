@@ -180,6 +180,7 @@ final class RelayAgentAwake implements KeepAwake.Effector {
         }
         if (h.screen || h.fgs) RelayAgentNotifications.cancel(RelayAgentNotifications.ID_STOPPED);
         if (h.nothing()) checkInvariant();
+        RelayCloudHandoff.poke(); // cloud hand-off: the service may have stopped (its cap, turned off): commit now
         // The pill's "Awake" glyph follows (the sessions recompute their presence on their next tick).
     }
 

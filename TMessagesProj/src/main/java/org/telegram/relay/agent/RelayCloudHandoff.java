@@ -1,0 +1,1116 @@
+package org.telegram.relay.agent;
+
+import android.os.SystemClock;
+import android.util.Log;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebView;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+import org.relaychat.agent.android.cloud.CloudFence;
+import org.relaychat.agent.android.cloud.CloudScripts;
+import org.relaychat.agent.android.cloud.CloudSync;
+import org.relaychat.agent.android.cloud.CloudWebPage;
+import org.relaychat.agent.cloud.CloudJson;
+import org.relaychat.agent.cloud.CloudPolicy;
+import org.relaychat.agent.cloud.CloudRoutes;
+import org.relaychat.agent.cloud.CloudSite;
+import org.relaychat.agent.cloud.CloudSyncState;
+import org.relaychat.agent.cloud.CloudWire;
+import org.relaychat.agent.session.AgentHost;
+import org.relaychat.agent.session.AgentSession;
+import org.relaychat.agent.session.KeepAwake;
+import org.relaychat.agent.store.KeyValueStore;
+import org.relaychat.agent.wire.PluginTransport;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.UserConfig;
+import org.telegram.ui.ArticleViewer;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Relay's cloud browser hand-off for one account (docs relay-cloud-handoff.md and relay-cloud-wire.md in the iOS repo;
+ * docs/relay/AGENT-CLOUD.md here): the setting (cached in the account's kv, read from {@code GET /v2/config} and
+ * {@code /v2/cloud/settings}), the person's routes ({@code GET /v2/cloud/routes} and the {@code cloud_route} event), the
+ * warm sync of the account's task pages ({@link CloudSync}), and Android's moments:
+ *
+ * <ul>
+ * <li><b>Commit</b> only when Relay is in the background and the foreground service no longer keeps the page running
+ *     (its cap, the service off, no service): {@link CloudPolicy#commitReason}; never while the service works a page
+ *     (it runs for minutes without a reload);</li>
+ * <li><b>the fence</b> on a committed page (every request answered 204, fetch/XHR held) and the 2 s socket fence;</li>
+ * <li><b>open → phone</b>: routes are read in front before a held site loads; a committed site is un-fenced; a site
+ *     the cloud took over stays a remote task until Bring back, a hand-over, the task's end or 180 s idle;</li>
+ * <li><b>Bring back</b> through the cap, the mailbox applied with the merges;</li>
+ * <li><b>the lease</b>: the person's browser waits on a held site ("&lt;bot&gt; is using &lt;site&gt; in the cloud · Use here").</li>
+ * </ul>
+ *
+ * Threads: one worker per account for decisions and plugin calls (it may block), the main thread only for WebView
+ * lookups and loads.
+ */
+public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSync.Delegate {
+    static final String TAG = "RelayCloud";
+    static final String KV_SETTINGS = "cloud_settings";
+    static final String KV_REFUSALS = "cloud_refusals";
+    /** How long a Bring back waits for the plugin's route to come back to this phone. */
+    static final long BRING_BACK_WAIT_MS = 60_000;
+
+    private static final RelayCloudHandoff[] instances = new RelayCloudHandoff[UserConfig.MAX_ACCOUNT_COUNT];
+
+    final int account;
+    final AgentSession session;
+    final PluginTransport transport;
+    final KeyValueStore kv;
+    final String deviceId;
+    final CloudRoutes routes = new CloudRoutes();
+    private volatile CloudWire.SettingsCache cache;
+    private final CloudPolicy.Refusals refusals;
+    private volatile CloudSync sync;
+    private final ScheduledExecutorService worker;
+    private volatile boolean stopped;
+    private final java.util.concurrent.atomic.AtomicBoolean pokePending = new java.util.concurrent.atomic.AtomicBoolean();
+
+    // Worker-thread state.
+    /** Task keys this device committed → their site (until the cloud takes them over or they are un-fenced). */
+    private final Map<String, String> committed = new LinkedHashMap<String, String>();
+    /** Task key → the WebView fenced by the commit or the socket. */
+    private final Map<String, WebView> fencedViews = new HashMap<String, WebView>();
+    private final Set<String> socketFenced = new HashSet<String>();
+    /** Task key → the shadow's mirror when the page left the phone (the take-back's base). */
+    private final Map<String, CloudSyncState.Mirror> mirrors = new HashMap<String, CloudSyncState.Mirror>();
+    /** Site → the last route with its tasks while the cloud held it (Bring back makes these tasks again). */
+    private final Map<String, CloudWire.Route> cloudRoutes = new HashMap<String, CloudWire.Route>();
+    private final Set<String> bringing = new HashSet<String>();
+    private final Set<String> heldLast = new HashSet<String>();
+    private final Set<String> endedInBackground = new HashSet<String>();
+    /** Task key → why it stays on the phone (the row's words; debug). */
+    private final Map<String, String> kept = new LinkedHashMap<String, String>();
+    private final Set<String> notified = new HashSet<String>();
+    private volatile long backgroundSince = -1;
+    private final List<String> log = Collections.synchronizedList(new ArrayList<String>());
+    private int commits;
+    private int bringBacks;
+    private int unfences;
+
+    RelayCloudHandoff(RelayAgentCoordinator c, PluginTransport transport, KeyValueStore kv) {
+        this.account = c.account;
+        this.session = c.session;
+        this.transport = transport;
+        this.kv = kv;
+        this.deviceId = c.session.deviceId();
+        this.cache = CloudWire.SettingsCache.decode(kv.get(KV_SETTINGS));
+        this.refusals = CloudPolicy.Refusals.decode(kv.get(KV_REFUSALS));
+        this.worker = Executors.newSingleThreadScheduledExecutor(new java.util.concurrent.ThreadFactory() {
+            @Override
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "relay-cloud-glue-" + account);
+                t.setDaemon(true);
+                return t;
+            }
+        });
+        CloudScripts.configure(ApplicationLoader.applicationContext);
+    }
+
+    static RelayCloudHandoff of(int account) {
+        synchronized (instances) {
+            return account >= 0 && account < instances.length ? instances[account] : null;
+        }
+    }
+
+    static RelayCloudHandoff[] all() {
+        synchronized (instances) {
+            return instances.clone();
+        }
+    }
+
+    // MARK: Lifecycle (RelayAgentCoordinator)
+
+    void start() {
+        synchronized (instances) {
+            instances[account] = this;
+        }
+        session.setCloudTasks(this);
+        if (!ApplicationLoader.mainInterfacePaused) backgroundSince = -1;
+        else backgroundSince = SystemClock.elapsedRealtime();
+        run("start", new Runnable() {
+            @Override
+            public void run() {
+                refreshSettings();
+            }
+        });
+        worker.scheduleWithFixedDelay(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    check();
+                } catch (Throwable t) {
+                    Log.w(TAG, "[" + account + "] check", t);
+                }
+            }
+        }, 1_000, 1_000, TimeUnit.MILLISECONDS);
+    }
+
+    void stop() {
+        stopped = true;
+        synchronized (instances) {
+            if (instances[account] == this) instances[account] = null;
+        }
+        CloudSync s = sync;
+        sync = null;
+        if (s != null) s.shutdown();
+        worker.shutdownNow();
+    }
+
+    private void run(final String what, final Runnable r) {
+        if (stopped) return;
+        try {
+            worker.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        r.run();
+                    } catch (Throwable t) {
+                        Log.w(TAG, "[" + account + "] " + what, t);
+                    }
+                }
+            });
+        } catch (RuntimeException ignore) {
+            // shut down
+        }
+    }
+
+    void note(String text) {
+        String line = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(new Date()) + " " + text;
+        log.add(line);
+        while (log.size() > 120) log.remove(0);
+        Log.i(TAG, "[" + account + "] " + text);
+    }
+
+    /** The feature runs here: offered, allowed and on. */
+    boolean isOn() {
+        CloudWire.SettingsCache c = cache;
+        return c != null && c.isOn();
+    }
+
+    CloudWire.SettingsCache cache() {
+        return cache;
+    }
+
+    /** The Settings status line. */
+    String statusLine() {
+        CloudSync s = sync;
+        return CloudRoutes.statusLine(isOn(), s != null && s.unreachable(), routes.cloudSites());
+    }
+
+    // MARK: Settings
+
+    /** {@code GET /v2/config}'s {@code cloud} and {@code GET /v2/cloud/settings}, then the routes. Any background thread. */
+    void refreshSettings() {
+        CloudWire.SettingsCache next = CloudWire.SettingsCache.decode(cache.encode());
+        PluginTransport.Response config = transport.request("GET", CloudWire.CONFIG, null, 15_000);
+        if (config != null && config.status == 200) next.config = CloudWire.Config.fromConfigBody(config.text());
+        else if (config != null && config.status == 404) next.config = null;
+        if (next.config != null && next.config.available) {
+            PluginTransport.Response s = transport.request("GET", CloudWire.SETTINGS, null, 15_000);
+            if (s != null && s.status == 200) next.settings = CloudWire.Settings.decode(s.json());
+        }
+        next.savedAt = System.currentTimeMillis();
+        boolean was = isOn();
+        cache = next;
+        kv.put(KV_SETTINGS, next.encode());
+        note("settings: " + (next.config == null ? "not offered by the server" : "available=" + next.config.available + " allowed=" + next.config.allowed)
+                + " enabled=" + next.settings.enabled + " tier=" + next.settings.tier);
+        afterSettings(was);
+        RelayCloudUi.settingsChanged(account);
+    }
+
+    /** {@code PUT /v2/cloud/settings}; the new settings, or null with {@code error[0]}. Any background thread. */
+    CloudWire.Settings putSettings(Boolean enabled, String tier, List<String> keptOnPhone, String[] error) {
+        byte[] body = CloudWire.settingsUpdate(enabled, tier, keptOnPhone).toString().getBytes(StandardCharsets.UTF_8);
+        PluginTransport.Response r = transport.request("PUT", CloudWire.SETTINGS, body, 15_000);
+        if (r == null) {
+            if (error != null) error[0] = "The server could not be reached.";
+            return null;
+        }
+        if (r.status == 403) {
+            if (error != null) error[0] = "Not enabled for your account";
+            return null;
+        }
+        if (r.status != 200) {
+            if (error != null) error[0] = "The server answered " + r.status + ".";
+            return null;
+        }
+        CloudWire.Settings s = CloudWire.Settings.decode(r.json());
+        CloudWire.SettingsCache next = CloudWire.SettingsCache.decode(cache.encode());
+        next.settings = s;
+        next.savedAt = System.currentTimeMillis();
+        boolean was = isOn();
+        cache = next;
+        kv.put(KV_SETTINGS, next.encode());
+        note("settings: put enabled=" + s.enabled + " tier=" + s.tier + " kept=" + s.keptOnPhone.size());
+        afterSettings(was);
+        return s;
+    }
+
+    /** Any thread: the routes (on), or the fences and the socket let go (turned off), on the worker. */
+    private void afterSettings(final boolean was) {
+        run("settings", new Runnable() {
+            @Override
+            public void run() {
+                if (isOn()) {
+                    ensureSync();
+                    fetchRoutes();
+                } else if (was) {
+                    turnedOff();
+                }
+            }
+        });
+    }
+
+    /** The setting went off: the plugin un-fences and gives back; the phone lets go of its fences and its socket. */
+    private void turnedOff() {
+        for (String key : new ArrayList<String>(fencedViews.keySet())) unfenceView(key);
+        if (!committed.isEmpty()) session.cloudUnfence(new ArrayList<String>(committed.keySet()));
+        committed.clear();
+        socketFenced.clear();
+        CloudSync s = sync;
+        if (s != null) s.stop();
+        fetchRoutes();
+        note("off: fences lifted, socket stopped");
+    }
+
+    private synchronized CloudSync ensureSync() {
+        CloudSync s = sync;
+        if (s == null && !stopped) {
+            s = new CloudSync(deviceId, transport, this, String.valueOf(account));
+            s.setAppState(backgroundSince >= 0 ? "background" : "active");
+            sync = s;
+        }
+        return s;
+    }
+
+    // MARK: Routes
+
+    /** Worker: {@code GET /v2/cloud/routes} (the person's routes not in state phone) and {@code ask_next}. */
+    boolean fetchRoutes() {
+        PluginTransport.Response r = transport.request("GET", CloudWire.routesPath(deviceId), null, 15_000);
+        if (r == null || r.status != 200) {
+            if (r != null && r.status == 404) {
+                // A plugin without the hand-off: no routes.
+                routes.replaceAll(new ArrayList<CloudWire.Route>());
+            }
+            return false;
+        }
+        List<CloudWire.Route> list = CloudWire.decodeRoutes(r.text());
+        routes.replaceAll(list);
+        List<String> askNext = CloudWire.decodeAskNext(r.text());
+        if (!askNext.isEmpty()) session.cloudAskNext(askNext);
+        for (CloudWire.Route route : list) afterRoute(route);
+        // A site this device committed whose route is gone is the phone's again.
+        for (String key : new ArrayList<String>(committed.keySet())) {
+            String site = committed.get(key);
+            if (routes.route(site) == null && !bringing.contains(site)) localUnfence(site);
+        }
+        session.cloudChanged();
+        return true;
+    }
+
+    /** RelayLive's early branch (the socket thread): {@code custom_org.relaychat.browser_cloud_route}. */
+    void onRouteEvent(final JsonObject data) {
+        final CloudWire.Route route = CloudWire.decodeRouteEnvelope(data);
+        if (route == null) return;
+        // Applied at once (the lease reads it on WebView threads); what it means for the pages on the worker.
+        if (!routes.apply(route)) return;
+        run("route", new Runnable() {
+            @Override
+            public void run() {
+                note("route " + route.site + ": " + route.state.wire() + " (" + route.device + ", epoch " + route.epoch + ", " + route.tasks.size() + " task(s))");
+                afterRoute(route);
+                session.cloudChanged();
+            }
+        });
+    }
+
+    /** Worker: what a route change means for the phone's pages. */
+    private void afterRoute(CloudWire.Route route) {
+        if (route.inCloud()) {
+            if (!route.tasks.isEmpty()) cloudRoutes.put(route.site, route);
+            // The cloud holds the site: the phone's copies of its task pages close (no cap slot; a remote task now).
+            for (AgentSession.CloudFacts f : session.cloudFacts()) {
+                if (!route.site.equals(siteOf(f))) continue;
+                CloudSync s = sync;
+                CloudSyncState.Mirror m = s != null ? s.mirror(f.key) : null;
+                if (m != null) mirrors.put(f.key, m);
+                unfenceView(f.key);
+                if (s != null) s.unregister(f.key);
+                committed.remove(f.key);
+                session.cloudRelease(f.key);
+            }
+            if (route.state == CloudWire.RouteState.CLOUD && backgroundSince >= 0 && notified.add(route.site + "#" + route.epoch)) {
+                String bot = route.tasks.isEmpty() ? "Agent" : route.tasks.get(0).botName;
+                RelayAgentNotifications.continuesInCloud(account, bot, route.site);
+            }
+        } else if (route.state == CloudWire.RouteState.PHONE) {
+            if (bringing.contains(route.site)) {
+                if (route.heldBy(deviceId)) finishBringBack(route.site);
+            } else {
+                localUnfence(route.site);
+            }
+        }
+    }
+
+    // MARK: AgentSession.CloudTasks
+
+    @Override
+    public List<CloudRoutes.RemoteTask> remoteTasks() {
+        return routes.remoteTasks();
+    }
+
+    // MARK: The periodic check (worker, every second)
+
+    private static String siteOf(AgentSession.CloudFacts f) {
+        return f.url != null && !f.url.isEmpty() ? CloudSite.siteOfUrl(f.url) : null;
+    }
+
+    /** Main thread lookups: each task page's WebView and its address now. */
+    private Map<String, Object[]> views(final List<AgentSession.CloudFacts> facts) {
+        Map<String, Object[]> out = RelayMain.call(new Callable<Map<String, Object[]>>() {
+            @Override
+            public Map<String, Object[]> call() {
+                Map<String, Object[]> m = new HashMap<String, Object[]>();
+                for (AgentSession.CloudFacts f : facts) {
+                    WebView w = webViewOf(f.page);
+                    if (w != null) m.put(f.key, new Object[]{w, w.getUrl()});
+                }
+                return m;
+            }
+        }, null, 2_000);
+        return out != null ? out : new HashMap<String, Object[]>();
+    }
+
+    static WebView webViewOf(AgentHost.BrowserPage page) {
+        if (!(page instanceof RelayBrowserHost.Page)) return null;
+        ArticleViewer v = ((RelayBrowserHost.Page) page).viewer;
+        return RelayBrowserHost.webView(v);
+    }
+
+    private void check() {
+        if (stopped) return;
+        if (!isOn()) return;
+        List<AgentSession.CloudFacts> facts = session.cloudFacts();
+        Map<String, Object[]> views = views(facts);
+        for (AgentSession.CloudFacts f : facts) {
+            Object[] v = views.get(f.key);
+            if (v != null && v[1] != null) f.url = (String) v[1];
+        }
+        CloudSync s = ensureSync();
+        // Follow the live task pages (not a bot app's), and only those.
+        Set<String> follow = new HashSet<String>();
+        for (AgentSession.CloudFacts f : facts) {
+            String site = siteOf(f);
+            Object[] v = views.get(f.key);
+            if (!f.livePage || f.appPage || site == null || v == null) continue;
+            follow.add(f.key);
+            if (!f.fenced) s.register(f.key, site, (WebView) v[0]);
+        }
+        for (String key : s.keys()) if (!follow.contains(key) && !committed.containsKey(key)) s.unregister(key);
+        if (follow.isEmpty() && committed.isEmpty()) s.stop();
+        else s.start();
+        // Android commits only in the background, when the service no longer keeps the page running.
+        long now = SystemClock.elapsedRealtime();
+        boolean foreground = backgroundSince < 0 && !ApplicationLoader.mainInterfacePaused;
+        KeepAwake awake = RelayAgentAwake.machine();
+        boolean fgsUp = awake.fgsUp();
+        Set<String> holdingNow = new HashSet<String>();
+        Map<String, List<AgentSession.CloudFacts>> toCommit = new LinkedHashMap<String, List<AgentSession.CloudFacts>>();
+        String why = null;
+        for (AgentSession.CloudFacts f : facts) {
+            if (!follow.contains(f.key) || f.fenced || committed.containsKey(f.key)) continue;
+            boolean holds = awake.holding(account, f.key) && awake.state(account, f.key) != KeepAwake.State.IDLE;
+            if (holds) holdingNow.add(f.key);
+            if (!foreground && heldLast.contains(f.key) && !holds) endedInBackground.add(f.key);
+            String reason = CloudPolicy.commitReason(foreground, foreground ? 0 : now - backgroundSince, holds, fgsUp, endedInBackground.contains(f.key));
+            if (reason == null) continue;
+            String keptWhy = CloudPolicy.keptReason(pageFacts(f), System.currentTimeMillis());
+            if (keptWhy != null) {
+                if (!keptWhy.equals(kept.put(f.key, keptWhy))) note("kept on phone: " + f.key + ": " + keptWhy);
+                continue;
+            }
+            kept.remove(f.key);
+            String site = siteOf(f);
+            List<AgentSession.CloudFacts> list = toCommit.get(site);
+            if (list == null) toCommit.put(site, list = new ArrayList<AgentSession.CloudFacts>());
+            list.add(f);
+            why = reason;
+        }
+        heldLast.clear();
+        heldLast.addAll(holdingNow);
+        if (!toCommit.isEmpty()) {
+            // The hold is per site: every task page of a site moves together.
+            for (AgentSession.CloudFacts f : facts) {
+                String site = siteOf(f);
+                List<AgentSession.CloudFacts> list = site != null ? toCommit.get(site) : null;
+                if (list != null && !list.contains(f) && follow.contains(f.key) && !f.fenced) {
+                    if (CloudPolicy.keptReason(pageFacts(f), System.currentTimeMillis()) != null) {
+                        // One page of the site may not move: none does.
+                        toCommit.remove(site);
+                    } else {
+                        list.add(f);
+                    }
+                }
+            }
+            if (!toCommit.isEmpty()) commit(toCommit, why, views);
+        }
+        // In front: the lazy return (a hand-over, the task's end, 180 s idle).
+        if (foreground) {
+            long wall = System.currentTimeMillis();
+            for (CloudWire.Route r : routes.all()) {
+                if (bringing.contains(r.site)) continue;
+                CloudPolicy.ReturnAction a = CloudPolicy.returnAction(r, deviceId, wall, false);
+                if (a.kind == CloudPolicy.ReturnKind.BRING_BACK) bringBack(r.site, a.reason);
+                else if (a.kind == CloudPolicy.ReturnKind.UNFENCE) unfence(r.site);
+            }
+        }
+    }
+
+    private CloudPolicy.PageFacts pageFacts(AgentSession.CloudFacts f) {
+        CloudPolicy.PageFacts p = new CloudPolicy.PageFacts();
+        String site = siteOf(f);
+        p.hasLivePage = f.livePage;
+        p.personHasPage = f.personHasPage;
+        p.questionUp = f.questionUp;
+        p.inTransit = f.inTransit;
+        p.hasPopupStack = f.popupStack;
+        p.isAppOrWidget = f.appPage || (f.url != null && f.url.startsWith("relayapp:"));
+        p.site = site;
+        p.keptOnPhone = site != null && cache.settings.keptOnPhone.contains(site);
+        p.refusedAt = refusals.refusedAt(site, System.currentTimeMillis());
+        CloudSync s = sync;
+        p.overBudget = s != null ? s.overBudget(f.key) : null;
+        p.synced = s != null && s.isSynced(f.key);
+        return p;
+    }
+
+    // MARK: Commit (hide → cloud)
+
+    /** Worker: the commit of {@code sites} (finding 3: interrupted and released commands; the fence; the last deltas). */
+    private void commit(Map<String, List<AgentSession.CloudFacts>> sites, String reason, Map<String, Object[]> views) {
+        CloudSync s = sync;
+        if (s == null) return;
+        List<String> keys = new ArrayList<String>();
+        for (List<AgentSession.CloudFacts> list : sites.values()) for (AgentSession.CloudFacts f : list) keys.add(f.key);
+        // The last cookie delta (the page script is not needed: fast).
+        for (String key : keys) s.syncNow(key, false, 1_500);
+        AgentSession.CloudCommitParts parts = session.cloudCommit(keys);
+        for (String key : keys) {
+            Object[] v = views.get(key);
+            if (v != null) fenceView(key, (WebView) v[0], "commit");
+            CloudSyncState.Mirror m = s.mirror(key);
+            if (m != null) mirrors.put(key, m);
+        }
+        Map<String, List<CloudWire.CommitTask>> body = new LinkedHashMap<String, List<CloudWire.CommitTask>>();
+        for (Map.Entry<String, List<AgentSession.CloudFacts>> e : sites.entrySet()) {
+            List<CloudWire.CommitTask> tasks = new ArrayList<CloudWire.CommitTask>();
+            for (AgentSession.CloudFacts f : e.getValue()) tasks.add(new CloudWire.CommitTask(f.bot, f.task, f.title, f.url));
+            body.put(e.getKey(), tasks);
+        }
+        List<CloudWire.Interrupted> interrupted = new ArrayList<CloudWire.Interrupted>();
+        for (String[] i : parts.interrupted) interrupted.add(new CloudWire.Interrupted(i[0], i[1]));
+        JsonObject request = CloudWire.commitRequest(deviceId, System.currentTimeMillis(), body, interrupted, parts.released);
+        PluginTransport.Response r = transport.request("POST", CloudWire.COMMIT, request.toString().getBytes(StandardCharsets.UTF_8), 10_000);
+        commits++;
+        if (r == null || r.status >= 500 || r.status == 404) {
+            // Not committed: the pages stay on the phone, not fenced (a lost answer shows up in the next routes).
+            note("commit (" + reason + ") of " + body.keySet() + " failed: " + (r == null ? "no answer" : r.status));
+            for (String site : body.keySet()) localUnfence(site, keys);
+            return;
+        }
+        if (r.status >= 300) {
+            note("commit (" + reason + ") refused: " + r.status + " " + r.text());
+            for (String site : body.keySet()) localUnfence(site, keys);
+            return;
+        }
+        Set<String> landed = new HashSet<String>();
+        for (CloudWire.Route route : CloudWire.decodeRoutes(r.text())) {
+            if (route.refused != null) {
+                note("commit: " + route.site + " stays on the phone: " + route.refused);
+                for (AgentSession.CloudFacts f : sites.containsKey(route.site) ? sites.get(route.site) : new ArrayList<AgentSession.CloudFacts>()) {
+                    kept.put(f.key, route.refused);
+                }
+                localUnfence(route.site, keys);
+                continue;
+            }
+            routes.apply(route);
+            landed.add(route.site);
+            for (AgentSession.CloudFacts f : sites.containsKey(route.site) ? sites.get(route.site) : new ArrayList<AgentSession.CloudFacts>()) {
+                committed.put(f.key, route.site);
+            }
+            afterRoute(route);
+        }
+        // A site the answer did not mention: not committed.
+        for (String site : body.keySet()) if (!landed.contains(site) && routes.route(site) == null) localUnfence(site, keys);
+        note("commit (" + reason + "): " + landed + " committed, " + parts.released.size() + " released, " + parts.interrupted.size() + " interrupted");
+        // The final storage delta, if time allows (the page's script still runs; only its network is fenced).
+        for (String key : keys) if (committed.containsKey(key)) s.syncNow(key, true, 3_000);
+        session.cloudChanged();
+    }
+
+    private void fenceView(String key, WebView w, String why) {
+        fencedViews.put(key, w);
+        CloudFence.fence(w, true, why);
+    }
+
+    private void unfenceView(String key) {
+        WebView w = fencedViews.remove(key);
+        socketFenced.remove(key);
+        if (w != null) CloudFence.fence(w, false, null);
+    }
+
+    /** Worker: the site is the phone's again: its fenced pages resume (nothing reloads). */
+    private void localUnfence(String site) {
+        localUnfence(site, null);
+    }
+
+    private void localUnfence(String site, List<String> alsoKeys) {
+        List<String> keys = new ArrayList<String>();
+        for (Map.Entry<String, String> e : new ArrayList<Map.Entry<String, String>>(committed.entrySet())) {
+            if (site.equals(e.getValue())) keys.add(e.getKey());
+        }
+        if (alsoKeys != null) {
+            for (AgentSession.CloudFacts f : session.cloudFacts()) {
+                if (alsoKeys.contains(f.key) && site.equals(siteOf(f)) && !keys.contains(f.key)) keys.add(f.key);
+            }
+        }
+        if (keys.isEmpty()) return;
+        for (String key : keys) {
+            committed.remove(key);
+            unfenceView(key);
+        }
+        session.cloudUnfence(keys);
+        unfences++;
+        note("un-fenced on the phone: " + site + " " + keys);
+    }
+
+    /** Worker: {@code POST /v2/cloud/unfence} for a site this device committed (back within the minimum, or no need yet). */
+    void unfence(String site) {
+        byte[] body = CloudWire.unfenceRequest(deviceId, Collections.singletonList(site)).toString().getBytes(StandardCharsets.UTF_8);
+        PluginTransport.Response r = transport.request("POST", CloudWire.UNFENCE, body, 10_000);
+        if (r == null || r.status >= 300) {
+            note("unfence " + site + ": " + (r == null ? "no answer" : r.status));
+            return;
+        }
+        List<CloudWire.Route> list = CloudWire.decodeRoutes(r.text());
+        boolean mentioned = false;
+        for (CloudWire.Route route : list) {
+            if (!route.site.equals(site)) continue;
+            mentioned = true;
+            routes.apply(route);
+            afterRoute(route);
+        }
+        if (!mentioned) {
+            routes.remove(site);
+            localUnfence(site);
+        }
+        session.cloudChanged();
+    }
+
+    // MARK: Open → phone
+
+    /** Relay came to the front (LaunchActivity.onResume). */
+    void onForeground() {
+        backgroundSince = -1;
+        CloudSync s = sync;
+        if (s != null) {
+            s.setAppState("active");
+            s.reconnectNow();
+        }
+        RelayAgentNotifications.cancelCloud();
+        run("foreground", new Runnable() {
+            @Override
+            public void run() {
+                endedInBackground.clear();
+                if (!isOn()) return;
+                // Read the routes before a page of a held site loads (the lease waits for them).
+                fetchRoutes();
+                long wall = System.currentTimeMillis();
+                for (CloudWire.Route r : routes.all()) {
+                    CloudPolicy.ReturnAction a = CloudPolicy.returnAction(r, deviceId, wall, false);
+                    note("open: " + r.site + " " + r.state.wire() + " → " + a);
+                    if (a.kind == CloudPolicy.ReturnKind.UNFENCE) unfence(r.site);
+                    else if (a.kind == CloudPolicy.ReturnKind.BRING_BACK) bringBack(r.site, a.reason);
+                }
+            }
+        });
+    }
+
+    void onBackground() {
+        backgroundSince = SystemClock.elapsedRealtime();
+        CloudSync s = sync;
+        if (s != null) s.setAppState("background");
+    }
+
+    void onConnected() {
+        run("connected", new Runnable() {
+            @Override
+            public void run() {
+                if (isOn()) fetchRoutes();
+            }
+        });
+    }
+
+    // MARK: Bring back
+
+    /** Worker: {@code POST /v2/cloud/bringback}; the pages come back when the route is the phone's again. */
+    void bringBack(final String site, String reason) {
+        if (bringing.contains(site)) return;
+        CloudWire.Route current = routes.route(site);
+        if (current != null && current.inCloud() && !current.tasks.isEmpty()) cloudRoutes.put(site, current);
+        bringing.add(site);
+        bringBacks++;
+        byte[] body = CloudWire.bringBackRequest(deviceId, site, reason).toString().getBytes(StandardCharsets.UTF_8);
+        PluginTransport.Response r = transport.request("POST", CloudWire.BRING_BACK, body, 15_000);
+        if (r == null || r.status >= 300) {
+            note("bring back " + site + " (" + reason + "): " + (r == null ? "no answer" : r.status + " " + r.text()));
+            bringing.remove(site);
+            return;
+        }
+        note("bring back " + site + " (" + reason + ") asked");
+        CloudWire.Route route = CloudWire.decodeRouteEnvelope(r.json());
+        if (route != null) routes.apply(route);
+        if (route != null && route.heldBy(deviceId)) {
+            finishBringBack(site);
+            return;
+        }
+        // The end comes as a cloud_route event; poll too (an event lost while the socket reconnected).
+        final long until = SystemClock.elapsedRealtime() + BRING_BACK_WAIT_MS;
+        worker.schedule(new Runnable() {
+            @Override
+            public void run() {
+                if (!bringing.contains(site) || stopped) return;
+                fetchRoutes();
+                if (!bringing.contains(site)) return;
+                if (routes.route(site) == null) {
+                    finishBringBack(site);
+                } else if (SystemClock.elapsedRealtime() > until) {
+                    note("bring back " + site + ": the route did not come back in " + (BRING_BACK_WAIT_MS / 1000) + " s");
+                    bringing.remove(site);
+                } else {
+                    worker.schedule(this, 2_000, TimeUnit.MILLISECONDS);
+                }
+            }
+        }, 2_000, TimeUnit.MILLISECONDS);
+    }
+
+    /** Worker: the route is the phone's: each task's page is made through the cap, and the mailbox applied into it. */
+    private void finishBringBack(String site) {
+        if (!bringing.remove(site)) return;
+        CloudWire.Route was = cloudRoutes.remove(site);
+        CloudSync s = ensureSync();
+        CloudWire.Mailbox mailbox = s.mailbox(site);
+        List<CloudWire.RouteTask> tasks = was != null ? was.tasks : new ArrayList<CloudWire.RouteTask>();
+        if (tasks.isEmpty() && mailbox != null) {
+            for (CloudWire.Mailbox.Page p : mailbox.pages) {
+                CloudWire.RouteTask t = new CloudWire.RouteTask();
+                t.bot = p.bot;
+                t.task = p.task;
+                t.url = p.url;
+                tasks.add(t);
+            }
+        }
+        note("bring back " + site + ": " + tasks.size() + " task(s), mailbox " + (mailbox != null ? "epoch " + mailbox.epoch : "none"));
+        for (CloudWire.RouteTask t : tasks) {
+            String key = t.key();
+            CloudWire.Mailbox.Page page = mailbox != null ? mailbox.page(t.bot, t.task) : null;
+            String url = page != null && page.url != null ? page.url : t.url;
+            AgentHost.BrowserPage opened = null;
+            String[] why = new String[1];
+            // Through the cap: evict an idle page, or wait as a new page (here at most a minute).
+            long until = SystemClock.elapsedRealtime() + 60_000;
+            while (opened == null && !stopped) {
+                opened = session.cloudAdopt(t.bot, t.task, t.title, t.botName, t.channel, "about:blank", why);
+                if (opened != null || SystemClock.elapsedRealtime() > until || (why[0] != null && !why[0].startsWith("busy"))) break;
+                note("bring back " + key + ": " + why[0] + "; waiting");
+                sleep(5_000);
+            }
+            if (opened == null) {
+                note("bring back " + key + ": no page (" + why[0] + ")");
+                continue;
+            }
+            final AgentHost.BrowserPage p = opened;
+            WebView w = null;
+            for (int i = 0; i < 30 && w == null; i++) {
+                w = RelayMain.call(new Callable<WebView>() {
+                    @Override
+                    public WebView call() {
+                        return webViewOf(p);
+                    }
+                }, null);
+                if (w == null) sleep(100);
+            }
+            if (w == null) {
+                note("bring back " + key + ": the page has no web view");
+                continue;
+            }
+            CloudSyncState.Mirror mirror = mirrors.remove(key);
+            if (mailbox != null) {
+                Set<String> hosts = new HashSet<String>();
+                if (mirror != null) hosts.addAll(mirror.hosts);
+                CloudSite.ImportFilter filter = new CloudSite.ImportFilter(Collections.singletonList(site), hosts);
+                CloudWebPage.Applied applied = CloudWebPage.apply(mailbox, page, mirror, filter, w);
+                note("bring back " + key + ": " + applied.summary());
+            } else if (url != null && CloudSite.httpHost(url) != null) {
+                final WebView view = w;
+                final String target = url;
+                RelayMain.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        view.loadUrl(target);
+                    }
+                });
+                note("bring back " + key + ": no mailbox; reopened at its address");
+            }
+            if (t.handover != null) note("bring back " + key + ": the bot handed over in the cloud (" + (t.handover.message != null ? "with a message" : "no message") + ")");
+        }
+        if (mailbox != null) s.ackMailbox(site, mailbox.epoch);
+        session.cloudChanged();
+    }
+
+    /** A remote task's Stop: {@code POST /v2/cloud/stop}. Worker. */
+    void stopTask(String key) {
+        CloudRoutes.RemoteTask t = routes.remoteTask(key);
+        if (t == null) return;
+        byte[] body = CloudWire.stopRequest(t.bot, t.task).toString().getBytes(StandardCharsets.UTF_8);
+        PluginTransport.Response r = transport.request("POST", CloudWire.STOP, body, 15_000);
+        note("stop " + key + ": " + (r == null ? "no answer" : String.valueOf(r.status)));
+        session.cloudStopped(t.bot);
+        fetchRoutes();
+    }
+
+    /** Keep on phone (per site): the setting, then the site comes back. Worker. */
+    void keepOnPhone(String site) {
+        List<String> keptSites = new ArrayList<String>(cache.settings.keptOnPhone);
+        if (!keptSites.contains(site)) keptSites.add(site);
+        putSettings(null, null, keptSites, null);
+        CloudWire.Route r = routes.route(site);
+        if (r != null && r.inCloud()) bringBack(site, "person");
+        else if (r != null && r.state == CloudWire.RouteState.COMMITTED) unfence(site);
+    }
+
+    /** The last frame of a remote task's page (Watch), or null. Not on the main thread. */
+    byte[] frame(String key) {
+        CloudRoutes.RemoteTask t = routes.remoteTask(key);
+        CloudSync s = sync;
+        return t != null && s != null ? s.frame(t.site, t.bot, t.task) : null;
+    }
+
+    /** Any thread: runs {@code what} on this account's worker. */
+    void later(String what, Runnable r) {
+        run(what, r);
+    }
+
+    // MARK: CloudSync.Delegate
+
+    @Override
+    public void socketAction(final CloudPolicy.SocketAction action) {
+        run("socket " + action, new Runnable() {
+            @Override
+            public void run() {
+                List<AgentSession.CloudFacts> facts = session.cloudFacts();
+                if (action == CloudPolicy.SocketAction.FENCE) {
+                    // A synced page whose socket has been down 2 s pauses (finding 2), until the plugin says who holds it.
+                    Map<String, Object[]> views = views(facts);
+                    for (AgentSession.CloudFacts f : facts) {
+                        Object[] v = views.get(f.key);
+                        if (v == null || f.fenced || fencedViews.containsKey(f.key)) continue;
+                        fenceView(f.key, (WebView) v[0], "socket");
+                        socketFenced.add(f.key);
+                    }
+                    note("socket fence: " + socketFenced);
+                } else if (action == CloudPolicy.SocketAction.CHECK_ROUTES) {
+                    boolean ok = fetchRoutes();
+                    CloudSync s = sync;
+                    if (!ok) {
+                        if (s != null) s.socketRoutesChecked(false);
+                        return;
+                    }
+                    for (String key : new ArrayList<String>(socketFenced)) {
+                        String site = null;
+                        for (AgentSession.CloudFacts f : facts) if (f.key.equals(key)) site = siteOf(f);
+                        CloudWire.Route r = site != null ? routes.route(site) : null;
+                        if (r == null || r.heldBy(deviceId)) unfenceView(key);
+                    }
+                    note("socket fence: the plugin says the phone holds the rest; resumed");
+                    if (s != null) s.socketRoutesChecked(true);
+                }
+            }
+        });
+    }
+
+    @Override
+    public void socketBack() {
+        run("socket back", new Runnable() {
+            @Override
+            public void run() {
+                for (String key : new ArrayList<String>(socketFenced)) if (!committed.containsKey(key)) unfenceView(key);
+                note("socket back: fences lifted");
+            }
+        });
+    }
+
+    @Override
+    public void overBudget(String page, String reason) {
+        if (reason != null) kept.put(page, reason);
+        else kept.remove(page);
+    }
+
+    @Override
+    public void notAllowed(String why) {
+        note("ticket refused: " + why);
+        run("not allowed", new Runnable() {
+            @Override
+            public void run() {
+                refreshSettings();
+            }
+        });
+    }
+
+    // MARK: The lease (the person's browser)
+
+    static final String USE_HERE_SCHEME = "relaycloud";
+
+    /**
+     * {@code shouldInterceptRequest} of the person's browser (a WebView thread), main frame: a site the cloud holds
+     * waits for Bring back. The page is a strip "&lt;bot&gt; is using &lt;site&gt; in the cloud · Use here" instead of the
+     * site; Use here brings the site back, then loads the address. Null: load as usual.
+     */
+    static WebResourceResponse leaseFor(String url) {
+        RelayCloudHandoff c = of(UserConfig.selectedAccount);
+        if (c == null || !c.isOn()) return null;
+        String site = CloudSite.siteOfUrl(url);
+        if (site == null) return null;
+        // At launch the routes are read before a page of a held site loads.
+        if (!c.routes.isLoaded()) c.routes.awaitLoaded(2_000);
+        CloudWire.Route r = c.routes.lease(site, c.deviceId);
+        if (r == null) return null;
+        String bot = r.tasks.isEmpty() || r.tasks.get(0).botName.isEmpty() ? "An agent" : r.tasks.get(0).botName;
+        String html = RelayCloudUi.leaseHtml(bot, site, url);
+        Map<String, String> headers = new HashMap<String, String>();
+        headers.put("Cache-Control", "no-store");
+        return new WebResourceResponse("text/html", "utf-8", 200, "OK", headers, new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    /** {@code relaycloud://use-here?site=…&url=…} from the lease page: bring the site back, then load the address. */
+    static boolean useHere(final WebView view, String link) {
+        if (link == null || !link.startsWith(USE_HERE_SCHEME + ":")) return false;
+        final RelayCloudHandoff c = of(UserConfig.selectedAccount);
+        if (c == null) return true;
+        android.net.Uri u = android.net.Uri.parse(link);
+        final String site = u.getQueryParameter("site");
+        final String url = u.getQueryParameter("url");
+        if (site == null || url == null) return true;
+        c.run("use here", new Runnable() {
+            @Override
+            public void run() {
+                CloudWire.Route r = c.routes.route(site);
+                if (r != null && r.state == CloudWire.RouteState.COMMITTED && (r.device.isEmpty() || r.device.equals(c.deviceId))) c.unfence(site);
+                else if (r != null) c.bringBack(site, "person");
+            }
+        });
+        // The wait is off the worker: the route events that end it are applied there.
+        Thread waiter = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                long until = SystemClock.elapsedRealtime() + BRING_BACK_WAIT_MS;
+                sleep(500);
+                while (c.routes.lease(site, c.deviceId) != null && SystemClock.elapsedRealtime() < until && !c.stopped) sleep(1_000);
+                RelayMain.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        view.loadUrl(url);
+                    }
+                });
+            }
+        }, "relay-cloud-use-here");
+        waiter.setDaemon(true);
+        waiter.start();
+        return true;
+    }
+
+    // MARK: Hooks (static)
+
+    /** The keep-awake's holds changed (the service may have stopped): every account checks its pages now. */
+    static void poke() {
+        for (final RelayCloudHandoff c : all()) {
+            if (c == null || !c.pokePending.compareAndSet(false, true)) continue;
+            c.run("poke", new Runnable() {
+                @Override
+                public void run() {
+                    c.pokePending.set(false);
+                    c.check();
+                }
+            });
+        }
+    }
+
+    // MARK: Debug (RelayAgentDebug)
+
+    JsonObject debugState() {
+        final JsonObject o = new JsonObject();
+        o.addProperty("on", isOn());
+        o.add("settings", CloudJson.parseObject(cache.encode()));
+        o.addProperty("status", statusLine());
+        o.addProperty("deviceId", deviceId);
+        o.addProperty("foreground", backgroundSince < 0);
+        JsonArray rs = new JsonArray();
+        for (CloudWire.Route r : routes.all()) {
+            JsonObject j = new JsonObject();
+            j.addProperty("site", r.site);
+            j.addProperty("state", r.state.wire());
+            j.addProperty("device", r.device);
+            j.addProperty("epoch", r.epoch);
+            j.addProperty("tasks", r.tasks.size());
+            rs.add(j);
+        }
+        o.add("routes", rs);
+        o.addProperty("routesLoaded", routes.isLoaded());
+        JsonArray remote = new JsonArray();
+        for (CloudRoutes.RemoteTask t : routes.remoteTasks()) remote.add(t.key + " " + t.site + " " + t.state.wire());
+        o.add("remoteTasks", remote);
+        JsonObject inner = call(new Callable<JsonObject>() {
+            @Override
+            public JsonObject call() {
+                JsonObject x = new JsonObject();
+                JsonObject c = new JsonObject();
+                for (Map.Entry<String, String> e : committed.entrySet()) c.addProperty(e.getKey(), e.getValue());
+                x.add("committed", c);
+                x.add("fenced", CloudJson.array(fencedViews.keySet()));
+                x.add("socketFenced", CloudJson.array(socketFenced));
+                x.add("bringing", CloudJson.array(bringing));
+                JsonObject k = new JsonObject();
+                for (Map.Entry<String, String> e : kept.entrySet()) k.addProperty(e.getKey(), e.getValue());
+                x.add("kept", k);
+                x.add("heldLast", CloudJson.array(heldLast));
+                x.add("endedInBackground", CloudJson.array(endedInBackground));
+                x.addProperty("commits", commits);
+                x.addProperty("bringBacks", bringBacks);
+                x.addProperty("unfences", unfences);
+                return x;
+            }
+        });
+        if (inner != null) for (Map.Entry<String, com.google.gson.JsonElement> e : inner.entrySet()) o.add(e.getKey(), e.getValue());
+        o.add("fences", CloudJson.array(CloudFence.describe()));
+        o.addProperty("blockedRequests", CloudFence.blockedCount());
+        CloudSync s = sync;
+        if (s != null) o.add("sync", s.debugState());
+        synchronized (log) {
+            o.add("log", CloudJson.array(new ArrayList<String>(log.subList(Math.max(0, log.size() - 40), log.size()))));
+        }
+        return o;
+    }
+
+    /** {@code cloud-commit}: commits every committable page now, whatever the foreground (the device trial's trigger). */
+    String debugCommit() {
+        String r = call(new Callable<String>() {
+            @Override
+            public String call() {
+                if (!isOn()) return "off";
+                List<AgentSession.CloudFacts> facts = session.cloudFacts();
+                Map<String, Object[]> views = views(facts);
+                Map<String, List<AgentSession.CloudFacts>> sites = new LinkedHashMap<String, List<AgentSession.CloudFacts>>();
+                StringBuilder keptWhy = new StringBuilder();
+                for (AgentSession.CloudFacts f : facts) {
+                    Object[] v = views.get(f.key);
+                    if (v != null && v[1] != null) f.url = (String) v[1];
+                    if (f.fenced || committed.containsKey(f.key)) continue;
+                    String why = CloudPolicy.keptReason(pageFacts(f), System.currentTimeMillis());
+                    if (why != null) {
+                        keptWhy.append(f.key).append(": ").append(why).append("; ");
+                        continue;
+                    }
+                    String site = siteOf(f);
+                    List<AgentSession.CloudFacts> list = sites.get(site);
+                    if (list == null) sites.put(site, list = new ArrayList<AgentSession.CloudFacts>());
+                    list.add(f);
+                }
+                if (sites.isEmpty()) return "nothing committable" + (keptWhy.length() > 0 ? " (" + keptWhy + ")" : "");
+                commit(sites, "debug", views);
+                return "committed " + sites.keySet();
+            }
+        });
+        return r != null ? r : "timeout";
+    }
+
+    String debugBringBack(final String site) {
+        String r = call(new Callable<String>() {
+            @Override
+            public String call() {
+                if (site == null || site.isEmpty()) return "site= needed";
+                CloudWire.Route route = routes.route(site);
+                if (route == null) return "no route for " + site;
+                if (route.state == CloudWire.RouteState.COMMITTED) {
+                    unfence(site);
+                    return "unfenced " + site;
+                }
+                bringBack(site, "person");
+                return "bringing back " + site;
+            }
+        });
+        return r != null ? r : "timeout";
+    }
+
+    /** {@code cloud-fence on=1|0}: fences (or lets go of) every followed page locally, without the plugin. */
+    String debugFence(final boolean on) {
+        String r = call(new Callable<String>() {
+            @Override
+            public String call() {
+                List<AgentSession.CloudFacts> facts = session.cloudFacts();
+                Map<String, Object[]> views = views(facts);
+                int n = 0;
+                for (AgentSession.CloudFacts f : facts) {
+                    Object[] v = views.get(f.key);
+                    if (v == null) continue;
+                    if (on) fenceView(f.key, (WebView) v[0], "debug");
+                    else unfenceView(f.key);
+                    n++;
+                }
+                return (on ? "fenced " : "unfenced ") + n;
+            }
+        });
+        return r != null ? r : "timeout";
+    }
+
+    /** Runs {@code body} on the worker and waits (debug; never on the worker). */
+    private <T> T call(Callable<T> body) {
+        try {
+            return worker.submit(body).get(90, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            Log.w(TAG, "[" + account + "] call", e);
+            return null;
+        }
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}
