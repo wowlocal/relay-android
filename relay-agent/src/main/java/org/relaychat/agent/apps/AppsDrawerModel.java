@@ -41,8 +41,14 @@ public final class AppsDrawerModel {
         public final boolean relevanceHidden;
         /** The caller's own object (the grid item), carried through. */
         public final Object tag;
+        /** A widget-only app (no page): search never lists it. */
+        public final boolean widgetOnly;
 
         public Item(String key, Kind kind, String name, String app, boolean hiddenIcon, boolean relevanceHidden, Object tag) {
+            this(key, kind, name, app, hiddenIcon, relevanceHidden, tag, false);
+        }
+
+        public Item(String key, Kind kind, String name, String app, boolean hiddenIcon, boolean relevanceHidden, Object tag, boolean widgetOnly) {
             this.key = key;
             this.kind = kind;
             this.name = name != null ? name : "";
@@ -50,6 +56,7 @@ public final class AppsDrawerModel {
             this.hiddenIcon = hiddenIcon;
             this.relevanceHidden = relevanceHidden;
             this.tag = tag;
+            this.widgetOnly = widgetOnly;
         }
 
         public boolean icon() {
@@ -100,6 +107,18 @@ public final class AppsDrawerModel {
 
     /** The sections of {@code items} for {@code query} (null or blank: none). */
     public static AppsDrawerModel of(List<Item> items, String query) {
+        // The Browser goes first when the list does not place it and something is visible (the Apps tab's rule).
+        boolean hasBrowser = false, anyVisible = false;
+        for (Item it : items) {
+            if (it.kind == Kind.BROWSER) hasBrowser = true;
+            if (it.visible()) anyVisible = true;
+        }
+        if (!hasBrowser && anyVisible) {
+            List<Item> with = new ArrayList<Item>(items.size() + 1);
+            with.add(new Item("browser", Kind.BROWSER, "Browser", null, false, false, null));
+            with.addAll(items);
+            items = with;
+        }
         String q = query != null ? query.trim().toLowerCase(Locale.ROOT) : "";
         List<Item> suggested = new ArrayList<Item>(), top = new ArrayList<Item>(), all = new ArrayList<Item>(), more = new ArrayList<Item>();
         if (q.isEmpty()) {
@@ -124,7 +143,7 @@ public final class AppsDrawerModel {
         int visibleIcons = 0;
         for (Item it : items) {
             if (it.icon() && it.visible()) visibleIcons++;
-            if (it.icon() && matches(it.name, q)) all.add(it);
+            if (it.icon() && !it.widgetOnly && matches(it.name, q)) all.add(it);
         }
         return new AppsDrawerModel(suggested, top, all, more, all.size(), 0, null, false, all.isEmpty(), q, visibleIcons >= SEARCH_MIN_APPS);
     }

@@ -163,6 +163,16 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         return org.telegram.ui.LaunchActivity.getSafeLastFragment() == d.host ? d.card : null;
     }
 
+    private static RelayAppsDrawer closingIn(View container) {
+        if (!(container instanceof ViewGroup)) return null;
+        ViewGroup g = (ViewGroup) container;
+        for (int i = g.getChildCount() - 1; i >= 0; i--) {
+            View v = g.getChildAt(i);
+            if (v instanceof RelayAppsDrawer && ((RelayAppsDrawer) v).closing && v.isAttachedToWindow()) return (RelayAppsDrawer) v;
+        }
+        return null;
+    }
+
     /** The account's drawer on screen now (the debug remote), or null. */
     public static RelayAppsDrawer current() {
         RelayAppsDrawer d = last != null ? last.get() : null;
@@ -172,12 +182,13 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     private static WeakReference<RelayAppsDrawer> last;
 
     /**
-     * Phones only (Fable: a horizontal bar and a compact width, not the device kind): a tablet's or a wide window's tap
-     * on the Apps button opens the tab.
+     * Phones only: the device's smallest width (the largest display's, so a foldable's inner screen counts as a tablet)
+     * under 600 dp. A phone in landscape keeps the drawer (its compact height gives the full detent only, as iOS); a
+     * tablet's tap on the Apps button opens the tab.
      */
     public static boolean usesDrawer(Context context) {
         android.content.res.Configuration c = context.getResources().getConfiguration();
-        return RelayApps.largestDisplaySmallestWidthDp(c) < 600 && c.screenWidthDp < 600;
+        return RelayApps.largestDisplaySmallestWidthDp(c) < 600;
     }
 
     /** Opens the drawer over the root screen's {@code container} (the Apps button's tap). Null: not possible. */
@@ -208,7 +219,11 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
      */
     public static boolean onBack(View container, boolean invoked) {
         RelayAppsDrawer d = shown(container);
-        if (d == null) return false;
+        if (d == null) {
+            // Back during the close animation is the drawer's too (it does not fall through to the Hub or the tabs).
+            RelayAppsDrawer closingOne = closingIn(container);
+            return closingOne != null;
+        }
         if (invoked) {
             if (d.card != null && d.card.isOpen()) d.card.collapse();
             else d.close(true);
@@ -336,8 +351,9 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         addView(sheet, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP));
         // The bottom scrim (A5): content fades out under the gesture handle instead of running under it.
         bottomScrim = new View(context);
+        // Solid under the navigation bar (the gesture handle never crosses text), then a gradient above it (A5).
         bottomScrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
-                dark ? new int[]{0xFF201E34, 0x00201E34} : new int[]{0xFFE9E8F3, 0x00E9E8F3}));
+                dark ? new int[]{0xFF201E34, 0xFF201E34, 0x00201E34} : new int[]{0xFFE9E8F3, 0xFFE9E8F3, 0x00E9E8F3}));
         bottomScrim.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         bottomScrim.setAlpha(0f);
         addView(bottomScrim, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 40, Gravity.BOTTOM));
@@ -347,6 +363,8 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     /** One fresh composition on the apps lane (the relevance engine), then the sheet opens at its first detent. */
     private void load() {
+        // The pictures of the theme shown now (Fable A-N1): the host's theme follows Relay's before anything is read.
+        apps.widgets.setTheme(RelayApps.widgetTheme());
         final boolean tablet = RelayApps.largestDisplaySmallestWidthDp(getResources().getConfiguration()) >= 600;
         final long started = android.os.SystemClock.elapsedRealtime();
         final Runnable[] fallback = new Runnable[1];
@@ -390,8 +408,15 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             hideSiblings(true);
             placeSheet(detents.closedY);
             sheet.setVisibility(VISIBLE);
+            if (Build.VERSION.SDK_INT >= 28) sheet.setAccessibilityPaneTitle("Apps");
             animateTo(detents.opening(), 0);
             opened = true;
+            // TalkBack: the siblings are hidden now; focus goes to the sheet's header (it would be lost otherwise).
+            title.postDelayed(() -> {
+                if (closing) return;
+                title.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+                title.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED);
+            }, 350);
         });
     }
 
@@ -431,7 +456,8 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             if (spec == null) return null;
             return new AppsDrawerModel.Item(key, AppsDrawerModel.Kind.WIDGET, spec.name, app.name, hiddenIcon, relevanceHidden, it);
         }
-        return new AppsDrawerModel.Item(key, AppsDrawerModel.Kind.APP, app.name, null, hiddenIcon, relevanceHidden, it);
+        // A widget-only app (no page) is never a search result (the shared rule).
+        return new AppsDrawerModel.Item(key, AppsDrawerModel.Kind.APP, app.name, null, hiddenIcon, relevanceHidden, it, !apps.sync.hasPage(it.app));
     }
 
     /** The search field shows at full (at least 17 visible icons, AppsDrawerModel.searchable). */
@@ -472,6 +498,22 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     private final android.view.ViewTreeObserver.OnGlobalLayoutListener insetWatch = this::updateBottomInset;
 
+    /** A theme change while it is up: the drawer comes back in the new theme at the same detent (its colours are set once). */
+    private final org.telegram.messenger.NotificationCenter.NotificationCenterDelegate themeWatch = (id, account, args) -> {
+        if (id != org.telegram.messenger.NotificationCenter.didSetNewTheme || closing || Theme.isCurrentThemeDark() == RelayAppsDrawer.this.dark) return;
+        final AppsDrawerDetents.Detent at = detent;
+        final BaseFragment h = RelayAppsDrawer.this.host;
+        final ViewGroup parent = RelayAppsDrawer.this.container;
+        final FrameLayout c = parent instanceof FrameLayout ? (FrameLayout) parent : null;
+        if (card != null && card.isOpen()) card.collapseNow();
+        removeNow("theme changed");
+        if (c == null) return;
+        AndroidUtilities.runOnUIThread(() -> {
+            RelayAppsDrawer again = open(h, c);
+            if (again != null && at == AppsDrawerDetents.Detent.FULL) again.postDelayed(() -> again.debugDetent("full"), 700);
+        });
+    };
+
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
@@ -492,6 +534,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         getViewTreeObserver().addOnGlobalLayoutListener(insetWatch);
+        org.telegram.messenger.NotificationCenter.getGlobalInstance().addObserver(themeWatch, org.telegram.messenger.NotificationCenter.didSetNewTheme);
     }
 
     /** The keyboard's height (search) as the list's bottom inset, else the navigation bar's. */
@@ -508,6 +551,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     @Override
     protected void onDetachedFromWindow() {
         getViewTreeObserver().removeOnGlobalLayoutListener(insetWatch);
+        org.telegram.messenger.NotificationCenter.getGlobalInstance().removeObserver(themeWatch, org.telegram.messenger.NotificationCenter.didSetNewTheme);
         super.onDetachedFromWindow();
         // Its screen went away with the drawer up (a push removed the root's view, the tabs recreated): nothing keeps
         // it, nor its card; it leaves the container so nothing finds a dead drawer there later.
@@ -544,8 +588,9 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         }
         list.setPadding(dp(10), dp(4), dp(10), safe[1] + dp(16));
         LayoutParams sl = (LayoutParams) bottomScrim.getLayoutParams();
-        if (sl.height != safe[1] + dp(28)) {
-            sl.height = safe[1] + dp(28);
+        int scrimH = Math.max(dp(40), safe[1] * 2 + dp(24)); // the solid half covers the navigation bar
+        if (sl.height != scrimH) {
+            sl.height = scrimH;
             bottomScrim.setLayoutParams(sl);
         }
     }
@@ -1062,7 +1107,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
         void bind(AppsDrawerModel.Item i) {
             item = i;
-            GridItem g = (GridItem) i.tag;
+            GridItem g = i.tag instanceof GridItem ? (GridItem) i.tag : GridItem.BROWSER; // the model may put the Browser first itself
             if (i.kind == AppsDrawerModel.Kind.BROWSER) {
                 color = 0xFF7B808A;
                 glyph = null; // the white globe glyph, as iOS (X6)
@@ -1084,6 +1129,13 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             float s = dp(60);
             float l = (getWidth() - s) / 2f;
             return new RectF(l, dp(8), l + s, dp(8) + s);
+        }
+
+        /** The icon's colour as a full plate (the morph's picture). */
+        Bitmap plate() {
+            Bitmap b = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
+            b.eraseColor(color);
+            return b;
         }
 
         Bitmap picture() {
@@ -1318,7 +1370,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     private void tapped(AppsDrawerModel.Item item, View view) {
         if (item == null || frozen || closing || detents == null) return;
-        GridItem g = (GridItem) item.tag;
+        GridItem g = item.tag instanceof GridItem ? (GridItem) item.tag : GridItem.BROWSER;
         AndroidUtilities.hideKeyboard(search); // resign before a card
         note("tap " + item.key);
         if (g.type == GridItem.Type.BROWSER) {
@@ -1364,7 +1416,8 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         // The drawer behind the card is blurred (A2, as iOS): no sharp fragments or nested corners ring the card. Before
         // Android 12 there is no blur: the card's full dim instead of the lighter one.
         if (Build.VERSION.SDK_INT >= 31) {
-            sheet.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(dp(18), dp(18), Shader.TileMode.CLAMP));
+            // DECAL: the sheet's own edges and top corners blur too (A2: no crisp corners beside the card).
+            sheet.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(dp(18), dp(18), Shader.TileMode.DECAL));
             if (c.view() != null) c.view().setDimScale(0.55f);
         }
         note("card " + RelevanceAccount.key(g));
@@ -1439,7 +1492,9 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         if (v instanceof IconView) {
             RectF ic = ((IconView) v).iconRect();
             r = new RectF(loc[0] + ic.left, loc[1] + ic.top, loc[0] + ic.right, loc[1] + ic.bottom);
-            pic = ((IconView) v).picture();
+            // The morph's picture is the icon's flat colour plate, edge to edge (Fable A-N3): scaled up it stays one clean
+            // shape, with no pixelated squircle in a square and no giant glyph ghosting over the page.
+            pic = ((IconView) v).plate();
             radius = dp(15);
         } else {
             RectF t = ((WidgetView) v).tileRect();
@@ -1496,7 +1551,16 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     @Override
     public void cardGone(RelayAppCard c) {
         if (card == c) card = null;
-        if (Build.VERSION.SDK_INT >= 31) sheet.setRenderEffect(null);
+        if (Build.VERSION.SDK_INT >= 31) {
+            // The blur goes over 200 ms, not in one frame (A-N5).
+            ValueAnimator a = ValueAnimator.ofFloat(dp(18), 0f);
+            a.setDuration(200);
+            a.addUpdateListener(an -> {
+                float rr = (float) an.getAnimatedValue();
+                sheet.setRenderEffect(rr > 0.5f ? android.graphics.RenderEffect.createBlurEffect(rr, rr, Shader.TileMode.DECAL) : null);
+            });
+            a.start();
+        }
         if (org.telegram.ui.LaunchActivity.getSafeLastFragment() instanceof RelayAppScreen) {
             // The card went full screen and the app covers the root now: the drawer goes without animation.
             removeNow("card went full screen");

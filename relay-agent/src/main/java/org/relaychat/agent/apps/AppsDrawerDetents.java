@@ -10,7 +10,7 @@ package org.relaychat.agent.apps;
  *       widgets), clamped to 45–62% of the window, 52% when unknown; closed: the window's height.
  *   <li>Everything fits: half only. Compact height (landscape phone): full only.
  *   <li>A release is projected {@code y + velocity · 0.2 s}; below the lowest detent's y plus 25% of its sheet height it
- *       closes, otherwise it goes to the nearest detent. A downward release from full never skips half.
+ *       closes, otherwise it goes to the nearest detent. A release from full never goes past half.
  *   <li>Above the top detent the sheet follows with a rubber band (0.55, over the window's height); below closed
  *       nothing.
  * </ul>
@@ -90,7 +90,8 @@ public final class AppsDrawerDetents {
                 }
             }
         }
-        if (from == Detent.FULL && velocity > 0 && target == Detent.CLOSED && has(Detent.HALF)) target = Detent.HALF;
+        // A release from full never goes past half when there is one (any velocity: Fable's parity decision).
+        if (from == Detent.FULL && target == Detent.CLOSED && has(Detent.HALF)) target = Detent.HALF;
         return target;
     }
 

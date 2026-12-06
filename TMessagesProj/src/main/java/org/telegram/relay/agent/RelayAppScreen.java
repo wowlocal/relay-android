@@ -283,7 +283,16 @@ public final class RelayAppScreen extends BaseFragment {
         } else if (page.loads() > 0) {
             stage.appLoaded();
         }
-        if (morph == null) stage.plain();
+        if (morph == null) {
+            stage.plain();
+        } else {
+            // Nothing of the screen shows before its morph is set up (Fable A-N2: a blank white frame came first). The
+            // transition shows it; a transition that never comes shows it after 600 ms.
+            stage.setAlpha(0f);
+            stage.postDelayed(() -> {
+                if (stage.getAlpha() == 0f) stage.setAlpha(1f);
+            }, 600);
+        }
         apps.screenOpened(this);
         return stage;
     }
@@ -313,6 +322,7 @@ public final class RelayAppScreen extends BaseFragment {
         }
         if (isOpen) {
             stage.prepareOpen(morph);
+            stage.setAlpha(1f);
             apps.widgets.setMorphing(true);
             stage.startOpen(new Runnable() {
                 @Override

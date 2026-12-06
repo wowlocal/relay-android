@@ -70,7 +70,7 @@ public class AppsDrawerTest {
         assertTrue(w.moreWidgets.isEmpty());
         assertFalse(m.searchable);
         List<AppsDrawerModel.Item> many = new ArrayList<AppsDrawerModel.Item>();
-        for (int i = 0; i < 17; i++) many.add(app("m" + i, "M " + i));
+        for (int i = 0; i < 16; i++) many.add(app("m" + i, "M " + i)); // + the Browser, put first: 17
         assertTrue(AppsDrawerModel.of(many, null).searchable);
         many.remove(0);
         assertFalse(AppsDrawerModel.of(many, null).searchable);
@@ -81,7 +81,7 @@ public class AppsDrawerTest {
     @Test
     public void everythingFitsIsOneDetentWithoutAHint() {
         List<AppsDrawerModel.Item> items = new ArrayList<AppsDrawerModel.Item>();
-        for (int i = 0; i < 8; i++) items.add(app("a" + i, "App " + i));
+        for (int i = 0; i < 7; i++) items.add(app("a" + i, "App " + i)); // + the Browser, put first: 8
         items.add(widget("x", "y", "W", "X"));
         AppsDrawerModel m = AppsDrawerModel.of(items, "");
         assertTrue(m.singleDetent);
@@ -147,7 +147,8 @@ public class AppsDrawerTest {
                 String kind = i.get("kind").getAsString();
                 AppsDrawerModel.Kind k = "widget".equals(kind) ? AppsDrawerModel.Kind.WIDGET : "browser".equals(kind) ? AppsDrawerModel.Kind.BROWSER : AppsDrawerModel.Kind.APP;
                 items.add(new AppsDrawerModel.Item(i.get("key").getAsString(), k, i.has("name") ? i.get("name").getAsString() : "",
-                        i.has("app") && !i.get("app").isJsonNull() ? i.get("app").getAsString() : null, bool(i, "hiddenIcon"), bool(i, "relevanceHidden"), null));
+                        i.has("app") && !i.get("app").isJsonNull() ? i.get("app").getAsString() : null, bool(i, "hiddenIcon"), bool(i, "relevanceHidden"), null,
+                        bool(i, "widgetOnly")));
             }
             String query = c.has("query") && !c.get("query").isJsonNull() ? c.get("query").getAsString() : null;
             AppsDrawerModel m = AppsDrawerModel.of(items, query);

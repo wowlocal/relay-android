@@ -156,8 +156,12 @@ public final class RelayAppsLauncher {
         final View fab = FROM_BUTTON.equals(from) && fragment instanceof MainTabsActivity && ((MainTabsActivity) fragment).getDialogsActivity() != null
                 ? ((MainTabsActivity) fragment).getDialogsActivity().relayFloatingButton() : null;
         if (fab != null) fab.animate().alpha(0f).setDuration(120).start();
+        // From the composer: the chat's scroll-to-bottom button stays lit beside the menu (A-N10): hidden while it is up.
+        final View side = fragment instanceof org.telegram.ui.ChatActivity ? ((org.telegram.ui.ChatActivity) fragment).relaySideControls() : null;
+        if (side != null) side.animate().alpha(0f).setDuration(120).start();
         o.setOnDismiss(() -> {
             if (fab != null) fab.animate().alpha(1f).setDuration(160).start();
+            if (side != null) side.animate().alpha(1f).setDuration(160).start();
             if (shown == o) {
                 shown = null;
                 rows.clear(); // the rows hold the menu's views (and the activity)
@@ -241,7 +245,11 @@ public final class RelayAppsLauncher {
         style(o, chat, false);
         shown = o;
         shownFrom = FROM_PILL;
+        // The chat's scroll-to-bottom button stays lit beside the menu (A-N10): hidden while it is up.
+        final View side = chat.relaySideControls();
+        if (side != null) side.animate().alpha(0f).setDuration(120).start();
         o.setOnDismiss(() -> {
+            if (side != null) side.animate().alpha(1f).setDuration(160).start();
             if (shown == o) {
                 shown = null;
                 rows.clear();
@@ -264,6 +272,9 @@ public final class RelayAppsLauncher {
      * tab's) that the live host has not in memory are decoded first; then {@code then} builds the menu (main thread).
      */
     private static void preparePeeks(RelayApps apps, Runnable then) {
+        // The pictures of the theme shown now (Fable A-N1): the widget host follows Relay's theme even when the Apps tab
+        // has not refreshed since the theme changed (it reads the snapshots of that theme).
+        if (apps != null) apps.widgets.setTheme(RelayApps.widgetTheme());
         if (apps == null) {
             then.run();
             return;

@@ -536,6 +536,11 @@ public class ChatActivity extends BaseFragment implements
     private ChatNotificationsPopupWrapper chatNotificationsPopupWrapper;
     // private ChatActivitySideControlsButtonsLayout topButtonsLayout;
     private ChatActivitySideControlsButtonsLayout sideControlsButtonsLayout;
+
+    /** Relay (visual review A-N10): the scroll-to-bottom and mention buttons, hidden while the Apps pill's menu is up. */
+    public View relaySideControls() {
+        return sideControlsButtonsLayout;
+    }
     private boolean pagedownButtonShowedByScroll;
     private int reactionsMentionCount;
     private int pollVotesMentionCount;

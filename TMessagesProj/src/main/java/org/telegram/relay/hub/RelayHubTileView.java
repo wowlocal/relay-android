@@ -264,7 +264,8 @@ public class RelayHubTileView extends View {
         HubTemplate.Plan plan = model.plan(size);
         titlePaint.setColor(secondary);
         String title = model.title != null ? model.title : tile.widget.title;
-        boolean toned = model.tone != null && model.tone != HubTemplate.Tone.NEUTRAL;
+        // One dot by a title (A-N11): the arrival dot when the tile is new, else the tone's.
+        boolean toned = !entered && model.tone != null && model.tone != HubTemplate.Tone.NEUTRAL;
         String t = ellipsize(title, titlePaint, titleRight - titleLeft - (toned ? dp(12) : 0));
         canvas.drawText(t, titleLeft, titleBase, titlePaint);
         if (toned) {

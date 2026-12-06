@@ -484,6 +484,8 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         bg.setColor(Theme.getColor(Theme.key_windowBackgroundGray));
         float r = dp(28);
         bg.setCornerRadii(new float[]{0, 0, 0, 0, r, r, r, r});
+        // A hairline edge in dark, where the panel's grey barely parts from the dimmed screen (A-N12).
+        if (Theme.isCurrentThemeDark()) bg.setStroke(Math.max(1, dp(0.66f)), 0x33FFFFFF);
         panel.setBackground(bg);
         smartSwitch.setColors(Theme.key_switchTrack, Theme.key_switchTrackChecked, Theme.key_windowBackgroundWhite, Theme.key_windowBackgroundWhite);
         int accent = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText);
