@@ -184,6 +184,91 @@ public class CloudSessionTest {
     }
 
     @Test
+    public void aFailedCommitPutsTheReleasedCommandsBack() throws Exception {
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        assertTrue(result(send(plugin, "a", "open", "{\"url\":\"https://shop.example/a\"}"), 10_000).get("ok").getAsBoolean());
+        FakePlugin.Record running = send(plugin, "a", "wait", "{\"seconds\":1}");
+        final FakePlugin.Record queued = send(plugin, "a", "snapshot", null);
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return "claimed".equals(queued.state);
+            }
+        }, 3_000));
+        Thread.sleep(200);
+        AgentSession.CloudCommitParts parts = d.session.cloudCommit(Collections.singletonList(FakePlugin.BOT + "/a"));
+        assertEquals(Collections.singletonList(queued.id), parts.released);
+        // The commit request got no answer: the queue comes back, the task takes its commands, the id is seen again.
+        d.session.cloudCommitAnswered(Collections.singletonList(FakePlugin.BOT + "/a"), false);
+        JsonObject res = result(queued, 10_000);
+        assertTrue(res.toString(), res.get("ok").getAsBoolean());
+        assertTrue(result(running, 5_000).get("ok").getAsBoolean());
+        assertFalse(d.session.cloudFacts().get(0).fenced);
+        // A landed commit keeps them the plugin's (nothing comes back).
+        final FakePlugin.Record q2 = send(plugin, "a", "wait", "{\"seconds\":3}");
+        final FakePlugin.Record q3 = send(plugin, "a", "snapshot", null);
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return !"sent".equals(q3.state) && q2.result == null;
+            }
+        }, 3_000));
+        Thread.sleep(200);
+        assertNull("still queued behind the wait", q3.result);
+        AgentSession.CloudCommitParts landed = d.session.cloudCommit(Collections.singletonList(FakePlugin.BOT + "/a"));
+        assertEquals(Collections.singletonList(q3.id), landed.released);
+        d.session.cloudCommitAnswered(Collections.singletonList(FakePlugin.BOT + "/a"), true);
+        Thread.sleep(3_500);
+        assertNull("a released command of a landed commit is not run here: " + (q3.result != null ? q3.resultJson() : null), q3.result);
+    }
+
+    @Test
+    public void theAllowedBotsFollowAllowAndStop() throws Exception {
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        final List<List<String>> sent = java.util.Collections.synchronizedList(new ArrayList<List<String>>());
+        d.session.setCloudAllowedBotsListener(new AgentSession.CloudAllowedBotsListener() {
+            @Override
+            public void allowedBotsChanged(List<String> bots) {
+                sent.add(bots);
+            }
+        });
+        assertTrue(result(send(plugin, "a", "open", "{\"url\":\"https://shop.example/a\"}"), 10_000).get("ok").getAsBoolean());
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return !sent.isEmpty() && sent.get(sent.size() - 1).equals(Collections.singletonList(FakePlugin.BOT));
+            }
+        }, 3_000));
+        assertEquals(Collections.singletonList(FakePlugin.BOT), d.session.cloudAllowedBots());
+        // The person's Stop of the task: the bot asks again, so it is not allowed any more.
+        d.session.stopTask(FakePlugin.BOT + "/a", false);
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return !sent.isEmpty() && sent.get(sent.size() - 1).isEmpty();
+            }
+        }, 3_000));
+    }
+
+    @Test
+    public void commandsOfAPageUnderRestoreWaitForIt() throws Exception {
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        d.session.setCloudTasks(tasksOf(routes("cloud", "flights"))); // the bot keeps its permission while in the cloud
+        String[] why = new String[1];
+        assertNotNull(why[0], d.session.cloudAdopt(FakePlugin.BOT, "flights", "flights", "Vitalik", FakePlugin.CHANNEL, "about:blank", why));
+        d.session.setCloudTasks(tasksOf(new CloudRoutes()));
+        FakePlugin.Record r = send(plugin, "flights", "snapshot", null);
+        Thread.sleep(800);
+        assertNull("waits while the cloud's state is applied", r.result);
+        d.session.cloudRestoring(FakePlugin.BOT + "/flights", false);
+        JsonObject res = result(r, 10_000);
+        assertTrue(res.toString(), res.get("ok").getAsBoolean());
+    }
+
+    @Test
     public void aClaimRefusedRoutedElsewhereIsAcceptedWhenPublishedAgain() {
         FakePlugin plugin = new FakePlugin();
         device(plugin);
@@ -259,6 +344,7 @@ public class CloudSessionTest {
         AgentHost.BrowserPage back = d.session.cloudAdopt(FakePlugin.BOT, "a", "flights", "Vitalik", FakePlugin.CHANNEL, "about:blank", why);
         assertNotNull(why[0], back);
         assertEquals(2, d.screens.agentOpened.get());
+        d.session.cloudRestoring(FakePlugin.BOT + "/a", false); // the host applied the cloud's state
         d.session.setCloudTasks(tasksOf(new CloudRoutes()));
         JsonObject snap = result(send(plugin, "a", "snapshot", null), 10_000);
         assertTrue(snap.toString(), snap.get("ok").getAsBoolean());

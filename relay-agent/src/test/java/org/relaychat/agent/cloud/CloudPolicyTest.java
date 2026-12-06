@@ -112,6 +112,28 @@ public class CloudPolicyTest {
     }
 
     @Test
+    public void aSiteCommitsOnlyWhenEveryLiveTaskOnItIsCommittableAndDue() {
+        java.util.List<CloudPolicy.SiteTask> t = new java.util.ArrayList<CloudPolicy.SiteTask>();
+        // A is committable and due; B on the same site is in a hand-over: neither moves (two holders otherwise).
+        t.add(new CloudPolicy.SiteTask("b/A", "github.com", null, "service_cap", false));
+        t.add(new CloudPolicy.SiteTask("b/B", "github.com", "you have the page", "service_cap", false));
+        // C and D on another site both due: the site moves with both.
+        t.add(new CloudPolicy.SiteTask("b/C", "shop.example", null, "no_service", false));
+        t.add(new CloudPolicy.SiteTask("b2/D", "shop.example", null, "service_off", false));
+        // E committable but its service still works it (no reason): its site stays.
+        t.add(new CloudPolicy.SiteTask("b/E", "flights.example", null, "no_service", false));
+        t.add(new CloudPolicy.SiteTask("b/F", "flights.example", null, null, false));
+        // G's site is already committed (a task fenced): not again.
+        t.add(new CloudPolicy.SiteTask("b/G", "docs.example", null, "no_service", false));
+        t.add(new CloudPolicy.SiteTask("b/H", "docs.example", null, "no_service", true));
+        // A page with no site blocks nothing.
+        t.add(new CloudPolicy.SiteTask("b/I", null, "no page", null, false));
+        java.util.Map<String, java.util.List<String>> out = CloudPolicy.sitesToCommit(t);
+        assertEquals(java.util.Collections.singleton("shop.example"), out.keySet());
+        assertEquals(java.util.Arrays.asList("b/C", "b2/D"), out.get("shop.example"));
+    }
+
+    @Test
     public void onlyFailedRefusedOnAPhoneRouteIsRemembered() {
         CloudPolicy.Refusals r = new CloudPolicy.Refusals();
         // The service ended the move: the site would not continue in the cloud.

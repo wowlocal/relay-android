@@ -102,6 +102,52 @@ public final class CloudPolicy {
         return backgroundForMs >= COMMIT_DEBOUNCE_MS ? "no_service" : null;
     }
 
+    // MARK: The hold is per site (two holders on one site)
+
+    /** One live task page as the site rule sees it. */
+    public static final class SiteTask {
+        public String key;
+        /** The page's site, or null (not an http(s) page: it blocks nothing). */
+        public String site;
+        /** Why it stays on the phone ({@link #keptReason}), or null: committable. */
+        public String kept;
+        /** Why Android would commit it now ({@link #commitReason}), or null: not now. */
+        public String reason;
+        /** Committed already (fenced). */
+        public boolean fenced;
+
+        public SiteTask(String key, String site, String kept, String reason, boolean fenced) {
+            this.key = key;
+            this.site = site;
+            this.kept = kept;
+            this.reason = reason;
+            this.fenced = fenced;
+        }
+    }
+
+    /**
+     * The sites to commit now and their tasks (finding 1: one holder per site). Committability is per task but the hold
+     * is per site: a site commits only when every live task on it is committable and due; one that is not (a hand-over,
+     * the person's Take over, a question, a service still working it) keeps the whole site on the phone, or the phone
+     * would keep a live, unfenced page of a site the cloud holds. A site with a task already fenced is not committed again.
+     */
+    public static Map<String, java.util.List<String>> sitesToCommit(java.util.List<SiteTask> tasks) {
+        Map<String, java.util.List<String>> out = new LinkedHashMap<String, java.util.List<String>>();
+        java.util.Set<String> blocked = new java.util.HashSet<String>();
+        for (SiteTask t : tasks) {
+            if (t.site == null) continue;
+            if (t.fenced || t.kept != null || t.reason == null) {
+                blocked.add(t.site);
+                continue;
+            }
+            java.util.List<String> list = out.get(t.site);
+            if (list == null) out.put(t.site, list = new java.util.ArrayList<String>());
+            list.add(t.key);
+        }
+        for (String site : blocked) out.remove(site);
+        return out;
+    }
+
     // MARK: Open → phone (the lazy return)
 
     public enum ReturnKind {
@@ -217,6 +263,11 @@ public final class CloudPolicy {
                 return -1;
             }
             return t;
+        }
+
+        /** Forgets every site (debug: the lab's cases share one site). */
+        public synchronized void clear() {
+            at.clear();
         }
 
         public synchronized String encode(long nowMs) {

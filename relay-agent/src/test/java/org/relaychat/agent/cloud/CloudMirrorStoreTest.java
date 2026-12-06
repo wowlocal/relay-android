@@ -23,6 +23,7 @@ import static org.junit.Assert.assertTrue;
 public class CloudMirrorStoreTest {
     static final String COOKIE_VALUE = "s3cr3t-session-0123456789";
     static final String STORAGE_VALUE = "eyJhbGciOiJIUzI1NiJ9.refresh-token-value";
+    static final String FIELD_VALUE = "typed-into-a-field-4242";
 
     @Test
     public void roundTripKeepsHashesAndNoValues() {
@@ -34,6 +35,15 @@ public class CloudMirrorStoreTest {
         s.localStorage = ls;
         s.sessionStorage = new LinkedHashMap<String, String>();
         s.misc.put("hosts", CloudJson.array(Collections.singletonList("login.idp.net")));
+        // pageState carries what the person typed: never kept as text.
+        JsonObject pageState = new JsonObject();
+        com.google.gson.JsonArray fields = new com.google.gson.JsonArray();
+        JsonObject field = new JsonObject();
+        field.addProperty("sel", "#q");
+        field.addProperty("value", FIELD_VALUE);
+        fields.add(field);
+        pageState.add("fields", fields);
+        s.misc.put("pageState", pageState);
         CloudSyncState.Mirror mirror = CloudSyncState.compute(s, new CloudSyncState.Mirror(), true).mirror;
 
         KeyValueStore.Memory kv = new KeyValueStore.Memory();
@@ -42,6 +52,8 @@ public class CloudMirrorStoreTest {
         assertNotNull(onDisk);
         assertFalse("no cookie value on disk", onDisk.contains(COOKIE_VALUE));
         assertFalse("no storage value on disk", onDisk.contains(STORAGE_VALUE));
+        assertFalse("no field value on disk", onDisk.contains(FIELD_VALUE));
+        assertFalse("no page state on disk", onDisk.contains("#q"));
         assertTrue(onDisk.contains(CloudJson.hash(COOKIE_VALUE)));
 
         // A new process: the base comes back from the store.

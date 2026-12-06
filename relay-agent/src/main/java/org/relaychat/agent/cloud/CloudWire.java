@@ -29,6 +29,23 @@ public final class CloudWire {
     public static final String UNFENCE = "v2/cloud/unfence";
     public static final String BRING_BACK = "v2/cloud/bringback";
     public static final String STOP = "v2/cloud/stop";
+    /**
+     * The bots the device lets drive pages without asking right now (allowed this session or Always Allow, and not
+     * stopped or ask-next): sent on the commit ({@link #ALLOWED_BOTS_FIELD}) and to {@link #ALLOWED_BOTS} whenever the
+     * set changes; the plugin answers other bots {@code needs_person}. One place for the names (the server may adjust).
+     */
+    public static final String ALLOWED_BOTS = "v2/cloud/allowed-bots";
+    public static final String ALLOWED_BOTS_FIELD = "allowed_bots";
+    public static final String ALLOWED_BOTS_METHOD = "PUT";
+
+    /** {@code PUT /v2/cloud/allowed-bots}. */
+    public static JsonObject allowedBotsRequest(String deviceId, List<String> bots) {
+        JsonObject o = new JsonObject();
+        o.addProperty("device_id", deviceId);
+        o.add("bots", CloudJson.array(bots));
+        return o;
+    }
+
     /** {@code custom_org.relaychat.browser_cloud_route}: {@code {"route": {…}}} on every route change. */
     public static final String ROUTE_EVENT = "custom_org.relaychat.browser_cloud_route";
 
@@ -207,26 +224,53 @@ public final class CloudWire {
             return s;
         }
 
-        /** {@code {service_url}/v1/devices/ws?ticket=…}, ws or wss after the service URL's scheme. */
-        public String socketUrl() {
+        /**
+         * The service over a secure scheme, or over cleartext only on loopback (127.0.0.1, localhost, ::1: the dev
+         * services through {@code adb reverse}); null for anything else ({@code http}, {@code ws} elsewhere, other
+         * schemes). The ticket and the page state never cross the network in clear text.
+         */
+        String secureBase(boolean socket) {
             String b = base();
-            String rest;
-            String scheme;
-            if (b.startsWith("https://")) {
-                scheme = "wss://";
-                rest = b.substring(8);
-            } else if (b.startsWith("http://")) {
-                scheme = "ws://";
-                rest = b.substring(7);
-            } else {
-                scheme = "ws://";
-                rest = b;
-            }
-            return scheme + rest + "/v1/devices/ws?ticket=" + enc(ticket);
+            int sep = b.indexOf("://");
+            if (sep <= 0) return null;
+            String scheme = b.substring(0, sep).toLowerCase(java.util.Locale.ROOT);
+            String rest = b.substring(sep + 3);
+            boolean secure = scheme.equals("https") || scheme.equals("wss");
+            boolean clear = scheme.equals("http") || scheme.equals("ws");
+            if (!secure && !clear) return null;
+            if (clear && !isLoopback(rest)) return null;
+            if (socket) return (secure ? "wss://" : "ws://") + rest;
+            return (secure ? "https://" : "http://") + rest;
         }
 
+        static boolean isLoopback(String rest) {
+            String hostPort = rest;
+            int slash = hostPort.indexOf('/');
+            if (slash >= 0) hostPort = hostPort.substring(0, slash);
+            int at = hostPort.lastIndexOf('@');
+            if (at >= 0) hostPort = hostPort.substring(at + 1);
+            String host;
+            if (hostPort.startsWith("[")) {
+                int end = hostPort.indexOf(']');
+                host = end > 0 ? hostPort.substring(1, end) : hostPort;
+            } else {
+                int colon = hostPort.indexOf(':');
+                host = colon >= 0 ? hostPort.substring(0, colon) : hostPort;
+            }
+            host = host.toLowerCase(java.util.Locale.ROOT);
+            return host.equals("127.0.0.1") || host.equals("localhost") || host.equals("::1");
+        }
+
+        /** {@code {service_url}/v1/devices/ws?ticket=…} over wss (ws on loopback only); null when refused. */
+        public String socketUrl() {
+            String b = secureBase(true);
+            return b != null ? b + "/v1/devices/ws?ticket=" + enc(ticket) : null;
+        }
+
+        /** A service URL over https (http on loopback only); null when refused. */
         public String serviceUrl(String path) {
-            return base() + "/" + (path.startsWith("/") ? path.substring(1) : path);
+            String b = secureBase(false);
+            return b != null ? b + "/" + (path.startsWith("/") ? path.substring(1) : path) : null;
         }
     }
 
@@ -346,6 +390,36 @@ public final class CloudWire {
             return state == RouteState.PHONE && "refused".equals(failed);
         }
 
+        /** The route as JSON (the device's own memory of sites away: tasks without hand-over state). */
+        public JsonObject encode() {
+            JsonObject o = new JsonObject();
+            o.addProperty("site", site);
+            o.addProperty("state", state.wire());
+            o.addProperty("device", device);
+            o.addProperty("epoch", epoch);
+            if (since != null) o.addProperty("since", since);
+            if (tier != null) o.addProperty("tier", tier);
+            JsonArray ts = new JsonArray();
+            for (RouteTask t : tasks) {
+                JsonObject j = new JsonObject();
+                j.addProperty("bot", t.bot);
+                j.addProperty("bot_name", t.botName);
+                j.addProperty("task", t.task);
+                if (t.title != null) j.addProperty("title", t.title);
+                j.addProperty("channel", t.channel);
+                if (t.url != null) j.addProperty("url", t.url);
+                if (t.handover != null) {
+                    JsonObject h = new JsonObject();
+                    h.addProperty("id", t.handover.id);
+                    if (t.handover.message != null) h.addProperty("message", t.handover.message);
+                    j.add("handover", h);
+                }
+                ts.add(j);
+            }
+            o.add("tasks", ts);
+            return o;
+        }
+
         /** The phone of {@code deviceId} holds the site (the same as no route). */
         public boolean heldBy(String deviceId) {
             return state == RouteState.PHONE && (device.isEmpty() || device.equals(deviceId));
@@ -446,6 +520,12 @@ public final class CloudWire {
     /** {@code POST /v2/cloud/commit}. {@code sites}: site → its tasks, in order. */
     public static JsonObject commitRequest(String deviceId, long hideAt, Map<String, List<CommitTask>> sites,
                                            List<Interrupted> interrupted, List<String> released) {
+        return commitRequest(deviceId, hideAt, sites, interrupted, released, null);
+    }
+
+    /** As above, with {@link #ALLOWED_BOTS_FIELD} (null: left out). */
+    public static JsonObject commitRequest(String deviceId, long hideAt, Map<String, List<CommitTask>> sites,
+                                           List<Interrupted> interrupted, List<String> released, List<String> allowedBots) {
         JsonObject o = new JsonObject();
         o.addProperty("device_id", deviceId);
         o.addProperty("hide_at", hideAt);
@@ -478,6 +558,7 @@ public final class CloudWire {
         }
         o.add("interrupted", i);
         o.add("released", CloudJson.array(released != null ? released : new ArrayList<String>()));
+        if (allowedBots != null) o.add(ALLOWED_BOTS_FIELD, CloudJson.array(allowedBots));
         return o;
     }
 

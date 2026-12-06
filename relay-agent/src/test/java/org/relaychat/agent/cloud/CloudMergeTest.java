@@ -77,6 +77,17 @@ public class CloudMergeTest {
     }
 
     @Test
+    public void sessionStorageAtTakeBackIsTheCloudsAsItIs() {
+        // The lab's session case: the restore's fresh page reads sessionStorage empty. Merged against the base that reads
+        // as the phone deleting every key (signed out); the take-back takes the cloud's values as they are.
+        Map<String, String> cloud = map("sess", "token-1", "step", "3");
+        Map<String, String> base = hashes(map("sess", "token-1", "step", "2"));
+        CloudMerge.StorageOutcome naive = CloudMerge.storage(new HashMap<String, String>(), cloud, base);
+        assertFalse("the bug: an unchanged session key read as deleted on the phone", naive.merged.containsKey("sess"));
+        assertEquals(cloud, CloudMerge.sessionTakeBack(cloud));
+    }
+
+    @Test
     public void storageWithNoBaseTakesTheCloudOnConflict() {
         // Never synced (no base): both sides "changed"; the cloud's value wins where they differ, union otherwise.
         CloudMerge.StorageOutcome out = CloudMerge.storage(map("k", "phone", "p", "1"), map("k", "cloud", "c", "2"), new HashMap<String, String>());

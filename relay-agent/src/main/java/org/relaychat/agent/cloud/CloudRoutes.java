@@ -59,14 +59,26 @@ public final class CloudRoutes {
     }
 
     private final Map<String, CloudWire.Route> routes = new LinkedHashMap<String, CloudWire.Route>();
+    /** Site → the newest epoch seen (kept when the route went back to phone): an older event never replaces a newer one. */
+    private final Map<String, Long> epochs = new java.util.HashMap<String, Long>();
     /** The full list was read at least once (the lease waits for it at launch). */
     private boolean loaded;
 
     /** The full list from {@code GET /v2/cloud/routes} (routes not in state phone). */
     public synchronized void replaceAll(List<CloudWire.Route> list) {
+        Map<String, CloudWire.Route> known = new LinkedHashMap<String, CloudWire.Route>(routes);
         routes.clear();
         for (CloudWire.Route r : list) {
-            if (r.state != CloudWire.RouteState.PHONE && !r.site.isEmpty()) routes.put(r.site, r);
+            if (r.site.isEmpty()) continue;
+            Long seen = epochs.get(r.site);
+            if (seen != null && seen > r.epoch) {
+                // An event newer than this answer arrived meanwhile: it stands.
+                CloudWire.Route newer = known.get(r.site);
+                if (newer != null) routes.put(r.site, newer);
+                continue;
+            }
+            epochs.put(r.site, r.epoch);
+            if (r.state != CloudWire.RouteState.PHONE) routes.put(r.site, r);
         }
         loaded = true;
         notifyAll();
@@ -75,8 +87,9 @@ public final class CloudRoutes {
     /** One route (an event, a commit's or unfence's answer). False when it was older than what is known. */
     public synchronized boolean apply(CloudWire.Route route) {
         if (route == null || route.site.isEmpty()) return false;
-        CloudWire.Route known = routes.get(route.site);
-        if (known != null && known.epoch > route.epoch) return false;
+        Long seen = epochs.get(route.site);
+        if (seen != null && seen > route.epoch) return false;
+        epochs.put(route.site, route.epoch);
         if (route.state == CloudWire.RouteState.PHONE) {
             routes.remove(route.site);
         } else {
@@ -93,7 +106,14 @@ public final class CloudRoutes {
 
     public synchronized void clear() {
         routes.clear();
+        epochs.clear();
         loaded = false;
+    }
+
+    /** The newest epoch seen for the site, or -1. */
+    public synchronized long epoch(String site) {
+        Long e = epochs.get(site);
+        return e != null ? e : -1;
     }
 
     public synchronized boolean isLoaded() {

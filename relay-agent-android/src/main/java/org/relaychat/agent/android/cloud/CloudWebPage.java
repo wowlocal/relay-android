@@ -180,15 +180,19 @@ public final class CloudWebPage {
         CloudSyncState.Snapshot s = new CloudSyncState.Snapshot(url, origin);
         List<String> history = new ArrayList<String>();
         for (int i = 3; i < urlAndHistory.length; i++) history.add(urlAndHistory[i]);
+        // The hosts in play: the page's site (its own host, same-site hosts of the back list and of the page's calls) plus
+        // the main frame's redirect hosts (a sign-in's identity provider). Never an iframe's or another site's origin.
         Set<String> hosts = new LinkedHashSet<String>();
         String host = CloudSite.httpHost(url);
-        if (host != null) hosts.add(host);
+        if (host == null) return null;
+        String site = CloudSite.siteOfHost(host);
+        hosts.add(host);
         synchronized (visitedHosts) {
             for (int i = Math.max(0, visitedHosts.size() - 8); i < visitedHosts.size(); i++) hosts.add(visitedHosts.get(i));
         }
         for (String h : history) {
             String hh = CloudSite.httpHost(h);
-            if (hh != null) hosts.add(hh);
+            if (hh != null && site.equals(CloudSite.siteOfHost(hh))) hosts.add(hh);
         }
         synchronized (knownHosts) {
             hosts.addAll(knownHosts);
@@ -201,8 +205,9 @@ public final class CloudWebPage {
             JsonObject dump = r.getAsJsonObject();
             JsonObject observed = CloudJson.obj(dump, "observed");
             for (String o : CloudJson.strings(CloudJson.arr(observed, "origins"))) {
+                // Same-site API hosts only (the dump also lists iframe origins: never uploaded).
                 String oh = CloudSite.httpHost(o);
-                if (oh != null) hosts.add(oh);
+                if (oh != null && site.equals(CloudSite.siteOfHost(oh))) hosts.add(oh);
             }
             s.localStorage = CloudJson.stringMap(dump.get("localStorage"));
             s.sessionStorage = CloudJson.stringMap(dump.get("sessionStorage"));
@@ -220,7 +225,8 @@ public final class CloudWebPage {
             viewport.addProperty("height", Integer.parseInt(urlAndHistory[2]));
             s.misc.put("viewport", viewport);
             synchronized (knownHosts) {
-                knownHosts.addAll(hosts);
+                // Known hosts of this site, and the redirect hosts (another site's host joins only through noteVisited).
+                for (String h : hosts) knownHosts.add(h);
                 s.misc.put("hosts", CloudJson.array(knownHosts));
             }
         }
@@ -241,6 +247,8 @@ public final class CloudWebPage {
         public int filtered;
         public String url;
         public int fieldsRestored;
+        /** Every write went through (the mailbox is acknowledged only then). */
+        public boolean ok = true;
 
         public String summary() {
             return "cookies " + cookiesSet + " set, " + cookiesDeleted + " deleted; " + origins + " origin(s), " + stores + " store(s); kept on phone "
@@ -264,11 +272,11 @@ public final class CloudWebPage {
         Set<String> hosts = new TreeSet<String>(filter.hosts);
         for (JsonObject c : mailbox.cookies) {
             String d = CloudJson.str(c, "domain", "");
-            hosts.add(d.startsWith(".") ? d.substring(1) : d);
+            if (filter.allowsCookieDomain(d)) hosts.add(d.startsWith(".") ? d.substring(1) : d);
         }
         for (JsonObject c : mailbox.deleted) {
             String d = CloudJson.str(c, "domain", "");
-            hosts.add(d.startsWith(".") ? d.substring(1) : d);
+            if (filter.allowsCookieDomain(d)) hosts.add(d.startsWith(".") ? d.substring(1) : d);
         }
         Map<String, JsonObject> phoneCookies = CloudCookieJar.export(hosts, null, now);
         Map<String, String> phoneValues = new HashMap<String, String>();
@@ -311,24 +319,23 @@ public final class CloudWebPage {
                 }
             }, 15_000);
             JsonElement phoneDump = target.evalAsync(CloudScripts.transfer() + "\nreturn await __relayT.dump({idb: false, cache: false, page: false});", 15_000);
+            if (phoneDump == null || !phoneDump.isJsonObject()) applied.ok = false;
             JsonObject phone = phoneDump != null && phoneDump.isJsonObject() ? phoneDump.getAsJsonObject() : new JsonObject();
             CloudMerge.StorageOutcome local = CloudMerge.storage(CloudJson.stringMap(phone.get("localStorage")), CloudJson.stringMap(data.get("localStorage")),
                     base.localStorageOf(origin));
-            CloudMerge.StorageOutcome session = CloudMerge.storage(CloudJson.stringMap(phone.get("sessionStorage")), CloudJson.stringMap(data.get("sessionStorage")),
-                    base.sessionStorageOf(origin));
             for (String k : local.keptPhone) applied.keptPhone.add("storage " + k);
-            for (String k : session.keptPhone) applied.keptPhone.add("storage " + k);
             applied.conflicts.addAll(local.conflicts);
-            applied.conflicts.addAll(session.conflicts);
             JsonObject seed = new JsonObject();
             seed.add("localStorage", CloudJson.toObject(local.merged));
-            seed.add("sessionStorage", CloudJson.toObject(session.merged));
+            // sessionStorage is the tab's: the phone's page closed at the takeover, so this fresh page reads it empty, and a
+            // merge would read that as the phone deleting every key. The phone cannot have changed it since: the cloud's.
+            seed.add("sessionStorage", CloudJson.toObject(CloudMerge.sessionTakeBack(CloudJson.stringMap(data.get("sessionStorage")))));
             JsonArray caches = CloudJson.arr(data, "cacheStorage");
             if (caches.size() > 0 && !CloudJson.hashJson(caches).equals(base.caches.get(origin))) seed.add("cacheStorage", caches);
-            target.evalAsync(CloudScripts.transfer() + "\nconst data = " + seed + ";\nreturn await __relayT.seed(data, {replace: true});", 20_000);
+            if (target.evalAsync(CloudScripts.transfer() + "\nconst data = " + seed + ";\nreturn await __relayT.seed(data, {replace: true});", 20_000) == null) applied.ok = false;
             CloudMerge.IndexedDBOutcome stores = CloudMerge.indexedDB(CloudJson.arr(data, "indexedDB"), base.storesOf(origin));
             if (stores.write.size() > 0) {
-                target.evalAsync(CloudScripts.transfer() + "\nconst dbs = " + stores.write + ";\nreturn await __relayT.seedStores(dbs);", 30_000);
+                if (target.evalAsync(CloudScripts.transfer() + "\nconst dbs = " + stores.write + ";\nreturn await __relayT.seedStores(dbs);", 30_000) == null) applied.ok = false;
             }
             applied.stores += stores.tookCloud.size();
             applied.origins++;

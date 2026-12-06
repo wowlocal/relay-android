@@ -128,6 +128,15 @@ public final class CloudMerge {
         return out;
     }
 
+    /**
+     * sessionStorage at take-back (found on iOS in the lab's {@code session} case): the phone's page closed at the
+     * takeover, so the restore's fresh page reads it empty; merged against the base that reads as the phone deleting every
+     * key, and the page comes back signed out. The phone cannot have changed it since: the cloud's values, as they are.
+     */
+    public static Map<String, String> sessionTakeBack(Map<String, String> cloud) {
+        return new LinkedHashMap<String, String>(cloud);
+    }
+
     // MARK: IndexedDB: per store
 
     /** {@code db\u0001store}: a store's key in the mirror. */

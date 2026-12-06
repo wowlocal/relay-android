@@ -51,7 +51,22 @@ public class CloudWireTest {
         assertEquals("https://cloud.example.com/v1/mailbox/github.com", t.serviceUrl(CloudWire.mailboxPath("github.com")));
         CloudWire.Ticket local = CloudWire.Ticket.decode(CloudJson.parseObject("{\"ticket\":\"x\",\"service_url\":\"http://127.0.0.1:8975\"}"));
         assertEquals("ws://127.0.0.1:8975/v1/devices/ws?ticket=x", local.socketUrl());
+        assertEquals("http://127.0.0.1:8975/v1/mailbox/a.com", local.serviceUrl(CloudWire.mailboxPath("a.com")));
+        // Cleartext only on loopback (the dev services through adb reverse); wss/https always.
+        assertEquals("ws://localhost:8976/v1/devices/ws?ticket=x", ticket("http://localhost:8976/").socketUrl());
+        assertEquals("ws://[::1]:8976/v1/devices/ws?ticket=x", ticket("ws://[::1]:8976").socketUrl());
+        assertEquals("wss://cloud.example.com/v1/devices/ws?ticket=x", ticket("wss://cloud.example.com").socketUrl());
+        assertNull(ticket("http://cloud.example.com").socketUrl());
+        assertNull(ticket("http://cloud.example.com").serviceUrl("v1/mailbox/a.com"));
+        assertNull(ticket("ws://10.0.2.2:8975").socketUrl());
+        assertNull(ticket("http://127.0.0.1.evil.com:8975").socketUrl());
+        assertNull(ticket("http://user@evil.com").socketUrl());
+        assertNull(ticket("ftp://127.0.0.1").socketUrl());
         assertNull(CloudWire.Ticket.decode(CloudJson.parseObject("{\"ticket\":\"x\"}")));
+    }
+
+    static CloudWire.Ticket ticket(String serviceUrl) {
+        return CloudWire.Ticket.decode(CloudJson.parseObject("{\"ticket\":\"x\",\"service_url\":\"" + serviceUrl + "\"}"));
     }
 
     @Test
@@ -108,6 +123,12 @@ public class CloudWireTest {
         assertEquals("{\"trusted\":false,\"origins\":[\"https://github.com\",\"https://gist.github.com\"]}", tasks.get(0).getAsJsonObject().get("eval").toString());
         assertEquals("{\"trusted\":true,\"origins\":[]}", tasks.get(1).getAsJsonObject().get("eval").toString());
         assertFalse(tasks.get(2).getAsJsonObject().has("eval"));
+        // The bots the person allowed ride the commit; and their own update.
+        JsonObject allowed = CloudWire.commitRequest("d1", 99, withEval, null, null, Arrays.asList("b", "b2"));
+        assertEquals("[\"b\",\"b2\"]", allowed.get(CloudWire.ALLOWED_BOTS_FIELD).toString());
+        assertFalse(body.has(CloudWire.ALLOWED_BOTS_FIELD));
+        assertEquals("{\"device_id\":\"d1\",\"bots\":[\"b\"]}", CloudWire.allowedBotsRequest("d1", Collections.singletonList("b")).toString());
+        assertEquals("v2/cloud/allowed-bots", CloudWire.ALLOWED_BOTS);
         assertEquals("{\"device_id\":\"d1\",\"site\":\"a.com\",\"reason\":\"idle\"}", CloudWire.bringBackRequest("d1", "a.com", "idle").toString());
         assertEquals("{\"bot\":\"b\",\"task\":\"t\"}", CloudWire.stopRequest("b", "t").toString());
     }

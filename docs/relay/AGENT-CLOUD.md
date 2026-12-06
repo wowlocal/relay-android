@@ -73,10 +73,44 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
 - **Known limit: cookies are read per URL.** WebView cannot list its jar, so a cookie of a host no longer "in play" is
   not seen, and its deletion is not synced.
 
+## The review round (client fixes, 2026-12-06)
+
+- **sessionStorage at take-back** is the cloud's as it is (`CloudMerge.sessionTakeBack`): the phone's page closed at the
+  takeover, so a merge against the base read every key as deleted on the phone and the page came back signed out.
+- **One holder per site**: a site commits only when every live task on it is committable and due
+  (`CloudPolicy.sitesToCommit`); a hand-over, the person's Take over, a question or a service still working one task
+  keeps the whole site on the phone. `cloud-commit` follows the same rule.
+- **Released commands**: kept by the task until the plugin answers the commit; a commit with no answer (or refused)
+  puts them back in the queue, seen again, in order. An answered commit leaves them to the plugin (their ids are
+  forgotten so the re-publish with the same ids is accepted).
+- **Cookie scope**: uploaded and restored only for the route's site (same-site hosts of the page, its back list and its
+  calls) plus the main frame's redirect hosts (`noteVisited` from `shouldOverrideUrlLoading`); never an iframe's or
+  another site's origin. A cookie domain that is a public suffix (single label, or a listed multi-label suffix such
+  as `co.uk`) is never restored. `CloudSite` follows the plugin's `siteOfHost` (`localtest.me` and `localhost` with
+  their subdomains are one site each; the plugin's table is a test). The suffix list is built in, not the full public
+  suffix list: a private suffix missing from it makes a site one label wider than the plugin's.
+- **Cleartext**: the service over https/wss only; http/ws only on loopback (127.0.0.1, localhost, ::1: the dev
+  services through `adb reverse`); anything else is refused (no socket, no mailbox).
+- **The merge base on disk is hashes only**, the delta fields (`pageState` with what the person typed, the history,
+  the observed origins) hashed too; saved at the commit.
+- **Mailbox and restore**: acknowledged only after every page took it (else kept for the next take-back); a task's
+  commands wait while its page is restored (at most 60 s, `AgentSession.cloudRestoring`); the sites this device had
+  in the cloud are kept on disk (`cloud_away`) and taken back with their mailbox when their route is the phone's again
+  (at launch, after a service restart, when the setting goes off; at launch only if a mailbox is there, since another
+  device may have taken it); turning the setting off takes a fresh ticket first, so the take-back can read the
+  mailboxes.
+- **Epochs**: the newest epoch per site is kept also after its route went back to phone; an older event or an older
+  `GET` answer never replaces it.
+- **The bots the person allowed** (`allowed_bots` on the commit, `PUT /v2/cloud/allowed-bots` when the set changes;
+  names in `CloudWire.ALLOWED_BOTS*`): exactly the consent state (allowed this session or Always Allow, and not
+  stopped or ask-next). No new prompt anywhere; a bot the plugin refuses `needs_person` hears it, the person sees
+  nothing new.
+
 ## DEBUG remote (`org.relaychat.DEBUG_AGENT`)
 
 `cloud-state` (settings, routes, remote tasks, committed/fenced/kept, the sync's pages and log), `cloud-commit` (commit
-every committable page now, whatever the foreground), `cloud-bringback site=` (un-fence a committed site or bring a
+every committable site now, whatever the foreground, by the per-site rule), `cloud-forget-refused` (clears the 24-hour
+refusal memory: the lab's cases share one site), `cloud-bringback site=` (un-fence a committed site or bring a
 cloud one back), `cloud-fence on=1|0` (the local fence only), `cloud-settings [enabled=1|0] [tier=]`.
 
 ## Tests

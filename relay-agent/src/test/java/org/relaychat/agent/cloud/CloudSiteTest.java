@@ -31,11 +31,55 @@ public class CloudSiteTest {
         assertEquals("127.0.0.1.sslip.io", CloudSite.siteOfHost("lab.127.0.0.1.sslip.io"));
         assertEquals("127.0.0.1.sslip.io", CloudSite.siteOfHost("a.b.127.0.0.1.sslip.io"));
         assertEquals("127-0-0-1.nip.io", CloudSite.siteOfHost("x.127-0-0-1.nip.io"));
-        assertEquals("lab.localtest.me", CloudSite.siteOfHost("a.lab.localtest.me"));
+        assertEquals("localtest.me", CloudSite.siteOfHost("a.lab.localtest.me"));
+        assertEquals("localtest.me", CloudSite.siteOfHost("localtest.me"));
         assertEquals("::1", CloudSite.siteOfHost("[::1]"));
         // The plugin's rules (relay-cloud-wire.md, "Plugin decisions"): localhost and its subdomains; a label under sslip.io.
         assertEquals("localhost", CloudSite.siteOfHost("app.localhost"));
         assertEquals("app-127-0-0-1.sslip.io", CloudSite.siteOfHost("x.app-127-0-0-1.sslip.io"));
+    }
+
+    /** The plugin's own table (cloud_test.go TestCloudSiteRule): the device must agree on every row. */
+    @Test
+    public void matchesThePluginsSiteRule() {
+        String[][] rows = {
+                {"https://github.com/a/b", "github.com"},
+                {"https://gist.GitHub.com/x", "github.com"},
+                {"http://www.bbc.co.uk/news", "bbc.co.uk"},
+                {"https://lab.127.0.0.1.sslip.io:8443/x", "127.0.0.1.sslip.io"},
+                {"http://a.b.10.0.0.7.nip.io/", "10.0.0.7.nip.io"},
+                {"http://app-127-0-0-1.sslip.io/", "app-127-0-0-1.sslip.io"},
+                {"http://127-0-0-1.sslip.io/", "127-0-0-1.sslip.io"},
+                {"http://spa.localtest.me:3000/", "localtest.me"},
+                {"http://127.0.0.1:8080/", "127.0.0.1"},
+                {"http://[::1]:8080/", "::1"},
+                {"http://localhost:3000/", "localhost"},
+                {"https://user.github.io/", "user.github.io"},
+                {"relayapp://app/index.html", null},
+                {"about:blank", null},
+                {"https://flights.example./search?q=x#y", "flights.example"},
+        };
+        for (String[] row : rows) assertEquals(row[0], row[1], CloudSite.siteOfUrl(row[0]));
+    }
+
+    @Test
+    public void publicSuffixCookieDomainsAreNeverRestored() {
+        assertTrue(CloudSite.isPublicSuffix("com"));
+        assertTrue(CloudSite.isPublicSuffix(".com"));
+        assertTrue(CloudSite.isPublicSuffix(".co.uk"));
+        assertTrue(CloudSite.isPublicSuffix("github.io"));
+        assertTrue(CloudSite.isPublicSuffix(""));
+        assertFalse(CloudSite.isPublicSuffix(".example.com"));
+        assertFalse(CloudSite.isPublicSuffix("localhost"));
+        assertFalse(CloudSite.isPublicSuffix("127.0.0.1"));
+        // Even a host the phone named cannot widen a cookie to its public suffix.
+        CloudSite.ImportFilter f = new CloudSite.ImportFilter(Collections.singletonList("bbc.co.uk"), Arrays.asList("login.idp.com"));
+        assertFalse(f.allowsCookieDomain(".com"));
+        assertFalse(f.allowsCookieDomain("co.uk"));
+        assertFalse(f.allowsCookieDomain(".uk"));
+        assertTrue(f.allowsCookieDomain(".bbc.co.uk"));
+        assertTrue(f.allowsCookieDomain("login.idp.com"));
+        assertFalse(f.allowsCookieDomain(".idp.com.evil.net"));
     }
 
     @Test

@@ -623,6 +623,11 @@ public final class RelayAgentHooks {
     /** BWVC's {@code shouldOverrideUrlLoading}: the lease page's Use here ({@code relaycloud://use-here}). */
     public static boolean cloudOverride(WebView view, String url) {
         try {
+            if (url != null && everAgent(view)) {
+                // The main frame's redirect hosts (a sign-in's identity provider): the hosts in play beyond the site.
+                String host = org.relaychat.agent.cloud.CloudSite.httpHost(url);
+                if (host != null) org.relaychat.agent.android.cloud.CloudWebPage.of(view).noteVisited(host);
+            }
             return url != null && url.startsWith(RelayCloudHandoff.USE_HERE_SCHEME + ":") && RelayCloudHandoff.useHere(view, url);
         } catch (Throwable t) {
             Log.e(TAG, "cloud use here", t);

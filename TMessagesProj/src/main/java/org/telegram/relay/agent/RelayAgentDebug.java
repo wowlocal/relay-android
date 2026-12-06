@@ -259,6 +259,10 @@ public final class RelayAgentDebug {
                 extra.addProperty("result", result);
                 return !result.startsWith("no ") && !result.startsWith("site=");
             }
+            case "cloud-forget-refused":
+                // The lab's cases share one site: a correctly refused case would keep every later one on the phone.
+                extra.addProperty("result", c.cloud.debugForgetRefused());
+                return true;
             case "cloud-fence":
                 extra.addProperty("result", c.cloud.debugFence(!"0".equals(intent.getStringExtra("on"))));
                 return true;

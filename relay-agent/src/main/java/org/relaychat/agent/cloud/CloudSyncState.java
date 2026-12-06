@@ -98,7 +98,7 @@ public final class CloudSyncState {
         public final Map<String, Map<String, String>> stores = new HashMap<String, Map<String, String>>();
         /** Origin → hash of its Cache Storage dump. */
         public final Map<String, String> caches = new HashMap<String, String>();
-        /** Delta field → its canonical JSON. */
+        /** Delta field → hash of its canonical JSON (pageState carries field values: never kept as text). */
         public final Map<String, String> misc = new HashMap<String, String>();
         public final Map<String, OriginSize> sizes = new HashMap<String, OriginSize>();
         /** Every host the page named while synced (the import filter's hosts). */
@@ -303,7 +303,7 @@ public final class CloudSyncState {
         for (String key : miscKeys) {
             JsonElement value = misc.get(key);
             if (value == null) continue;
-            String text = CloudJson.canonical(value);
+            String text = CloudJson.hash(CloudJson.canonical(value));
             if (full || !text.equals(mirror.misc.get(key))) {
                 delta.add(key, value);
                 mirror.misc.put(key, text);

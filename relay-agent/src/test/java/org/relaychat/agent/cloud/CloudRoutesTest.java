@@ -42,6 +42,27 @@ public class CloudRoutesTest {
     }
 
     @Test
+    public void anOlderEpochNeverReplacesANewerOne() {
+        CloudRoutes r = new CloudRoutes();
+        assertTrue(r.apply(route("github.com", "cloud", "cloud:reliable", 6, 100, "pr")));
+        // Back to the phone at 7: the route goes from the table, its epoch stays known.
+        assertTrue(r.apply(route("github.com", "phone", "d1", 7, 100)));
+        assertNull(r.route("github.com"));
+        // A late event of epoch 6 (cloud) must not bring it back.
+        assertFalse(r.apply(route("github.com", "cloud", "cloud:reliable", 6, 100, "pr")));
+        assertNull(r.route("github.com"));
+        assertEquals(7, r.epoch("github.com"));
+        // Same epoch (a task-list change) applies.
+        assertTrue(r.apply(route("github.com", "phone", "d1", 7, 100)));
+        // A GET answered before a newer event landed: the event stands.
+        assertTrue(r.apply(route("x.org", "cloud", "cloud:reliable", 9, 10, "t")));
+        r.replaceAll(Collections.singletonList(route("x.org", "committed", "d1", 8, 10, "t")));
+        assertEquals(CloudWire.RouteState.CLOUD, r.route("x.org").state);
+        r.replaceAll(Collections.singletonList(route("github.com", "cloud", "cloud:reliable", 5, 100, "pr")));
+        assertNull("an older list never brings back a site the phone holds at a newer epoch", r.route("github.com"));
+    }
+
+    @Test
     public void leaseAndRemoteTasks() {
         CloudRoutes r = new CloudRoutes();
         r.replaceAll(Arrays.asList(

@@ -301,8 +301,14 @@ public final class CloudSync {
 
     private void open(CloudWire.Ticket t) {
         Request request;
+        String url = t.socketUrl();
+        if (url == null) {
+            // https/wss only (ws on loopback for the dev services through adb reverse).
+            socketFailed(null, "cleartext service url refused");
+            return;
+        }
         try {
-            request = new Request.Builder().url(t.socketUrl()).build();
+            request = new Request.Builder().url(url).build();
         } catch (RuntimeException e) {
             socketFailed(null, "bad service url");
             return;
@@ -486,9 +492,14 @@ public final class CloudSync {
     public PluginTransport.Response service(String method, String path, byte[] body, int timeoutMs) {
         CloudWire.Ticket t = validTicket();
         if (t == null) return null;
+        String url = t.serviceUrl(path);
+        if (url == null) {
+            note("service " + path + ": cleartext service url refused");
+            return null;
+        }
         try {
             OkHttpClient c = http.newBuilder().readTimeout(timeoutMs, TimeUnit.MILLISECONDS).build();
-            Request.Builder b = new Request.Builder().url(t.serviceUrl(path)).header(CloudWire.TICKET_HEADER, t.ticket);
+            Request.Builder b = new Request.Builder().url(url).header(CloudWire.TICKET_HEADER, t.ticket);
             if (body != null) b.method(method, RequestBody.create(body, MediaType.parse("application/json")));
             else b.get();
             try (Response r = c.newCall(b.build()).execute()) {

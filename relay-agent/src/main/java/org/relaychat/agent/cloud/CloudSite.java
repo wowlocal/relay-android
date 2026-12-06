@@ -60,8 +60,7 @@ public final class CloudSite {
             "pages.dev", "workers.dev", "web.app", "firebaseapp.com", "appspot.com", "blogspot.com",
             "azurewebsites.net", "cloudfront.net", "s3.amazonaws.com", "elasticbeanstalk.com", "fly.dev",
             "onrender.com", "ngrok.io", "ngrok-free.app", "ngrok.app", "glitch.me", "repl.co", "replit.app",
-            "surge.sh", "now.sh", "fastly.net", "myshopify.com", "wordpress.com", "tumblr.com", "wixsite.com",
-            "localtest.me"));
+            "surge.sh", "now.sh", "fastly.net", "myshopify.com", "wordpress.com", "tumblr.com", "wixsite.com"));
 
     /** The site of a host (lower case, no trailing dot, IPv6 without brackets). */
     public static String siteOfHost(String rawHost) {
@@ -70,7 +69,8 @@ public final class CloudSite {
         while (host.endsWith(".")) host = host.substring(0, host.length() - 1);
         if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
         if (host.isEmpty() || host.contains(":") || isIPv4(host)) return host;
-        // The plugin's rule: localhost and its subdomains are one site.
+        // The plugin's rules (siteOfHost in cloud.go): localtest.me and localhost, with their subdomains, are one site each.
+        if (host.equals("localtest.me") || host.endsWith(".localtest.me")) return "localtest.me";
         if (host.equals("localhost") || host.endsWith(".localhost")) return "localhost";
         String[] labels = host.split("\\.", -1);
         if (labels.length <= 1) return host;
@@ -143,6 +143,21 @@ public final class CloudSite {
         }
     }
 
+    /**
+     * A public suffix a cookie must never be set on (a mailbox setting a {@code .com} cookie): a single label, or a listed
+     * multi-label suffix ({@code co.uk}, {@code github.io}, …).
+     */
+    public static boolean isPublicSuffix(String domain) {
+        if (domain == null) return true;
+        String d = domain.toLowerCase(Locale.ROOT);
+        while (d.startsWith(".")) d = d.substring(1);
+        while (d.endsWith(".")) d = d.substring(0, d.length() - 1);
+        if (d.isEmpty()) return true;
+        if (d.equals("localhost") || isIPv4(d) || d.contains(":")) return false;
+        if (!d.contains(".")) return true;
+        return MULTI_LABEL_SUFFIXES.contains(d) || d.equals("sslip.io") || d.equals("nip.io");
+    }
+
     /** A cookie's domain covers the host ({@code .example.com} and {@code example.com} cover {@code www.example.com}). */
     public static boolean cookieDomainMatches(String domain, String host) {
         if (domain == null || host == null) return false;
@@ -184,7 +199,7 @@ public final class CloudSite {
         }
 
         public boolean allowsCookieDomain(String domain) {
-            if (domain == null) return false;
+            if (domain == null || isPublicSuffix(domain)) return false;
             String bare = (domain.startsWith(".") ? domain.substring(1) : domain).toLowerCase(Locale.ROOT);
             if (sites.contains(siteOfHost(bare))) return true;
             for (String h : hosts) if (cookieDomainMatches(domain, h)) return true;
