@@ -343,7 +343,9 @@ public class RelayHubTileView extends View {
 
     private void drawProgress(Canvas canvas, HubTemplate.Plan plan, float left, float right, float titleBase, int text, int secondary, int tone, int accent) {
         int barColor = model.tone != null && model.tone != HubTemplate.Tone.NEUTRAL ? tone : accent;
-        float y = titleBase + dp(22);
+        // With a caption line below, everything moves up so the three lines fit the tile.
+        String caption = plan.showCaption && model.caption != null ? model.caption : null;
+        float y = titleBase + dp(caption != null ? 15 : 22);
         if (plan.showSteps && !model.steps.isEmpty()) {
             int n = model.steps.size();
             float step = n > 1 ? (right - left - dp(8)) / (n - 1) : 0;
@@ -370,24 +372,39 @@ public class RelayHubTileView extends View {
                 canvas.drawRoundRect(rect, dp(4), dp(4), fill);
             }
         }
-        // The line under the bar: the current step's label (or the percent), then the eta / caption.
-        float base = y + dp(26);
-        valuePaint.setTextSize(dp(17));
+        // The line under the bar (as iOS): the current step's label (or the percent) with the eta at its right when
+        // it fits, then the caption on one line.
+        float base = y + dp(caption != null ? 23 : 26);
+        valuePaint.setTextSize(dp(caption != null ? 16 : 17));
         valuePaint.setColor(text);
+        smallPaint.setTextSize(dp(12));
+        smallPaint.setColor(secondary);
         String main = null;
         if (model.current >= 0 && model.current < model.steps.size()) main = model.steps.get(model.current);
         if (main == null && model.percent != null) main = Math.round(model.percent) + "%";
-        float x = left;
+        String eta = plan.showEta && model.eta != null ? model.eta : null;
+        float etaW = eta != null ? smallPaint.measureText(eta) : 0;
         if (main != null) {
-            String m = ellipsize(main, valuePaint, right - left);
-            canvas.drawText(m, x, base, valuePaint);
-            x += valuePaint.measureText(m) + dp(8);
+            float mainW = valuePaint.measureText(main);
+            float room = right - left;
+            if (eta != null) {
+                // The eta keeps its full text when it and at least a few letters of the label fit; else it is cut.
+                float etaMax = Math.max(dp(36), Math.min(etaW, room - Math.min(mainW, dp(56)) - dp(8)));
+                String e = ellipsize(eta, smallPaint, etaMax);
+                float ew = smallPaint.measureText(e);
+                if (room - ew - dp(8) >= dp(28)) {
+                    canvas.drawText(e, right - ew, base, smallPaint);
+                    room -= ew + dp(8);
+                }
+            }
+            canvas.drawText(ellipsize(main, valuePaint, room), left, base, valuePaint);
+        } else if (eta != null) {
+            canvas.drawText(ellipsize(eta, smallPaint, right - left), left, base, smallPaint);
         }
         valuePaint.setTextSize(dp(26));
-        String tail = plan.showEta && model.eta != null ? model.eta : (plan.showCaption ? model.caption : null);
-        if (tail != null && x < right - dp(30)) {
+        if (caption != null) {
             smallPaint.setColor(secondary);
-            canvas.drawText(ellipsize(tail, smallPaint, right - x), x, base, smallPaint);
+            canvas.drawText(ellipsize(caption, smallPaint, right - left), left, base + dp(17), smallPaint);
         }
     }
 

@@ -81,8 +81,8 @@ public final class HubTemplate {
      *   <li>STAT s: value + unit, the delta when there is one, the caption only when there is no delta, no spark.
      *       STAT m: value + unit, delta (with the trend arrow), caption, the spark when it has at least 2 points;
      *   <li>PROGRESS s: a bar when there is a percent (given or derived) unless the bot gave steps and no percent: then
-     *       the steps as dots (current highlighted, no labels); the caption line is the current step's label, else the
-     *       caption; no eta. PROGRESS m: the steps with labels (all, at most 6), the bar and its percent when there is
+     *       the steps as dots (current highlighted, no labels); the current step's label (or the percent) with the eta
+     *       at its right, then the caption on one line (as iOS's s layout). PROGRESS m: the steps with labels (all, at most 6), the bar and its percent when there is
      *       one, and one line of caption and eta ({@code "caption · eta"});
      *   <li>LIST s: 2 rows in 1 column. LIST m: up to 4 rows, in 2 columns when there are more than 2 rows, else 1;
      *   <li>TITLE: only the title.
@@ -304,10 +304,11 @@ public final class HubTemplate {
                     return new Plan(0, 1, line != null, false, !steps.isEmpty(), eta != null, false, false,
                             !steps.isEmpty(), percent != null, line);
                 }
+                // s (as iOS): the current step (or the percent) with the eta at its right, the dots or the bar,
+                // then the caption on one line. The step label is the tile's main line, not the caption.
                 boolean dots = !steps.isEmpty() && !percentGiven;
-                String label = current >= 0 && current < steps.size() ? steps.get(current) : caption;
-                return new Plan(0, 1, label != null, false, dots, false, false, false, false, !dots && percent != null,
-                        label);
+                return new Plan(0, 1, caption != null, false, dots, eta != null, false, false, false,
+                        !dots && percent != null, caption);
             case LIST:
                 if (wide) {
                     int n = Math.min(MAX_ROWS, rows.size());

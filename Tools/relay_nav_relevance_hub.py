@@ -2,8 +2,8 @@
 
 Catalog scenario 25 (one weekday in the Hub, six half-row units) on the device, time injected with the engine's clock
 (DEBUG_APPS `relevance do=set-now`). The bot (agent-browser, tools/relay-hub-bot.py: the Hermes Hub tools, which compile
-the `relevance` specs) posts seven Hub widgets: notes (no spec, pinned by the person), weather, commute, meeting,
-water, research, pills. Android's Hub records carry `data` only (no per-widget event log, SPEC §5/§7), so the specs
+the `relevance` specs) posts six Hub widgets (a bot's limit per person): weather, commute, meeting, water, research,
+pills; a second bot (RELAY_HUB_SECOND_TOKEN[_FILE], e.g. tasks-two) posts notes (no spec, pinned by the person). Android's Hub records carry `data` only (no per-widget event log, SPEC §5/§7), so the specs
 that read events in the catalog (research's task, water's last glass, pills' stock) read the same facts from the
 record's data here; the composition is the same. Checkpoints (the device's local time on a coming Wednesday):
 
@@ -48,7 +48,7 @@ SIZES = {"notes": ("s", "s"), "weather": ("s", "s,m"), "commute": ("m", "s,m"), 
          "water": ("s", "s"), "research": ("s", "s,m"), "pills": ("s", "s,m")}
 
 
-def run(nav, bot, check, shots):
+def run(nav, bot, check, shots, bot2=None):
     tag = uuid.uuid4().hex[:4]
     slug = {k: "%s-%s" % (k, tag) for k in SIZES}
     html_dir = tempfile.mkdtemp(prefix="relay-hub-")
@@ -81,13 +81,16 @@ def run(nav, bot, check, shots):
         "pills": {"pills": {"left": 5}},
     }
 
+    def owner(k):
+        return bot2 if k == "notes" and bot2 is not None else bot
+
     def post(k):
         size, sizes = SIZES[k]
         args = ["post", "--slug", slug[k], "--title", k.capitalize(), "--html", html, "--data", json.dumps(data[k]),
                 "--size", size, "--sizes", sizes]
         if k in SPECS:
             args += ["--relevance", json.dumps(SPECS[k])]
-        r = bot.run(*args)
+        r = owner(k).run(*args)
         return r
 
     def update(k, value):
@@ -113,6 +116,7 @@ def run(nav, bot, check, shots):
         return next((h for h in plan.get("hidden") or [] if h["id"].endswith("." + slug[k])), None)
 
     widget_ids = {}
+    check.ok("a second bot for the seventh widget (RELAY_HUB_SECOND_TOKEN_FILE)", bot2 is not None, "")
     try:
         for k in SIZES:
             r = post(k)
@@ -178,7 +182,9 @@ def run(nav, bot, check, shots):
         nav.remote("tab", name="chats")
         time.sleep(1.0)
         hint = n_wait(lambda: (lambda x: x if x.get("label") else None)(nav.state().get("hint") or {}), 8) or {}
-        check.ok("13:40: the chat list's hint carries the label", hint.get("label") == "The research needs your answer", json.dumps(hint))
+        shown, full = hint.get("label") or "", "The research needs your answer"
+        # The hint draws the label in at most 150 dp: the full label, or its start and an ellipsis.
+        check.ok("13:40: the chat list's hint carries the label", shown == full or (shown.endswith("\u2026") and full.startswith(shown[:-1])), json.dumps(hint))
         nav.shot("rh-1340", "13:40: the hint's label; the research above everything but the pin", "relevance-hub")
 
         # 21:00
@@ -197,6 +203,7 @@ def run(nav, bot, check, shots):
         nav.remote("hub-open")
         time.sleep(1.2)
         panel = nav.hub().get("panel") or {}
+        nav.shot("rh-2100", "21:00: three small tiles", "relevance-hub")
         tile = next((x for x in panel.get("tiles") or [] if x["id"] == widget_ids["weather"]), None)
         if tile and tile.get("rect"):
             nav.hold(tile["rect"])
@@ -249,7 +256,7 @@ def run(nav, bot, check, shots):
             if widget_ids.get("notes"):
                 nav.remote("hub-person", id=widget_ids["notes"], **{"do": "unpin"})
             for k in SIZES:
-                bot.run("remove", "--slug", slug[k])
+                owner(k).run("remove", "--slug", slug[k])
         except Exception as e:  # noqa: BLE001
             print("cleanup:", e)
 

@@ -212,7 +212,11 @@ def main(argv=None):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         nav.home()
-        mod.run(nav, HubBot(a.hub_bot, base, bot_token, a.person), check, a.shots)
+        # A bot has at most 6 widgets in a person's Hub: the seventh (notes) comes from a second bot.
+        second = os.environ.get("RELAY_HUB_SECOND_TOKEN") or (open(os.environ["RELAY_HUB_SECOND_TOKEN_FILE"]).read().strip()
+                                                             if os.environ.get("RELAY_HUB_SECOND_TOKEN_FILE") else "")
+        mod.run(nav, HubBot(a.hub_bot, base, bot_token, a.person), check, a.shots,
+                bot2=HubBot(a.hub_bot, base, second, a.person) if second else None)
         if a.shots:
             with open(os.path.join(a.shots, "index.json"), "w") as f:
                 json.dump(nav.index, f, indent=1)

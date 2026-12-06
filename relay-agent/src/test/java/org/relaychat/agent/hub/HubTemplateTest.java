@@ -178,9 +178,9 @@ public class HubTemplateTest {
         assertTrue(s.showSteps); // the bot gave steps, no percent: dots
         assertFalse(s.showStepLabels);
         assertFalse(s.showBar);
-        assertFalse(s.showEta);
+        assertTrue(s.showEta); // the eta at the right of the step label, as iOS
         assertTrue(s.showCaption);
-        assertEquals("Packed", s.caption); // the current step's label
+        assertEquals("DHL", s.caption); // the bot's caption; the step label is the main line
         HubTemplate.Plan m = stepped.plan("m");
         assertTrue(m.showSteps);
         assertTrue(m.showStepLabels);
@@ -202,7 +202,14 @@ public class HubTemplateTest {
         HubTemplate both = of("progress", "{\"steps\":[\"a\",\"b\"],\"percent\":75,\"eta\":\"5 min\"}");
         assertTrue(both.plan("s").showBar); // a given percent: the bar
         assertFalse(both.plan("s").showSteps);
-        assertFalse(both.plan("s").showCaption); // no current, no caption
+        assertFalse(both.plan("s").showCaption); // no caption
+        assertTrue(both.plan("s").showEta);
+        HubTemplate parcel = of("progress", "{\"title\":\"Parcel\",\"steps\":[\"Packed\",\"Out for delivery\",\"Delivered\"],"
+                + "\"current\":1,\"caption\":\"1 stop away\",\"eta\":\"About 15 min\"}");
+        HubTemplate.Plan ps = parcel.plan("s"); // the real-model run: the update must show on s
+        assertTrue(ps.showSteps);
+        assertTrue(ps.showEta);
+        assertEquals("1 stop away", ps.caption);
         assertEquals("5 min", both.plan("m").caption);
     }
 

@@ -89,6 +89,8 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
     private org.relaychat.agent.hub.HubComposer.Plan frozen;
     private long adoptUntil;
     private boolean adoptNext;
+    /** The plan current when adoptNext was asked for: the one to adopt is the next one. */
+    private org.relaychat.agent.hub.HubComposer.Plan adoptBefore;
     private boolean moreExpanded;
     private boolean hiddenExpanded;
     private final TextView smartToggle;
@@ -528,9 +530,14 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
      */
     private List<HubLayout.Tile> composed(org.relaychat.agent.hub.HubComposer.Plan current) {
         long nowEl = android.os.SystemClock.elapsedRealtime();
-        if (frozen == null || adoptNext || nowEl < adoptUntil || current.smart != frozen.smart) {
+        if (frozen == null || nowEl < adoptUntil || current.smart != frozen.smart) {
+            frozen = current;
+        } else if (adoptNext && current != adoptBefore) {
+            // The person's action: adopt the first plan composed after it (a rebuild with the plan from before the
+            // action, e.g. a data update, must not spend it).
             frozen = current;
             adoptNext = false;
+            adoptBefore = null;
         }
         long now = System.currentTimeMillis();
         java.util.Map<String, HubWidget> live = new java.util.LinkedHashMap<>();
@@ -639,7 +646,7 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
 
     /** The person's own choice: applied at once (the next plan is adopted while the panel is open). */
     public void personAction(HubWidget w, String what, long ms) {
-        adoptNext = true;
+        requestAdopt();
         hub.personChoice(w, what, ms);
     }
 
@@ -647,13 +654,19 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         HubLayout layout = hub.store.layout();
         layout.setSmart(!layout.smart());
         RelayConfig.log("RelayHub", "smart " + layout.smart());
-        adoptNext = true;
+        requestAdopt();
         hub.composeSoon("smart");
+    }
+
+    private void requestAdopt() {
+        adoptNext = true;
+        adoptBefore = hub.plan();
     }
 
     /** Debug remote: adopt the current composition now (as a new open would), and redraw. */
     public void debugAdopt() {
         adoptNext = true;
+        adoptBefore = null; // the plan just composed is the one
         rebuild();
     }
 
@@ -761,6 +774,9 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         menuTitles.clear();
         menuWidget = w;
         final ItemOptions o = ItemOptions.makeOptions(this, host.getResourceProvider(), tile);
+        // The menu is tall (up to 10 rows) and can open over the finger that held the tile: with the stock
+        // hold-and-slide selection, lifting that finger without moving ran the row under it (Open Chat, Remove…).
+        o.setLongPressSelectionEnabled(false);
         final boolean relevance = hub.relevanceAccount() != null && hub.store.layout().smart();
         final org.relaychat.agent.hub.HubComposer.Entry entry = shownEntries.get(w.id);
         if (relevance && entry != null && entry.reason != null && !entry.reason.isEmpty()) {
@@ -847,6 +863,14 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
     public void setSize(String id, String size) {
         hub.store.layout().setSize(id, size);
         RelayConfig.log("RelayHub", "size " + id + " " + size);
+        if (hub.relevanceAccount() != null) {
+            // The composed Hub: the person's size is an input of the composition; adopt the new one when it lands
+            // (the open panel otherwise keeps its frozen plan, with the old size).
+            // No rebuild here: it would adopt the old plan and spend adoptNext before the new one lands.
+            requestAdopt();
+            hub.composeSoon("size");
+            return;
+        }
         rebuild();
     }
 

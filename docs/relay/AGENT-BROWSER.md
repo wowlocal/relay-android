@@ -3202,4 +3202,12 @@ Android Hub, with the engine of the relevance work (relay-agent `relevance`).
 - `DEBUG_NAV`: `hub-compose [reopen=1]`, `hub-smart on=0|1`, `hub-scene-state`, `hub-person id= do=pin|unpin|snooze|
   snooze-tomorrow|less|show-now [ms=]`; `hub-state` has `plan`, the panel's state `moreText`, `hiddenRows`, `smartText`,
   `frozen`. Smoke: `Tools/relay_nav_smoke.py --relevance-hub` (catalog scenario 25 with `relevance do=set-now`; the
-  Hub records carry data only, so the catalog's event-reading specs read the same facts from data).
+  Hub records carry data only, so the catalog's event-reading specs read the same facts from data; a bot has at most 6
+  widgets per person, so notes comes from a second bot: `RELAY_HUB_SECOND_TOKEN_FILE`, e.g. tasks-two). Device run
+  (emulator-5554): nav 33/33, `--relevance-hub` 31/31; clips in `~/relay-builds/nav-shots/android-relevance-hub`.
+- Device fixes: the tile menu turns off ItemOptions' hold-and-slide selection (the tall menu could open over the
+  holding finger, and lifting it ran the row under it, e.g. Open Chat); a size change (and every person's action)
+  adopts the first plan composed after it, not the one current when it was asked for.
+- Progress tile at size s, as iOS: the current step (or the percent) with the eta at its right, the dots or the bar,
+  then the caption on one line (before, s drew only the step label, so a bot's "1 stop away" / "About 15 min" update
+  was invisible).
