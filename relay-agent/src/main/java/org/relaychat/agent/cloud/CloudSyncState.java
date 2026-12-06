@@ -83,9 +83,13 @@ public final class CloudSyncState {
      * enough to send only what changed, and the base of the take-back's merges.
      */
     public static final class Mirror {
-        /** Cookie key → the cookie's canonical JSON (any change of value, expiry or flags is a change). */
+        /** Cookie key → hash of the cookie's canonical JSON (any change of value, expiry or flags is a change). */
         public final Map<String, String> cookies = new HashMap<String, String>();
-        /** Cookie key → value: the base of the three-way cookie merge. */
+        /**
+         * Cookie key → {@code CloudJson.hash(value)}: the base of the three-way cookie merge. Hashes only, like every other
+         * field, so the mirror can be kept on disk across a process death ({@link CloudMirrorStore}): no cookie value is
+         * ever written there.
+         */
         public final Map<String, String> cookieValues = new HashMap<String, String>();
         /** Origin → key → hash of the value. */
         public final Map<String, Map<String, String>> localStorage = new HashMap<String, Map<String, String>>();
@@ -117,6 +121,70 @@ public final class CloudSyncState {
             for (Map.Entry<String, OriginSize> e : sizes.entrySet()) m.sizes.put(e.getKey(), e.getValue().copy());
             m.hosts.addAll(hosts);
             return m;
+        }
+
+        /** The mirror as JSON: hashes, sizes and hosts only (never a value). */
+        public JsonObject encode() {
+            JsonObject o = new JsonObject();
+            o.add("cookies", CloudJson.toObject(cookies));
+            o.add("cookieValues", CloudJson.toObject(cookieValues));
+            o.add("localStorage", nested(localStorage));
+            o.add("sessionStorage", nested(sessionStorage));
+            o.add("stores", nested(stores));
+            o.add("caches", CloudJson.toObject(caches));
+            o.add("misc", CloudJson.toObject(misc));
+            JsonObject sz = new JsonObject();
+            for (Map.Entry<String, OriginSize> e : sizes.entrySet()) {
+                JsonObject x = new JsonObject();
+                x.addProperty("localStorage", e.getValue().localStorage);
+                x.addProperty("sessionStorage", e.getValue().sessionStorage);
+                x.addProperty("indexedDB", e.getValue().indexedDB);
+                x.addProperty("cacheStorage", e.getValue().cacheStorage);
+                sz.add(e.getKey(), x);
+            }
+            o.add("sizes", sz);
+            o.add("hosts", CloudJson.array(hosts));
+            return o;
+        }
+
+        public static Mirror decode(JsonObject o) {
+            Mirror m = new Mirror();
+            if (o == null) return m;
+            m.cookies.putAll(CloudJson.stringMap(o.get("cookies")));
+            m.cookieValues.putAll(CloudJson.stringMap(o.get("cookieValues")));
+            unnest(o.get("localStorage"), m.localStorage);
+            unnest(o.get("sessionStorage"), m.sessionStorage);
+            unnest(o.get("stores"), m.stores);
+            m.caches.putAll(CloudJson.stringMap(o.get("caches")));
+            m.misc.putAll(CloudJson.stringMap(o.get("misc")));
+            JsonObject sz = CloudJson.obj(o, "sizes");
+            if (sz != null) {
+                for (Map.Entry<String, JsonElement> e : sz.entrySet()) {
+                    if (!e.getValue().isJsonObject()) continue;
+                    JsonObject x = e.getValue().getAsJsonObject();
+                    OriginSize s = new OriginSize();
+                    s.localStorage = (int) CloudJson.num(x, "localStorage", 0);
+                    s.sessionStorage = (int) CloudJson.num(x, "sessionStorage", 0);
+                    s.indexedDB = (int) CloudJson.num(x, "indexedDB", 0);
+                    s.cacheStorage = (int) CloudJson.num(x, "cacheStorage", 0);
+                    m.sizes.put(e.getKey(), s);
+                }
+            }
+            m.hosts.addAll(CloudJson.strings(CloudJson.arr(o, "hosts")));
+            return m;
+        }
+
+        private static JsonObject nested(Map<String, Map<String, String>> in) {
+            JsonObject o = new JsonObject();
+            for (Map.Entry<String, Map<String, String>> e : in.entrySet()) o.add(e.getKey(), CloudJson.toObject(e.getValue()));
+            return o;
+        }
+
+        private static void unnest(JsonElement in, Map<String, Map<String, String>> out) {
+            if (in == null || !in.isJsonObject()) return;
+            for (Map.Entry<String, JsonElement> e : in.getAsJsonObject().entrySet()) {
+                out.put(e.getKey(), new HashMap<String, String>(CloudJson.stringMap(e.getValue())));
+            }
         }
 
         /** Key → hash of an origin's area (the merge's base); empty when none was synced. */
@@ -176,14 +244,14 @@ public final class CloudSyncState {
         Collections.sort(keys);
         for (String key : keys) {
             JsonObject cookie = snapshot.cookies.get(key);
-            String text = CloudJson.canonical(cookie);
+            String text = CloudJson.hash(CloudJson.canonical(cookie));
             if (!text.equals(mirror.cookies.get(key))) {
                 JsonObject c = cookie.deepCopy();
                 c.addProperty("key", key);
                 up.add(c);
                 mirror.cookies.put(key, text);
             }
-            mirror.cookieValues.put(key, CloudJson.str(cookie, "value", ""));
+            mirror.cookieValues.put(key, CloudJson.hash(CloudJson.str(cookie, "value", "")));
         }
         List<String> gone = new ArrayList<String>();
         for (String key : mirror.cookies.keySet()) if (!snapshot.cookies.containsKey(key)) gone.add(key);

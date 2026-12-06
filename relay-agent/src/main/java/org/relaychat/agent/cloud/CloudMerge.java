@@ -38,7 +38,7 @@ public final class CloudMerge {
     /**
      * The cloud's cookies win, except a cookie only the phone changed since the base (the cloud's value is still the
      * base); a cookie the cloud deleted goes only when the phone has not changed it since the base. {@code phone}: key
-     * → the phone's value now; {@code base}: key → value at the last sync.
+     * → the phone's value now; {@code base}: key → {@code CloudJson.hash} of the value at the last sync (hashes only).
      */
     public static CookieOutcome cookies(List<JsonObject> cloud, List<JsonObject> deleted, Map<String, String> phone,
                                         Map<String, String> base, CloudSite.ImportFilter filter) {
@@ -55,7 +55,7 @@ public final class CloudMerge {
             String value = CloudJson.optStr(cookie, "value");
             String have = phone.get(key);
             String was = base.get(key);
-            if (have != null && was != null && !have.equals(was) && was.equals(value)) {
+            if (have != null && was != null && !CloudJson.hash(have).equals(was) && was.equals(CloudJson.hash(value != null ? value : ""))) {
                 out.keptPhone.add(key);
                 continue;
             }
@@ -74,7 +74,7 @@ public final class CloudMerge {
             String have = phone.get(key);
             if (have == null) continue;
             String was = base.get(key);
-            if (was != null && !have.equals(was)) {
+            if (was != null && !CloudJson.hash(have).equals(was)) {
                 out.keptPhone.add(key); // the phone changed it since: it stays
                 continue;
             }

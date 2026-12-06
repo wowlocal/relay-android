@@ -306,8 +306,18 @@ public final class CloudWire {
         public Long hideAt;
         public String tier;
         public List<RouteTask> tasks = new ArrayList<RouteTask>();
-        /** The commit's answer for a site that was not committable (its route stays phone). */
+        /**
+         * The commit's answer for a site that was not committable (its route stays phone). The plugin clears it on the
+         * next change: never read a cloud refusal from it ({@link #siteRefusedCloud}).
+         */
         public String refused;
+        /** Why the last change happened ({@code person}, {@code handover}, {@code task_end}, {@code idle}, {@code need}, {@code away}, …). */
+        public String reason;
+        /**
+         * The service's failure code when a move or a cloud run ended on phone: {@code refused} (the site would not
+         * continue in the cloud: kept on the phone 24 hours), {@code cloud_full}, {@code cloud_restarted} (transient).
+         */
+        public String failed;
 
         public static Route decode(JsonObject o) {
             Route r = new Route();
@@ -323,7 +333,17 @@ public final class CloudWire {
                 if (e != null && e.isJsonObject()) r.tasks.add(RouteTask.decode(e.getAsJsonObject()));
             }
             r.refused = CloudJson.optStr(o, "refused");
+            r.reason = CloudJson.optStr(o, "reason");
+            r.failed = CloudJson.optStr(o, "failed");
             return r;
+        }
+
+        /**
+         * The site would not continue in the cloud (relay-cloud-wire.md, "What a device reads on a route"): a change to
+         * phone with {@code failed: refused}. {@code cloud_full} and {@code cloud_restarted} are transient.
+         */
+        public boolean siteRefusedCloud() {
+            return state == RouteState.PHONE && "refused".equals(failed);
         }
 
         /** The phone of {@code deviceId} holds the site (the same as no route). */

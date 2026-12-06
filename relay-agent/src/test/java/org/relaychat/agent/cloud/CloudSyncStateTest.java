@@ -49,7 +49,8 @@ public class CloudSyncStateTest {
         assertEquals(1, full.delta.getAsJsonArray("cookies_up").size());
         assertEquals("sid|example.com|/", full.delta.getAsJsonArray("cookies_up").get(0).getAsJsonObject().get("key").getAsString());
         assertEquals(URL, full.delta.get("url").getAsString());
-        assertEquals("s1", full.mirror.cookieValues.get("sid|example.com|/"));
+        assertEquals(CloudJson.hash("s1"), full.mirror.cookieValues.get("sid|example.com|/"));
+        assertFalse("no cookie value in the mirror", CloudJson.canonical(full.mirror.encode()).contains("s1\""));
         assertTrue(full.mirror.hosts.contains("app.example.com"));
         assertTrue(full.originBytes > 0);
 

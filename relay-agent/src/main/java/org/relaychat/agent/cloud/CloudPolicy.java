@@ -201,6 +201,13 @@ public final class CloudPolicy {
             if (site != null && !site.isEmpty()) at.put(site, nowMs);
         }
 
+        /** A route change: remembered when the site refused the cloud ({@code failed: refused}). True when it was. */
+        public boolean noteRoute(CloudWire.Route route, long nowMs) {
+            if (route == null || !route.siteRefusedCloud()) return false;
+            refused(route.site, nowMs);
+            return true;
+        }
+
         /** When the site last refused (within the memory), else -1. */
         public synchronized long refusedAt(String site, long nowMs) {
             Long t = site != null ? at.get(site) : null;

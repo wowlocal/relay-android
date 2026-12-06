@@ -2882,6 +2882,31 @@ public final class AgentSession implements PluginEvents.Listener {
     }
 
     /**
+     * A hand-over the bot made in the cloud, still open when the site came back (relay-cloud-wire.md, "What a device
+     * reads on a route"): the request card on the restored page and the person-wait under the hand-over's id, exactly
+     * as for a hand-over made on the phone: Done, I can't and Stop end it with {@code POST /v2/handovers/{id}/end}
+     * (which also clears it from the route). Any thread but the session's. False when the task has no page here.
+     */
+    public boolean cloudHandOver(final String key, final String handoverId, final String botName, final String channel, final String message) {
+        Boolean ok = onSession(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                Task t = tasks.get(key);
+                if (t == null || t.browser == null || handoverId == null || handoverId.isEmpty()) return false;
+                if (t.handOverId != null) return handoverId.equals(t.handOverId);
+                String name = botName != null && !botName.isEmpty() ? botName : !t.botName.isEmpty() ? t.botName : "Agent";
+                String ch = channel != null && !channel.isEmpty() ? channel : t.channelId;
+                // Plugin 0.16.0 knows "declined" (I can't), as every plugin since 0.8.2.
+                t.startHandOver(handoverId, t.botKey, name, "handed the page over in the cloud", null, message, true, null);
+                store.addPersonWait(new CommandStore.PersonWait(handoverId, "hand_over", t.botKey, ch, true, key));
+                note("cloud: " + key + " handed over in the cloud: the request card on the restored page (" + prefix(handoverId, 12) + ")");
+                return true;
+            }
+        });
+        return ok != null && ok;
+    }
+
+    /**
      * Bring back (docs relay-cloud-handoff.md "Open → phone" step 3): the task's page is made on the stage at {@code url}
      * through the cap (evict an idle page, or wait as a new page does, at most 5 s), before its state is applied. The
      * caller's thread (never the main thread or the session's). Null when none could be made ({@code why[0]}: busy …).

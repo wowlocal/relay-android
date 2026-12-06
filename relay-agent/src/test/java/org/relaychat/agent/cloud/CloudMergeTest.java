@@ -42,7 +42,8 @@ public class CloudMergeTest {
     @Test
     public void cookiesThreeWay() {
         String sid = "sid|example.com|/", pref = "pref|example.com|/", gone = "gone|example.com|/", mine = "mine|example.com|/";
-        Map<String, String> base = map(sid, "s1", pref, "p1", gone, "g1", mine, "m1");
+        // The base is hashes only (it is kept on disk): CloudJson.hash of each value at the last sync.
+        Map<String, String> base = hashes(map(sid, "s1", pref, "p1", gone, "g1", mine, "m1"));
         // The phone changed pref and mine offline; the cloud changed sid, kept pref, deleted gone and mine.
         Map<String, String> phone = map(sid, "s1", pref, "p2", gone, "g1", mine, "m2");
         List<JsonObject> cloud = Arrays.asList(cookie("sid", ".example.com", "s9"), cookie("pref", ".example.com", "p1"), cookie("x", ".evil.com", "1"));

@@ -13,6 +13,7 @@ import org.relaychat.agent.android.cloud.CloudScripts;
 import org.relaychat.agent.android.cloud.CloudSync;
 import org.relaychat.agent.android.cloud.CloudWebPage;
 import org.relaychat.agent.cloud.CloudJson;
+import org.relaychat.agent.cloud.CloudMirrorStore;
 import org.relaychat.agent.cloud.CloudPolicy;
 import org.relaychat.agent.cloud.CloudRoutes;
 import org.relaychat.agent.cloud.CloudSite;
@@ -82,6 +83,9 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
     final CloudRoutes routes = new CloudRoutes();
     private volatile CloudWire.SettingsCache cache;
     private final CloudPolicy.Refusals refusals;
+    /** The take-back's base on disk (hashes only), so a process death keeps it (relay-cloud-wire.md, the merge base). */
+    private final CloudMirrorStore mirrorStore;
+    private long mirrorsSavedAt = -1;
     private volatile CloudSync sync;
     private final ScheduledExecutorService worker;
     private volatile boolean stopped;
@@ -117,6 +121,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         this.deviceId = c.session.deviceId();
         this.cache = CloudWire.SettingsCache.decode(kv.get(KV_SETTINGS));
         this.refusals = CloudPolicy.Refusals.decode(kv.get(KV_REFUSALS));
+        this.mirrorStore = new CloudMirrorStore(kv);
         this.worker = Executors.newSingleThreadScheduledExecutor(new java.util.concurrent.ThreadFactory() {
             @Override
             public Thread newThread(Runnable r) {
@@ -357,7 +362,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
                 if (!route.site.equals(siteOf(f))) continue;
                 CloudSync s = sync;
                 CloudSyncState.Mirror m = s != null ? s.mirror(f.key) : null;
-                if (m != null) mirrors.put(f.key, m);
+                if (m != null) keepMirror(f.key, m);
                 unfenceView(f.key);
                 if (s != null) s.unregister(f.key);
                 committed.remove(f.key);
@@ -368,6 +373,15 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
                 RelayAgentNotifications.continuesInCloud(account, bot, route.site);
             }
         } else if (route.state == CloudWire.RouteState.PHONE) {
+            // Only failed: refused (the site would not continue in the cloud) is remembered 24 h; cloud_full and
+            // cloud_restarted are transient, and the top-level refused is the commit's answer, cleared on any change.
+            if (refusals.noteRoute(route, System.currentTimeMillis())) {
+                kv.put(KV_REFUSALS, refusals.encode(System.currentTimeMillis()));
+                note("site refused the cloud: " + route.site + " stays on the phone for 24 h");
+                for (CloudWire.RouteTask t : route.tasks) kept.put(t.key(), "kept on phone: the site wouldn't continue in the cloud");
+            } else if (route.failed != null) {
+                note("route " + route.site + " back on the phone: " + route.failed + (route.reason != null ? " (" + route.reason + ")" : ""));
+            }
             if (bringing.contains(route.site)) {
                 if (route.heldBy(deviceId)) finishBringBack(route.site);
             } else {
@@ -433,6 +447,22 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         for (String key : s.keys()) if (!follow.contains(key) && !committed.containsKey(key)) s.unregister(key);
         if (follow.isEmpty() && committed.isEmpty()) s.stop();
         else s.start();
+        // The merge base of every followed page on disk (hashes only) every 10 s, so a process death keeps it.
+        long nowSave = SystemClock.elapsedRealtime();
+        if (mirrorsSavedAt < 0 || nowSave - mirrorsSavedAt >= 10_000) {
+            mirrorsSavedAt = nowSave;
+            for (String key : follow) {
+                CloudSyncState.Mirror m = s.mirror(key);
+                if (m != null) mirrorStore.put(key, m);
+            }
+            // A page that is neither here, committed nor in the cloud needs no base any more.
+            Set<String> remote = new HashSet<String>();
+            for (CloudRoutes.RemoteTask t : routes.remoteTasks()) remote.add(t.key);
+            for (CloudWire.Route r : routes.all()) for (CloudWire.RouteTask t : r.tasks) remote.add(t.key());
+            for (String key : mirrorStore.keys()) {
+                if (!follow.contains(key) && !committed.containsKey(key) && !remote.contains(key) && !mirrors.containsKey(key) && routes.isLoaded()) mirrorStore.remove(key);
+            }
+        }
         // Android commits only in the background, when the service no longer keeps the page running.
         long now = SystemClock.elapsedRealtime();
         boolean foreground = backgroundSince < 0 && !ApplicationLoader.mainInterfacePaused;
@@ -523,7 +553,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
             Object[] v = views.get(key);
             if (v != null) fenceView(key, (WebView) v[0], "commit");
             CloudSyncState.Mirror m = s.mirror(key);
-            if (m != null) mirrors.put(key, m);
+            if (m != null) keepMirror(key, m);
         }
         Map<String, List<CloudWire.CommitTask>> body = new LinkedHashMap<String, List<CloudWire.CommitTask>>();
         for (Map.Entry<String, List<AgentSession.CloudFacts>> e : sites.entrySet()) {
@@ -570,6 +600,12 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         // The final storage delta, if time allows (the page's script still runs; only its network is fenced).
         for (String key : keys) if (committed.containsKey(key)) s.syncNow(key, true, 3_000);
         session.cloudChanged();
+    }
+
+    /** The page left the phone (committed, or the cloud took it): its base kept for the take-back, also on disk. */
+    private void keepMirror(String key, CloudSyncState.Mirror m) {
+        mirrors.put(key, m);
+        mirrorStore.put(key, m);
     }
 
     private void fenceView(String key, WebView w, String why) {
@@ -769,6 +805,8 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
                 continue;
             }
             CloudSyncState.Mirror mirror = mirrors.remove(key);
+            if (mirror == null) mirror = mirrorStore.get(key); // after a process death
+            mirrorStore.remove(key);
             if (mailbox != null) {
                 Set<String> hosts = new HashSet<String>();
                 if (mirror != null) hosts.addAll(mirror.hosts);
@@ -786,7 +824,11 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
                 });
                 note("bring back " + key + ": no mailbox; reopened at its address");
             }
-            if (t.handover != null) note("bring back " + key + ": the bot handed over in the cloud (" + (t.handover.message != null ? "with a message" : "no message") + ")");
+            if (t.handover != null && t.handover.id != null && !t.handover.id.isEmpty()) {
+                // A hand-over still open in the cloud: its card on the restored page; Done / I can't / Stop end it.
+                boolean shown = session.cloudHandOver(key, t.handover.id, t.botName, t.channel, t.handover.message);
+                note("bring back " + key + ": the bot's hand-over from the cloud " + (shown ? "shown" : "not shown (no page)"));
+            }
         }
         if (mailbox != null) s.ackMailbox(site, mailbox.epoch);
         session.cloudChanged();
@@ -1008,6 +1050,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
                 x.add("kept", k);
                 x.add("heldLast", CloudJson.array(heldLast));
                 x.add("endedInBackground", CloudJson.array(endedInBackground));
+                x.add("mirrorsOnDisk", CloudJson.array(mirrorStore.keys()));
                 x.addProperty("commits", commits);
                 x.addProperty("bringBacks", bringBacks);
                 x.addProperty("unfences", unfences);

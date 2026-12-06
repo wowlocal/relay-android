@@ -76,6 +76,10 @@ public class CloudWireTest {
         assertEquals(CloudWire.RouteState.COMMITTED, CloudWire.decodeRouteEnvelope(s).state);
         List<CloudWire.Route> list = CloudWire.decodeRoutes("{\"routes\":[{\"site\":\"a.com\",\"state\":\"phone\",\"refused\":\"you keep a.com on the phone\"}]}");
         assertEquals("you keep a.com on the phone", list.get(0).refused);
+        CloudWire.Route back = CloudWire.decodeRouteEnvelope(CloudJson.parseObject("{\"route\":{\"site\":\"a.com\",\"state\":\"phone\",\"device\":\"d1\",\"epoch\":9,\"reason\":\"refused\",\"failed\":\"refused\"}}"));
+        assertEquals("refused", back.reason);
+        assertTrue(back.siteRefusedCloud());
+        assertFalse(list.get(0).siteRefusedCloud());
         assertTrue(list.get(0).heldBy("anything"));
         assertEquals("v2/cloud/routes?device_id=a%20b", CloudWire.routesPath("a b"));
         assertEquals(Collections.singletonList("bot1"), CloudWire.decodeAskNext("{\"routes\":[],\"ask_next\":[\"bot1\"]}"));

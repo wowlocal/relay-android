@@ -52,8 +52,22 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
   Use here"); Use here (`relaycloud://use-here`) un-fences or brings the site back, then loads the address.
   `relay.fetch` and `relay.browse` are not gated yet.
 - **Watch** shows the cloud's last frame (`/v1/frames/…`), refreshed every 2 s, with Bring back and Stop.
-- **The take-back's base** (the mirror) is in memory: after a process death the merge has no base (both sides count as
-  changed: the cloud's value wins on a conflict), and the import filter knows only the site.
+- **The take-back's base** (the mirror: the last-synced hashes and the hosts seen) is kept on disk per account, in the
+  account's kv `cloud_mirrors` (`CloudMirrorStore`, deleted at logout): saved every 10 s for the followed pages and when
+  a page leaves the phone, restored at startup, dropped with its page. **Hashes only**: cookie values are hashed in the
+  base too (`Mirror.cookieValues`), and the cookie merge compares `hash(phone)` / `hash(cloud)` against it, so no cookie
+  or storage value is ever written to disk.
+- **A site that refused the cloud** is read from the route's `failed` code (relay-cloud-wire.md, "What a device reads
+  on a route"): a change to `phone` with `failed: refused` puts the site in the 24-hour kept-on-phone memory (account
+  kv `cloud_refusals`); `cloud_full` and `cloud_restarted` are transient, and the top-level `refused` (the commit's
+  answer, cleared by the plugin on the next change) is never read as a cloud refusal.
+- **A hand-over made in the cloud**: when a site comes back and its route task carries `handover {id, message, index}`,
+  the restored page gets the request card and a person-wait under that `id` (`AgentSession.cloudHandOver`); Done, I
+  can't and Stop end it with `POST /v2/handovers/{id}/end`, which also clears it from the route. The pointed element
+  (`index`) is not ringed yet (the restored page has no snapshot of the cloud's indexes).
+- **`hide_at`** is the commit time on Android (after the service's cap), and the 10 s takeover minimum counts from it.
+- **Known limit: cookies are read per URL.** WebView cannot list its jar, so a cookie of a host no longer "in play" is
+  not seen, and its deletion is not synced.
 
 ## DEBUG remote (`org.relaychat.DEBUG_AGENT`)
 
@@ -64,8 +78,9 @@ cloud one back), `cloud-fence on=1|0` (the local fence only), `cloud-settings [e
 ## Tests
 
 `cd relay-agent && ./gradlew test` (or `tools/relay-agent-check.sh --jvm`): `cloud/*Test` (site, cookies, merges, sync
-state, routes, policy, wire) and `CloudSessionTest` (remote rows and permission, commit's released/interrupted and the
-claim fence, `routed_elsewhere` re-acceptance, takeover and Bring back through the cap).
+state, routes, policy incl. the `failed: refused` memory, wire, the mirror store's round trip with no value on disk) and
+`CloudSessionTest` (remote rows and permission, commit's released/interrupted and the claim fence, `routed_elsewhere`
+re-acceptance, takeover and Bring back through the cap, a cloud hand-over's card and its end on the plugin).
 
 Unverified (device, service): every WebView path (getCookieInfo's line format, the 204 fence, hooks at document
 start, the blank-document restore with `loadDataWithBaseURL`), the commit timing with the service's cap, the socket

@@ -3,6 +3,7 @@ package org.relaychat.agent.cloud;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -108,6 +109,28 @@ public class CloudPolicyTest {
         assertEquals(CloudPolicy.SocketAction.CHECK_ROUTES, CloudPolicy.socketAction(0, 10_000, true, true, false));
         assertEquals(CloudPolicy.SocketAction.NONE, CloudPolicy.socketAction(0, 10_000, true, true, true));
         assertEquals(CloudPolicy.SocketAction.NONE, CloudPolicy.socketAction(0, 10_000, true, false, true));
+    }
+
+    @Test
+    public void onlyFailedRefusedOnAPhoneRouteIsRemembered() {
+        CloudPolicy.Refusals r = new CloudPolicy.Refusals();
+        // The service ended the move: the site would not continue in the cloud.
+        assertTrue(r.noteRoute(CloudWire.Route.decode(CloudJson.parseObject("{\"site\":\"bank.example\",\"state\":\"phone\",\"epoch\":4,\"reason\":\"refused\",\"failed\":\"refused\"}")), NOW));
+        assertEquals(NOW, r.refusedAt("bank.example", NOW));
+        // Transient failures: the next hide may try again.
+        assertFalse(r.noteRoute(CloudWire.Route.decode(CloudJson.parseObject("{\"site\":\"full.example\",\"state\":\"phone\",\"epoch\":4,\"failed\":\"cloud_full\"}")), NOW));
+        assertFalse(r.noteRoute(CloudWire.Route.decode(CloudJson.parseObject("{\"site\":\"restart.example\",\"state\":\"phone\",\"epoch\":4,\"failed\":\"cloud_restarted\"}")), NOW));
+        // The commit's top-level refused (not committable) is not a cloud refusal.
+        assertFalse(r.noteRoute(CloudWire.Route.decode(CloudJson.parseObject("{\"site\":\"kept.example\",\"state\":\"phone\",\"epoch\":4,\"refused\":\"kept_on_phone\"}")), NOW));
+        // failed on a route that is not phone (a stale event shape): ignored.
+        assertFalse(r.noteRoute(CloudWire.Route.decode(CloudJson.parseObject("{\"site\":\"x.example\",\"state\":\"cloud\",\"epoch\":4,\"failed\":\"refused\"}")), NOW));
+        assertEquals(-1, r.refusedAt("full.example", NOW));
+        assertEquals(-1, r.refusedAt("kept.example", NOW));
+        // The committable rule then keeps the site on the phone for 24 hours.
+        CloudPolicy.PageFacts f = ok();
+        f.site = "bank.example";
+        f.refusedAt = r.refusedAt("bank.example", NOW + 1000);
+        assertEquals("the site wouldn't continue in the cloud", CloudPolicy.keptReason(f, NOW + 1000));
     }
 
     @Test

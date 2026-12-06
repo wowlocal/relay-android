@@ -172,6 +172,40 @@ public class CloudSessionTest {
     }
 
     @Test
+    public void aHandOverMadeInTheCloudIsShownAfterBringBackAndEndedOnThePlugin() {
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        String[] why = new String[1];
+        AgentHost.BrowserPage back = d.session.cloudAdopt(FakePlugin.BOT, "flights", "flights", "Vitalik", FakePlugin.CHANNEL, "about:blank", why);
+        assertNotNull(why[0], back);
+        assertTrue(d.session.cloudHandOver(FakePlugin.BOT + "/flights", "ho-cloud-1", "Vitalik", FakePlugin.CHANNEL, "Sign in to the airline"));
+        assertNotNull("the request card is on the restored page", d.ui.card);
+        assertEquals("Sign in to the airline", d.ui.card.message);
+        assertTrue(d.ui.card.declinable);
+        JsonObject row = null;
+        for (com.google.gson.JsonElement e : d.session.debugState().getAsJsonArray("tasks")) {
+            if (e.getAsJsonObject().get("key").getAsString().equals(FakePlugin.BOT + "/flights")) row = e.getAsJsonObject();
+        }
+        assertNotNull(row);
+        assertEquals("ho-cloud-1", row.get("handOverId").getAsString());
+        assertTrue(row.get("personHas").getAsBoolean());
+        // The same hand-over again (a route event repeats it): no second card.
+        assertTrue(d.session.cloudHandOver(FakePlugin.BOT + "/flights", "ho-cloud-1", "Vitalik", FakePlugin.CHANNEL, "Sign in to the airline"));
+        // Done ends it on the plugin, as a hand-over made on the phone.
+        assertTrue(d.session.finishHandOver(FakePlugin.BOT + "/flights"));
+        final FakePlugin p = plugin;
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return "done".equals(p.handoverEnds.get("ho-cloud-1"));
+            }
+        }, 5_000));
+        assertNull(d.ui.card);
+        // A task with no page here gets no card.
+        assertFalse(d.session.cloudHandOver(FakePlugin.BOT + "/other", "ho-cloud-2", "Vitalik", FakePlugin.CHANNEL, null));
+    }
+
+    @Test
     public void takeoverClosesThePhonesCopyAndBringBackGoesThroughTheCap() {
         FakePlugin plugin = new FakePlugin();
         final Fakes.Device d = device(plugin);
