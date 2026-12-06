@@ -13941,6 +13941,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             return (int) (windowInsetsStateHolder.getAnimatedMaxBottomInset() + dp(9) + chatInputViewsContainer.getInputBubbleHeight() + dp(7) + dp(2));
         } else if (communityId != 0) {
             return navigationBarHeight + dp(12 + 48 + 12);
+        } else if (hasMainTabs && floatingButton3 != null) {
+            // Relay (nav): the last row clears the new-chat button too (48 dp, 14 dp over the tab bar), not only the bar.
+            return navigationBarHeight + Math.max(additionNavigationBarHeight, additionFloatingButtonOffset + dp(14 + 48 + 8));
         } else {
             return navigationBarHeight + additionNavigationBarHeight;
         }

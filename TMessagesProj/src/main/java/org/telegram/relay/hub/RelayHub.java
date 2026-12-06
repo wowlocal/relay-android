@@ -129,6 +129,13 @@ public final class RelayHub {
             in.verdicts = ra.engine.evaluate(targets, "hub");
             in.scenes = ra.engine.activeScenes();
             org.relaychat.agent.hub.HubComposer.Plan p = org.relaychat.agent.hub.HubComposer.compose(in);
+            // "back …" of Hidden for now: when each hidden tile really returns (SPEC §5, as iOS and the Apps tab).
+            java.util.Map<String, Long> back = new java.util.HashMap<>();
+            for (org.relaychat.agent.hub.HubComposer.Hidden h : p.hidden) {
+                Long at = ra.engine.backAt(targets, target(h.widget).key, "hub", h.until, now);
+                if (at != null) back.put(h.widget.id, at);
+            }
+            hiddenBack = back;
             plan = p;
             lastComposeReason = reason;
             notifyChanged(account);
@@ -140,6 +147,12 @@ public final class RelayHub {
     }
 
     volatile String lastComposeReason = "";
+    private volatile java.util.Map<String, Long> hiddenBack = java.util.Collections.emptyMap();
+
+    /** When a hidden widget really comes back (the last composition), or null: no time brings it back. */
+    public Long backAt(String widgetId) {
+        return hiddenBack.get(widgetId);
+    }
 
     /** Debug remote (lane): compose now. */
     public org.relaychat.agent.hub.HubComposer.Plan debugComposeNow(String reason) {

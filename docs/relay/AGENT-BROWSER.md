@@ -3211,3 +3211,14 @@ Android Hub, with the engine of the relevance work (relay-agent `relevance`).
 - Progress tile at size s, as iOS: the current step (or the percent) with the eta at its right, the dots or the bar,
   then the caption on one line (before, s drew only the step label, so a bot's "1 stop away" / "About 15 min" update
   was invisible).
+- iOS parity (Fable's comparison): a tile without a template (raw html) draws its title and up to two scalar fields of
+  its data (`HubTemplate.facts`: value/text/caption/status/state/eta first without their key, then "key: value", one
+  level down, ms times as HH:mm); uniform glass with the tone as a small dot by the title; the bot's avatar bottom right;
+  Always Show is `PinMark` (Material push_pin, white on a dark translucent disc, top-trailing, so it does not cover the
+  widgets' titles; the Apps tiles draw the same). The panel has no title row: footer rows "N more", "N hidden for now ›" (accent), "1 bot muted · Unmute",
+  "Smart Hub: On/Off"; "Nothing here yet…" only when there is no widget at all. The tile menu's title line is
+  "<widget> · <bot>" (+ "Shown: <reason>"), Hide for Now and Size are submenus with a chevron, Show Less and Size have
+  their own icons. Hidden rows say "back …" by the shared rule (`RelevanceEngine.backAt` on the lane, `RelevanceBack.label`).
+  The hint's label is the title's subtitle (under "Relay"). Arrival dots: a widget that arrived while
+  open, or one the last open did not show (none on a first open); the shown tiles are recorded at each adoption (iOS
+  noteShown), not only at a clean close.

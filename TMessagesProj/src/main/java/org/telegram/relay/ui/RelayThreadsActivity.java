@@ -84,7 +84,7 @@ public class RelayThreadsActivity extends BaseFragment implements RelayThreads.L
     /** Nav: the Activity tab hosting this page as its Threads segment (null: the page on its own). */
     private org.telegram.relay.nav.RelayActivityTab activityHost;
     private FrameLayout stripBox;
-    private View teamItem;
+    private org.telegram.ui.ActionBar.SimpleActionBarMenuItem teamItem;
     private static final int TEAM_ITEM = 31;
 
     public RelayThreadsActivity(Bundle args) {
@@ -164,10 +164,18 @@ public class RelayThreadsActivity extends BaseFragment implements RelayThreads.L
             }
         });
         if (activityHost != null) {
-            // Nav (Activity tab §2): the team switch is a menu button in the header, for any team count.
-            teamItem = simpleActionBar.createMenu().addItem(TEAM_ITEM, R.drawable.msg_groups);
+            // Nav (Activity tab §2): the team switch is a text button in the header with the selected team's name
+            // (iOS: "Engineering" at the right of "Activity"), for any team count; it opens the team menu.
+            teamItem = simpleActionBar.createMenu().addItem(TEAM_ITEM, "");
             teamItem.setContentDescription(LocaleController.getString(R.string.RelayActivityTeam));
             teamItem.setVisibility(View.GONE);
+            android.widget.TextView label = teamItem.getTextView();
+            if (label != null) {
+                label.setSingleLine(true);
+                label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                label.setMaxWidth(dp(140));
+                label.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourceProvider));
+            }
         }
 
         contentView = new SizeNotifierFrameLayout(context);
@@ -338,10 +346,23 @@ public class RelayThreadsActivity extends BaseFragment implements RelayThreads.L
         }
         tabsView.finishAddingTabs();
         tabsContainer.setVisibility(tabsVisible() ? View.VISIBLE : View.GONE);
-        if (teamItem != null) {
-            teamItem.setVisibility(teams.isEmpty() ? View.GONE : View.VISIBLE);
-        }
+        updateTeamItem();
         updateLayoutParams();
+    }
+
+    /** Nav (Activity tab): the header's team button shows the selected team's name. */
+    private void updateTeamItem() {
+        if (teamItem == null) {
+            return;
+        }
+        int index = indexOfTeam(teamId);
+        String name = index >= 0 ? teams.get(index).title : null;
+        teamItem.setVisibility(teams.isEmpty() || name == null ? View.GONE : View.VISIBLE);
+        if (name != null) {
+            teamItem.setText(name);
+            teamItem.setContentDescription(LocaleController.getString(R.string.RelayActivityTeam) + ", " + name);
+            teamItem.requestLayout();
+        }
     }
 
     /** Nav (Activity tab): the team switch's menu: the account's teams, the selected one checked. */
@@ -384,6 +405,7 @@ public class RelayThreadsActivity extends BaseFragment implements RelayThreads.L
             return;
         }
         teamId = id;
+        updateTeamItem();
         rows.clear();
         loaded = false;
         adapter.notifyDataSetChanged();

@@ -99,6 +99,9 @@ public class RelayHubTileView extends View {
 
     private boolean pinned;
     private boolean entered;
+    /** The right edge of a line near the bottom (the avatar sits in the bottom right corner). */
+    private float bottomRight;
+    private java.util.List<HubTemplate.Fact> facts = java.util.Collections.emptyList();
 
     /** Always Show (a pin): a small pin glyph in the corner (relevance §5.2). */
     public void setPinned(boolean pinned) {
@@ -123,6 +126,7 @@ public class RelayHubTileView extends View {
     public void bind(HubLayout.Tile tile) {
         this.tile = tile;
         this.model = HubTemplate.of(tile.widget);
+        this.facts = model.kind == HubTemplate.Kind.TITLE ? HubTemplate.facts(tile.widget, 2) : java.util.Collections.<HubTemplate.Fact>emptyList();
         HubWidget w = tile.widget;
         long tl = RelayHub.botTlId(account, w.bot);
         TLRPC.User user = tl != 0 ? MessagesController.getInstance(account).getUser(tl) : null;
@@ -136,6 +140,7 @@ public class RelayHubTileView extends View {
         StringBuilder d = new StringBuilder(model.title != null ? model.title : w.title);
         if (model.kind == HubTemplate.Kind.STAT && model.value != null) d.append(", ").append(model.value).append(model.unit != null ? " " + model.unit : "");
         if (model.kind == HubTemplate.Kind.PROGRESS && model.percent != null) d.append(", ").append(Math.round(model.percent)).append("%");
+        for (HubTemplate.Fact f : facts) d.append(", ").append(f);
         d.append(", from ").append(w.botName());
         if (tile.stale) d.append(", not updated recently");
         setContentDescription(d);
@@ -233,36 +238,45 @@ public class RelayHubTileView extends View {
         int accent = Theme.getColor(Theme.key_featuredStickers_addButton);
         int tone = toneColor(model.tone, accent);
         rect.set(dp(1), dp(1), getWidth() - dp(1), getHeight() - dp(1));
+        // Uniform glass (as iOS): the tone is a small dot by the title, not a tint.
         card.setColor(ColorUtils.blendARGB(bg, dark ? 0xFFFFFFFF : 0xFF000000, dark ? 0.08f : 0.035f));
         canvas.drawRoundRect(rect, dp(20), dp(20), card);
         stroke.setColor(dark ? 0x22FFFFFF : 0x14000000);
         canvas.drawRoundRect(rect, dp(20), dp(20), stroke);
-        if (model.tone != null && model.tone != HubTemplate.Tone.NEUTRAL) {
-            fill.setColor(Theme.multAlpha(tone, 0.10f));
-            canvas.drawRoundRect(rect, dp(20), dp(20), fill);
-        }
         float pad = dp(14);
         float left = pad;
         float right = getWidth() - pad;
-        // The bot's avatar (the top right corner).
+        // The bot's avatar: the bottom right corner (as iOS); lines near the bottom stop before it.
         int a = dp(18);
-        avatar.setImageCoords(right - a, pad - dp(2), a, a);
+        avatar.setImageCoords(getWidth() - dp(8) - a, getHeight() - dp(8) - a, a, a);
         avatar.draw(canvas);
+        bottomRight = getWidth() - dp(8) - a - dp(6);
+        float titleBase = pad + dp(10);
+        float titleLeft = left;
+        float titleRight = right;
         if (pinned) {
-            smallPaint.setColor(accent);
-            canvas.drawText("📌", right - a - dp(18), pad + dp(12), smallPaint);
+            // Always Show: one monochrome pin on a small dark disc, top-trailing (Hub and Apps tiles alike; at
+            // top-leading it covered the widgets' own titles).
+            float r = dp(8);
+            org.relaychat.agent.android.apps.PinMark.draw(canvas, right - r + dp(2), titleBase - dp(4.5f), r);
+            titleRight = right - r * 2 - dp(3);
         }
         if (entered) {
+            // Entered since the last open: a small accent dot, top-leading.
             fill.setColor(accent);
-            canvas.drawCircle(dp(8), dp(8), dp(3.5f), fill);
+            canvas.drawCircle(dp(9), dp(9), dp(3.5f), fill);
         }
-        float titleRight = right - a - dp(6);
         String size = tile.size;
         HubTemplate.Plan plan = model.plan(size);
         titlePaint.setColor(secondary);
         String title = model.title != null ? model.title : tile.widget.title;
-        float titleBase = pad + dp(10);
-        canvas.drawText(ellipsize(title, titlePaint, titleRight - left), left, titleBase, titlePaint);
+        boolean toned = model.tone != null && model.tone != HubTemplate.Tone.NEUTRAL;
+        String t = ellipsize(title, titlePaint, titleRight - titleLeft - (toned ? dp(12) : 0));
+        canvas.drawText(t, titleLeft, titleBase, titlePaint);
+        if (toned) {
+            fill.setColor(tone);
+            canvas.drawCircle(titleLeft + titlePaint.measureText(t) + dp(7), titleBase - dp(4.5f), dp(3.5f), fill);
+        }
         switch (model.kind) {
             case STAT:
                 drawStat(canvas, plan, left, right, titleBase, text, secondary, tone);
@@ -271,10 +285,12 @@ public class RelayHubTileView extends View {
                 drawProgress(canvas, plan, left, right, titleBase, text, secondary, tone, accent);
                 break;
             case LIST:
-                drawList(canvas, plan, left, right, titleBase, text, secondary);
+                drawList(canvas, plan, left, Math.min(right, bottomRight), titleBase, text, secondary);
                 break;
             default:
-                // A title-only tile (raw html without a template: Android has no widget runtime here).
+                // No template (raw html: Android has no widget runtime in the Hub): the title and up to two scalar
+                // fields of the data, so the tile is not an empty box.
+                drawFacts(canvas, left, right, titleBase, text, secondary);
                 break;
         }
         canvas.restore();
@@ -285,12 +301,40 @@ public class RelayHubTileView extends View {
         return TextUtils.ellipsize(s, p, Math.max(0, width), TextUtils.TruncateAt.END).toString();
     }
 
+    private void drawFacts(Canvas canvas, float left, float right, float titleBase, int text, int secondary) {
+        if (facts.isEmpty()) return;
+        // The first: the value line (the template typography); the second: a caption line, before the avatar.
+        HubTemplate.Fact first = facts.get(0);
+        float base = titleBase + dp(30);
+        if (first.key == null) {
+            valuePaint.setTextSize(dp(20));
+            valuePaint.setColor(text);
+            canvas.drawText(ellipsize(first.value, valuePaint, right - left), left, base, valuePaint);
+            valuePaint.setTextSize(dp(26));
+        } else {
+            smallPaint.setColor(secondary);
+            String k = first.key + "  ";
+            float kw = Math.min(smallPaint.measureText(k), (right - left) * 0.5f);
+            canvas.drawText(ellipsize(k, smallPaint, kw), left, base, smallPaint);
+            unitPaint.setTextSize(dp(17));
+            unitPaint.setColor(text);
+            canvas.drawText(ellipsize(first.value, unitPaint, right - left - kw), left + kw, base, unitPaint);
+            unitPaint.setTextSize(dp(14));
+        }
+        if (facts.size() > 1) {
+            smallPaint.setTextSize(dp(13));
+            smallPaint.setColor(secondary);
+            canvas.drawText(ellipsize(facts.get(1).toString(), smallPaint, bottomRight - left), left, base + dp(20), smallPaint);
+            smallPaint.setTextSize(dp(12));
+        }
+    }
+
     private void drawStat(Canvas canvas, HubTemplate.Plan plan, float left, float right, float titleBase, int text, int secondary, int tone) {
         float valueBase = titleBase + dp(34);
         float sparkLeft = right;
         if (plan.showSpark && model.spark.length >= 2) {
             sparkLeft = right - Math.min(dp(120), (right - left) * 0.38f);
-            drawSpark(canvas, sparkLeft + dp(8), titleBase + dp(12), right, getHeight() - dp(16), tone);
+            drawSpark(canvas, sparkLeft + dp(8), titleBase + dp(10), right, getHeight() - dp(32), tone); // above the avatar
         }
         valuePaint.setColor(text);
         String value = model.value != null ? model.value : "–";
@@ -309,16 +353,17 @@ public class RelayHubTileView extends View {
             String arrow = "up".equals(model.trend) ? "▲ " : "down".equals(model.trend) ? "▼ " : "";
             int c = "up".equals(model.trend) ? 0xFF34C759 : "down".equals(model.trend) ? 0xFFFF3B30 : secondary;
             smallPaint.setColor(c);
-            String d = ellipsize(arrow + model.delta, smallPaint, sparkLeft - left);
+            float lineRight = Math.min(sparkLeft, bottomRight);
+            String d = ellipsize(arrow + model.delta, smallPaint, lineRight - left);
             canvas.drawText(d, left, lineBase, smallPaint);
             if (plan.showCaption && model.caption != null) {
                 float dx = left + smallPaint.measureText(d) + dp(6);
                 smallPaint.setColor(secondary);
-                canvas.drawText(ellipsize(model.caption, smallPaint, sparkLeft - dx - dp(4)), dx, lineBase, smallPaint);
+                canvas.drawText(ellipsize(model.caption, smallPaint, lineRight - dx - dp(4)), dx, lineBase, smallPaint);
             }
         } else if (plan.showCaption && model.caption != null) {
             smallPaint.setColor(secondary);
-            canvas.drawText(ellipsize(model.caption, smallPaint, sparkLeft - left - dp(4)), left, lineBase, smallPaint);
+            canvas.drawText(ellipsize(model.caption, smallPaint, Math.min(sparkLeft, bottomRight) - left - dp(4)), left, lineBase, smallPaint);
         }
     }
 
@@ -375,6 +420,8 @@ public class RelayHubTileView extends View {
         // The line under the bar (as iOS): the current step's label (or the percent) with the eta at its right when
         // it fits, then the caption on one line.
         float base = y + dp(caption != null ? 23 : 26);
+        // Without a caption the step line is the last one: it stops before the avatar.
+        if (caption == null) right = bottomRight;
         valuePaint.setTextSize(dp(caption != null ? 16 : 17));
         valuePaint.setColor(text);
         smallPaint.setTextSize(dp(12));
@@ -404,7 +451,7 @@ public class RelayHubTileView extends View {
         valuePaint.setTextSize(dp(26));
         if (caption != null) {
             smallPaint.setColor(secondary);
-            canvas.drawText(ellipsize(caption, smallPaint, right - left), left, base + dp(17), smallPaint);
+            canvas.drawText(ellipsize(caption, smallPaint, bottomRight - left), left, base + dp(17), smallPaint);
         }
     }
 

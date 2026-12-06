@@ -43,10 +43,11 @@ public class RelayHubHint extends View implements RelayHub.Listener {
     private int count;
     private boolean unseen;
     private List<String> shownBots = new ArrayList<>();
-    /** The short label of a needs-you tile (priority 90 or more; relevance §2.6), drawn after the avatars. */
+    /** The short label of a needs-you tile (priority 90 or more; relevance §2.6): the title's subtitle (as iOS). */
     private String label;
     private final android.text.TextPaint labelPaint = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private static final int LABEL_MAX_DP = 150;
+    private static final int LABEL_MAX_DP = 220;
+    private String shownSubtitle;
 
     private RelayHubHint(Context context, BaseFragment fragment, ActionBar actionBar) {
         super(context);
@@ -126,8 +127,16 @@ public class RelayHubHint extends View implements RelayHub.Listener {
         String l = show ? RelayHub.hintLabel(account) : null;
         label = l != null && !l.isEmpty() ? android.text.TextUtils.ellipsize(l, labelPaint, dp(LABEL_MAX_DP), android.text.TextUtils.TruncateAt.END).toString() : null;
         boolean visible = show && count > 0;
+        if (!visible) label = null;
+        // The label goes under the title (as iOS), in the accent: the action bar's subtitle, moved right with the title.
+        if (!android.text.TextUtils.equals(label, shownSubtitle)) {
+            shownSubtitle = label;
+            if (label != null) actionBar.setSubtitleColor(Theme.getColor(Theme.key_featuredStickers_addButton));
+            actionBar.setSubtitle(label);
+        }
         android.view.ViewGroup.LayoutParams lp = getLayoutParams();
         if (lp != null) {
+            // The touch area: the avatars, and the label under the title (a tap on it opens the Hub too).
             int w = dp(AVATAR_DP + STEP_DP * 2 + 14) + (label != null ? Math.round(labelPaint.measureText(label)) + dp(8) : 0);
             if (lp.width != w) {
                 lp.width = w;
@@ -143,7 +152,7 @@ public class RelayHubHint extends View implements RelayHub.Listener {
 
     private int width() {
         if (count <= 0) return 0;
-        return dp(AVATAR_DP + STEP_DP * (count - 1) + 10) + (label != null ? Math.round(labelPaint.measureText(label)) + dp(8) : 0);
+        return dp(AVATAR_DP + STEP_DP * (count - 1) + 10);
     }
 
     /** The hint sits where the title starts; the title moves right by the hint's width. */
@@ -152,6 +161,8 @@ public class RelayHubHint extends View implements RelayHub.Listener {
         if (title == null) return;
         int w = getVisibility() == VISIBLE ? width() : 0;
         title.setTranslationX(w);
+        View sub = actionBar.getSubtitleTextView();
+        if (sub != null) sub.setTranslationX(w);
         setTranslationX(title.getLeft());
     }
 
@@ -172,12 +183,6 @@ public class RelayHubHint extends View implements RelayHub.Listener {
             ImageReceiver r = avatars.get(i);
             r.setImageCoords(x, cy - s / 2f, s, s);
             r.draw(canvas);
-        }
-        if (label != null && count > 0) {
-            labelPaint.setColor(Theme.getColor(Theme.key_featuredStickers_addButton));
-            float x = dp(STEP_DP) * (count - 1) + s + dp(6);
-            Paint.FontMetrics fm = labelPaint.getFontMetrics();
-            canvas.drawText(label, x, cy - (fm.ascent + fm.descent) / 2f, labelPaint);
         }
         if (unseen && count > 0) {
             dot.setColor(Theme.getColor(Theme.key_chats_unreadCounter));

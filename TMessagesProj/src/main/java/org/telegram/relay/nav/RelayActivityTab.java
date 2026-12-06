@@ -255,6 +255,16 @@ public class RelayActivityTab extends BaseFragment implements MainTabsActivity.T
         return false;
     }
 
+    /**
+     * No header of its own: each segment page draws its own ("Activity" and the team switch). The default
+     * {@link org.telegram.ui.ActionBar.ActionBar} was added over the page by the tab pager and covered that header
+     * with a blank band.
+     */
+    @Override
+    public org.telegram.ui.ActionBar.ActionBar createActionBar(Context context) {
+        return null;
+    }
+
     private BaseFragment makePage(String id) {
         Bundle args = new Bundle();
         args.putBoolean("hasMainTabs", true);

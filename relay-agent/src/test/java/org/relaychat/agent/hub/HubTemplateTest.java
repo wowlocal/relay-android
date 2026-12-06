@@ -310,4 +310,26 @@ public class HubTemplateTest {
         assertEquals(HubTemplate.Tone.INFO, HubTemplate.Tone.of(" info "));
         assertEquals(HubTemplate.Tone.NEUTRAL, HubTemplate.Tone.of("pink"));
     }
+
+    // MARK: facts (raw html, no template)
+
+    static HubWidget raw(String data) {
+        JsonObject v = FakeHubPlugin.view("bot", "w", "Notes", 1);
+        v.add("data", JsonParser.parseString(data));
+        return HubWidget.fromJson(v);
+    }
+
+    @Test
+    public void factsPreferTheValueKeys() {
+        assertEquals("[Call the plumber]", HubTemplate.facts(raw("{\"text\":\"Call the plumber\"}"), 2).toString());
+        // Preferred keys first (without their key), then the others as "key: value"; one level down counts.
+        assertEquals("[needs_you, done: 3]", HubTemplate.facts(raw("{\"task\":{\"done\":3,\"state\":\"needs_you\"}}"), 2).toString());
+        assertEquals("[rain 3h: 0.7]", HubTemplate.facts(raw("{\"weather\":{\"rain_3h\":0.7}}"), 2).toString());
+        assertEquals("[24]", HubTemplate.facts(raw("{\"eta\":24}"), 2).toString());
+        assertEquals("[glasses: 2, cold: yes]", HubTemplate.facts(raw("{\"glasses\":2,\"cold\":true,\"tone\":\"ok\",\"x\":1}"), 2).toString());
+        // The tile's title is not repeated; nothing scalar, nothing shown.
+        assertEquals("[Design review]", HubTemplate.facts(raw("{\"title\":\"Notes\",\"next\":{\"title\":\"Design review\"}}"), 1).toString());
+        assertTrue(HubTemplate.facts(raw("{\"list\":[1,2],\"deep\":{\"deeper\":{\"x\":1}}}"), 2).isEmpty());
+        assertTrue(HubTemplate.facts(raw("[1,2]"), 2).isEmpty());
+    }
 }

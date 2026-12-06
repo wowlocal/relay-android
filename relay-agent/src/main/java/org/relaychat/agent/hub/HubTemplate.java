@@ -367,4 +367,86 @@ public final class HubTemplate {
         if (b == null) return a;
         return a + " · " + b;
     }
+
+    // MARK: facts (a tile without a template)
+
+    /** One line of a tile without a template: {@code key} is null for a preferred key (the value says it all). */
+    public static final class Fact {
+        public final String key;
+        public final String value;
+
+        Fact(String key, String value) {
+            this.key = key;
+            this.value = value;
+        }
+
+        @Override
+        public String toString() {
+            return key != null ? key + ": " + value : value;
+        }
+    }
+
+    private static final String[] PREFERRED = {"value", "text", "caption", "status", "state", "eta", "summary", "message", "title"};
+
+    /**
+     * Up to {@code max} scalar fields of a widget's data for a tile that has no template (raw html: Android has no
+     * widget runtime in the Hub), so the tile is not an empty box. Scalars of the data object and of the objects in it
+     * (one level down) count, in their order; the preferred keys come first ({@code value, text, caption, status, state,
+     * eta, …}, shown without their key), then the first other scalars as "key: value". A value equal to the tile's title
+     * is skipped. Times in ms (keys like start, end, at, time) show as HH:mm.
+     */
+    public static List<Fact> facts(HubWidget w, int max) {
+        List<Fact> out = new ArrayList<Fact>();
+        JsonElement data = w.fields != null ? w.fields : w.data;
+        if (data == null || !data.isJsonObject() || max <= 0) return out;
+        List<String[]> scalars = new ArrayList<String[]>();
+        collect(data.getAsJsonObject(), 0, scalars);
+        String title = w.title != null ? w.title.trim() : "";
+        List<String[]> left = new ArrayList<String[]>();
+        for (String[] s : scalars) {
+            if (!s[1].equalsIgnoreCase(title)) left.add(s);
+        }
+        for (String key : PREFERRED) {
+            for (int i = 0; i < left.size() && out.size() < max; i++) {
+                if (left.get(i)[0].equalsIgnoreCase(key)) {
+                    out.add(new Fact(null, left.remove(i)[1]));
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i < left.size() && out.size() < max; i++) {
+            if ("tone".equals(left.get(i)[0])) continue;
+            out.add(new Fact(left.get(i)[0].replace('_', ' '), left.get(i)[1]));
+        }
+        return out;
+    }
+
+    private static void collect(JsonObject o, int depth, List<String[]> out) {
+        for (java.util.Map.Entry<String, JsonElement> e : o.entrySet()) {
+            JsonElement v = e.getValue();
+            if (v == null || v.isJsonNull()) continue;
+            if (v.isJsonPrimitive()) {
+                String s = scalar(e.getKey(), v.getAsJsonPrimitive());
+                if (s != null) out.add(new String[]{e.getKey(), s});
+            } else if (v.isJsonObject() && depth < 1) {
+                collect(v.getAsJsonObject(), depth + 1, out);
+            }
+        }
+    }
+
+    private static String scalar(String key, JsonPrimitive p) {
+        if (p.isBoolean()) return p.getAsBoolean() ? "yes" : "no";
+        if (p.isNumber()) {
+            double n = p.getAsDouble();
+            String k = key.toLowerCase(Locale.ROOT);
+            if (n > 1e12 && n < 1e14 && (k.endsWith("start") || k.endsWith("end") || k.endsWith("at") || k.endsWith("time") || k.endsWith("_ms"))) {
+                java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("HH:mm", Locale.getDefault());
+                return f.format(new java.util.Date((long) n));
+            }
+            return format(n);
+        }
+        String s = p.getAsString().trim();
+        if (s.isEmpty() || s.length() > 200) return null;
+        return s;
+    }
 }

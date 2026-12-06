@@ -65,6 +65,8 @@ public final class RelayAppsLauncher {
     public static final String FROM_PILL = "pill";
 
     private static ItemOptions shown;
+    /** The menus' width (the launcher, the pill's bot menu): app names and "Bot · updated 4m ago" fit. */
+    static final int MENU_MIN_WIDTH_DP = 264;
     private static String shownFrom = "";
     /** The shown menu's rows: {kind, title, app, widget} + the row's view (debug remote: real taps). */
     private static final List<Object[]> rows = new ArrayList<>();
@@ -265,13 +267,19 @@ public final class RelayAppsLauncher {
         return null;
     }
 
-    /** "updated 5 min ago" (the menu row's subtitle). */
+    /** "updated 4m ago" (the app row's subtitle, iOS's wording: {@link AppSummary#age}; "updated just now"). */
     static String updated(long atMs) {
-        long s = Math.max(0, (System.currentTimeMillis() - atMs) / 1000);
-        if (s < 60) return "updated just now";
-        if (s < 3600) return "updated " + (s / 60) + " min ago";
-        if (s < 86400) return "updated " + (s / 3600) + " h ago";
-        return "updated " + (s / 86400) + " d ago";
+        String age = AppSummary.age(atMs, System.currentTimeMillis());
+        return "now".equals(age) ? "updated just now" : "updated " + age + " ago";
+    }
+
+    /** "Widget · App", or the name once when both are the same ("Focus Timer", not "Focus Timer · Focus Timer"). */
+    static String named(String first, String second) {
+        boolean a = first != null && !first.trim().isEmpty();
+        boolean b = second != null && !second.trim().isEmpty();
+        if (!a) return b ? second : "";
+        if (!b || first.trim().equalsIgnoreCase(second.trim())) return first;
+        return first + " · " + second;
     }
 
     /** A peek is offered only for a widget whose tap opens something (its app has a page, the widget opens it). */
@@ -306,8 +314,10 @@ public final class RelayAppsLauncher {
         long at = Math.max(a.updatedAt, a.dataUpdatedAt);
         item.setTextAndIcon(name, 0, new IconDrawable(AppTileView.color(a.color, a.id), a.icon != null && !a.icon.isEmpty() ? a.icon : name.substring(0, 1).toUpperCase(java.util.Locale.ROOT)));
         item.getImageView().clearColorFilter();
-        if (at > 0) item.setSubtext(updated(at));
-        item.setMinimumWidth(dp(200));
+        String sub = at > 0 ? updated(at) : null;
+        if (!FROM_PILL.equals(from)) sub = named(a.botName(), sub);
+        if (sub != null && !sub.isEmpty()) item.setSubtext(sub);
+        item.setMinimumWidth(dp(MENU_MIN_WIDTH_DP));
         final String id = a.id;
         item.setOnClickListener(v -> {
             o.dismiss();
@@ -323,18 +333,12 @@ public final class RelayAppsLauncher {
         LinearLayout box = new LinearLayout(fragment.getParentActivity());
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(12), dp(8), dp(12), dp(4));
-        RoundedImage image = new RoundedImage(fragment.getParentActivity(), pic);
-        // The whole snapshot, scaled to fit 224 × 132 dp (a tall widget is narrower, never cropped).
-        float aspect = pic.getHeight() / (float) Math.max(1, pic.getWidth());
-        int w = dp(224);
-        int h = Math.round(w * aspect);
-        if (h > dp(132)) {
-            h = dp(132);
-            w = Math.max(dp(64), Math.round(h / aspect));
-        }
-        h = Math.max(dp(48), h);
-        box.setMinimumWidth(dp(248)); // the menu keeps its width for a tall (narrow) widget
-        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(w, h);
+        RoundedImage image = new RoundedImage(fragment.getParentActivity(), pic,
+                Theme.multAlpha(fragment.getThemedColor(Theme.key_divider), 0.35f));
+        // As iOS: a rounded frame of about 2:1 (at most 100 dp tall) with the whole snapshot fitted and centred in it
+        // (a tall or narrow widget is never cropped).
+        box.setMinimumWidth(dp(MENU_MIN_WIDTH_DP));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(MENU_MIN_WIDTH_DP - 24), dp(100));
         ilp.gravity = Gravity.CENTER_HORIZONTAL;
         box.addView(image, ilp);
         TextView label = new TextView(fragment.getParentActivity());
@@ -342,10 +346,11 @@ public final class RelayAppsLauncher {
         label.setTextColor(fragment.getThemedColor(Theme.key_windowBackgroundWhiteGrayText));
         AppSummary a = apps.sync.app(app);
         AppManifest.Widget spec = apps.sync.layout().widget(app, widget);
-        String title = (spec != null && spec.name != null && !spec.name.isEmpty() ? spec.name : widget) + " · " + (a != null ? a.name : app);
+        String title = named(spec != null && spec.name != null && !spec.name.isEmpty() ? spec.name : widget, a != null ? a.name : app);
         label.setText(title);
         label.setSingleLine(true);
-        box.addView(label, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 2, 4, 0, 0));
+        label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        box.addView(label, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 2, 6, 0, 0));
         box.setBackground(Theme.createSelectorDrawable(fragment.getThemedColor(Theme.key_listSelector), Theme.RIPPLE_MASK_ALL));
         box.setContentDescription(title);
         box.setOnClickListener(v -> {
@@ -571,28 +576,47 @@ public final class RelayAppsLauncher {
         }
     }
 
-    /** A widget's peek: its snapshot with the tile's rounded corners. */
-    static final class RoundedImage extends ImageView {
+    /**
+     * A widget's peek (iOS's {@code RelayWidgetPeekContextItemNode}): a rounded frame with a faint fill, the snapshot
+     * fitted into it and centred (never cropped), the frame's corners clipping it; the picture's own corners are
+     * rounded too, so a snapshot narrower than the frame shows no square (white) box.
+     */
+    static final class RoundedImage extends View {
+        private final Bitmap bitmap;
         private final android.graphics.Path clip = new android.graphics.Path();
+        private final android.graphics.Path picClip = new android.graphics.Path();
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final RectF frame = new RectF();
+        private final RectF dst = new RectF();
 
-        RoundedImage(android.content.Context context, Bitmap bitmap) {
+        RoundedImage(android.content.Context context, Bitmap bitmap, int frameColor) {
             super(context);
-            setImageBitmap(bitmap);
-            setScaleType(ScaleType.FIT_CENTER);
+            this.bitmap = bitmap;
+            fill.setColor(frameColor);
         }
 
         @Override
         protected void onSizeChanged(int w, int h, int oldw, int oldh) {
             super.onSizeChanged(w, h, oldw, oldh);
+            frame.set(0, 0, w, h);
             clip.reset();
-            clip.addRoundRect(new RectF(0, 0, w, h), dp(16), dp(16), android.graphics.Path.Direction.CW);
+            clip.addRoundRect(frame, dp(14), dp(14), android.graphics.Path.Direction.CW);
+            float bw = Math.max(1, bitmap.getWidth()), bh = Math.max(1, bitmap.getHeight());
+            float scale = Math.min(w / bw, h / bh);
+            float fw = bw * scale, fh = bh * scale;
+            dst.set((w - fw) / 2f, (h - fh) / 2f, (w + fw) / 2f, (h + fh) / 2f);
+            picClip.reset();
+            picClip.addRoundRect(dst, dp(12), dp(12), android.graphics.Path.Direction.CW);
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
             canvas.save();
             canvas.clipPath(clip);
-            super.onDraw(canvas);
+            canvas.drawRect(frame, fill);
+            canvas.clipPath(picClip);
+            if (!bitmap.isRecycled()) canvas.drawBitmap(bitmap, null, dst, paint);
             canvas.restore();
         }
     }

@@ -69,7 +69,6 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
     private final FrameLayout panel;
     private final ScrollView scroll;
     private final Grid grid;
-    private final TextView title;
     private final TextView empty;
     private final TextView footer;
     private final Map<String, RelayHubTileView> tiles = new HashMap<>();
@@ -89,6 +88,10 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
     private org.relaychat.agent.hub.HubComposer.Plan frozen;
     private long adoptUntil;
     private boolean adoptNext;
+    /** The last open's tiles (targets), read at this open; the arrival dots are against these, not the plan's. */
+    private final java.util.Set<String> shownBefore = new java.util.HashSet<>();
+    /** Widgets that arrived while this panel was open (on top, marked). */
+    private final java.util.Set<String> arrivedWhileOpen = new java.util.HashSet<>();
     /** The plan current when adoptNext was asked for: the one to adopt is the next one. */
     private org.relaychat.agent.hub.HubComposer.Plan adoptBefore;
     private boolean moreExpanded;
@@ -124,21 +127,14 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         panel.setClickable(true);
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
-        title = new TextView(context);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
-        title.setTypeface(AndroidUtilities.bold());
-        title.setText(LocaleController.getString(R.string.RelayHubTitle));
-        title.setGravity(Gravity.CENTER);
-        FrameLayout header = new FrameLayout(context);
-        header.addView(title, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
+        // No title row (as iOS): the tiles start at the top; the Smart Hub switch is a footer row.
         smartToggle = new TextView(context);
-        smartToggle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-        smartToggle.setTypeface(AndroidUtilities.bold());
-        smartToggle.setPadding(dp(10), dp(4), dp(10), dp(4));
+        smartToggle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        smartToggle.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+        smartToggle.setPadding(dp(20), dp(8), dp(20), dp(8));
         smartToggle.setVisibility(GONE);
         smartToggle.setOnClickListener(v -> toggleSmart());
-        header.addView(smartToggle, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.RIGHT | Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
-        column.addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 10, 8, 6));
+        column.addView(new View(context), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 12));
         scroll = new ScrollView(context);
         scroll.setOverScrollMode(OVER_SCROLL_NEVER);
         scroll.setVerticalScrollBarEnabled(false);
@@ -148,9 +144,8 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         scrollColumn.addView(grid, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         moreRow = new TextView(context);
         moreRow.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-        moreRow.setTypeface(AndroidUtilities.bold());
         moreRow.setGravity(Gravity.CENTER);
-        moreRow.setPadding(dp(16), dp(8), dp(16), dp(10));
+        moreRow.setPadding(dp(16), dp(8), dp(16), dp(8));
         moreRow.setVisibility(GONE);
         moreRow.setOnClickListener(v -> {
             moreExpanded = !moreExpanded;
@@ -158,9 +153,9 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         });
         scrollColumn.addView(moreRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         hiddenHeader = new TextView(context);
-        hiddenHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-        hiddenHeader.setTypeface(AndroidUtilities.bold());
-        hiddenHeader.setPadding(dp(20), dp(8), dp(20), dp(6));
+        hiddenHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        hiddenHeader.setGravity(Gravity.CENTER);
+        hiddenHeader.setPadding(dp(16), dp(8), dp(16), dp(8));
         hiddenHeader.setVisibility(GONE);
         hiddenHeader.setOnClickListener(v -> {
             hiddenExpanded = !hiddenExpanded;
@@ -170,6 +165,14 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         hiddenList = new LinearLayout(context);
         hiddenList.setOrientation(LinearLayout.VERTICAL);
         scrollColumn.addView(hiddenList, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        footer = new TextView(context);
+        footer.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        footer.setGravity(Gravity.CENTER);
+        footer.setPadding(dp(16), dp(8), dp(16), dp(8));
+        footer.setVisibility(GONE);
+        footer.setOnClickListener(v -> unmuteAll());
+        scrollColumn.addView(footer, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        scrollColumn.addView(smartToggle, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         scroll.addView(scrollColumn, new ScrollView.LayoutParams(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         column.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
         empty = new TextView(context);
@@ -178,13 +181,6 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         empty.setText(LocaleController.getString(R.string.RelayHubEmpty));
         empty.setVisibility(GONE);
         column.addView(empty, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 32, 12, 32, 12));
-        footer = new TextView(context);
-        footer.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-        footer.setGravity(Gravity.CENTER);
-        footer.setPadding(dp(16), dp(10), dp(16), dp(14));
-        footer.setVisibility(GONE);
-        footer.setOnClickListener(v -> unmuteAll());
-        column.addView(footer, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         // The grabber.
         View grabber = new View(context) {
             private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -214,6 +210,8 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         RelayHub.addListener(p);
         // Composed at the touch-down (relevance §2.6): the plan that arrives while it opens is this open's.
         p.adoptUntil = android.os.SystemClock.elapsedRealtime() + 2_000;
+        // The tiles of the last open: a tile not among them is marked as entered (none on a first open).
+        p.shownBefore.addAll(hub.store.layout().lastShown());
         hub.composeSoon("open");
         p.rebuild();
         p.setProgress(0);
@@ -267,8 +265,9 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         lp.topMargin = topInset();
         // The panel takes what its tiles need, at most ~72% of the space under the header.
         grid.setAvailableWidth(maxW - dp(24));
-        int content = grid.measureHeight() + dp(48) + (footer.getVisibility() == VISIBLE ? dp(44) : 0) + (empty.getVisibility() == VISIBLE ? dp(80) : 0) + dp(14)
-                + (moreRow.getVisibility() == VISIBLE ? dp(42) : 0) + (hiddenHeader.getVisibility() == VISIBLE ? dp(36) : 0) + hiddenList.getChildCount() * dp(58);
+        int content = grid.measureHeight() + dp(12) + dp(14) + dp(8) + (footer.getVisibility() == VISIBLE ? dp(36) : 0) + (empty.getVisibility() == VISIBLE ? dp(80) : 0)
+                + (moreRow.getVisibility() == VISIBLE ? dp(36) : 0) + (hiddenHeader.getVisibility() == VISIBLE ? dp(36) : 0) + hiddenList.getChildCount() * dp(58)
+                + (smartToggle.getVisibility() == VISIBLE ? dp(40) : 0);
         int max = (int) ((h - topInset()) * 0.72f);
         panel.measure(MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(Math.max(dp(140), Math.min(max, content)), MeasureSpec.EXACTLY));
         lp.height = panel.getMeasuredHeight();
@@ -468,9 +467,18 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
 
     private void applyColors() {
         panel.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
-        title.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+        int accent = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText);
         empty.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
-        footer.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText));
+        // Footer rows (as iOS): "N more" and "N hidden for now ›" in the accent (they read as buttons, with
+        // contrast), the muted line in the secondary text with its Unmute in the accent, "Smart Hub" in the text.
+        footer.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+        moreRow.setTextColor(accent);
+        hiddenHeader.setTextColor(accent);
+        smartToggle.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+        int selector = Theme.getColor(Theme.key_listSelector);
+        for (TextView v : new TextView[]{moreRow, hiddenHeader, footer, smartToggle}) {
+            if (v.getBackground() == null) v.setBackground(Theme.createSelectorDrawable(selector, Theme.RIPPLE_MASK_ALL));
+        }
     }
 
     /** The tiles from the store and the layout (main thread). */
@@ -497,22 +505,29 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
             v.bind(t);
             org.relaychat.agent.hub.HubComposer.Entry e = shownEntries.get(t.widget.id);
             v.setPinned(e != null && e.pinned());
-            v.setEntered(e != null && e.entered && e.priority >= 0);
+            // The arrival dot: a widget that arrived while open, or one the last open did not show (no dots on a
+            // first open, when every tile would be "new"; the plan's own entered flag follows lastShown, which this
+            // panel rewrites at each adoption).
+            v.setEntered(e != null && e.priority >= 0 && (arrivedWhileOpen.contains(t.widget.id)
+                    || (!shownBefore.isEmpty() && !shownBefore.contains(e.target))));
             keep.put(t.widget.id, v);
             views.add(v);
         }
         tiles.clear();
         tiles.putAll(keep);
         grid.setTiles(views);
-        empty.setVisibility(list.isEmpty() ? VISIBLE : GONE);
-        if (current != null && list.isEmpty()) {
-            empty.setText(shownHidden.isEmpty() ? LocaleController.getString(R.string.RelayHubEmpty)
-                    : LocaleController.formatString(R.string.RelayHubNothingNow, shownHidden.size()));
-        }
+        // "Nothing here yet…" only when the Hub is truly empty (no widget at all, muted ones included); otherwise the
+        // footer rows say what there is (hidden for now, muted bots).
+        empty.setVisibility(list.isEmpty() && hub.store.widgets().isEmpty() ? VISIBLE : GONE);
         List<String> muted = hub.store.mutedBots();
         if (!muted.isEmpty()) {
-            String who = muted.size() == 1 ? botName(muted.get(0)) : muted.size() + " bots";
-            footer.setText(LocaleController.formatString(R.string.RelayHubMutedFooter, who) + " · " + LocaleController.getString(R.string.RelayHubUnmute));
+            String lead = muted.size() == 1 ? LocaleController.getString(R.string.RelayHubOneBotMuted)
+                    : LocaleController.formatString(R.string.RelayHubBotsMuted, muted.size());
+            android.text.SpannableStringBuilder t = new android.text.SpannableStringBuilder(lead + " · ");
+            int at = t.length();
+            t.append(LocaleController.getString(R.string.RelayHubUnmute));
+            t.setSpan(new android.text.style.ForegroundColorSpan(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText)), at, t.length(), android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            footer.setText(t);
             footer.setVisibility(VISIBLE);
         } else {
             footer.setVisibility(GONE);
@@ -530,6 +545,7 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
      */
     private List<HubLayout.Tile> composed(org.relaychat.agent.hub.HubComposer.Plan current) {
         long nowEl = android.os.SystemClock.elapsedRealtime();
+        org.relaychat.agent.hub.HubComposer.Plan before = frozen;
         if (frozen == null || nowEl < adoptUntil || current.smart != frozen.smart) {
             frozen = current;
         } else if (adoptNext && current != adoptBefore) {
@@ -538,6 +554,11 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
             frozen = current;
             adoptNext = false;
             adoptBefore = null;
+        }
+        if (frozen != before) {
+            // As iOS (noteShown at each adoption): the shown tiles are recorded now, not only at a clean close, so a
+            // panel that goes away without close() does not leave every tile "new" at the next open.
+            rememberShown();
         }
         long now = System.currentTimeMillis();
         java.util.Map<String, HubWidget> live = new java.util.LinkedHashMap<>();
@@ -552,7 +573,10 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         // Arrivals while open: on top, after the pins.
         List<org.relaychat.agent.hub.HubComposer.Entry> arrivals = new ArrayList<>();
         for (org.relaychat.agent.hub.HubComposer.Entry e : current.tiles) {
-            if (!inFrozen.contains(e.widget.id) && live.containsKey(e.widget.id)) arrivals.add(e);
+            if (!inFrozen.contains(e.widget.id) && live.containsKey(e.widget.id)) {
+                arrivals.add(e);
+                arrivedWhileOpen.add(e.widget.id);
+            }
         }
         int pins = 0;
         for (org.relaychat.agent.hub.HubComposer.Entry e : frozen.tiles) {
@@ -585,7 +609,7 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         for (org.relaychat.agent.hub.HubComposer.Hidden h : current.hidden) if (live.containsKey(h.widget.id)) shownHidden.add(h);
         hiddenList.removeAllViews();
         if (!shownHidden.isEmpty() && current.smart) {
-            hiddenHeader.setText(LocaleController.formatString(R.string.RelayHubHiddenForNow, shownHidden.size()) + (hiddenExpanded ? "  ▾" : "  ›"));
+            hiddenHeader.setText(LocaleController.formatString(R.string.RelayHubHiddenForNow, shownHidden.size()) + (hiddenExpanded ? " ⌄" : " ›"));
             hiddenHeader.setVisibility(VISIBLE);
             if (hiddenExpanded) {
                 for (final org.relaychat.agent.hub.HubComposer.Hidden h : shownHidden) hiddenList.addView(hiddenRow(h));
@@ -614,8 +638,12 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         why.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
         why.setSingleLine(true);
         why.setEllipsize(TextUtils.TruncateAt.END);
-        String back = h.until != null ? " · back " + LocaleController.formatDateAudio(h.until / 1000, false) : "";
-        why.setText((h.reason != null ? h.reason : "Hidden for now") + back);
+        // The shared "back …" rule (SPEC §5): when the tile really returns, unless the reason already names a time.
+        org.relaychat.agent.relevance.RelevanceAccount ra = hub.relevanceAccount();
+        long nowMs = ra != null ? ra.clock.wallMs() : System.currentTimeMillis();
+        String back = org.relaychat.agent.relevance.RelevanceBack.label(hub.backAt(h.widget.id), nowMs, java.util.TimeZone.getDefault(),
+                android.text.format.DateFormat.is24HourFormat(getContext()), h.reason);
+        why.setText((h.reason != null ? h.reason : "Hidden for now") + (back != null ? " · " + back : ""));
         row.addView(why);
         row.setBackground(Theme.createSelectorDrawable(Theme.getColor(Theme.key_listSelector), Theme.RIPPLE_MASK_ALL));
         row.setOnClickListener(v -> hiddenMenu(v, h));
@@ -779,10 +807,12 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         o.setLongPressSelectionEnabled(false);
         final boolean relevance = hub.relevanceAccount() != null && hub.store.layout().smart();
         final org.relaychat.agent.hub.HubComposer.Entry entry = shownEntries.get(w.id);
+        // The title line (as iOS): "<widget> · <bot>", and why a rule placed the tile (relevance §5.2).
+        String name = (w.title != null && !w.title.isEmpty() ? w.title : w.slug) + " · " + w.botName();
         if (relevance && entry != null && entry.reason != null && !entry.reason.isEmpty()) {
-            // The menu's title line: why a rule placed the tile (relevance §5.2).
-            o.addText(LocaleController.formatString(R.string.RelayHubShownBecause, entry.reason), 13);
+            name += "\n" + LocaleController.formatString(R.string.RelayHubShownBecause, entry.reason);
         }
+        o.addText(name, 13);
         // Move to Top: with the Smart Hub, "pin at the top" (one concept: the person's manual order is the pinned list).
         o.add(R.drawable.msg_go_up, LocaleController.getString(R.string.RelayHubMoveToTop), () -> {
             if (relevance) personAction(w, "pin", 0);
@@ -794,14 +824,16 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
             o.add(R.drawable.msg_pin, LocaleController.getString(pinned ? R.string.RelayHubStopAlwaysShowing : R.string.RelayHubAlwaysShow),
                     () -> personAction(w, pinned ? "unpin" : "pin", 0));
             note(o, pinned ? "unpin" : "pin");
-            o.add(R.drawable.msg_mute_period, LocaleController.getString(R.string.RelayHubHideForNow) + " ›", () -> AndroidUtilities.runOnUIThread(() -> hideForNowMenu(tile, w), 200));
+            o.add(R.drawable.msg_mute_period, LocaleController.getString(R.string.RelayHubHideForNow), () -> AndroidUtilities.runOnUIThread(() -> hideForNowMenu(tile, w), 200));
+            chevron(o);
             note(o, "snooze");
-            o.add(R.drawable.msg_reorder, LocaleController.getString(R.string.RelayHubShowLess), () -> personAction(w, "less", 0));
+            o.add(R.drawable.msg_handdown, LocaleController.getString(R.string.RelayHubShowLess), () -> personAction(w, "less", 0));
             note(o, "less");
         }
         if (w.allowsSize("s") && w.allowsSize("m")) {
-            String current = tile.tile().size;
-            o.add(R.drawable.msg_reorder, LocaleController.getString(R.string.RelayHubSize) + ": " + LocaleController.getString("m".equals(current) ? R.string.RelayHubSizeWide : R.string.RelayHubSizeSmall), () -> setSize(w.id, "m".equals(current) ? "s" : "m"));
+            // Size ▸ Small / Wide (a submenu, as iOS).
+            o.add(R.drawable.msg_expand, LocaleController.getString(R.string.RelayHubSizeMenu), () -> AndroidUtilities.runOnUIThread(() -> sizeMenu(tile, w), 200));
+            chevron(o);
             note(o, "size");
         }
         o.add(R.drawable.msg_discussion, LocaleController.formatString(R.string.RelayHubOpenChat, w.botName()), () -> {
@@ -814,6 +846,34 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         note(o, "remove");
         o.add(R.drawable.msg_mute, LocaleController.formatString(R.string.RelayHubMute, w.botName()), true, () -> mute(w.bot, true));
         note(o, "mute");
+        o.setOnDismiss(() -> {
+            if (menu == o) menu = null;
+        });
+        menu = o;
+        o.show();
+    }
+
+    /** A real chevron at the row's end (a submenu follows). */
+    private static void chevron(ItemOptions o) {
+        View v = o.getLastView();
+        if (v instanceof org.telegram.ui.ActionBar.ActionBarMenuSubItem) {
+            ((org.telegram.ui.ActionBar.ActionBarMenuSubItem) v).setRightIcon(R.drawable.msg_arrowright);
+        }
+    }
+
+    /** Size ▸ Small / Wide, the current one checked. */
+    void sizeMenu(View anchor, final HubWidget w) {
+        if (host == null || host.getParentActivity() == null || !anchor.isAttachedToWindow()) return;
+        RelayHubTileView tv = tiles.get(w.id);
+        final String current = tv != null && tv.tile() != null ? tv.tile().size : w.size;
+        menuRows.clear();
+        menuTitles.clear();
+        menuWidget = w;
+        final ItemOptions o = ItemOptions.makeOptions(this, host.getResourceProvider(), anchor);
+        o.addChecked(!"m".equals(current), LocaleController.getString(R.string.RelayHubSizeSmall), () -> setSize(w.id, "s"));
+        note(o, "size-s");
+        o.addChecked("m".equals(current), LocaleController.getString(R.string.RelayHubSizeWide), () -> setSize(w.id, "m"));
+        note(o, "size-m");
         o.setOnDismiss(() -> {
             if (menu == o) menu = null;
         });
