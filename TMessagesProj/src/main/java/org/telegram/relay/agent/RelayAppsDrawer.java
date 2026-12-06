@@ -970,6 +970,14 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
      * The drawer's bottom fade over a tile's picture where the tile sits under it (pass 6, S4: the card's plate, above
      * the fade, jumped brighter with a hard edge at the tap and on landing).
      */
+    /** Where the drawer's bottom fade starts in a tile picture (px from its top). */
+    private float scrimTop(Bitmap b, View v, RectF t) {
+        int[] lv = new int[2], ls = new int[2];
+        v.getLocationInWindow(lv);
+        bottomScrim.getLocationInWindow(ls);
+        return Math.max(0f, ls[1] - (lv[1] + t.top));
+    }
+
     private boolean scrimOver(Bitmap b, View v, RectF t) {
         android.graphics.drawable.Drawable d = bottomScrim.getBackground();
         if (d == null || bottomScrim.getAlpha() <= 0f || bottomScrim.getHeight() <= 0) return false;
@@ -1830,8 +1838,19 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         if (v instanceof WidgetView && pic != null) {
             // The tile under the drawer's bottom fade: its at-rest look, shown only near the slot (pass 8).
             Bitmap rest = pic.copy(Bitmap.Config.ARGB_8888, true);
-            if (scrimOver(rest, v, ((WidgetView) v).tileRect())) src.restPicture = rest;
-            else rest.recycle();
+            float top = scrimTop(rest, v, ((WidgetView) v).tileRect());
+            if (scrimOver(rest, v, ((WidgetView) v).tileRect())) {
+                // Only the faded part, with a soft top edge (pass 10: the rest picture's own edge showed as a band):
+                // clear above the fade, ramping in over 24 dp from its top.
+                Canvas mc = new Canvas(rest);
+                Paint mask = new Paint();
+                mask.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN));
+                mask.setShader(new LinearGradient(0, top, 0, top + dp(24), 0x00000000, 0xFF000000, Shader.TileMode.CLAMP));
+                mc.drawRect(0, 0, rest.getWidth(), rest.getHeight(), mask);
+                src.restPicture = rest;
+            } else {
+                rest.recycle();
+            }
         }
         return src;
     }

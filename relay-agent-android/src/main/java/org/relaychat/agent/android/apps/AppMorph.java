@@ -243,6 +243,14 @@ public final class AppMorph {
             }
 
             /**
+             * Each frame of the morph: the dim's alpha over the screen below ({@link #dimColor} at that alpha), so the strip
+             * under the navigation bar dims with it until the card covers it (pass 10: the drawer above whitened while the
+             * strip still showed it un-dimmed). Called just before {@link #morphFrame}.
+             */
+            default void morphDim(float alpha) {
+            }
+
+            /**
              * Each frame of the off-screen way back (no tile: the card scales down and fades out over the screen below):
              * {@code alpha} how much of the card still shows, so the strip goes back with it (pass 9: it stayed the page's
              * colour until the end).
@@ -580,7 +588,10 @@ public final class AppMorph {
                 float a = Math.max(0f, Math.min(1f, (p - 0.7f) / 0.3f));
                 card.setAlpha(a);
                 dim.setAlpha(a);
-                if (host != null) host.morphFade(a);
+                if (host != null) {
+                    host.morphDim(a);
+                    host.morphFade(a);
+                }
                 clipH = h;
                 radius = endRadius;
                 card.invalidateOutline();
@@ -612,6 +623,7 @@ public final class AppMorph {
             picture.invalidate();
             dim.setAlpha(Math.min(1f, p));
             if (host != null && ("closing".equals(state) || "opening".equals(state) || "waiting".equals(state))) {
+                host.morphDim(Math.min(1f, Math.max(0f, p)));
                 host.morphFrame(ty * (1f - p) + visibleH, "closing".equals(state));
             }
         }

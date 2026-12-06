@@ -199,6 +199,18 @@ public final class RelayAppScreen extends BaseFragment {
      * drawer's sheet, the tab's content show through the strip), so it is clear (its colour with no alpha) and the page's
      * colour comes in over it (pass 9: an opaque strip of the below screen's colour snapped in at the tap).
      */
+    /** The stage's dim colour and its alpha now (the strip under the navigation bar dims with it). */
+    private int stageDimColor;
+    private float stageDim;
+
+    /** The strip's base before the card covers it: clear, or the dim over what shows through at its alpha. */
+    private int stripBase() {
+        int clear = belowNav();
+        if (stageDimColor == 0 || clear == 0) return clear;
+        int a = Math.round(255 * Math.max(0f, Math.min(1f, stageDim)));
+        return a <= 1 ? clear : (stageDimColor & 0x00FFFFFF) | (a << 24);
+    }
+
     private int belowNav() {
         if (belowNav == 0) {
             int c = belowNavigationBarColor();
@@ -287,6 +299,7 @@ public final class RelayAppScreen extends BaseFragment {
         int plate = morph != null ? morph.plate() : 0;
         stage.setCardBackground(seen != null ? seen : plate != 0 ? plate : dark ? 0xFF000000 : 0xFFFFFFFF);
         final int dimColor = Theme.getColor(Theme.key_windowBackgroundWhite);
+        stageDimColor = dimColor;
         stage.setHost(new AppMorph.Stage.Host() {
             @Override
             public android.graphics.Bitmap underlay() {
@@ -304,12 +317,18 @@ public final class RelayAppScreen extends BaseFragment {
             }
 
             @Override
+            public void morphDim(float alpha) {
+                stageDim = alpha;
+            }
+
+            @Override
             public void morphFade(float alpha) {
                 // The off-screen way back: the strip fades with the card (pass 9: it held the page's colour ~185 ms).
                 if (stage == null || getParentActivity() == null) return;
                 int target = pageNav(), below = belowNav();
                 if (target == 0 || below == 0) return;
-                applyNav(androidx.core.graphics.ColorUtils.blendARGB(below, target, Math.max(0f, Math.min(1f, alpha))));
+                // The card is centred and scaled, not over the strip: the strip is the dim (the card's alpha with it).
+                applyNav(stripBase());
             }
 
             @Override
@@ -317,11 +336,12 @@ public final class RelayAppScreen extends BaseFragment {
                 // The navigation bar's strip takes the page's colour as the card's bottom edge covers it, and gives it
                 // back to the screen below as it leaves (pass 6 S4; pass 8 MUST A: it never changed, nor on the open).
                 if (stage == null || getParentActivity() == null) return;
-                int target = pageNav(), below = belowNav();
-                if (target == 0 || below == 0) return;
+                int target = pageNav(), base = stripBase();
+                if (target == 0 || base == 0) return;
                 int nav = Math.max(1, AndroidUtilities.navigationBarHeight);
                 float f = Math.max(0f, Math.min(1f, (cardBottom - (stage.getHeight() - nav)) / nav));
-                applyNav(androidx.core.graphics.ColorUtils.blendARGB(below, target, f));
+                // The dim over what shows through (as above the strip), then the page as the card's edge covers it.
+                applyNav(androidx.core.graphics.ColorUtils.blendARGB(base, target, f));
             }
         });
         FrameLayout root = stage.content;
