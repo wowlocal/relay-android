@@ -12,6 +12,7 @@ import org.relaychat.agent.android.cloud.CloudFence;
 import org.relaychat.agent.android.cloud.CloudScripts;
 import org.relaychat.agent.android.cloud.CloudSync;
 import org.relaychat.agent.android.cloud.CloudWebPage;
+import org.relaychat.agent.cloud.CloudCommitSequence;
 import org.relaychat.agent.cloud.CloudJson;
 import org.relaychat.agent.cloud.CloudMirrorStore;
 import org.relaychat.agent.cloud.CloudPolicy;
@@ -637,15 +638,76 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         if (s == null) return;
         List<String> keys = new ArrayList<String>();
         for (List<AgentSession.CloudFacts> list : sites.values()) for (AgentSession.CloudFacts f : list) keys.add(f.key);
-        // The last cookie delta (the page script is not needed: fast).
-        for (String key : keys) s.syncNow(key, false, 1_500);
-        AgentSession.CloudCommitParts parts = session.cloudCommit(keys);
-        for (String key : keys) {
-            Object[] v = views.get(key);
-            if (v != null) fenceView(key, (WebView) v[0], "commit");
-            CloudSyncState.Mirror m = s.mirror(key);
-            if (m != null) keepMirror(key, m);
+        // The order of a commit (CloudCommitSequence; the lab's rotate case): fence (awaited), settle the page's
+        // fetch/XHR in flight (300 ms quiet, at most 2 s), the final delta with storage and cookies, then the commit.
+        final Map<String, Object[]> pageViews = views;
+        final AgentSession.CloudCommitParts[] partsOut = new AgentSession.CloudCommitParts[1];
+        final Map<String, List<AgentSession.CloudFacts>> siteFacts = sites;
+        final String why = reason;
+        final CloudSync sc = s;
+        CloudCommitSequence.run(keys, new CloudCommitSequence.Steps() {
+            @Override
+            public void fence(List<String> ks) {
+                partsOut[0] = session.cloudCommit(ks);
+                for (String key : ks) {
+                    Object[] v = pageViews.get(key);
+                    if (v == null) continue;
+                    fencedViews.put(key, new java.lang.ref.WeakReference<WebView>((WebView) v[0]));
+                    CloudFence.fenceAndWait((WebView) v[0], "commit", 2_000);
+                }
+            }
+
+            @Override
+            public int inFlight(List<String> ks) {
+                int total = -1;
+                for (String key : ks) {
+                    Object[] v = pageViews.get(key);
+                    if (v == null) continue;
+                    int n = CloudWebPage.of((WebView) v[0]).inFlight(500);
+                    if (n >= 0) total = Math.max(total, 0) + n;
+                }
+                return total;
+            }
+
+            @Override
+            public void finalDelta(List<String> ks) {
+                // Storage and cookies (and fresh signals), acknowledged; the page's script runs, only its network is fenced.
+                for (String key : ks) sc.syncNow(key, true, 3_000);
+                for (String key : ks) {
+                    CloudSyncState.Mirror m = sc.mirror(key);
+                    if (m != null) keepMirror(key, m); // the base, saved at the commit
+                }
+            }
+
+            @Override
+            public void commit(List<String> ks) {
+                postCommit(siteFacts, ks, partsOut[0], why);
+            }
+        }, CLOCK);
+    }
+
+    /** Elapsed time for the commit's settle. */
+    private static final org.relaychat.agent.session.Clock CLOCK = new org.relaychat.agent.session.Clock() {
+        @Override
+        public long elapsedMs() {
+            return SystemClock.elapsedRealtime();
         }
+
+        @Override
+        public long wallMs() {
+            return System.currentTimeMillis();
+        }
+
+        @Override
+        public void sleep(long ms) throws InterruptedException {
+            if (ms > 0) Thread.sleep(ms);
+        }
+    };
+
+    /** Worker: {@code POST /v2/cloud/commit} of {@code sites} after the fence, the settle and the final delta. */
+    private void postCommit(Map<String, List<AgentSession.CloudFacts>> sites, List<String> keys, AgentSession.CloudCommitParts parts, String reason) {
+        CloudSync s = sync;
+        if (s == null || parts == null) return;
         Map<String, List<CloudWire.CommitTask>> body = new LinkedHashMap<String, List<CloudWire.CommitTask>>();
         for (Map.Entry<String, List<AgentSession.CloudFacts>> e : sites.entrySet()) {
             List<CloudWire.CommitTask> tasks = new ArrayList<CloudWire.CommitTask>();
@@ -706,8 +768,6 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         // A site the answer did not mention: not committed.
         for (String site : body.keySet()) if (!landed.contains(site) && routes.route(site) == null) localUnfence(site, keys);
         note("commit (" + reason + "): " + landed + " committed, " + parts.released.size() + " released, " + parts.interrupted.size() + " interrupted");
-        // The final storage delta, if time allows (the page's script still runs; only its network is fenced).
-        for (String key : keys) if (committed.containsKey(key)) s.syncNow(key, true, 3_000);
         session.cloudChanged();
     }
 

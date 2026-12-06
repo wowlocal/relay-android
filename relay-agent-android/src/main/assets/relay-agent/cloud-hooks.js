@@ -8,12 +8,16 @@
 //   Authorization headers seen: whether a token lives only in page memory (transfer.js dump's `observed`);
 //   storage / IndexedDB / Cache Storage writes, scroll and input: counted (storage, big, state);
 //   pause(on): new fetch/XHR wait while the page is fenced (a refresh-token rotation must not happen behind the
-//   cloud's back); the app also blocks every load in shouldInterceptRequest.
+//   cloud's back); the app also blocks every load in shouldInterceptRequest;
+//   inflight(): fetch/XHR calls dispatched and not finished (held ones not counted): the commit settles on it, so a
+//   refresh answered just before the fence writes its new token before the final delta reads storage.
 (function () {
   var NAME = '__RELAY_CLOUD__';
   if (Object.prototype.hasOwnProperty.call(window, NAME)) return;
   var counts = {storage: 0, big: 0, state: 0};
   var paused = false, release = null, gate = null;
+  var inflight = 0;
+  var done = function () { if (inflight > 0) inflight--; };
   if (!globalThis.__relayObs) {
     var origins = new Set(), auth = [];
     var authFailures = 0, apiCalls = 0, lastAuth = null;
@@ -62,11 +66,31 @@
   addEventListener('scroll', function () { counts.state++; }, {passive: true, capture: true});
   addEventListener('input', function () { counts.state++; }, {capture: true});
   var pf = globalThis.fetch;
-  if (pf) globalThis.fetch = function () { var a = arguments, t = this; return paused ? gate.then(function () { return pf.apply(t, a); }) : pf.apply(t, a); };
+  if (pf) globalThis.fetch = function () {
+    var a = arguments, t = this;
+    var go = function () {
+      inflight++;
+      var p;
+      try { p = pf.apply(t, a); } catch (e) { done(); throw e; }
+      Promise.resolve(p).then(done, done);
+      return p;
+    };
+    return paused ? gate.then(go) : go();
+  };
   var xsend = XMLHttpRequest.prototype.send;
-  XMLHttpRequest.prototype.send = function () { var a = arguments, x = this; if (paused) { gate.then(function () { xsend.apply(x, a); }); return; } return xsend.apply(this, arguments); };
+  XMLHttpRequest.prototype.send = function () {
+    var a = arguments, x = this;
+    var go = function () {
+      inflight++;
+      x.addEventListener('loadend', done, {once: true});
+      try { return xsend.apply(x, a); } catch (e) { done(); throw e; }
+    };
+    if (paused) { gate.then(go); return; }
+    return go();
+  };
   var api = {
     take: function () { var c = {storage: counts.storage, big: counts.big, state: counts.state}; counts.storage = counts.big = counts.state = 0; return c; },
+    inflight: function () { return inflight; },
     pause: function (on) {
       paused = !!on;
       if (paused && !gate) gate = new Promise(function (r) { release = r; });

@@ -175,6 +175,22 @@ public final class CloudWebPage {
         });
     }
 
+    /**
+     * The pause, awaited (the commit's first step): true when the page answered (its new fetch/XHR are held now), false
+     * when it has no hooks or did not answer in time. Never on the main thread.
+     */
+    public boolean pauseNow(boolean on, long timeoutMs) {
+        JsonElement r = evaluate("(function(){var a=window['" + hooksName + "'];return a?a.pause(" + on + "):null;})()", timeoutMs);
+        return r != null && r.isJsonPrimitive() && r.getAsJsonPrimitive().isBoolean();
+    }
+
+    /** The page's fetch/XHR calls in flight (held ones not counted); -1 when the page has no hooks or did not answer. */
+    public int inFlight(long timeoutMs) {
+        JsonElement r = evaluate("(function(){var a=window['" + hooksName + "'];return a&&a.inflight?a.inflight():null;})()", timeoutMs);
+        if (r == null || !r.isJsonPrimitive() || !r.getAsJsonPrimitive().isNumber()) return -1;
+        return r.getAsInt();
+    }
+
     // MARK: Snapshot
 
     /**

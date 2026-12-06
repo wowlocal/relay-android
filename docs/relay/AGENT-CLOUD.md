@@ -159,6 +159,20 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
 - **Signals**: a page without the hooks' observer reports no `authFailures`/`apiCalls`/`lastAuth` (not zeros).
 - Smaller: the hooks go into a WebView once (not on every check); fenced WebViews are weak references.
 
+## The commit's order (the lab's rotate case, iOS 3322130072)
+
+A page that rotated its refresh token around the hide gave the cloud the old token (the server saw it reused and
+revoked the family): Android took a cookies-only delta, committed, and read storage after the commit, with the fence's
+in-page pause not awaited. Now (`CloudCommitSequence`, JVM-tested):
+
+1. **fence**, awaited: every request answered 204, and the hooks' pause in place (`CloudFence.fenceAndWait`);
+2. **settle**: the hooks count fetch/XHR dispatched and not finished (held ones not); wait until none for 300 ms, at
+   most 2 s;
+3. the **final delta**, storage and cookies (and fresh signals), acknowledged; the mirror saved;
+4. the **commit**.
+
+A refresh fired after the fence (`visibilitychange`) stays held on the phone.
+
 ## DEBUG remote (`org.relaychat.DEBUG_AGENT`)
 
 `cloud-state` (settings, routes, remote tasks, committed/fenced/kept, the sync's pages and log), `cloud-commit` (commit

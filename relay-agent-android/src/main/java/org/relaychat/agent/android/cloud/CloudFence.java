@@ -33,6 +33,16 @@ public final class CloudFence {
         CloudWebPage.of(webView).pause(on);
     }
 
+    /**
+     * The commit's fence, awaited (never on the main thread): every request of the page answered 204 from now, and its
+     * new fetch/XHR held in the page once this returns (CloudCommitSequence step 1).
+     */
+    public static boolean fenceAndWait(WebView webView, String why, long timeoutMs) {
+        if (webView == null) return false;
+        FENCED.put(webView, why != null ? why : "fenced");
+        return CloudWebPage.of(webView).pauseNow(true, timeoutMs);
+    }
+
     public static boolean isFenced(WebView webView) {
         return webView != null && FENCED.containsKey(webView);
     }
