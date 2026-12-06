@@ -465,12 +465,17 @@ public final class CloudWebPage {
      * written in a short-lived WebView of the app's profile: for each origin a document of it that runs no site script
      * ({@code loadDataWithBaseURL}: no request; the origin's own storage), the phone's localStorage read there, merged
      * per key against the mirror's hashes (CloudMerge.storage, as for a page), written back. A refresh token the cloud
-     * rotated reaches the phone instead of the phone keeping the used one. The origins written, or -1 when no WebView
-     * could be made; an origin whose document did not answer is skipped. Never on the main thread.
+     * rotated reaches the phone instead of the phone keeping the used one. Bounded: the WebView within
+     * {@link #PAGELESS_STEP_MS}, each step of an origin (its document, the read, the write) within it, all of it within
+     * {@code timeoutMs} (a backgrounded app's main thread or renderer may not answer). The origins written, or -1 when no
+     * WebView could be made; an origin that did not answer in time is skipped. Never on the main thread.
      */
+    public static final long PAGELESS_STEP_MS = 2_000;
+
     public static int writeLocalStorageWithoutPage(final Context context, CloudWire.Mailbox mailbox, List<String> origins,
                                                    CloudSyncState.Mirror mirror, long timeoutMs) {
         if (origins.isEmpty()) return 0;
+        long end = SystemClock.elapsedRealtime() + timeoutMs;
         final WebView w = onMain(new Callable<WebView>() {
             @Override
             public WebView call() {
@@ -479,15 +484,20 @@ public final class CloudWebPage {
                 v.getSettings().setDomStorageEnabled(true);
                 return v;
             }
-        }, 5_000);
-        if (w == null) return -1;
+        }, PAGELESS_STEP_MS);
+        if (w == null) {
+            Log.w(TAG, "pageless take-back: no WebView within " + PAGELESS_STEP_MS + " ms");
+            return -1;
+        }
         CloudSyncState.Mirror base = mirror != null ? mirror : new CloudSyncState.Mirror();
         CloudWebPage target = of(w);
-        long end = SystemClock.elapsedRealtime() + timeoutMs;
         int written = 0;
         try {
             for (String origin : origins) {
-                if (SystemClock.elapsedRealtime() > end) break;
+                if (SystemClock.elapsedRealtime() + 3 * PAGELESS_STEP_MS > end) {
+                    Log.w(TAG, "pageless take-back: out of time before " + CloudSite.httpHost(origin));
+                    break;
+                }
                 JsonObject data = mailbox.origins.get(origin);
                 if (data == null) continue;
                 final String blank = origin + "/__relay_restore__";
@@ -496,8 +506,8 @@ public final class CloudWebPage {
                     public void run() {
                         w.loadDataWithBaseURL(blank, "<!doctype html><title>restore</title>", "text/html", "utf-8", null);
                     }
-                }, 10_000);
-                JsonElement phoneDump = target.evalAsync(CloudScripts.transfer() + "\nreturn await __relayT.dump({idb: false, cache: false, page: false});", 10_000);
+                }, PAGELESS_STEP_MS);
+                JsonElement phoneDump = target.evalAsync(CloudScripts.transfer() + "\nreturn await __relayT.dump({idb: false, cache: false, page: false});", PAGELESS_STEP_MS);
                 if (phoneDump == null || !phoneDump.isJsonObject()) {
                     Log.w(TAG, "pageless take-back: " + CloudSite.httpHost(origin) + " did not answer; its storage not written");
                     continue;
@@ -506,7 +516,8 @@ public final class CloudWebPage {
                         CloudJson.stringMap(data.get("localStorage")), base.localStorageOf(origin));
                 JsonObject seed = new JsonObject();
                 seed.add("localStorage", CloudJson.toObject(local.merged));
-                if (target.evalAsync(CloudScripts.transfer() + "\nconst data = " + seed + ";\nreturn await __relayT.seed(data, {replace: true});", 10_000) != null) written++;
+                if (target.evalAsync(CloudScripts.transfer() + "\nconst data = " + seed + ";\nreturn await __relayT.seed(data, {replace: true});", PAGELESS_STEP_MS) != null) written++;
+                else Log.w(TAG, "pageless take-back: " + CloudSite.httpHost(origin) + " did not take the write in time");
             }
         } finally {
             runOnMain(new Runnable() {

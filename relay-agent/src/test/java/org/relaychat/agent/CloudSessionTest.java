@@ -463,4 +463,27 @@ public class CloudSessionTest {
         assertEquals(1, facts.size());
         assertEquals("http://gitea.127.0.0.1.sslip.io:8981/ch-alice/handoff-test", facts.get(0).url);
     }
+
+    @Test
+    public void aRestoreGateLiftedOnATaskWhosePageNeverCameBackEndsIt() throws Exception {
+        // The task was gated before the mailbox was read, then not reopened (it ended in the cloud): it must not linger.
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        d.session.cloudPrepare(FakePlugin.BOT, "kc", "kc", "Vitalik", FakePlugin.CHANNEL);
+        assertTrue(hasTask(d, FakePlugin.BOT + "/kc"));
+        d.session.cloudRestoring(FakePlugin.BOT + "/kc", false);
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return !hasTask(d, FakePlugin.BOT + "/kc");
+            }
+        }, 3_000));
+    }
+
+    static boolean hasTask(Fakes.Device d, String key) {
+        for (com.google.gson.JsonElement e : d.session.debugState().getAsJsonArray("tasks")) {
+            if (e.getAsJsonObject().get("key").getAsString().equals(key)) return true;
+        }
+        return false;
+    }
 }

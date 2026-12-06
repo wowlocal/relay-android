@@ -101,6 +101,10 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
     // Worker-thread state.
     /** Task keys this device committed → their site (until the cloud takes them over or they are un-fenced). */
     private final Map<String, String> committed = new LinkedHashMap<String, String>();
+    /** Site → tries of its take-back's pageless storage write so far (CloudPolicy.pagelessOutcome). */
+    private final Map<String, Integer> pagelessTries = new HashMap<String, Integer>();
+    /** The pageless storage write's bound in all (a backgrounded app may not answer: tried again in front). */
+    static final long PAGELESS_WRITE_MS = 8_000;
     /** Task key → the WebView fenced by the commit or the socket. */
     private final Map<String, java.lang.ref.WeakReference<WebView>> fencedViews = new HashMap<String, java.lang.ref.WeakReference<WebView>>();
     private final Set<String> socketFenced = new HashSet<String>();
@@ -400,7 +404,9 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
     /** Worker: what a route change means for the phone's pages. */
     private void afterRoute(CloudWire.Route route) {
         if (route.inCloud()) {
-            if (!route.tasks.isEmpty()) rememberAway(route);
+            // The site's memory follows its cloud route, also when the route lost its tasks (the bot ended them): a
+            // later Bring back must not reopen a task that ended in the cloud (CloudPolicy.tasksToReopen).
+            if (!route.tasks.isEmpty() || cloudRoutes.containsKey(route.site)) rememberAway(route);
             // The cloud holds the site: the phone's copies of its task pages close (no cap slot; a remote task now).
             for (AgentSession.CloudFacts f : session.cloudFacts()) {
                 // Its page's address, or the site this device committed it to (a page brought back from the cloud has no
@@ -1066,10 +1072,18 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         }
         List<CloudWire.RouteTask> tasks = CloudPolicy.tasksToReopen(pendingRoute, was, mailbox);
         List<CloudWire.Mailbox.Page> ended = CloudPolicy.endedPages(tasks, mailbox);
+        Set<String> reopening = new HashSet<String>();
+        for (CloudWire.RouteTask t : tasks) reopening.add(t.key());
+        for (String key : prepared) {
+            // Gated before the mailbox was read, then not reopened (the mailbox marks it ended): its gate goes, and so does
+            // the task.
+            if (!reopening.contains(key)) session.cloudRestoring(key, false);
+        }
         note("bring back " + site + ": " + tasks.size() + " task(s), mailbox " + (mailbox != null ? "epoch " + mailbox.epoch : "none")
                 + (ended.isEmpty() ? "" : ", " + ended.size() + " ended in the cloud"));
         boolean allApplied = true;
         boolean missing = false;
+        boolean keepAway = false;
         if (mailbox != null && tasks.isEmpty() && !ended.isEmpty()) {
             // Every task ended in the cloud: no page is reopened; the site's cookies and its origins' localStorage still
             // come back (a refresh token the cloud rotated must not stay used on the phone).
@@ -1099,14 +1113,34 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
             int written = 0;
             if (!origins.isEmpty()) {
                 try {
-                    written = CloudWebPage.writeLocalStorageWithoutPage(ApplicationLoader.applicationContext, mailbox, origins, mirror, 30_000);
+                    written = CloudWebPage.writeLocalStorageWithoutPage(ApplicationLoader.applicationContext, mailbox, origins, mirror, PAGELESS_WRITE_MS);
                 } catch (Throwable e) {
                     written = -1;
                     Log.w(TAG, "[" + account + "] pageless storage", e);
                 }
             }
-            note("bring back " + site + ": the ended tasks' cookies: " + applied.cookiesSet + " set, " + applied.cookiesDeleted + " deleted; storage of "
-                    + Math.max(written, 0) + "/" + origins.size() + " origin(s)" + (written < origins.size() ? " (the rest cookies only)" : ""));
+            Integer before = pagelessTries.get(site);
+            int tries = (before != null ? before : 0) + 1;
+            CloudPolicy.PagelessOutcome outcome = CloudPolicy.pagelessOutcome(written, origins.size(), tries);
+            String storage = "storage of " + Math.max(written, 0) + "/" + origins.size() + " origin(s)" + (backgroundSince >= 0 ? " (in the background)" : "");
+            if (outcome == CloudPolicy.PagelessOutcome.RETRY) {
+                // The mailbox and the site's memory stay: a later routes read (Relay in front) tries the write again.
+                pagelessTries.put(site, tries);
+                allApplied = false;
+                keepAway = true;
+                CloudWire.Route memory = was != null ? was : pendingRoute;
+                if (memory != null) {
+                    CloudWire.Route none = CloudWire.Route.decode(memory.encode());
+                    none.tasks.clear();
+                    rememberAway(none);
+                }
+                note("bring back " + site + ": the ended tasks' cookies: " + applied.cookiesSet + " set, " + applied.cookiesDeleted + " deleted; "
+                        + storage + "; kept for another try (" + tries + "/" + CloudPolicy.PAGELESS_TRIES + ")");
+            } else {
+                pagelessTries.remove(site);
+                note("bring back " + site + ": the ended tasks' cookies: " + applied.cookiesSet + " set, " + applied.cookiesDeleted + " deleted; "
+                        + storage + (outcome == CloudPolicy.PagelessOutcome.GIVE_UP ? "; given up after " + tries + " tries (cookies only)" : ""));
+            }
         }
         for (CloudWire.RouteTask t : tasks) {
             String key = t.key();
@@ -1203,7 +1237,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         // Acknowledged only after every page took it (else the mailbox stays for the next take-back, kept 30 days).
         if (mailbox != null && allApplied && !missing) s.ackMailbox(site, mailbox.epoch);
         else if (mailbox != null) note("bring back " + site + ": the mailbox is kept (" + (missing ? "a page could not be made" : "not all written") + ")");
-        if (!missing) forgetAway(site);
+        if (!missing && !keepAway) forgetAway(site);
         session.cloudChanged();
     }
 

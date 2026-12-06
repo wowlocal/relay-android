@@ -159,8 +159,15 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
   usual per-key merge is written there, so a refresh token the cloud rotated replaces the used one on the phone (the
   service now gives back an ended task's last state, its mailbox page marked `ended`). An origin that does not answer
   stays cookies-only (logged). sessionStorage is the ended tab's: not written. A mailbox page marked `ended` is never
-  reopened. The device's own Bring back (the route lists no tasks) reopens the tasks it remembers, else the mailbox's
-  pages that did not end.
+  reopened. The device's own Bring back (the route lists no tasks) reopens the tasks it remembers of the site's last
+  cloud route, even none: the memory follows the route also when it loses its tasks (the bot ended them), so an online
+  task-end Bring back reopens nothing and takes the pageless path. Without memory (a relaunch) the mailbox's pages that
+  did not end. A task gated before the mailbox was read and not reopened ends with its gate.
+- **The pageless write is bounded** (`CloudWebPage.PAGELESS_STEP_MS` 2 s for the WebView and each step of an origin,
+  8 s in all): a backgrounded app's main thread or renderer may not answer. Its outcome is logged on every path
+  (`storage of k/n origin(s)`, "in the background"). When it did not finish (`CloudPolicy.pagelessOutcome`), the
+  mailbox and the site's memory (no tasks) are kept, and the next routes read (Relay in front reads them) tries again,
+  at most 3 times; then the mailbox is acknowledged with the cookies only.
 - **Turning the setting off**: adoption and take-back still run for sites away or pending, and the routes are read every
   5 s for a minute, so every give-back lands.
 - **The restore gate is up when the route turns phone** (`AgentSession.cloudPrepare`), before the mailbox is read.

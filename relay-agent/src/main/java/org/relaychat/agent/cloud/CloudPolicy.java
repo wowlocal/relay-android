@@ -228,17 +228,19 @@ public final class CloudPolicy {
      * tasks only while it is a pending take-back"). A pending take-back ({@code pendingRoute}) reopens exactly its route's
      * tasks: a task that ended in the cloud (the bot closed it, the give-back "task end") is not on it and is not made
      * again, even when this device's memory of the commit ({@code remembered}) or the mailbox still names it. Otherwise
-     * (this device's own Bring back, a give-back it asked for: the route lists no tasks) the remembered tasks, else the
-     * mailbox's pages. {@code mailbox} null: before it is read (the restore gates).
+     * (this device's own Bring back, a give-back it asked for: the route lists no tasks) the tasks this device remembers
+     * of the site's last cloud route, even none (every task ended: the route lost them), else (no memory: a relaunch)
+     * the mailbox's pages. A task the mailbox marks {@code ended} is never reopened. {@code mailbox} null: before it is
+     * read (the restore gates).
      */
     public static List<CloudWire.RouteTask> tasksToReopen(CloudWire.Route pendingRoute, CloudWire.Route remembered, CloudWire.Mailbox mailbox) {
         List<CloudWire.RouteTask> out = new ArrayList<CloudWire.RouteTask>();
-        if (pendingRoute != null) {
-            out.addAll(pendingRoute.tasks);
-            return out;
-        }
-        if (remembered != null && !remembered.tasks.isEmpty()) {
-            out.addAll(remembered.tasks);
+        CloudWire.Route known = pendingRoute != null ? pendingRoute : remembered;
+        if (known != null) {
+            for (CloudWire.RouteTask t : known.tasks) {
+                CloudWire.Mailbox.Page page = mailbox != null ? mailbox.page(t.bot, t.task) : null;
+                if (page == null || !page.ended) out.add(t);
+            }
             return out;
         }
         if (mailbox != null) {
@@ -281,6 +283,26 @@ public final class CloudPolicy {
         }
         java.util.Collections.sort(out);
         return out;
+    }
+
+    /** Tries of a take-back's pageless storage write before the mailbox is acknowledged without it. */
+    public static final int PAGELESS_TRIES = 3;
+
+    /** What a take-back does after its pageless storage write ({@link #pagelessStorageOrigins}). */
+    public enum PagelessOutcome {
+        /** Every origin written (or none wanted): the mailbox is acknowledged. */
+        DONE,
+        /** Some origin not written (a WebView that did not answer, Relay in the background): the mailbox and the site's
+         * memory are kept and the write is tried again on a later routes read (Relay in front reads them). */
+        RETRY,
+        /** Not written after {@link #PAGELESS_TRIES} tries: acknowledged with the cookies only. */
+        GIVE_UP
+    }
+
+    /** {@code written}: origins written (-1: no WebView); {@code tries}: this try's number, from 1. */
+    public static PagelessOutcome pagelessOutcome(int written, int wanted, int tries) {
+        if (written >= wanted) return PagelessOutcome.DONE;
+        return tries >= PAGELESS_TRIES ? PagelessOutcome.GIVE_UP : PagelessOutcome.RETRY;
     }
 
     // MARK: The socket fence (finding 2)

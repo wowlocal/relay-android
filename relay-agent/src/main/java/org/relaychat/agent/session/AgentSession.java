@@ -2942,7 +2942,12 @@ public final class AgentSession implements PluginEvents.Listener {
                 Task t = tasks.get(key);
                 if (t == null) return;
                 t.cloudRestoringUntil = on ? clock.elapsedMs() + CLOUD_RESTORE_MAX_MS : -1;
-                if (!on) t.runNext();
+                if (!on) {
+                    t.runNext();
+                    // A gate lifted on a task whose page was not brought back (it ended in the cloud, its page could not
+                    // be made): nothing queued, no page, it goes.
+                    if (t.browser == null) t.dropIfEmpty();
+                }
             }
         });
     }

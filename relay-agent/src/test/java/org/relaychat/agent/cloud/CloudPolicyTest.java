@@ -270,4 +270,37 @@ public class CloudPolicyTest {
         assertTrue(CloudPolicy.tasksToReopen(null, null, mailbox).isEmpty());
         assertEquals(1, CloudPolicy.endedPages(none, mailbox).size());
     }
+
+    @Test
+    public void theDevicesOwnBringBackAfterATaskEndReopensNothingThatEnded() {
+        // The bot closed its task in the cloud: the route lost it (this device's memory follows the route: 0 tasks), then
+        // the device asked the site back (task_end). The mailbox may or may not mark the page ended (an older service).
+        CloudWire.Route lostItsTask = route("{\"site\":\"s.example\",\"state\":\"cloud\",\"epoch\":1213,\"tasks\":[]}");
+        CloudWire.Mailbox unmarked = CloudWire.Mailbox.decode("{\"site\":\"s.example\",\"epoch\":1213,\"pages\":[{\"bot\":\"b\",\"task\":\"kc\"}],"
+                + "\"origins\":{\"https://s.example\":{\"localStorage\":{\"k\":\"v\"}}}}");
+        assertTrue("no restore gate", CloudPolicy.tasksToReopen(null, lostItsTask, null).isEmpty());
+        java.util.List<CloudWire.RouteTask> reopen = CloudPolicy.tasksToReopen(null, lostItsTask, unmarked);
+        assertTrue("the remembered route has no task: nothing reopened, not the mailbox's page", reopen.isEmpty());
+        assertEquals(1, CloudPolicy.endedPages(reopen, unmarked).size());
+        CloudSite.ImportFilter filter = new CloudSite.ImportFilter(java.util.Collections.singletonList("s.example"), new java.util.HashSet<String>());
+        assertEquals(java.util.Collections.singletonList("https://s.example"), CloudPolicy.pagelessStorageOrigins(reopen, unmarked, filter));
+        // A memory that still names the task, with a mailbox that marks it ended: not reopened either (nor from a
+        // pending route that would still list it).
+        CloudWire.Route stale = route("{\"site\":\"s.example\",\"state\":\"cloud\",\"epoch\":1212,\"tasks\":[{\"bot\":\"b\",\"task\":\"kc\"}]}");
+        CloudWire.Mailbox marked = CloudWire.Mailbox.decode("{\"site\":\"s.example\",\"epoch\":1213,\"pages\":[{\"bot\":\"b\",\"task\":\"kc\",\"ended\":true}]}");
+        assertTrue(CloudPolicy.tasksToReopen(null, stale, marked).isEmpty());
+        assertTrue(CloudPolicy.tasksToReopen(stale, null, marked).isEmpty());
+        // Before the mailbox is read the stale memory still gates the task (the gate is lifted when it is not reopened).
+        assertEquals(1, CloudPolicy.tasksToReopen(null, stale, null).size());
+    }
+
+    @Test
+    public void aPagelessWriteThatDidNotFinishIsTriedAgainThenGivenUp() {
+        assertEquals(CloudPolicy.PagelessOutcome.DONE, CloudPolicy.pagelessOutcome(1, 1, 1));
+        assertEquals(CloudPolicy.PagelessOutcome.DONE, CloudPolicy.pagelessOutcome(0, 0, 1));
+        assertEquals("a WebView that did not answer (Relay in the background)", CloudPolicy.PagelessOutcome.RETRY, CloudPolicy.pagelessOutcome(0, 1, 1));
+        assertEquals("no WebView at all", CloudPolicy.PagelessOutcome.RETRY, CloudPolicy.pagelessOutcome(-1, 1, 2));
+        assertEquals(CloudPolicy.PagelessOutcome.GIVE_UP, CloudPolicy.pagelessOutcome(1, 2, CloudPolicy.PAGELESS_TRIES));
+        assertEquals(CloudPolicy.PagelessOutcome.DONE, CloudPolicy.pagelessOutcome(2, 2, CloudPolicy.PAGELESS_TRIES));
+    }
 }
