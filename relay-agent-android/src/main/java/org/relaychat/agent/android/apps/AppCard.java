@@ -452,8 +452,15 @@ public final class AppCard extends FrameLayout {
         });
     }
 
+    private float dimScale = 1f;
+
+    /** The dim's strength (1: the tab's). A card over the Apps drawer dims less: the drawer already dims the screen. */
+    public void setDimScale(float scale) {
+        dimScale = scale;
+    }
+
     private float dimMax() {
-        return host.isDark() ? 0.55f : 0.40f;
+        return (host.isDark() ? 0.55f : 0.40f) * dimScale;
     }
 
     /** Reduce motion: the card where it rests, fading with the dim. */

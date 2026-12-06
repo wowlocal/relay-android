@@ -240,10 +240,54 @@ public final class RelayDebugNav {
                 return ok;
             }
             default:
+                if (op.startsWith("drawer")) return drawer(op, intent, extra, out);
                 if (op.startsWith("hub")) return hub(account, op, intent, extra, out);
                 out.addProperty("error", "unknown op " + op);
                 return false;
         }
+    }
+
+    /**
+     * The Apps drawer (docs relay-apps-drawer.md): drawer-open (as the Apps button's tap on a phone), drawer-close,
+     * drawer-state, drawer-detent value=half|full|closed, drawer-search q=, drawer-tap id= (browser, app:<id>,
+     * widget:<app>/<widget>). The answer carries {@code drawer}: the drawer's state ({@code open: false} without one).
+     */
+    private static boolean drawer(String op, final Intent intent, JsonObject extra, JsonObject out) throws Exception {
+        final String value = intent.getStringExtra("value");
+        final String q = intent.getStringExtra("q");
+        final String id = intent.getStringExtra("id");
+        boolean ok = main(() -> {
+            MainTabsActivity tabs = mainTabs();
+            org.telegram.relay.agent.RelayAppsDrawer d = org.telegram.relay.agent.RelayAppsDrawer.current();
+            switch (op) {
+                case "drawer-open":
+                    if (tabs == null || tabs.relayContentView() == null) return false;
+                    return org.telegram.relay.agent.RelayAppsDrawer.open(tabs, tabs.relayContentView()) != null;
+                case "drawer-close":
+                    if (d != null) d.close(true);
+                    return d != null;
+                case "drawer-detent":
+                    return d != null && value != null && d.debugDetent(value);
+                case "drawer-search":
+                    return d != null && d.debugSearch(q);
+                case "drawer-tap":
+                    return d != null && id != null && d.debugTap(id);
+                case "drawer-state":
+                    return true;
+                default:
+                    return false;
+            }
+        });
+        if (!ok) out.addProperty("error", op + " failed (no drawer, or unknown op)");
+        if (!"drawer-state".equals(op)) Thread.sleep("drawer-open".equals(op) ? 900 : 600);
+        extra.add("drawer", main(() -> {
+            org.telegram.relay.agent.RelayAppsDrawer d = org.telegram.relay.agent.RelayAppsDrawer.current();
+            if (d != null) return d.debugState();
+            JsonObject o = new JsonObject();
+            o.addProperty("open", false);
+            return o;
+        }));
+        return ok;
     }
 
     private static boolean hub(final int account, String op, final Intent intent, JsonObject extra, JsonObject out) throws Exception {
@@ -494,6 +538,7 @@ public final class RelayDebugNav {
                 if (tabs.tabs != null && tabs.tabs.length > 0 && tabs.tabs[0].getParent() instanceof View) {
                     button.add("barRect", rect((View) tabs.tabs[0].getParent()));
                 }
+                button.addProperty("tapOpensDrawer", org.telegram.relay.agent.RelayAppsDrawer.usesDrawer(b.getContext()));
             }
             o.add("appsButton", button);
         }
@@ -561,6 +606,11 @@ public final class RelayDebugNav {
         }
         o.add("hub", h);
         o.add("hint", hintState());
+        org.telegram.relay.agent.RelayAppsDrawer d = org.telegram.relay.agent.RelayAppsDrawer.current();
+        JsonObject dr = new JsonObject();
+        dr.addProperty("open", d != null);
+        if (d != null) dr.addProperty("detent", d.debugState().get("detent").getAsString());
+        o.add("drawer", dr);
         return o;
     }
 }

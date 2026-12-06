@@ -744,6 +744,67 @@ public final class WidgetHost {
         if (meta.sizeDiffers(e.width, e.height)) e.stale = true;
     }
 
+    // MARK: The Apps drawer's pictures (docs relay-apps-drawer.md: pictures only, no grid, no live pages)
+
+    /** A saved picture of a widget at a size, read from disk for the current theme. */
+    public static final class DiskPicture {
+        public final Bitmap image;
+        /** It no longer shows the app's head or data: refresh it ({@link #refreshPicture}). */
+        public final boolean stale;
+
+        DiskPicture(Bitmap image, boolean stale) {
+            this.image = image;
+            this.stale = stale;
+        }
+    }
+
+    /**
+     * The picture the Apps tab saved for {@code key} in the current theme (the same files), read without an entry or a
+     * tile; null when there is none. Disk: not on the main thread.
+     */
+    public DiskPicture diskPicture(WidgetKey key) {
+        File base = snapshotBase(key, theme.name());
+        try {
+            File json = new File(base.getPath() + ".json");
+            File png = new File(base.getPath() + ".png");
+            if (!json.exists() || !png.exists()) return null;
+            byte[] raw;
+            try (java.io.FileInputStream in = new java.io.FileInputStream(json)) {
+                ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                byte[] chunk = new byte[4096];
+                int n;
+                while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+                raw = buf.toByteArray();
+            }
+            WidgetReports.SnapshotMeta meta = WidgetReports.SnapshotMeta.fromJson(Util.parseObject(raw));
+            if (meta == null) return null;
+            Bitmap image = BitmapFactory.decodeFile(png.getPath());
+            if (image == null) return null;
+            AppSummary app = summary(key.app);
+            boolean stale = app != null && meta.staleFor(app.headVersion(), app.dataEtag != null ? app.dataEtag : "");
+            return new DiskPicture(image, stale);
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    /**
+     * Takes a fresh picture of {@code app}'s widget at {@code size} off screen (a fresh page in the back holder, as the
+     * bots' snapshots) and writes it where the tab and the drawer read it; the image, or null. Blocks: not on the main
+     * thread; one at a time is the caller's job.
+     */
+    public Bitmap refreshPicture(String app, AppManifest.Widget spec, AppManifest.Size size, long timeoutMs) {
+        WidgetTheme t = theme;
+        Shot shot = snapshotWidget(app, spec, size, t, timeoutMs);
+        if (shot == null || shot.image == null) return null;
+        AppSummary summary = summary(app);
+        int[] px = env.glassSize(size);
+        WidgetReports.SnapshotMeta meta = new WidgetReports.SnapshotMeta(summary != null ? summary.headVersion() : "",
+                summary != null ? summary.dataEtag : "", px[0], px[1], System.currentTimeMillis(), WidgetReports.SnapshotMeta.REVISION, true);
+        writeFiles(new WidgetKey(app, spec.id, size), t.name(), shot.image, meta);
+        return shot.image;
+    }
+
     private AppSummary summary(String app) {
         AppRouter.Source s = env.source(app);
         return s != null ? s.app(app) : null;

@@ -1,0 +1,1529 @@
+package org.telegram.relay.agent;
+
+import static org.telegram.messenger.AndroidUtilities.dp;
+
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.LinearGradient;
+import android.graphics.Outline;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.Shader;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.TextPaint;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.PixelCopy;
+import android.view.VelocityTracker;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+import org.relaychat.agent.android.apps.AppMorph;
+import org.relaychat.agent.android.apps.AppTileView;
+import org.relaychat.agent.android.apps.WidgetHost;
+import org.relaychat.agent.apps.AppManifest;
+import org.relaychat.agent.apps.AppSummary;
+import org.relaychat.agent.apps.AppsComposition;
+import org.relaychat.agent.apps.AppsDrawerDetents;
+import org.relaychat.agent.apps.AppsDrawerModel;
+import org.relaychat.agent.apps.GridItem;
+import org.relaychat.agent.apps.LayoutState;
+import org.relaychat.agent.apps.WidgetKey;
+import org.relaychat.agent.relevance.RelevanceAccount;
+import org.relaychat.agent.relevance.RelevanceCompose;
+import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Components.CubicBezierInterpolator;
+import org.telegram.ui.Components.LayoutHelper;
+
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * The Apps drawer (docs relay-apps-drawer.md, the owner's mock "1 · Pull up for everything"; iOS
+ * {@code RelayAppsDrawerView}): a tap on the round Apps button (phones) opens a sheet over the root screen, covering the
+ * tab bar, at half height with the Apps tab's first 8 icons and first 2 widgets ("Suggested"), and grows to full height
+ * with search, "All apps" and "More widgets". One fresh composition at open ({@link AppsComposition}, the tab's), frozen
+ * while open. Widgets are pictures only (the tab's saved snapshots, refreshed one at a time after the sheet settles); an
+ * icon opens by its open mode (a card over the drawer, or full screen with the morph, the drawer removed when the app
+ * covers it), a widget opens its card over the drawer. Back: the card, then the drawer (closed, no half step), then the
+ * Hub. Detents and sections are the shared pure halves ({@link AppsDrawerDetents}, {@link AppsDrawerModel}). Main
+ * thread.
+ */
+@SuppressLint("ViewConstructor")
+public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.Owner {
+    private static final String TAG = "RelayAppsDrawer";
+    private static final ExecutorService PICTURES = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "relay-drawer-pictures");
+        t.setPriority(Thread.MIN_PRIORITY);
+        return t;
+    });
+
+    private final BaseFragment host;
+    private final int account;
+    private final RelayApps apps;
+    private final ViewGroup container;
+    private final View dim;
+    private final Sheet sheet;
+    private final TextView title;
+    private final TextView hint;
+    private final EditText search;
+    private final DrawerList list;
+    private final Adapter adapter;
+    private final TextView emptyLabel;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final boolean dark;
+
+    /** The composed items (frozen while open) and their sections now. */
+    private List<AppsDrawerModel.Item> items = new ArrayList<>();
+    private AppsDrawerModel model = AppsDrawerModel.of(new ArrayList<AppsDrawerModel.Item>(), null);
+    private AppsDrawerDetents detents;
+    private AppsDrawerDetents.Detent detent = AppsDrawerDetents.Detent.CLOSED;
+    private float top;
+    private ValueAnimator animator;
+    private boolean closing;
+    private boolean opened;
+    /** A card is up over the drawer: no pan, no scroll. */
+    private boolean frozen;
+    /** The drawer opened an app full screen: the root's pause is expected (it goes at the morph's onOpened). */
+    private boolean openingFullScreen;
+    private RelayAppCard card;
+    private final Map<View, Integer> hiddenSiblings = new HashMap<>();
+    private final Map<String, Bitmap> pictures = new HashMap<>();
+    private final Set<String> stalePictures = new HashSet<>();
+    private final Set<String> refreshing = new HashSet<>();
+    private boolean refreshStarted;
+    private GridItem morphHidden;
+    private final int closeActionId = View.generateViewId();
+    private final List<String> log = new ArrayList<>();
+
+    // MARK: Open / close
+
+    /** The drawer shown over {@code container}, or null. */
+    public static RelayAppsDrawer shown(View container) {
+        if (!(container instanceof ViewGroup)) return null;
+        ViewGroup g = (ViewGroup) container;
+        for (int i = g.getChildCount() - 1; i >= 0; i--) {
+            View v = g.getChildAt(i);
+            if (v instanceof RelayAppsDrawer && !((RelayAppsDrawer) v).closing) return (RelayAppsDrawer) v;
+        }
+        return null;
+    }
+
+    /** The account's drawer on screen now (the debug remote), or null. */
+    public static RelayAppsDrawer current() {
+        RelayAppsDrawer d = last != null ? last.get() : null;
+        return d != null && !d.closing && d.isAttachedToWindow() ? d : null;
+    }
+
+    private static WeakReference<RelayAppsDrawer> last;
+
+    /**
+     * Phones only (Fable: a horizontal bar and a compact width, not the device kind): a tablet's or a wide window's tap
+     * on the Apps button opens the tab.
+     */
+    public static boolean usesDrawer(Context context) {
+        android.content.res.Configuration c = context.getResources().getConfiguration();
+        return RelayApps.largestDisplaySmallestWidthDp(c) < 600 && c.screenWidthDp < 600;
+    }
+
+    /** Opens the drawer over the root screen's {@code container} (the Apps button's tap). Null: not possible. */
+    public static RelayAppsDrawer open(BaseFragment host, FrameLayout container) {
+        if (host == null || container == null || host.getParentActivity() == null) return null;
+        RelayAgentCoordinator c = RelayAgentCoordinator.of(host.getCurrentAccount());
+        if (c == null || c.apps == null) return null;
+        RelayAppsDrawer existing = shown(container);
+        if (existing != null) return existing;
+        // The drawer and the Hub exclude each other.
+        org.telegram.relay.hub.RelayHubPanel.closeIfOpen(container, true);
+        RelayAppsDrawer d = new RelayAppsDrawer(host, container, c.apps);
+        container.addView(d, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        last = new WeakReference<>(d);
+        d.load();
+        return d;
+    }
+
+    /** Closes the drawer over {@code container} (the Hub opening, the tabs going away). */
+    public static void closeIn(View container, boolean animated) {
+        RelayAppsDrawer d = shown(container);
+        if (d != null) d.close(animated);
+    }
+
+    /**
+     * Back on the root screen (MainTabsActivity, before the Hub): the drawer's card collapses, else the drawer closes (no
+     * half step). {@code invoked} false is the predictive-back probe: it only reports.
+     */
+    public static boolean onBack(View container, boolean invoked) {
+        RelayAppsDrawer d = shown(container);
+        if (d == null) return false;
+        if (invoked) {
+            if (d.card != null && d.card.isOpen()) d.card.collapse();
+            else d.close(true);
+        }
+        return true;
+    }
+
+    /** The root screen paused (a push): a drawer that did not start it goes at once. */
+    public static void hostPaused(View container) {
+        RelayAppsDrawer d = shown(container);
+        if (d == null || d.openingFullScreen) return;
+        // The app going to the background pauses the root too: only a screen pushed over it closes the drawer.
+        if (org.telegram.ui.LaunchActivity.getSafeLastFragment() == d.host) return;
+        // The drawer's card going full screen (⤢) pushes too: the drawer goes when the app covers it (cardGone).
+        if (d.card != null) return;
+        d.removeNow("a screen was pushed");
+    }
+
+    private RelayAppsDrawer(BaseFragment host, FrameLayout container, RelayApps apps) {
+        super(container.getContext());
+        this.host = host;
+        this.account = host.getCurrentAccount();
+        this.apps = apps;
+        this.container = container;
+        Context context = getContext();
+        dark = Theme.isCurrentThemeDark();
+        setClipChildren(false);
+        dim = new View(context);
+        dim.setBackgroundColor(0xFF000000);
+        dim.setAlpha(0f);
+        dim.setOnClickListener(v -> close(true));
+        dim.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addView(dim, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+
+        sheet = new Sheet(context);
+        LinearLayout column = new LinearLayout(context);
+        column.setOrientation(LinearLayout.VERTICAL);
+        View handle = new View(context);
+        GradientDrawable hd = new GradientDrawable();
+        hd.setCornerRadius(dp(3));
+        hd.setColor(dark ? 0x59FFFFFF : 0x33000000);
+        handle.setBackground(hd);
+        handle.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        column.addView(handle, LayoutHelper.createLinear(40, 5, Gravity.CENTER_HORIZONTAL, 0, 8, 0, 8));
+        int text = dark ? 0xFFFFFFFF : 0xFF111216;
+        int secondary = dark ? 0x80FFFFFF : 0x8A000000;
+        title = new TextView(context);
+        title.setText("Apps");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
+        title.setTypeface(AndroidUtilities.bold());
+        title.setTextColor(text);
+        title.setGravity(Gravity.CENTER);
+        column.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        hint = new TextView(context);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+        hint.setTextColor(secondary);
+        hint.setGravity(Gravity.CENTER);
+        hint.setSingleLine(true);
+        column.addView(hint, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 18));
+        search = new EditText(context);
+        search.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        search.setTextColor(text);
+        search.setHintTextColor(secondary);
+        search.setSingleLine(true);
+        search.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        search.setPadding(dp(12), 0, dp(12), 0);
+        GradientDrawable sd = new GradientDrawable();
+        sd.setCornerRadius(dp(12));
+        sd.setColor(dark ? 0x1AFFFFFF : 0x12000000);
+        search.setBackground(sd);
+        search.setVisibility(GONE);
+        search.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                applyModel(AppsDrawerModel.of(items, s.toString()));
+            }
+        });
+        column.addView(search, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 38, 16, 8, 16, 0));
+        list = new DrawerList(context);
+        GridLayoutManager glm = new GridLayoutManager(context, 4);
+        adapter = new Adapter();
+        glm.setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup() {
+            @Override
+            public int getSpanSize(int position) {
+                int t = adapter.getItemViewType(position);
+                return t == Row.ICON ? 1 : t == Row.WIDGET ? 2 : 4;
+            }
+        });
+        list.setLayoutManager(glm);
+        list.setAdapter(adapter);
+        list.setItemAnimator(null);
+        list.setClipToPadding(false);
+        list.setOverScrollMode(OVER_SCROLL_NEVER);
+        list.setPadding(dp(10), dp(4), dp(10), dp(16));
+        column.addView(list, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
+        sheet.addView(column, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        emptyLabel = new TextView(context);
+        emptyLabel.setText("No apps yet. Bots add their apps here.");
+        emptyLabel.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        emptyLabel.setTextColor(secondary);
+        emptyLabel.setGravity(Gravity.CENTER);
+        emptyLabel.setVisibility(GONE);
+        sheet.addView(emptyLabel, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 24, 110, 24, 0));
+        addView(sheet, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP));
+        sheet.setVisibility(INVISIBLE);
+        setupAccessibility();
+    }
+
+    /** One fresh composition on the apps lane (the relevance engine), then the sheet opens at its first detent. */
+    private void load() {
+        final boolean tablet = RelayApps.largestDisplaySmallestWidthDp(getResources().getConfiguration()) >= 600;
+        final long started = android.os.SystemClock.elapsedRealtime();
+        final Runnable[] fallback = new Runnable[1];
+        final boolean[] done = new boolean[1];
+        apps.onLane(() -> {
+            AppsComposition.Result r;
+            try {
+                r = AppsComposition.compose(apps.relevance, apps.sync, tablet);
+            } catch (RuntimeException e) {
+                r = null;
+            }
+            final AppsComposition.Result made = r;
+            AndroidUtilities.runOnUIThread(() -> {
+                if (done[0]) return;
+                done[0] = true;
+                main.removeCallbacks(fallback[0]);
+                note("composed in " + (android.os.SystemClock.elapsedRealtime() - started) + " ms" + (made == null ? " (failed: the layout)" : ""));
+                show(made);
+            });
+        });
+        // The lane busy: the layout as it is after 400 ms (fail open), so the tap always answers.
+        fallback[0] = () -> {
+            if (done[0]) return;
+            done[0] = true;
+            note("composition late: the layout");
+            show(null);
+        };
+        main.postDelayed(fallback[0], 400);
+    }
+
+    private void show(AppsComposition.Result r) {
+        if (closing) return;
+        LayoutState layout = apps.sync.layout();
+        List<GridItem> base = AppsComposition.base(layout);
+        List<GridItem> shownItems = r != null ? r.items : base;
+        items = itemsOf(shownItems, base, r != null ? r.plan : null, layout);
+        applyModel(AppsDrawerModel.of(items, null));
+        post(() -> {
+            if (closing) return;
+            makeDetents();
+            hideSiblings(true);
+            placeSheet(detents.closedY);
+            sheet.setVisibility(VISIBLE);
+            animateTo(detents.opening(), 0);
+            opened = true;
+        });
+    }
+
+    /** The drawer's items: the composed ones in order, then those only search reaches (hidden icons, relevance-hidden). */
+    private List<AppsDrawerModel.Item> itemsOf(List<GridItem> shownItems, List<GridItem> base, RelevanceAccount.AppsTab plan, LayoutState layout) {
+        List<AppsDrawerModel.Item> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (GridItem it : shownItems) {
+            AppsDrawerModel.Item i = item(it, layout, false, false);
+            if (i != null && seen.add(i.key)) out.add(i);
+        }
+        if (plan != null) {
+            Set<String> hidden = new HashSet<>();
+            for (RelevanceCompose.Hidden h : plan.hidden) hidden.add(h.key);
+            for (GridItem it : base) {
+                if (!hidden.contains(RelevanceAccount.key(it))) continue;
+                AppsDrawerModel.Item i = item(it, layout, false, true);
+                if (i != null && seen.add(i.key)) out.add(i);
+            }
+        }
+        for (AppSummary a : apps.sync.apps()) {
+            GridItem it = GridItem.app(a.id);
+            if (seen.contains(RelevanceAccount.key(it))) continue;
+            AppsDrawerModel.Item i = item(it, layout, true, false);
+            if (i != null && seen.add(i.key)) out.add(i);
+        }
+        return out;
+    }
+
+    private AppsDrawerModel.Item item(GridItem it, LayoutState layout, boolean hiddenIcon, boolean relevanceHidden) {
+        String key = RelevanceAccount.key(it);
+        if (it.type == GridItem.Type.BROWSER) return new AppsDrawerModel.Item(key, AppsDrawerModel.Kind.BROWSER, "Browser", null, hiddenIcon, relevanceHidden, it);
+        AppSummary app = apps.sync.app(it.app);
+        if (app == null) return null;
+        if (it.type == GridItem.Type.WIDGET) {
+            AppManifest.Widget spec = layout != null ? layout.widget(it.app, it.widget) : null;
+            if (spec == null) return null;
+            return new AppsDrawerModel.Item(key, AppsDrawerModel.Kind.WIDGET, spec.name, app.name, hiddenIcon, relevanceHidden, it);
+        }
+        return new AppsDrawerModel.Item(key, AppsDrawerModel.Kind.APP, app.name, null, hiddenIcon, relevanceHidden, it);
+    }
+
+    private void applyModel(AppsDrawerModel m) {
+        model = m;
+        hint.setText(m.hint != null ? m.hint : "");
+        if (m.query.isEmpty()) search.setHint(m.searchPlaceholder());
+        adapter.build(m);
+        emptyLabel.setText(m.query.isEmpty() ? "No apps yet. Bots add their apps here." : "Nothing found");
+        emptyLabel.setVisibility(m.empty ? VISIBLE : GONE);
+        loadPictures();
+    }
+
+    public void close(boolean animated) {
+        if (closing) return;
+        if (card != null && card.isOpen()) card.collapseNow();
+        AndroidUtilities.hideKeyboard(search);
+        if (!animated || detents == null) {
+            removeNow("close");
+            return;
+        }
+        animateTo(AppsDrawerDetents.Detent.CLOSED, 0);
+    }
+
+    private void removeNow(String why) {
+        if (animator != null) animator.cancel();
+        closing = true;
+        note("removed: " + why);
+        hideSiblings(false);
+        AndroidUtilities.hideKeyboard(search);
+        AndroidUtilities.removeFromParent(this);
+    }
+
+    private final android.view.ViewTreeObserver.OnGlobalLayoutListener insetWatch = this::updateBottomInset;
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        getViewTreeObserver().addOnGlobalLayoutListener(insetWatch);
+    }
+
+    /** The keyboard's height (search) as the list's bottom inset, else the navigation bar's. */
+    private void updateBottomInset() {
+        int bottom = safeInsets()[1];
+        if (Build.VERSION.SDK_INT >= 30 && getRootWindowInsets() != null) {
+            bottom = Math.max(bottom, getRootWindowInsets().getInsets(android.view.WindowInsets.Type.ime()).bottom);
+        }
+        // The sheet is as tall as full: its bottom is the window's; at half the lower part is off screen.
+        int want = bottom + dp(16);
+        if (list.getPaddingBottom() != want) list.setPadding(dp(10), dp(4), dp(10), want);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        getViewTreeObserver().removeOnGlobalLayoutListener(insetWatch);
+        super.onDetachedFromWindow();
+        // Its screen went away with the drawer up (the tabs recreated): nothing keeps it.
+        if (animator != null) animator.cancel();
+        closing = true;
+        hideSiblings(false);
+    }
+
+    // MARK: Geometry
+
+    private void makeDetents() {
+        int h = getHeight() > 0 ? getHeight() : container.getHeight();
+        int[] safe = safeInsets();
+        android.content.res.Configuration c = getResources().getConfiguration();
+        boolean compactHeight = c.screenHeightDp < 480;
+        // In px: the rule is unit-free (fractions of the window, a projection time, a band over the window's height)
+        // except full's 8 (dp): passed as safeTop + dp(8) - 8.
+        detents = new AppsDrawerDetents(h, safe[0] + dp(8) - 8, safe[1], (float) contentHalfPx(), compactHeight, model.singleDetent);
+        LayoutParams lp = (LayoutParams) sheet.getLayoutParams();
+        int sheetH = Math.round(h - (detents.has(AppsDrawerDetents.Detent.FULL) ? detents.fullY : detents.halfY));
+        if (lp.height != sheetH) {
+            lp.height = sheetH;
+            sheet.setLayoutParams(lp);
+        }
+        list.setPadding(dp(10), dp(4), dp(10), safe[1] + dp(16));
+    }
+
+    /** {top (the status bar), bottom (the navigation bar)} px. */
+    private int[] safeInsets() {
+        int topInset = AndroidUtilities.statusBarHeight;
+        int bottom = 0;
+        if (Build.VERSION.SDK_INT >= 23 && getRootWindowInsets() != null) {
+            topInset = Math.max(topInset, getRootWindowInsets().getSystemWindowInsetTop());
+            bottom = getRootWindowInsets().getSystemWindowInsetBottom();
+        }
+        return new int[]{topInset, bottom};
+    }
+
+    /** The content through the top widgets (the half detent's sheet, without the bottom inset), px. */
+    private int contentHalfPx() {
+        int header = dp(8 + 5 + 8) + dp(22) + dp(18);
+        int icons = model.suggested.size();
+        int rows = (icons + 3) / 4;
+        int h = header + dp(4) + dp(32) + rows * dp(ICON_ROW_DP);
+        if (!model.topWidgets.isEmpty()) h += widgetHeightPx() + dp(12);
+        return h + dp(12);
+    }
+
+    private static final int ICON_ROW_DP = 92;
+
+    /** A widget tile's height: half the row at the Apps grid's S aspect. */
+    private int widgetHeightPx() {
+        int w = (getWidth() > 0 ? getWidth() : container.getWidth()) - dp(10) * 2;
+        int col = w / 2 - dp(12);
+        int[] s = sGlass();
+        return s != null && s[0] > 0 ? Math.round(col * (s[1] / (float) s[0])) : Math.round(col * 1.2f);
+    }
+
+    private int[] sGlass() {
+        try {
+            return RelayApps.glassSizePx(AppManifest.Size.S);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private void placeSheet(float y) {
+        top = y;
+        sheet.setTranslationY(y);
+        float span = detents != null ? detents.closedY - detents.lowestY() : 1;
+        float p = detents != null ? Math.max(0, Math.min(1, (detents.closedY - y) / Math.max(1, span))) : 0;
+        dim.setAlpha(0.36f * p);
+        // The search field and the hint trade places towards full.
+        if (detents != null && detents.has(AppsDrawerDetents.Detent.FULL) && detents.has(AppsDrawerDetents.Detent.HALF)) {
+            float f = Math.max(0, Math.min(1, (detents.halfY - y) / Math.max(1, detents.halfY - detents.fullY)));
+            hint.setAlpha(1 - f);
+        }
+    }
+
+    private boolean reduceMotion() {
+        return Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled();
+    }
+
+    private void animateTo(final AppsDrawerDetents.Detent target, float velocity) {
+        if (detents == null) return;
+        if (animator != null) animator.cancel();
+        final float to = detents.y(target);
+        if (target == AppsDrawerDetents.Detent.CLOSED) closing = true;
+        if (reduceMotion()) {
+            // Reduce motion: a crossfade, never a slide (detent changes too).
+            sheet.animate().cancel();
+            sheet.setAlpha(target == AppsDrawerDetents.Detent.CLOSED ? 1f : 0f);
+            placeSheet(to);
+            settled(target);
+            if (target == AppsDrawerDetents.Detent.CLOSED) {
+                removeNow("closed");
+            } else {
+                sheet.animate().alpha(1f).setDuration(150).start();
+            }
+            return;
+        }
+        final float from = top;
+        float dist = Math.abs(to - from);
+        long duration = (long) Math.max(180, Math.min(380, dist / Math.max(1f, getHeight()) * 700));
+        if (Math.abs(velocity) > 0) duration = (long) Math.max(160, Math.min(duration, dist / Math.abs(velocity) * 1000 * 2.2f));
+        animator = ValueAnimator.ofFloat(0f, 1f);
+        animator.setDuration(duration);
+        animator.setInterpolator(target == AppsDrawerDetents.Detent.CLOSED ? CubicBezierInterpolator.EASE_OUT : CubicBezierInterpolator.EASE_OUT_QUINT);
+        animator.addUpdateListener(a -> placeSheet(from + (to - from) * (float) a.getAnimatedValue()));
+        animator.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (cancelled) return;
+                animator = null;
+                settled(target);
+                if (target == AppsDrawerDetents.Detent.CLOSED) removeNow("closed");
+            }
+        });
+        animator.start();
+    }
+
+    private void settled(AppsDrawerDetents.Detent d) {
+        AppsDrawerDetents.Detent before = detent;
+        detent = d;
+        boolean full = d == AppsDrawerDetents.Detent.FULL;
+        search.setVisibility(full ? VISIBLE : GONE);
+        if (!full && before == AppsDrawerDetents.Detent.FULL) {
+            // Leaving full resigns and clears the search.
+            AndroidUtilities.hideKeyboard(search);
+            search.clearFocus();
+            if (search.length() > 0) search.setText("");
+            list.scrollToPosition(0);
+        }
+        updateAccessibility();
+        if (d != AppsDrawerDetents.Detent.CLOSED) startRefresh();
+        note("detent " + d.name().toLowerCase(java.util.Locale.ROOT));
+    }
+
+    // MARK: Gestures (one pan drives the sheet: Fable's decisions)
+
+    private final class Sheet extends FrameLayout {
+        private final int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+        private final Path clip = new Path();
+        private final RectF rect = new RectF();
+        private final Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float downY, startTop;
+        private boolean dragging;
+        private boolean decided;
+        private AppsDrawerDetents.Detent from;
+        private VelocityTracker velocity;
+
+        Sheet(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setClickable(true);
+            setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight() + dp(30), dp(30));
+                }
+            });
+            setClipToOutline(true);
+            setElevation(dp(8));
+        }
+
+        @Override
+        protected void onDraw(@NonNull Canvas canvas) {
+            // The mock's frosted gradient (a light variant for the light theme).
+            if (bg.getShader() == null || bg.getShader() instanceof LinearGradient && getTag() != (Object) getHeight()) {
+                int[] colors = dark ? new int[]{0xF5303E4E, 0xF8201E34} : new int[]{0xF7F4F6FA, 0xF8E9E8F3};
+                bg.setShader(new LinearGradient(0, 0, 0, Math.max(1, getHeight()), colors[0], colors[1], Shader.TileMode.CLAMP));
+                setTag(getHeight());
+            }
+            canvas.drawRect(0, 0, getWidth(), getHeight(), bg);
+        }
+
+        boolean atFull() {
+            return detents != null && detents.has(AppsDrawerDetents.Detent.FULL) && Math.abs(top - detents.fullY) < dp(2);
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            if (frozen || detents == null || closing) return false;
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    begin(ev.getRawY());
+                    track(ev);
+                    if (animator != null) {
+                        // A touch on a moving sheet takes it where it is.
+                        animator.cancel();
+                        animator = null;
+                        dragging = true;
+                        decided = true;
+                        return true;
+                    }
+                    return false;
+                case MotionEvent.ACTION_MOVE: {
+                    track(ev);
+                    if (decided) return dragging;
+                    float dy = ev.getRawY() - downY;
+                    if (Math.abs(dy) < slop) return false;
+                    decided = true;
+                    if (!atFull()) {
+                        dragging = true; // at half any drag (or scroll) on the content moves the sheet
+                    } else {
+                        // At full the content scrolls; a downward drag from the top of the list moves the sheet.
+                        dragging = dy > 0 && (!list.canScrollVertically(-1) || ev.getY() < list.getTop());
+                    }
+                    if (dragging) {
+                        downY = ev.getRawY();
+                        AndroidUtilities.hideKeyboard(search);
+                    }
+                    return dragging;
+                }
+                default:
+                    return false;
+            }
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (frozen || detents == null) return false;
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    begin(ev.getRawY());
+                    track(ev);
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    track(ev);
+                    if (!dragging && Math.abs(ev.getRawY() - downY) > slop) {
+                        dragging = true;
+                        downY = ev.getRawY();
+                    }
+                    if (dragging) move(ev.getRawY());
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    track(ev);
+                    if (dragging) release();
+                    reset();
+                    return true;
+            }
+            return true;
+        }
+
+        void begin(float rawY) {
+            downY = rawY;
+            startTop = top;
+            from = detents.nearest(top);
+            dragging = false;
+            decided = false;
+            if (velocity != null) velocity.recycle();
+            velocity = VelocityTracker.obtain();
+        }
+
+        void track(MotionEvent ev) {
+            if (velocity == null) return;
+            MotionEvent copy = MotionEvent.obtain(ev);
+            copy.setLocation(ev.getRawX(), ev.getRawY());
+            velocity.addMovement(copy);
+            copy.recycle();
+        }
+
+        void move(float rawY) {
+            placeSheet(detents.rubber(startTop + (rawY - downY)));
+        }
+
+        void release() {
+            float v = 0;
+            if (velocity != null) {
+                velocity.computeCurrentVelocity(1000);
+                v = velocity.getYVelocity();
+            }
+            // In dp/s for the shared rule's units (the projection is unit-free, the threshold too).
+            AppsDrawerDetents.Detent target = detents.snap(from, top, v);
+            note("release " + Math.round(top) + " v " + Math.round(v) + " from " + from + " → " + target);
+            animateTo(target, v);
+        }
+
+        void reset() {
+            dragging = false;
+            decided = false;
+            if (velocity != null) {
+                velocity.recycle();
+                velocity = null;
+            }
+        }
+    }
+
+    /** The list: at full, a scroll that reaches the top and keeps going down hands over to the sheet (one gesture). */
+    private final class DrawerList extends RecyclerView {
+        private float lastY;
+        private boolean handedOff;
+
+        DrawerList(Context c) {
+            super(c);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            if (frozen) return false;
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    lastY = e.getRawY();
+                    handedOff = false;
+                    break;
+                case MotionEvent.ACTION_MOVE: {
+                    float dy = e.getRawY() - lastY;
+                    lastY = e.getRawY();
+                    if (handedOff) {
+                        sheet.track(e);
+                        sheet.move(e.getRawY());
+                        return true;
+                    }
+                    if (dy > 0 && !canScrollVertically(-1) && sheet.atFull() && getScrollState() == SCROLL_STATE_DRAGGING) {
+                        handedOff = true;
+                        stopScroll();
+                        sheet.begin(e.getRawY());
+                        sheet.track(e);
+                        return true;
+                    }
+                    break;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (handedOff) {
+                        sheet.track(e);
+                        sheet.release();
+                        sheet.reset();
+                        handedOff = false;
+                        MotionEvent cancel = MotionEvent.obtain(e);
+                        cancel.setAction(MotionEvent.ACTION_CANCEL);
+                        super.onTouchEvent(cancel);
+                        cancel.recycle();
+                        return true;
+                    }
+                    break;
+            }
+            return super.onTouchEvent(e);
+        }
+    }
+
+    // MARK: Content
+
+    private static final class Row {
+        static final int SECTION = 0, ICON = 1, WIDGET = 2, SPACE = 3;
+        final int type;
+        final String text;
+        final AppsDrawerModel.Item item;
+
+        Row(int type, String text, AppsDrawerModel.Item item) {
+            this.type = type;
+            this.text = text;
+            this.item = item;
+        }
+    }
+
+    private final class Adapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+        final List<Row> rows = new ArrayList<>();
+
+        void build(AppsDrawerModel m) {
+            rows.clear();
+            if (m.query.isEmpty()) {
+                if (!m.suggested.isEmpty()) {
+                    rows.add(new Row(Row.SECTION, "Suggested", null));
+                    for (AppsDrawerModel.Item i : m.suggested) rows.add(new Row(Row.ICON, null, i));
+                }
+                for (AppsDrawerModel.Item i : m.topWidgets) rows.add(new Row(Row.WIDGET, null, i));
+                if (!m.allApps.isEmpty()) {
+                    rows.add(new Row(Row.SECTION, "All apps · " + m.appCount, null));
+                    for (AppsDrawerModel.Item i : m.allApps) rows.add(new Row(Row.ICON, null, i));
+                }
+                if (!m.moreWidgets.isEmpty()) {
+                    rows.add(new Row(Row.SECTION, "More widgets", null));
+                    for (AppsDrawerModel.Item i : m.moreWidgets) rows.add(new Row(Row.WIDGET, null, i));
+                }
+            } else {
+                if (!m.allApps.isEmpty()) {
+                    rows.add(new Row(Row.SECTION, "Apps · " + m.allApps.size(), null));
+                    for (AppsDrawerModel.Item i : m.allApps) rows.add(new Row(Row.ICON, null, i));
+                }
+                if (!m.moreWidgets.isEmpty()) {
+                    rows.add(new Row(Row.SECTION, "Widgets · " + m.moreWidgets.size(), null));
+                    for (AppsDrawerModel.Item i : m.moreWidgets) rows.add(new Row(Row.WIDGET, null, i));
+                }
+            }
+            notifyDataSetChanged();
+        }
+
+        @Override
+        public int getItemViewType(int position) {
+            return rows.get(position).type;
+        }
+
+        @Override
+        public int getItemCount() {
+            return rows.size();
+        }
+
+        @NonNull
+        @Override
+        public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+            View v;
+            if (viewType == Row.SECTION) {
+                TextView t = new TextView(parent.getContext());
+                t.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+                t.setTypeface(AndroidUtilities.bold());
+                t.setAllCaps(true);
+                t.setLetterSpacing(0.04f);
+                t.setTextColor(dark ? 0x8CFFFFFF : 0x8C000000);
+                t.setPadding(dp(10), dp(12), dp(10), dp(6));
+                t.setAccessibilityHeading(Build.VERSION.SDK_INT >= 28);
+                v = t;
+                v.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+            } else if (viewType == Row.ICON) {
+                v = new IconView(parent.getContext());
+                v.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ICON_ROW_DP)));
+            } else {
+                v = new WidgetView(parent.getContext());
+                v.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, widgetHeightPx() + dp(12)));
+            }
+            return new RecyclerView.ViewHolder(v) {
+            };
+        }
+
+        @Override
+        public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
+            Row r = rows.get(position);
+            if (r.type == Row.SECTION) {
+                ((TextView) holder.itemView).setText(r.text);
+            } else if (r.type == Row.ICON) {
+                ((IconView) holder.itemView).bind(r.item);
+            } else {
+                ViewGroup.LayoutParams lp = holder.itemView.getLayoutParams();
+                int want = widgetHeightPx() + dp(12);
+                if (lp.height != want) {
+                    lp.height = want;
+                    holder.itemView.setLayoutParams(lp);
+                }
+                ((WidgetView) holder.itemView).bind(r.item);
+            }
+        }
+    }
+
+    /** An app icon (60 dp, its name, its badge), the Browser's globe. */
+    private final class IconView extends View {
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint emojiPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint namePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint badgePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF r = new RectF();
+        AppsDrawerModel.Item item;
+        private int color;
+        private String glyph;
+        private String badge;
+        boolean hidden;
+
+        IconView(Context c) {
+            super(c);
+            emojiPaint.setTextSize(dp(30));
+            emojiPaint.setTextAlign(Paint.Align.CENTER);
+            namePaint.setTextSize(dp(12));
+            namePaint.setColor(dark ? 0xFFE9EAEE : 0xFF1C1C1E);
+            namePaint.setTextAlign(Paint.Align.CENTER);
+            badgePaint.setTextSize(dp(11));
+            badgePaint.setTypeface(AndroidUtilities.bold());
+            badgePaint.setColor(0xFFFFFFFF);
+            badgePaint.setTextAlign(Paint.Align.CENTER);
+            setOnClickListener(v -> tapped(item, this));
+        }
+
+        void bind(AppsDrawerModel.Item i) {
+            item = i;
+            GridItem g = (GridItem) i.tag;
+            if (i.kind == AppsDrawerModel.Kind.BROWSER) {
+                color = 0xFF7B808A;
+                glyph = "🌐";
+                badge = null;
+            } else {
+                AppSummary app = apps.sync.app(g.app);
+                color = app != null ? AppTileView.color(app.color, app.id) : 0xFF7B808A;
+                glyph = app != null && app.icon != null && !app.icon.isEmpty() ? app.icon : (i.name.isEmpty() ? "?" : i.name.substring(0, 1).toUpperCase(java.util.Locale.ROOT));
+                badge = app != null ? apps.sync.badge(app.id) : null;
+                emojiPaint.setColor(0xFFFFFFFF);
+            }
+            hidden = g.equals(morphHidden);
+            setContentDescription(i.name + (badge != null ? ", " + badge : ""));
+            invalidate();
+        }
+
+        RectF iconRect() {
+            float s = dp(60);
+            float l = (getWidth() - s) / 2f;
+            return new RectF(l, dp(8), l + s, dp(8) + s);
+        }
+
+        Bitmap picture() {
+            RectF ic = iconRect();
+            Bitmap b = Bitmap.createBitmap(Math.max(1, Math.round(ic.width())), Math.max(1, Math.round(ic.height())), Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(b);
+            c.translate(-ic.left, -ic.top);
+            drawIcon(c, ic);
+            return b;
+        }
+
+        private void drawIcon(Canvas canvas, RectF ic) {
+            fill.setColor(color);
+            canvas.drawRoundRect(ic, dp(15), dp(15), fill);
+            Paint.FontMetrics fm = emojiPaint.getFontMetrics();
+            canvas.drawText(glyph != null ? glyph : "", ic.centerX(), ic.centerY() - (fm.ascent + fm.descent) / 2f, emojiPaint);
+        }
+
+        @Override
+        protected void onDraw(@NonNull Canvas canvas) {
+            if (item == null) return;
+            RectF ic = iconRect();
+            if (!hidden) drawIcon(canvas, ic);
+            String n = TextUtils.ellipsize(item.name, namePaint, getWidth() - dp(8), TextUtils.TruncateAt.END).toString();
+            canvas.drawText(n, getWidth() / 2f, ic.bottom + dp(17), namePaint);
+            if (badge != null && !badge.isEmpty() && !hidden) {
+                float w = Math.max(dp(18), badgePaint.measureText(badge) + dp(10));
+                r.set(ic.right - w + dp(6), ic.top - dp(5), ic.right + dp(6), ic.top + dp(13));
+                fill.setColor(0xFFE5484D);
+                canvas.drawRoundRect(r, dp(9), dp(9), fill);
+                canvas.drawText(badge, r.centerX(), r.centerY() + dp(4), badgePaint);
+            }
+        }
+    }
+
+    /** A widget: its saved picture (fitted to fill, rounded), or the app's icon on glass while there is none. */
+    private final class WidgetView extends View {
+        private final Paint glass = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final TextPaint namePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint emojiPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final Path clip = new Path();
+        AppsDrawerModel.Item item;
+        boolean hidden;
+
+        WidgetView(Context c) {
+            super(c);
+            glass.setColor(dark ? 0x17FFFFFF : 0x0D000000);
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeWidth(dp(1));
+            stroke.setColor(dark ? 0x1FFFFFFF : 0x14000000);
+            namePaint.setTextSize(dp(12));
+            namePaint.setColor(dark ? 0x99FFFFFF : 0x99000000);
+            emojiPaint.setTextSize(dp(34));
+            emojiPaint.setTextAlign(Paint.Align.CENTER);
+            setOnClickListener(v -> tapped(item, this));
+        }
+
+        void bind(AppsDrawerModel.Item i) {
+            item = i;
+            hidden = i.tag.equals(morphHidden);
+            setContentDescription(i.name + ", " + (i.app != null ? i.app : "") + " widget");
+            invalidate();
+        }
+
+        RectF tileRect() {
+            return new RectF(dp(6), dp(6), getWidth() - dp(6), getHeight() - dp(6));
+        }
+
+        Bitmap picture() {
+            RectF t = tileRect();
+            Bitmap b = Bitmap.createBitmap(Math.max(1, Math.round(t.width())), Math.max(1, Math.round(t.height())), Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(b);
+            c.translate(-t.left, -t.top);
+            boolean h = hidden;
+            hidden = false;
+            drawTile(c, t);
+            hidden = h;
+            return b;
+        }
+
+        private void drawTile(Canvas canvas, RectF t) {
+            float radius = dp(20);
+            Bitmap pic = item != null ? pictures.get(item.key) : null;
+            canvas.drawRoundRect(t, radius, radius, glass);
+            if (pic != null) {
+                clip.reset();
+                clip.addRoundRect(t, radius, radius, Path.Direction.CW);
+                canvas.save();
+                canvas.clipPath(clip);
+                // Fill: scaled to cover the tile (an S picture fits; an M or L one is the placed picture scaled).
+                float scale = Math.max(t.width() / pic.getWidth(), t.height() / pic.getHeight());
+                float w = pic.getWidth() * scale, h = pic.getHeight() * scale;
+                RectF dst = new RectF(t.centerX() - w / 2f, t.top, t.centerX() + w / 2f, t.top + h);
+                canvas.drawBitmap(pic, null, dst, bitmapPaint);
+                canvas.restore();
+            } else if (item != null) {
+                GridItem g = (GridItem) item.tag;
+                AppSummary app = apps.sync.app(g.app);
+                String glyph = app != null && app.icon != null && !app.icon.isEmpty() ? app.icon : "▦";
+                Paint.FontMetrics fm = emojiPaint.getFontMetrics();
+                canvas.drawText(glyph, t.centerX(), t.centerY() - (fm.ascent + fm.descent) / 2f, emojiPaint);
+                canvas.drawText(TextUtils.ellipsize(item.name, namePaint, t.width() - dp(24), TextUtils.TruncateAt.END).toString(), t.left + dp(12), t.top + dp(22), namePaint);
+            }
+            canvas.drawRoundRect(t, radius, radius, stroke);
+        }
+
+        @Override
+        protected void onDraw(@NonNull Canvas canvas) {
+            if (item == null || hidden) return;
+            drawTile(canvas, tileRect());
+        }
+    }
+
+    // MARK: Pictures (the tab's saved snapshots; refreshed one at a time after the sheet settles)
+
+    private WidgetKey pictureKey(GridItem g) {
+        LayoutState layout = apps.sync.layout();
+        AppManifest.Widget spec = layout != null ? layout.widget(g.app, g.widget) : null;
+        AppManifest.Size size = spec != null && spec.sizes.contains(AppManifest.Size.S) ? AppManifest.Size.S : g.size;
+        return new WidgetKey(g.app, g.widget, size);
+    }
+
+    private void loadPictures() {
+        final List<AppsDrawerModel.Item> want = new ArrayList<>();
+        for (AppsDrawerModel.Item i : visibleWidgets()) if (!pictures.containsKey(i.key)) want.add(i);
+        if (want.isEmpty()) return;
+        final WidgetHost host = apps.widgets;
+        PICTURES.execute(() -> {
+            for (final AppsDrawerModel.Item i : want) {
+                final WidgetKey key = pictureKey((GridItem) i.tag);
+                final WidgetHost.DiskPicture p = host.diskPicture(key);
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (closing) return;
+                    if (p != null) pictures.put(i.key, p.image);
+                    if (p == null || p.stale) stalePictures.add(i.key);
+                    invalidateWidgets();
+                    if (refreshStarted) refreshNext();
+                });
+            }
+        });
+    }
+
+    private List<AppsDrawerModel.Item> visibleWidgets() {
+        List<AppsDrawerModel.Item> out = new ArrayList<>(model.topWidgets);
+        out.addAll(model.moreWidgets);
+        return out;
+    }
+
+    private void invalidateWidgets() {
+        for (int i = 0; i < list.getChildCount(); i++) list.getChildAt(i).invalidate();
+    }
+
+    /** After the sheet settles: missing or stale pictures, one at a time, in the widget host's hidden holder. */
+    private void startRefresh() {
+        refreshStarted = true;
+        refreshNext();
+    }
+
+    private void refreshNext() {
+        if (closing || frozen || !refreshing.isEmpty()) return;
+        AppsDrawerModel.Item next = null;
+        for (AppsDrawerModel.Item i : visibleWidgets()) {
+            if (stalePictures.contains(i.key)) {
+                next = i;
+                break;
+            }
+        }
+        if (next == null) return;
+        final AppsDrawerModel.Item item = next;
+        stalePictures.remove(item.key);
+        refreshing.add(item.key);
+        final GridItem g = (GridItem) item.tag;
+        final LayoutState layout = apps.sync.layout();
+        final AppManifest.Widget spec = layout != null ? layout.widget(g.app, g.widget) : null;
+        final WidgetKey key = pictureKey(g);
+        final WidgetHost host = apps.widgets;
+        if (spec == null) {
+            refreshing.remove(item.key);
+            return;
+        }
+        note("refresh " + item.key);
+        PICTURES.execute(() -> {
+            Bitmap image = null;
+            try {
+                image = host.refreshPicture(key.app, spec, key.size, 8_000);
+            } catch (RuntimeException e) {
+                android.util.Log.w(TAG, "refresh " + item.key + ": " + e);
+            }
+            final Bitmap made = image;
+            AndroidUtilities.runOnUIThread(() -> {
+                refreshing.remove(item.key);
+                if (closing) return;
+                if (made != null) pictures.put(item.key, made);
+                invalidateWidgets();
+                refreshNext();
+            });
+        });
+    }
+
+    // MARK: Taps
+
+    private void tapped(AppsDrawerModel.Item item, View view) {
+        if (item == null || frozen || closing || detents == null) return;
+        GridItem g = (GridItem) item.tag;
+        AndroidUtilities.hideKeyboard(search); // resign before a card
+        note("tap " + item.key);
+        if (g.type == GridItem.Type.BROWSER) {
+            RelayAgentCoordinator c = RelayAgentCoordinator.of(account);
+            removeNow("browser");
+            if (c != null) c.screens.openBrowserTile();
+            return;
+        }
+        if (apps.sync.app(g.app) == null) return;
+        if (!apps.sync.hasPage(g.app)) {
+            // A widget-only app: its icon brings its widgets back (as in the tab); its widgets open nothing.
+            if (g.type == GridItem.Type.APP) {
+                apps.showAllWidgets(g.app);
+                close(true);
+            }
+            return;
+        }
+        String path = null;
+        if (g.type == GridItem.Type.WIDGET) {
+            LayoutState layout = apps.sync.layout();
+            AppManifest.Widget spec = layout != null ? layout.widget(g.app, g.widget) : null;
+            if (spec == null || !spec.opens) return;
+            path = spec.open;
+            openCard(g, path);
+            return;
+        }
+        if (AppManifest.OPEN_EXPAND.equals(apps.sync.openMode(g.app, true))) openCard(g, null);
+        else openFullScreen(g, null);
+    }
+
+    /** The expand-in-place card over the drawer (the drawer stays underneath, frozen; closing returns to it). */
+    private void openCard(GridItem g, String path) {
+        AppMorph.Source source = tileSource(g, false);
+        if (source == null) {
+            openFullScreen(g, path);
+            return;
+        }
+        frozen = true;
+        RelayAppCard c = new RelayAppCard(this, apps, g, path, source);
+        card = c;
+        sheet.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS); // the card is its own modal
+        c.start(this);
+        if (c.view() != null) c.view().setDimScale(0.55f); // a lighter dim over the drawer
+        note("card " + RelevanceAccount.key(g));
+    }
+
+    /** Full screen with the morph from the tile; the drawer goes (no animation) when the app covers the root. */
+    private void openFullScreen(final GridItem g, String path) {
+        AppMorph.Source source = tileSource(g, false);
+        openingFullScreen = true;
+        if (source == null) {
+            removeNow("full screen (no tile)");
+            apps.open(g.app, path, null);
+            return;
+        }
+        AppMorph morph = new AppMorph(source, new AppMorph.Tile() {
+            @Override
+            public AppMorph.Source current(boolean landing) {
+                return isAttachedToWindow() && !closing ? tileSource(g, landing) : null;
+            }
+
+            @Override
+            public void setHidden(boolean hidden) {
+                setMorphHidden(g, hidden);
+            }
+
+            @Override
+            public JsonObject debug() {
+                JsonObject o = new JsonObject();
+                o.addProperty("drawer", true);
+                o.addProperty("inWindow", isAttachedToWindow());
+                return o;
+            }
+        });
+        morph.onOpened = () -> removeNow("full screen opened");
+        note("full screen " + RelevanceAccount.key(g));
+        if (apps.open(g.app, path, morph) == null) {
+            openingFullScreen = false;
+        }
+    }
+
+    private View viewOf(GridItem g) {
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View v = list.getChildAt(i);
+            if (v instanceof IconView && ((IconView) v).item != null && g.equals(((IconView) v).item.tag)) return v;
+            if (v instanceof WidgetView && ((WidgetView) v).item != null && g.equals(((WidgetView) v).item.tag)) return v;
+        }
+        return null;
+    }
+
+    // MARK: RelayAppCard.Owner
+
+    @Override
+    public BaseFragment fragment() {
+        return host;
+    }
+
+    @Override
+    public AppMorph.Source tileSource(GridItem item, boolean landing) {
+        View v = viewOf(item);
+        if (v == null || !v.isAttachedToWindow()) return null;
+        int[] loc = new int[2];
+        v.getLocationInWindow(loc);
+        RectF r;
+        Bitmap pic;
+        float radius;
+        if (v instanceof IconView) {
+            RectF ic = ((IconView) v).iconRect();
+            r = new RectF(loc[0] + ic.left, loc[1] + ic.top, loc[0] + ic.right, loc[1] + ic.bottom);
+            pic = ((IconView) v).picture();
+            radius = dp(15);
+        } else {
+            RectF t = ((WidgetView) v).tileRect();
+            r = new RectF(loc[0] + t.left, loc[1] + t.top, loc[0] + t.right, loc[1] + t.bottom);
+            pic = ((WidgetView) v).picture();
+            radius = dp(20);
+        }
+        int[] l = new int[2];
+        list.getLocationInWindow(l);
+        if (r.bottom < l[1] || r.top > l[1] + list.getHeight()) return null;
+        return new AppMorph.Source(r, pic, radius);
+    }
+
+    @Override
+    public void setMorphHidden(GridItem item, boolean hidden) {
+        morphHidden = hidden ? item : (item.equals(morphHidden) ? null : morphHidden);
+        View v = viewOf(item);
+        if (v instanceof IconView) {
+            ((IconView) v).hidden = hidden;
+            v.invalidate();
+        } else if (v instanceof WidgetView) {
+            ((WidgetView) v).hidden = hidden;
+            v.invalidate();
+        }
+    }
+
+    @Override
+    public int[] cardBars() {
+        // The card rests on the safe areas (the drawer covers the tab bar).
+        int[] s = safeInsets();
+        return new int[]{s[0] + dp(8), s[1]};
+    }
+
+    @Override
+    public void captureRect(RectF r, RelayAppsTab.PictureCallback then) {
+        final Rect rect = new Rect(Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom));
+        if (host.getParentActivity() == null || Build.VERSION.SDK_INT < 26 || rect.width() <= 0 || rect.height() <= 0) {
+            then.done(null);
+            return;
+        }
+        final Bitmap bitmap = Bitmap.createBitmap(rect.width(), rect.height(), Bitmap.Config.ARGB_8888);
+        try {
+            PixelCopy.request(host.getParentActivity().getWindow(), rect, bitmap, result -> then.done(result == PixelCopy.SUCCESS ? bitmap : null), main);
+        } catch (RuntimeException e) {
+            then.done(null);
+        }
+    }
+
+    @Override
+    public boolean isShown() {
+        return isAttachedToWindow() && !closing;
+    }
+
+    @Override
+    public void cardGone(RelayAppCard c) {
+        if (card == c) card = null;
+        if (org.telegram.ui.LaunchActivity.getSafeLastFragment() instanceof RelayAppScreen) {
+            // The card went full screen and the app covers the root now: the drawer goes without animation.
+            removeNow("card went full screen");
+            return;
+        }
+        frozen = false;
+        sheet.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        note("card gone");
+        refreshNext();
+    }
+
+    // MARK: Accessibility (a modal: the rest hidden; Close; the detent as the sheet's value with increment/decrement)
+
+    private void hideSiblings(boolean hide) {
+        if (hide) {
+            for (int i = 0; i < container.getChildCount(); i++) {
+                View v = container.getChildAt(i);
+                if (v == this || hiddenSiblings.containsKey(v)) continue;
+                hiddenSiblings.put(v, v.getImportantForAccessibility());
+                v.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            }
+        } else {
+            for (Map.Entry<View, Integer> e : hiddenSiblings.entrySet()) e.getKey().setImportantForAccessibility(e.getValue());
+            hiddenSiblings.clear();
+        }
+    }
+
+    private String detentText() {
+        return detent == AppsDrawerDetents.Detent.FULL ? "full height" : detent == AppsDrawerDetents.Detent.HALF ? "half height" : "closed";
+    }
+
+    private void setupAccessibility() {
+        sheet.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
+        sheet.setAccessibilityDelegate(new AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setContentDescription("Apps");
+                if (Build.VERSION.SDK_INT >= 30) info.setStateDescription(detentText());
+                else info.setContentDescription("Apps, " + detentText());
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(closeActionId, "Close"));
+                if (detents != null && detent == AppsDrawerDetents.Detent.HALF && detents.has(AppsDrawerDetents.Detent.FULL)) {
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+                }
+                if (detents != null && detent == AppsDrawerDetents.Detent.FULL && detents.has(AppsDrawerDetents.Detent.HALF)) {
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
+                }
+            }
+
+            @Override
+            public boolean performAccessibilityAction(View host, int action, Bundle args) {
+                if (action == closeActionId) {
+                    close(true);
+                    return true;
+                }
+                if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD && detents != null && detents.has(AppsDrawerDetents.Detent.FULL)) {
+                    animateTo(AppsDrawerDetents.Detent.FULL, 0);
+                    return true;
+                }
+                if (action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD && detents != null && detents.has(AppsDrawerDetents.Detent.HALF)) {
+                    animateTo(AppsDrawerDetents.Detent.HALF, 0);
+                    return true;
+                }
+                return super.performAccessibilityAction(host, action, args);
+            }
+        });
+    }
+
+    private void updateAccessibility() {
+        if (Build.VERSION.SDK_INT >= 30) sheet.setStateDescription(detentText());
+        sheet.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
+    }
+
+    // MARK: Debug remote (DEBUG_NAV drawer-*)
+
+    private void note(String s) {
+        if (log.size() > 40) log.remove(0);
+        log.add(new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.ROOT).format(new java.util.Date()) + " " + s);
+    }
+
+    /** drawer-detent value=half|full|closed. */
+    public boolean debugDetent(String value) {
+        if (detents == null) return false;
+        AppsDrawerDetents.Detent d;
+        try {
+            d = AppsDrawerDetents.Detent.valueOf(value.toUpperCase(java.util.Locale.ROOT));
+        } catch (RuntimeException e) {
+            return false;
+        }
+        if (!detents.has(d) && d != AppsDrawerDetents.Detent.CLOSED) return false;
+        animateTo(d, 0);
+        return true;
+    }
+
+    /** drawer-search q= (the field shows at full only: the drawer goes full first). */
+    public boolean debugSearch(String q) {
+        if (detents == null) return false;
+        if (detent != AppsDrawerDetents.Detent.FULL && detents.has(AppsDrawerDetents.Detent.FULL)) {
+            if (animator != null) animator.cancel();
+            placeSheet(detents.fullY);
+            settled(AppsDrawerDetents.Detent.FULL);
+        }
+        search.setText(q != null ? q : "");
+        return true;
+    }
+
+    /** drawer-tap id= (an item key: browser, app:<id>, widget:<app>/<widget>): as a tap on its tile. */
+    public boolean debugTap(String key) {
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View v = list.getChildAt(i);
+            AppsDrawerModel.Item it = v instanceof IconView ? ((IconView) v).item : v instanceof WidgetView ? ((WidgetView) v).item : null;
+            if (it != null && it.key.equals(key)) {
+                tapped(it, v);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public JsonObject debugState() {
+        JsonObject o = new JsonObject();
+        o.addProperty("open", !closing && isAttachedToWindow());
+        o.addProperty("opened", opened);
+        o.addProperty("detent", detent.name().toLowerCase(java.util.Locale.ROOT));
+        o.addProperty("top", Math.round(top));
+        o.addProperty("animating", animator != null);
+        o.addProperty("frozen", frozen);
+        o.addProperty("reduceMotion", reduceMotion());
+        o.addProperty("hint", model.hint);
+        o.addProperty("query", model.query);
+        o.addProperty("searchShown", search.getVisibility() == VISIBLE);
+        o.addProperty("searchPlaceholder", String.valueOf(search.getHint()));
+        o.addProperty("appCount", model.appCount);
+        o.addProperty("widgetCount", model.widgetCount);
+        o.addProperty("singleDetent", model.singleDetent);
+        o.addProperty("empty", model.empty);
+        o.add("suggested", keys(model.suggested));
+        o.add("topWidgets", keys(model.topWidgets));
+        o.add("allApps", keys(model.allApps));
+        o.add("moreWidgets", keys(model.moreWidgets));
+        if (detents != null) {
+            JsonObject d = new JsonObject();
+            d.addProperty("height", Math.round(detents.height));
+            if (detents.has(AppsDrawerDetents.Detent.FULL)) d.addProperty("full", Math.round(detents.fullY));
+            if (detents.has(AppsDrawerDetents.Detent.HALF)) d.addProperty("half", Math.round(detents.halfY));
+            d.addProperty("closed", Math.round(detents.closedY));
+            o.add("detents", d);
+        }
+        JsonArray tiles = new JsonArray();
+        int[] l = new int[2];
+        list.getLocationOnScreen(l);
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View v = list.getChildAt(i);
+            AppsDrawerModel.Item it = v instanceof IconView ? ((IconView) v).item : v instanceof WidgetView ? ((WidgetView) v).item : null;
+            if (it == null) continue;
+            int[] loc = new int[2];
+            v.getLocationOnScreen(loc);
+            if (loc[1] + v.getHeight() < l[1] || loc[1] > l[1] + list.getHeight()) continue;
+            JsonObject t = new JsonObject();
+            t.addProperty("key", it.key);
+            t.addProperty("kind", it.kind.name().toLowerCase(java.util.Locale.ROOT));
+            t.addProperty("name", it.name);
+            if (v instanceof WidgetView) t.addProperty("picture", pictures.containsKey(it.key));
+            JsonObject r = new JsonObject();
+            r.addProperty("x", loc[0]);
+            r.addProperty("y", loc[1]);
+            r.addProperty("w", v.getWidth());
+            r.addProperty("h", v.getHeight());
+            r.addProperty("cx", loc[0] + v.getWidth() / 2);
+            r.addProperty("cy", loc[1] + Math.min(v.getHeight() / 2, dp(38)));
+            t.add("rect", r);
+            tiles.add(t);
+        }
+        o.add("tiles", tiles);
+        int[] s = new int[2];
+        sheet.getLocationOnScreen(s);
+        JsonObject handle = new JsonObject();
+        handle.addProperty("x", s[0] + sheet.getWidth() / 2);
+        handle.addProperty("y", s[1] + dp(24));
+        o.add("handle", handle);
+        if (search.getVisibility() == VISIBLE) {
+            int[] q = new int[2];
+            search.getLocationOnScreen(q);
+            JsonObject r = new JsonObject();
+            r.addProperty("cx", q[0] + search.getWidth() / 2);
+            r.addProperty("cy", q[1] + search.getHeight() / 2);
+            o.add("searchRect", r);
+        }
+        o.addProperty("card", card != null && card.isOpen());
+        if (card != null) o.add("cardState", card.debugState());
+        o.addProperty("a11yState", detentText());
+        JsonArray lg = new JsonArray();
+        for (String x : log) lg.add(x);
+        o.add("log", lg);
+        return o;
+    }
+
+    private static JsonArray keys(List<AppsDrawerModel.Item> items) {
+        JsonArray a = new JsonArray();
+        for (AppsDrawerModel.Item i : items) a.add(i.key);
+        return a;
+    }
+}

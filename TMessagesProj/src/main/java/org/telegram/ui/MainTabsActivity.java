@@ -330,6 +330,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     @Override
     public void onPause() {
         super.onPause();
+        // Relay (apps drawer): a push the drawer did not start closes it at once.
+        if (org.telegram.relay.RelayConfig.ENABLED && contentView != null) org.telegram.relay.agent.RelayAppsDrawer.hostPaused(contentView);
         if (accountSwitchHint != null) {
             accountSwitchHint.hide();
         }
@@ -438,6 +440,11 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                 @Override
                 public void onTap(org.telegram.relay.nav.RelayAppsButton button) {
                     if (viewPager.isManualScrolling() || viewPager.isTouch()) {
+                        return;
+                    }
+                    if (org.telegram.relay.agent.RelayAppsDrawer.usesDrawer(button.getContext())) {
+                        // Relay (apps drawer, phones): the tap opens the drawer over the root screen; the tab is not selected.
+                        org.telegram.relay.agent.RelayAppsDrawer.open(MainTabsActivity.this, relayContentView());
                         return;
                     }
                     if (viewPager.getCurrentPosition() == POSITION_RELAY_APPS) {
@@ -869,6 +876,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     @Override
     public boolean onBackPressed(boolean invoked) {
+        if (org.telegram.relay.RelayConfig.ENABLED && org.telegram.relay.agent.RelayAppsDrawer.onBack(contentView, invoked)) {
+            return false; // Relay (apps drawer): Back collapses its card, else closes it (no half step); the probe only reports
+        }
         if (org.telegram.relay.RelayConfig.ENABLED && org.telegram.relay.hub.RelayHubPanel.closeIfOpen(contentView, invoked)) {
             return false; // Relay (nav §5.1): Back closes the Hub panel first
         }

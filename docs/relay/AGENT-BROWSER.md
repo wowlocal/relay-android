@@ -3222,3 +3222,42 @@ Android Hub, with the engine of the relevance work (relay-agent `relevance`).
   The hint's label is the title's subtitle (under "Relay"). Arrival dots: a widget that arrived while
   open, or one the last open did not show (none on a first open); the shown tiles are recorded at each adoption (iOS
   noteShown), not only at a clean close.
+
+## 24. The Apps drawer on the round Apps button (phones, 2026-12-06)
+
+Plan and Fable's decisions: iOS `docs/relay-apps-drawer.md`; the owner's mock `~/prototypes/relay-apps-button-choice/drawer.html`
+(mode 1, "Pull up for everything").
+
+- **Pure halves (relay-agent, shared with iOS through `relevance/vectors/apps-drawer.json`, synced by
+  `Tools/relay-relevance-sync.sh`):** `apps/AppsDrawerModel` (Suggested = the first 8 icons with the Browser, the top 2
+  widgets, All apps / More widgets in the same order, the hint, one detent when everything fits, search over hidden and
+  relevance-hidden icons too) and `apps/AppsDrawerDetents` (full = safe top + 8, half = content through the top widgets
+  + bottom inset clamped to 45–62%, compact height full only, projection y + v·0.2, close past the lowest detent + 25% of
+  its sheet, never skip half downward, rubber band 0.55 over the window). `AppsDrawerTest` runs the fixture.
+- **One composition:** `apps/AppsComposition` (display order, Browser first, the relevance plan applied) is the Apps
+  tab's, now used by the tab and the drawer; the drawer composes once at open on the apps lane (400 ms fallback: the
+  layout as it is) and keeps that list while open.
+- **`RelayAppsDrawer`** (TMessagesProj `relay/agent`): added to MainTabsActivity's content above `tabsViewWrapper` (it
+  covers the tab bar). The Apps button's tap opens it on phones (compact width; the tab is not selected); long press is
+  the launcher; tablets open the tab. A RecyclerView (span 4, widgets span 2); the sheet's own pan: at half any drag
+  moves the sheet (the list is locked), at full the list scrolls and a downward drag from its top (or a scroll that
+  reaches the top in the same gesture) moves the sheet; fling momentum never moves it.
+- **Widgets are pictures:** `WidgetHost.diskPicture` reads the tab's saved snapshot (S when the spec allows S, else the
+  placed size scaled to fill) without a grid; missing or stale (head or data etag) ones are refreshed one at a time
+  after the sheet settles (`WidgetHost.refreshPicture`, a fresh page in the back holder, same files).
+- **Taps:** an icon opens by its open mode: a card over the drawer (`RelayAppCard` with the drawer as its owner; the
+  drawer frozen; a lighter dim, `AppCard.setDimScale`; Back or the card's close returns to the drawer) or full screen
+  with the morph from the tile (the drawer removed at `onOpened`; a card's ⤢ too). A widget opens its card. The
+  Browser closes the drawer and opens.
+- **Back** (MainTabsActivity, before the Hub): the card, then the drawer closed (no half step); the predictive probe
+  reports without closing. A screen pushed over the root that the drawer did not start closes it; the drawer and the
+  Hub close each other.
+- **Accessibility:** the root's other children are hidden (no-hide-descendants) while it is up; the sheet has Close,
+  its detent as state ("half height" / "full height") and scroll forward/backward to change it; a card hides the sheet
+  (its own modal). Reduce motion (animators off): crossfades, detent changes too. Search: no autofocus, the keyboard as
+  the list's bottom inset, leaving full clears it, a tap resigns it before a card.
+- **Debug:** `DEBUG_NAV drawer-open|drawer-close|drawer-state|drawer-detent value=|drawer-search q=|drawer-tap id=`;
+  `state` has `drawer` and `appsButton.tapOpensDrawer`. Smoke: `relay_nav_smoke.py` step 3 (the tap opens the drawer on a
+  phone) and step 7 (half, a real drag to full, search, a widget's card and back to the drawer, an app by its open mode,
+  Back closes, the Hub excludes it).
+- Not yet run on a device (the eval workstream holds them). No blur behind the dim yet (the mock's backdrop blur).

@@ -188,7 +188,7 @@ def main(argv=None):
     ap.add_argument("--channel", default="", help="an ordinary channel both users are in (id; the nav steps need it)")
     ap.add_argument("--bot-dm", default="", help="the bot's DM with the person (id); empty skips step 5")
     ap.add_argument("--hub-bot", default=DEFAULT_HUB_BOT)
-    ap.add_argument("--skip", default="", help="comma list of steps to skip (1-6)")
+    ap.add_argument("--skip", default="", help="comma list of steps to skip (1-7)")
     ap.add_argument("--relevance-hub", dest="relevance_hub", action="store_true",
                     help="only relevance P4 on the Hub: catalog scenario 25 with set-now (Tools/relay_nav_relevance_hub.py)")
     a = ap.parse_args(argv)
@@ -288,7 +288,15 @@ def main(argv=None):
                 nav.tap(btn)
                 time.sleep(1.5)
             st = nav.state()
-            check.ok("a real tap on the Apps button shows the Apps page", st.get("page") == "apps" and (st.get("appsButton") or {}).get("selected"), str(st.get("page")))
+            if (st.get("appsButton") or {}).get("tapOpensDrawer"):
+                # A phone (docs relay-apps-drawer.md): the tap opens the drawer and does not select the tab.
+                check.ok("a real tap on the Apps button opens the drawer (the tab not selected)", (st.get("drawer") or {}).get("open")
+                         and st.get("page") != "apps" and not (st.get("appsButton") or {}).get("selected"), json.dumps({"page": st.get("page"), "drawer": st.get("drawer")}))
+                nav.back()
+                time.sleep(1.0)
+                check.ok("Back closes the drawer", not (nav.state().get("drawer") or {}).get("open"))
+            else:
+                check.ok("a real tap on the Apps button shows the Apps page", st.get("page") == "apps" and (st.get("appsButton") or {}).get("selected"), str(st.get("page")))
             nav.remote("tab", name="chats")
             time.sleep(0.8)
             if btn:
@@ -429,6 +437,20 @@ def main(argv=None):
                 nav.back()
                 time.sleep(1.0)
                 check.ok("Back closes the panel", (nav.state().get("hub") or {}).get("panel") == "closed")
+
+        # MARK: 7. The Apps drawer (docs relay-apps-drawer.md; phones).
+        if "7" not in skip:
+            nav.home()
+            nav.remote("tab", name="chats")
+            time.sleep(0.8)
+            st = nav.state()
+            btn = (st.get("appsButton") or {}).get("rect") or {}
+            if not (st.get("appsButton") or {}).get("tapOpensDrawer"):
+                nav.tap(btn)
+                time.sleep(1.5)
+                check.ok("a tablet: the tap opens the Apps tab (no drawer)", nav.state().get("page") == "apps" and not (nav.state().get("drawer") or {}).get("open"))
+            else:
+                run_drawer(nav, check, btn)
     finally:
         for client, post_id in seeded:
             if post_id:
@@ -439,6 +461,93 @@ def main(argv=None):
     print(check.summary())
     return 0 if check.passed else 1
 
+
+
+def run_drawer(nav, check, btn):
+    """The drawer's cases: tap → half, a real drag → full, search, a widget's card over the drawer and back to it, an
+    app by its open mode, Back closes (no half step), the Hub excludes it."""
+    def drawer(op="drawer-state", **extras):
+        return (nav.remote(op, **extras).get("extra") or {}).get("drawer") or {}
+
+    nav.tap(btn)
+    time.sleep(1.6)
+    d = drawer()
+    first = "full" if d.get("detents", {}).get("half") is None else "half"
+    check.ok("tap: the drawer opens at its first detent", d.get("open") and d.get("detent") == first, json.dumps({k: d.get(k) for k in ("open", "detent", "detents", "hint", "appCount", "widgetCount")}))
+    check.ok("Suggested: up to 8 icons, then up to 2 widgets", 0 < len(d.get("suggested") or []) <= 8 and len(d.get("topWidgets") or []) <= 2, json.dumps({"suggested": d.get("suggested"), "topWidgets": d.get("topWidgets")}))
+    if not d.get("singleDetent"):
+        check.ok("the hint says how much more there is", (d.get("hint") or "").startswith("Pull up for all "), str(d.get("hint")))
+    nav.shot("11-drawer-half", "The Apps drawer at half height: Suggested and the top widgets", "drawer")
+    if d.get("detents", {}).get("full") is not None and first == "half":
+        h = d.get("handle") or {}
+        dist = d["detents"]["half"] - d["detents"]["full"]
+        nav.swipe(h.get("x", 300), h.get("y", 600), max(10, h.get("y", 600) - dist - 30), 450)
+        time.sleep(1.2)
+        d = drawer()
+        check.ok("a real drag up: full height with the search field", d.get("detent") == "full" and d.get("searchShown"), json.dumps({k: d.get(k) for k in ("detent", "top", "searchShown", "log")})[:600])
+        nav.shot("12-drawer-full", "Full height: search, All apps, More widgets", "drawer")
+        names = {t["key"]: t["name"] for t in d.get("tiles") or []}
+        target = next((k for k in (d.get("suggested") or []) + (d.get("allApps") or []) if k.startswith("app:") and names.get(k)), None)
+        if target:
+            q = names[target][:4]
+            d = drawer("drawer-search", q=q)
+            shown = [t for t in d.get("tiles") or [] if t["kind"] != "widget"]
+            check.ok("search filters the icons live (%r)" % q, target in (d.get("allApps") or []) and all(q.lower() in t["name"].lower() for t in shown),
+                     json.dumps({"q": q, "allApps": d.get("allApps"), "tiles": [t["name"] for t in shown]}))
+            nav.shot("13-drawer-search", "Search filters icons and widgets live", "drawer")
+            drawer("drawer-search", q="")
+        drawer("drawer-detent", value="half")
+        time.sleep(0.6)
+    # A widget opens its card over the drawer; closing returns to it.
+    d = drawer()
+    wtile = next((t for t in d.get("tiles") or [] if t["kind"] == "widget"), None)
+    if wtile:
+        nav.tap(wtile["rect"])
+        time.sleep(2.5)
+        d = drawer()
+        opened = d.get("card")
+        check.ok("a widget's real tap opens its card over the drawer", opened and d.get("open"), json.dumps({k: d.get(k) for k in ("card", "open", "frozen", "log")})[:600])
+        nav.shot("14-drawer-widget-card", "A widget's card over the drawer", "drawer")
+        if opened:
+            nav.back()
+            time.sleep(1.5)
+            d = drawer()
+            check.ok("Back collapses the card into the drawer (still open)", not d.get("card") and d.get("open") and not d.get("frozen"), json.dumps({k: d.get(k) for k in ("card", "open", "detent")}))
+    # An app opens by its open mode: a card over the drawer, or full screen (the drawer gone).
+    d = drawer()
+    atile = next((t for t in d.get("tiles") or [] if t["kind"] == "app"), None)
+    if atile:
+        nav.tap(atile["rect"])
+        time.sleep(3.0)
+        st = nav.state()
+        d = drawer()
+        card = d.get("card")
+        full = st.get("top") == "RelayAppScreen" and not d.get("open")
+        check.ok("an app's real tap opens it by its open mode (card over the drawer, or full screen)", card or full, json.dumps({"top": st.get("top"), "drawer": {k: d.get(k) for k in ("open", "card", "log")}})[:600])
+        nav.shot("15-drawer-app", "The app from the drawer (card over it, or full screen)", "drawer")
+        nav.back()
+        time.sleep(1.8)
+        if full:
+            check.ok("Back from the app returns to the root screen", nav.state().get("top") == "MainTabsActivity")
+    # Back closes the drawer from full height at once (no half step).
+    nav.remote("tab", name="chats")
+    if not (nav.state().get("drawer") or {}).get("open"):
+        nav.tap(btn)
+        time.sleep(1.5)
+    if (drawer().get("detents") or {}).get("full") is not None:
+        drawer("drawer-detent", value="full")
+    nav.back()
+    time.sleep(1.2)
+    check.ok("Back closes the drawer (no half step)", not (nav.state().get("drawer") or {}).get("open"))
+    # The drawer and the Hub exclude each other.
+    nav.tap(btn)
+    time.sleep(1.5)
+    nav.remote("hub-open")
+    time.sleep(1.0)
+    check.ok("opening the Hub closes the drawer", not (nav.state().get("drawer") or {}).get("open"), json.dumps(nav.state().get("drawer")))
+    nav.remote("hub-close")
+    time.sleep(0.6)
+    nav.home()
 
 if __name__ == "__main__":
     sys.exit(main())
