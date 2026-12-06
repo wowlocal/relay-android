@@ -152,6 +152,15 @@ class Nav:
         return int(w), int(h)
 
 
+def server_mentions(client):
+    """The person's mention total as the server counts it for the Activity tab (team channels; DMs and GMs have no
+    team): the _root counter with collapsed reply threads, as the app's MentionTotals."""
+    s, cfg = client.call("GET", "/api/v4/config/client?format=old")
+    crt = str((cfg or {}).get("CollapsedThreads", "disabled")) != "disabled"
+    s, unread = client.call("GET", "/api/v4/users/me/teams/unread")
+    return sum(int(t.get("mention_count_root" if crt else "mention_count", 0)) for t in unread or [])
+
+
 def wait_for(fn, timeout=20.0, every=0.7):
     end = time.time() + timeout
     last = None
@@ -269,15 +278,22 @@ def main(argv=None):
 
         # MARK: 2. Activity: seeded thread reply and channel mention.
         if "2" not in skip:
-            before = nav.state().get("activity") or {}
+            # The person's own root post marks the channel viewed on the server, which clears its mention count: a
+            # mention a previous run left there (a deleted post keeps counting until the channel is read) went with it,
+            # so "before" taken ahead of the root saw no rise (pass 5: 17 → 17). The baseline is taken after the root,
+            # once the app's total matches the server's again.
             s, root = person.call("POST", "/api/v4/posts", {"channel_id": a.channel, "message": PROBE + " root " + uuid.uuid4().hex[:6]})
             seeded.append((person, root.get("id")))
             person.call("PUT", "/api/v4/users/%s/teams/%s/threads/%s/following" % (me["id"], "-", root.get("id")), None)
-            time.sleep(1.0)
+            server_before = server_mentions(person)
+            before = wait_for(lambda: (lambda x: x if x.get("mentionsKnown") and x.get("mentions") == server_before else None)(nav.state().get("activity") or {}), 45) \
+                or nav.state().get("activity") or {}
             s, reply = other.call("POST", "/api/v4/posts", {"channel_id": a.channel, "root_id": root.get("id"), "message": PROBE + " reply"})
             seeded.append((other, reply.get("id")))
             s, mention = other.call("POST", "/api/v4/posts", {"channel_id": a.channel, "message": PROBE + " @%s look" % a.person})
             seeded.append((other, mention.get("id")))
+            server_after = server_mentions(person)
+            print("server mentions %s -> %s, app before %s" % (server_before, server_after, before.get("mentions")), flush=True)
             after = wait_for(lambda: (lambda x: x if x.get("mentions", 0) > before.get("mentions", 0) and x.get("unreadThreads", 0) > 0 else None)(nav.state().get("activity") or {}), 50)
             time.sleep(9)  # the heads-up notification of the mention covers the header (and the strip) for a few seconds
             check.ok("a channel mention and a thread reply raise the counts", bool(after), json.dumps({"before": before, "after": after}))
