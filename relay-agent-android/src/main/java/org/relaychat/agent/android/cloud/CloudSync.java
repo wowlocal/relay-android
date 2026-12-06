@@ -72,6 +72,9 @@ public final class CloudSync {
         long lastPoll = -1;
         long notBefore = -1;
         final List<CountDownLatch> ackWaiters = new ArrayList<CountDownLatch>();
+        /** Its page is closing: its last state is being sent (flushBeforeClose); an unregister waits for it. */
+        boolean closing;
+        boolean unregisterAfterClose;
 
         Entry(String key, String site, WebView webView) {
             this.sync = new CloudSyncState.PageSync(key, site);
@@ -89,6 +92,8 @@ public final class CloudSync {
 
     // State thread.
     private final Map<String, Entry> pages = new HashMap<String, Entry>();
+    /** A stop asked while a page's last state was on its way (flushBeforeClose). */
+    private boolean stopAfterClose;
     private boolean wanted;
     private volatile WebSocket socket;
     private volatile boolean connected;
@@ -179,6 +184,7 @@ public final class CloudSync {
         post(new Runnable() {
             @Override
             public void run() {
+                stopAfterClose = false;
                 if (wanted) return;
                 wanted = true;
                 reconnectAt = now();
@@ -193,6 +199,14 @@ public final class CloudSync {
             @Override
             public void run() {
                 if (!wanted) return;
+                for (Entry e : pages.values()) {
+                    if (e.closing) {
+                        // A closing page's last state is still on its way over the socket: stopped after it.
+                        stopAfterClose = true;
+                        return;
+                    }
+                }
+                stopAfterClose = false;
                 wanted = false;
                 socketDownSince = -1;
                 fencedBySocket = false;
@@ -590,13 +604,85 @@ public final class CloudSync {
         post(new Runnable() {
             @Override
             public void run() {
-                Entry e = pages.remove(key);
+                Entry e = pages.get(key);
+                if (e != null && e.closing) {
+                    // Its last state is on its way (flushBeforeClose): let go once it is sent.
+                    e.unregisterAfterClose = true;
+                    return;
+                }
+                e = pages.remove(key);
                 if (e != null) {
                     release(e);
                     note("page: " + key + " no longer followed");
                 }
             }
         });
+    }
+
+    /**
+     * The followed page shown in {@code webView} is about to close (the bot's close, a Stop, the task's end, an
+     * eviction): its last state (storage with cookies, read now while the page still lives) is sent and its
+     * acknowledgement awaited at most {@code timeoutMs}; meanwhile an unregister waits. A rotation the page just made (a
+     * refresh token) reaches the shadow, or the next cloud start would use the token the phone has spent. The caller
+     * closes the page afterwards whatever this returns (true: acknowledged). Never on the main or the state thread.
+     */
+    public boolean flushBeforeClose(final WebView webView, long timeoutMs) {
+        final String[] key = new String[1];
+        Boolean found = onState(new java.util.concurrent.Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                for (Entry e : pages.values()) {
+                    if (e.web.get() == webView) {
+                        e.closing = true;
+                        key[0] = e.sync.key;
+                        return true;
+                    }
+                }
+                return false;
+            }
+        });
+        if (found == null || !found) return false;
+        long started = SystemClock.elapsedRealtime();
+        boolean acked = false;
+        try {
+            acked = syncNow(key[0], true, timeoutMs);
+        } finally {
+            final boolean ok = acked;
+            final long ms = SystemClock.elapsedRealtime() - started;
+            post(new Runnable() {
+                @Override
+                public void run() {
+                    Entry e = pages.get(key[0]);
+                    if (e == null) return;
+                    e.closing = false;
+                    note("page: " + key[0] + " closing: last state " + (ok ? "acknowledged" : "not acknowledged") + " in " + ms + " ms");
+                    if (e.unregisterAfterClose) {
+                        pages.remove(key[0]);
+                        release(e);
+                        note("page: " + key[0] + " no longer followed");
+                    }
+                    if (stopAfterClose) {
+                        boolean closing = false;
+                        for (Entry o : pages.values()) closing |= o.closing;
+                        if (!closing && pages.isEmpty()) stop();
+                        else if (!closing) stopAfterClose = false;
+                    }
+                }
+            });
+        }
+        return acked;
+    }
+
+    /** Whether {@code webView} shows a followed page. Any thread but the state thread. */
+    public boolean follows(final WebView webView) {
+        Boolean b = onState(new java.util.concurrent.Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                for (Entry e : pages.values()) if (e.web.get() == webView) return true;
+                return false;
+            }
+        });
+        return b != null && b;
     }
 
     /** A navigation or a change the host saw: the next poll reads storage (and the big parts for a navigation). */

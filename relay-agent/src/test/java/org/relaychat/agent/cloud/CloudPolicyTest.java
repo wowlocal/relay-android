@@ -303,4 +303,14 @@ public class CloudPolicyTest {
         assertEquals(CloudPolicy.PagelessOutcome.GIVE_UP, CloudPolicy.pagelessOutcome(1, 2, CloudPolicy.PAGELESS_TRIES));
         assertEquals(CloudPolicy.PagelessOutcome.DONE, CloudPolicy.pagelessOutcome(2, 2, CloudPolicy.PAGELESS_TRIES));
     }
+
+    @Test
+    public void aFollowedPageSendsItsLastStateBeforeItClosesUnlessTheCloudHoldsItOrItIsFrozen() {
+        assertTrue("the bot closes a followed page right after a rotation", CloudPolicy.flushOnClose(true, true, false, false));
+        assertFalse("not followed (no site, an app page)", CloudPolicy.flushOnClose(true, false, false, false));
+        assertFalse("fenced: the commit carried its state, the cloud holds the site", CloudPolicy.flushOnClose(true, true, true, false));
+        assertFalse("frozen: it would not answer", CloudPolicy.flushOnClose(true, true, false, true));
+        assertFalse("the hand-off off", CloudPolicy.flushOnClose(false, true, false, false));
+        assertEquals("the flush is bounded", 2_000, CloudPolicy.CLOSE_FLUSH_MS);
+    }
 }

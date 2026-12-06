@@ -79,6 +79,13 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
   every read of a page also covers the hosts and addresses of the site's other followed pages
   (`CloudSyncState.siblingScope`): one page's full sync (its first, or after an ack that never came) no longer drops
   another page's sign-in, such as WordPress's `/wp-admin` cookie, from the shadow.
+- **A followed page sends its last state before it closes** (the bot's close, a Stop, an eviction, the task's end):
+  the host's page close goes through `RelayCloudHandoff.closeAfterFlush`, which, for a page the warm sync follows, not
+  fenced and not frozen (`CloudPolicy.flushOnClose`), runs `CloudSync.flushBeforeClose` (storage and cookies read
+  while the page lives, the ack awaited at most 2 s) on a thread of its own, then closes the page whatever came of it;
+  an unregister or a stop of the sync waits for it. Without it a refresh token the bot's last step rotated on the
+  phone stayed out of the shadow (the poll is every 2 s, the close came 100 ms later) and the next cloud start used the
+  spent one. iOS sends on every storage write (30 ms debounce), so it got there by timing, not by a flush.
 - **A task brought back from the cloud** has its address read when the restore ends (`AgentSession.cloudRestoring`):
   the take-back loaded its page, not a command, and without an address the task had no site. A takeover of the site
   then left its phone page open, and that page joined the next commit of the site. The route's matching also takes the

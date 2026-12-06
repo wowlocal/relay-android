@@ -156,6 +156,39 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         }
     }
 
+    /**
+     * The host is about to close a task page ({@code viewer}): when the warm sync follows it (CloudPolicy.flushOnClose),
+     * its last state is sent first (CloudSync.flushBeforeClose, read while the page lives, at most
+     * CloudPolicy.CLOSE_FLUSH_MS), then {@code close} runs, on a thread of its own, whatever came of the flush. True when
+     * this took the close over; false: the caller closes now (the hand-off off, or no sync).
+     */
+    static boolean closeAfterFlush(int account, final ArticleViewer viewer, final Runnable close) {
+        final RelayCloudHandoff h = of(account);
+        final CloudSync s = h != null ? h.sync : null;
+        if (h == null || s == null || !h.isOn() || viewer == null) return false;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    WebView w = RelayMain.call(new Callable<WebView>() {
+                        @Override
+                        public WebView call() {
+                            return RelayBrowserHost.webView(viewer);
+                        }
+                    }, null);
+                    if (w != null && CloudPolicy.flushOnClose(true, s.follows(w), CloudFence.isFenced(w), false)) {
+                        s.flushBeforeClose(w, CloudPolicy.CLOSE_FLUSH_MS);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "close flush", t);
+                } finally {
+                    close.run();
+                }
+            }
+        }, "relay-cloud-close").start();
+        return true;
+    }
+
     static RelayCloudHandoff[] all() {
         synchronized (instances) {
             return instances.clone();

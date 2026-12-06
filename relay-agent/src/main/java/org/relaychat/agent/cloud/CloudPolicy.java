@@ -285,6 +285,20 @@ public final class CloudPolicy {
         return out;
     }
 
+    /** A closing page's last-state flush waits at most this for the service's ack (then the page closes all the same). */
+    public static final long CLOSE_FLUSH_MS = 2_000;
+
+    /**
+     * Whether a task page about to close first sends its last state (storage and cookies, read while it still lives): a
+     * page the warm sync follows, on, not fenced (a committed page's state went with the commit and the cloud holds the
+     * site now: a delta of it would overwrite the cloud's), not frozen (it would not answer). A rotation the page made
+     * just before the close (the bot's after-check refreshing a token) then reaches the shadow; else the next cloud start
+     * uses the token the phone has spent.
+     */
+    public static boolean flushOnClose(boolean on, boolean followed, boolean fenced, boolean frozen) {
+        return on && followed && !fenced && !frozen;
+    }
+
     /** Tries of a take-back's pageless storage write before the mailbox is acknowledged without it. */
     public static final int PAGELESS_TRIES = 3;
 

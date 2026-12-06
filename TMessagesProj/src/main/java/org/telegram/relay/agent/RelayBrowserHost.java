@@ -79,6 +79,13 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
 
         @Override
         public void close(boolean frozen) {
+            // Relay: a page the cloud hand-off follows sends its last state before it goes (a token it just rotated).
+            if (!frozen && RelayCloudHandoff.closeAfterFlush(account, viewer, new Runnable() {
+                @Override
+                public void run() {
+                    closePage(Page.this, false);
+                }
+            })) return;
             closePage(this, frozen);
         }
 
@@ -827,12 +834,20 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
     @Override
     public void releaseAgentPage(final AgentHost.BrowserPage page) {
         if (!(page instanceof Page)) return;
-        RelayMain.post(new Runnable() {
+        final Runnable release = new Runnable() {
             @Override
             public void run() {
-                RelayAgentStage.release(RelayAgentStage.entryOf(((Page) page).viewer));
+                RelayMain.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        RelayAgentStage.release(RelayAgentStage.entryOf(((Page) page).viewer));
+                    }
+                });
             }
-        });
+        };
+        // Relay: a page the cloud hand-off follows sends its last state before it goes.
+        if (RelayCloudHandoff.closeAfterFlush(account, ((Page) page).viewer, release)) return;
+        release.run();
     }
 
     @Override
