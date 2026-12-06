@@ -200,8 +200,16 @@ public class BackgroundClaimTest {
         FakePlugin plugin = new FakePlugin();
         final Fakes.Device a = device(plugin, 60_000);
         startRunInFront(plugin, a);
+        // The slow click must be the one running (claimed first; two sent together may be claimed in either order),
+        // so the second one is the queued one.
         a.screens.agent.runtime.callDelayMs = 150;
         final FakePlugin.Record slow = send(plugin, "click", "{\"index\":0}");
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return slow.claimedBy != null;
+            }
+        }, 3_000));
         final FakePlugin.Record queued = send(plugin, "click", "{\"index\":0}");
         assertTrue(Fakes.await(new Fakes.Condition() {
             @Override
