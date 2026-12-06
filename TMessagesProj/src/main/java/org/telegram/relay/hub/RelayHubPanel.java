@@ -134,7 +134,7 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         smartToggle.setPadding(dp(20), dp(8), dp(20), dp(8));
         smartToggle.setVisibility(GONE);
         smartToggle.setOnClickListener(v -> toggleSmart());
-        column.addView(new View(context), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 12));
+        column.addView(new View(context), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 6));
         scroll = new ScrollView(context);
         scroll.setOverScrollMode(OVER_SCROLL_NEVER);
         scroll.setVerticalScrollBarEnabled(false);
@@ -265,7 +265,7 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         lp.topMargin = topInset();
         // The panel takes what its tiles need, at most ~72% of the space under the header.
         grid.setAvailableWidth(maxW - dp(24));
-        int content = grid.measureHeight() + dp(12) + dp(14) + dp(8) + (footer.getVisibility() == VISIBLE ? dp(36) : 0) + (empty.getVisibility() == VISIBLE ? dp(80) : 0)
+        int content = grid.measureHeight() + dp(6) + dp(14) + dp(8) + (footer.getVisibility() == VISIBLE ? dp(36) : 0) + (empty.getVisibility() == VISIBLE ? dp(80) : 0)
                 + (moreRow.getVisibility() == VISIBLE ? dp(36) : 0) + (hiddenHeader.getVisibility() == VISIBLE ? dp(36) : 0) + hiddenList.getChildCount() * dp(58)
                 + (smartToggle.getVisibility() == VISIBLE ? dp(40) : 0);
         int max = (int) ((h - topInset()) * 0.72f);
@@ -1083,7 +1083,9 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
 
         Grid(Context context) {
             super(context);
-            setPadding(dp(12), dp(4), dp(12), dp(8));
+            // Room above the first row for a pin that straddles a tile's corner; the tiles are not clipped.
+            setPadding(dp(12), dp(10), dp(12), dp(8));
+            setClipChildren(false);
         }
 
         void setAvailableWidth(int w) {

@@ -236,6 +236,10 @@ def run(nav, bot, check, shots, bot2=None):
         shown, full = hint.get("label") or "", "The research needs your answer"
         # The hint draws the label in at most 150 dp: the full label, or its start and an ellipsis.
         check.ok("13:40: the chat list's hint carries the label", shown == full or (shown.endswith("\u2026") and full.startswith(shown[:-1])), json.dumps(hint))
+        # As iOS: the label is the title's subtitle, under the title (not inline before it).
+        sub, sr, tr = hint.get("subtitle") or "", hint.get("subtitleRect") or {}, hint.get("titleRect") or {}
+        check.ok("13:40: the label shows under the title", sub == shown and sr.get("y", 0) >= tr.get("y", 0) + tr.get("h", 0) // 2,
+                 json.dumps({"subtitle": sub, "subtitleRect": sr, "titleRect": tr}))
         nav.shot("rh-1340", "13:40: the hint's label; the research above everything but the pin", "relevance-hub")
 
         # 21:00

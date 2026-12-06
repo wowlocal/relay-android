@@ -254,13 +254,6 @@ public class RelayHubTileView extends View {
         float titleBase = pad + dp(10);
         float titleLeft = left;
         float titleRight = right;
-        if (pinned) {
-            // Always Show: one monochrome pin on a small dark disc, top-trailing (Hub and Apps tiles alike; at
-            // top-leading it covered the widgets' own titles).
-            float r = dp(8);
-            org.relaychat.agent.android.apps.PinMark.draw(canvas, right - r + dp(2), titleBase - dp(4.5f), r);
-            titleRight = right - r * 2 - dp(3);
-        }
         if (entered) {
             // Entered since the last open: a small accent dot, top-leading.
             fill.setColor(accent);
@@ -292,6 +285,13 @@ public class RelayHubTileView extends View {
                 // fields of the data, so the tile is not an empty box.
                 drawFacts(canvas, left, right, titleBase, text, secondary);
                 break;
+        }
+        if (pinned) {
+            // Always Show (both platforms, Hub and Apps tiles): the pin straddles the top-trailing corner like the
+            // NEW badge (centre ~2 dp inside the corner, partly outside the tile, a 1.5 dp ring in the background
+            // colour), so the widget's own text in both top corners stays clear. The grid does not clip it.
+            org.relaychat.agent.android.apps.PinMark.drawOnCorner(canvas, getWidth(), 0, dp(9), dp(2),
+                    Theme.getColor(Theme.key_windowBackgroundGray), dp(1.5f));
         }
         canvas.restore();
     }

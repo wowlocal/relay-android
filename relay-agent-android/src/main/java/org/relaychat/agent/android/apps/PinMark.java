@@ -7,7 +7,8 @@ import android.graphics.Path;
 
 /**
  * Always Show's mark, the same on Hub and Apps tiles (both platforms): one monochrome pin (Material's push_pin), white
- * on a small dark translucent disc, at the tile's top-leading corner. No emoji.
+ * on a small dark translucent disc, straddling the tile's top-trailing corner as the NEW badge does
+ * ({@link #drawOnCorner}). No emoji.
  */
 public final class PinMark {
     private static final Path PIN = new Path();
@@ -44,6 +45,20 @@ public final class PinMark {
     }
 
     private PinMark() {
+    }
+
+    private static final Paint RING = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    /**
+     * As the NEW badge: the mark straddles the tile's top-trailing corner (its centre about 2 dp inside the corner,
+     * partly outside the tile) with a ring of {@code ringWidth} px in the background colour around the disc. The
+     * caller's parents must not clip it. Main thread.
+     */
+    public static void drawOnCorner(Canvas canvas, float cornerX, float cornerY, float r, float inset, int ringColor, float ringWidth) {
+        float cx = cornerX - inset, cy = cornerY + inset;
+        RING.setColor(ringColor);
+        canvas.drawCircle(cx, cy, r + ringWidth, RING);
+        draw(canvas, cx, cy, r);
     }
 
     /** The disc of radius {@code r} centred at ({@code cx}, {@code cy}) with the pin inside. Main thread. */

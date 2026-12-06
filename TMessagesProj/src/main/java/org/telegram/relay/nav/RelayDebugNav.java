@@ -443,6 +443,14 @@ public final class RelayDebugNav {
             o.addProperty("visible", h.getVisibility() == View.VISIBLE);
             o.addProperty("unseen", h.unseen());
             if (h.label() != null) o.addProperty("label", h.label());
+            // The label is drawn as the action bar's subtitle (under the title): what it shows and where.
+            org.telegram.ui.ActionBar.SimpleTextView sub = d.getActionBar() != null ? d.getActionBar().getSubtitleTextView() : null;
+            if (sub != null && sub.getVisibility() == View.VISIBLE && sub.getText() != null) {
+                o.addProperty("subtitle", sub.getText().toString());
+                o.add("subtitleRect", rect(sub));
+                View title = d.getActionBar().getTitleTextView();
+                if (title != null) o.add("titleRect", rect(title));
+            }
             JsonArray bots = new JsonArray();
             for (String b : h.shownBots()) bots.add(b);
             o.add("bots", bots);
