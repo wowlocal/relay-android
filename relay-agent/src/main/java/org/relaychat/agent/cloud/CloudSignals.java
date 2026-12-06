@@ -26,6 +26,18 @@ public final class CloudSignals {
     public static final List<String> WALLS = Arrays.asList("cf-chl", "challenge-platform", "just a moment", "captcha-delivery", "px-captcha",
             "press & hold", "access denied", "pardon our interruption", "verify you are human");
 
+    /**
+     * The signals script ({@code body}, after transfer.js) wrapped so that a page without the sync hooks' observer
+     * reports no API signals at all ({@code authFailures}, {@code apiCalls}, {@code lastAuth} left out) instead of
+     * zeros: a signal the phone did not send is not compared.
+     */
+    public static String wrap(String body) {
+        return "const __relayHadObs = !!globalThis.__relayObs;\n"
+                + "const __relaySig = await (async () => {\n" + body + "\n})();\n"
+                + "if (__relaySig && !__relayHadObs) { delete __relaySig.authFailures; delete __relaySig.apiCalls; delete __relaySig.lastAuth; }\n"
+                + "return __relaySig;";
+    }
+
     /** The script's answer as the wire's {@code phoneSignature}; null when it is not one. */
     public static JsonObject phoneSignature(JsonElement raw) {
         if (raw == null || !raw.isJsonObject()) return null;

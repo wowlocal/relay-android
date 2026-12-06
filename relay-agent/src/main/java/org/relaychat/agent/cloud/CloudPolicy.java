@@ -24,7 +24,11 @@ public final class CloudPolicy {
     public static final long IDLE_RETURN_MS = 180_000;
     /** A site that refused the cloud stays on the phone this long. */
     public static final long REFUSAL_MEMORY_MS = 24 * 3_600_000L;
-    /** A command running at the commit gets this long to finish and deliver; then it is {@code interrupted}. */
+    /**
+     * iOS: a command running at the hide gets this long to finish and deliver; then it is {@code interrupted}. Android
+     * commits only after the foreground service let go of the page (its run ended, or the service is gone), so a
+     * running command is named interrupted at once; kept for the shared rule's record.
+     */
     public static final long RUNNING_COMMAND_GRACE_MS = 5_000;
     /** Cookies are polled this often while a page is synced (WebView has no cookie observer). */
     public static final long COOKIE_POLL_MS = 2_000;

@@ -46,7 +46,7 @@ import java.util.concurrent.TimeUnit;
  * the fetch/XHR pause, and the take-back ({@link #apply}). Page scripts are evaluated with a wall-clock timeout on the
  * caller's thread, never through {@code ScriptRuntime}'s watchdog: a slow IndexedDB dump must never mark the agent's
  * page frozen. Results come back through a slot under a random name per call (the page could read its own storage
- * anyway). Never called on the main thread, except {@link #installHooks} and {@link #noteVisited}.
+ * anyway). Never called on the main thread, except {@link #installHooks} and {@link #noteCommitted}.
  */
 public final class CloudWebPage {
     private static final String TAG = "RelayCloud";
@@ -57,8 +57,15 @@ public final class CloudWebPage {
     /** The hooks' name in this WebView's documents. */
     public final String hooksName = CloudScripts.randomName();
     private volatile boolean hooksInstalled;
-    private final List<String> visitedHosts = Collections.synchronizedList(new ArrayList<String>());
+    /** Committed main-frame navigations of another site (a sign-in's identity provider): host → when (elapsed ms). */
+    private final java.util.LinkedHashMap<String, Long> visitedHosts = new java.util.LinkedHashMap<String, Long>();
+    /** Same-site hosts seen (the page's site's own hosts), reset when the page's site changes. */
     private final Set<String> knownHosts = Collections.synchronizedSet(new TreeSet<String>());
+    private volatile String knownSite;
+    /** A redirect host counts this long after its navigation committed. */
+    static final long VISIT_TTL_MS = 10 * 60_000L;
+    static final int MAX_VISITS = 8;
+    static final int MAX_KNOWN_HOSTS = 32;
     /** The last generic signals (phoneSignature) and when they were read: the script waits for the page's API calls to
      * settle and reads its links and HTML, so it runs at most every 10 s, on a navigation, and for the commit's delta. */
     private volatile JsonObject lastSignals;
@@ -114,15 +121,36 @@ public final class CloudWebPage {
         return hooksInstalled;
     }
 
-    /** A main-frame host the page went through (a sign-in redirect never stays in the back list). Any thread. */
-    public void noteVisited(String host) {
-        if (host == null || host.isEmpty()) return;
-        String h = host.toLowerCase(java.util.Locale.ROOT);
+    /**
+     * A main-frame navigation of the page committed (BWVC's {@code doUpdateVisitedHistory}): only a host whose page was
+     * actually shown counts, never an attempt (a page that sets {@code location} and cancels names nothing). Kept
+     * {@link #VISIT_TTL_MS}, at most {@link #MAX_VISITS}. Any thread.
+     */
+    public void noteCommitted(String url) {
+        String h = CloudSite.httpHost(url);
+        if (h == null) return;
         synchronized (visitedHosts) {
             visitedHosts.remove(h);
-            visitedHosts.add(h);
-            while (visitedHosts.size() > 20) visitedHosts.remove(0);
+            visitedHosts.put(h, SystemClock.elapsedRealtime());
+            while (visitedHosts.size() > MAX_VISITS) visitedHosts.remove(visitedHosts.keySet().iterator().next());
         }
+    }
+
+    /** The redirect hosts now: committed, not expired, of another site than {@code site}. */
+    List<String> redirectHosts(String site) {
+        List<String> out = new ArrayList<String>();
+        long now = SystemClock.elapsedRealtime();
+        synchronized (visitedHosts) {
+            for (java.util.Iterator<Map.Entry<String, Long>> it = visitedHosts.entrySet().iterator(); it.hasNext(); ) {
+                Map.Entry<String, Long> e = it.next();
+                if (now - e.getValue() > VISIT_TTL_MS) {
+                    it.remove();
+                    continue;
+                }
+                if (!site.equals(CloudSite.siteOfHost(e.getKey()))) out.add(e.getKey());
+            }
+        }
+        return out;
     }
 
     /** The hooks' counts since the last take ({@code storage}, {@code big}, {@code state}); null without hooks. */
@@ -198,9 +226,12 @@ public final class CloudWebPage {
         if (host == null) return null;
         String site = CloudSite.siteOfHost(host);
         hosts.add(host);
-        synchronized (visitedHosts) {
-            for (int i = Math.max(0, visitedHosts.size() - 8); i < visitedHosts.size(); i++) hosts.add(visitedHosts.get(i));
+        if (!site.equals(knownSite)) {
+            // The page went to another site: what it named for the old one goes.
+            knownHosts.clear();
+            knownSite = site;
         }
+        hosts.addAll(redirectHosts(site));
         for (String h : history) {
             String hh = CloudSite.httpHost(h);
             if (hh != null && site.equals(CloudSite.siteOfHost(hh))) hosts.add(hh);
@@ -234,7 +265,8 @@ public final class CloudWebPage {
             JsonObject sig = lastSignals;
             long nowSig = SystemClock.elapsedRealtime();
             if (sig == null || freshSignals || big || lastSignalsAt < 0 || nowSig - lastSignalsAt >= SIGNALS_EVERY_MS) {
-                JsonObject read = CloudSignals.phoneSignature(evalAsync(CloudScripts.transfer() + "\n" + CloudScripts.signals(), 5_000));
+                // Wrapped: a page without the hooks' observer reports no API signals (not zeros).
+                JsonObject read = CloudSignals.phoneSignature(evalAsync(CloudScripts.transfer() + "\n" + CloudSignals.wrap(CloudScripts.signals()), 5_000));
                 if (read != null) {
                     sig = read;
                     lastSignals = read;
@@ -248,9 +280,14 @@ public final class CloudWebPage {
             viewport.addProperty("height", Integer.parseInt(urlAndHistory[2]));
             s.misc.put("viewport", viewport);
             synchronized (knownHosts) {
-                // Known hosts of this site, and the redirect hosts (another site's host joins only through noteVisited).
-                for (String h : hosts) knownHosts.add(h);
-                s.misc.put("hosts", CloudJson.array(knownHosts));
+                // Known hosts of this site only (bounded); the redirect hosts are added fresh on every read.
+                for (String h : hosts) {
+                    if (knownHosts.size() >= MAX_KNOWN_HOSTS) break;
+                    if (site.equals(CloudSite.siteOfHost(h))) knownHosts.add(h);
+                }
+                java.util.TreeSet<String> named = new java.util.TreeSet<String>(knownHosts);
+                named.addAll(redirectHosts(site));
+                s.misc.put("hosts", CloudJson.array(named));
             }
         }
         s.cookies.putAll(CloudCookieJar.export(hosts, url, history, System.currentTimeMillis()));

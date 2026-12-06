@@ -197,11 +197,12 @@ final class RelayCloudUi {
     // MARK: The lease page
 
     /**
-     * The person's browser on a site the cloud holds: "&lt;bot&gt; is using &lt;site&gt; in the cloud · Use here". Use here
-     * goes to {@code relaycloud://use-here}, which BWVC's {@code shouldOverrideUrlLoading} hands to the hand-off.
+     * A site held elsewhere: "&lt;bot&gt; is using &lt;site&gt; in the cloud", with Use here for the person's browser
+     * ({@code token}: the lease's one-time token; {@code relaycloud://use-here?t=…}, which BWVC's
+     * {@code shouldOverrideUrlLoading} hands to the hand-off), without it for an agent's page ({@code token} null).
      */
-    static String leaseHtml(String bot, String site, String url) {
-        String link = RelayCloudHandoff.USE_HERE_SCHEME + "://use-here?site=" + android.net.Uri.encode(site) + "&url=" + android.net.Uri.encode(url);
+    static String leaseHtml(String bot, String site, String url, String token) {
+        String link = token != null ? RelayCloudHandoff.USE_HERE_SCHEME + "://use-here?t=" + android.net.Uri.encode(token) : null;
         return "<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1'><title>" + esc(site) + "</title>"
                 + "<style>body{font:16px -apple-system,Roboto,sans-serif;margin:0;color:#222;background:#f4f4f6}"
                 + ".strip{display:flex;align-items:center;gap:12px;padding:14px 16px;background:#fff;border-bottom:1px solid #ddd}"
@@ -209,8 +210,9 @@ final class RelayCloudUi {
                 + "p{padding:16px;color:#666;font-size:14px}"
                 + "@media (prefers-color-scheme:dark){body{background:#111;color:#eee}.strip{background:#1c1c1e;border-color:#333}p{color:#aaa}}</style></head><body>"
                 + "<div class=strip><div class=t>☁ <b>" + esc(bot) + "</b> is using <b>" + esc(site) + "</b> in the cloud</div>"
-                + "<a class=b href=\"" + esc(link) + "\">Use here</a></div>"
-                + "<p>The page loads here after Use here brings " + esc(site) + " back to this phone. " + esc(bot) + "'s task there moves back with it.</p>"
+                + (link != null ? "<a class=b href=\"" + esc(link) + "\">Use here</a>" : "") + "</div>"
+                + (link != null ? "<p>The page loads here after Use here brings " + esc(site) + " back to this phone. " + esc(bot) + "'s task there moves back with it.</p>"
+                : "<p>" + esc(site) + " is in use in the cloud right now; this page waits until it is back on this phone.</p>")
                 + "</body></html>";
     }
 

@@ -113,8 +113,9 @@ public final class CloudSync {
         this.state = Executors.newSingleThreadScheduledExecutor(factory("relay-cloud-" + name));
         this.reads = Executors.newCachedThreadPool(factory("relay-cloud-read-" + name));
         this.heartbeat = Executors.newSingleThreadScheduledExecutor(factory("relay-cloud-hb-" + name));
+        // No redirects: the ticket never crosses to another host.
         this.http = new OkHttpClient.Builder().pingInterval(15, TimeUnit.SECONDS).connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS).build();
+                .readTimeout(30, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build();
         state.scheduleWithFixedDelay(new Runnable() {
             @Override
             public void run() {
@@ -511,11 +512,30 @@ public final class CloudSync {
         }
     }
 
-    /** {@code GET /v1/mailbox/{site}}; null when none (404) or unreachable. */
-    public CloudWire.Mailbox mailbox(String site) {
+    /** {@code GET /v1/mailbox/{site}}: {@link MailboxResult#mailbox}, none (404), or a failure (retry later). */
+    public MailboxResult mailbox(String site) {
         PluginTransport.Response r = service("GET", CloudWire.mailboxPath(site), null, 30_000);
-        if (r == null || r.status != 200) return null;
-        return CloudWire.Mailbox.decode(r.text());
+        if (r == null) return new MailboxResult(null, false, "no answer");
+        if (r.status == 404) return new MailboxResult(null, true, null);
+        if (r.status != 200) return new MailboxResult(null, false, "status " + r.status);
+        return new MailboxResult(CloudWire.Mailbox.decode(r.text()), false, null);
+    }
+
+    /** A mailbox read: the bundle, or none ({@code none}: the service has no mailbox), or a failure ({@code failure}). */
+    public static final class MailboxResult {
+        public final CloudWire.Mailbox mailbox;
+        public final boolean none;
+        public final String failure;
+
+        MailboxResult(CloudWire.Mailbox mailbox, boolean none, String failure) {
+            this.mailbox = mailbox;
+            this.none = none;
+            this.failure = failure;
+        }
+
+        public boolean failed() {
+            return mailbox == null && !none;
+        }
     }
 
     public boolean ackMailbox(String site, long epoch) {
@@ -533,28 +553,34 @@ public final class CloudSync {
 
     /** Starts following a task page ({@code <bot>/<task>}) of {@code site}. Any thread. */
     public void register(final String key, final String site, final WebView webView) {
-        CloudWebPage.runOnMain(new Runnable() {
-            @Override
-            public void run() {
-                CloudWebPage.of(webView).installHooks();
-            }
-        });
         post(new Runnable() {
             @Override
             public void run() {
                 Entry e = pages.get(key);
+                boolean install = false;
                 if (e == null) {
                     pages.put(key, new Entry(key, site, webView));
                     note("page: " + key + " on " + site);
+                    install = true;
                 } else {
                     if (e.web.get() != webView) {
                         e.web = new WeakReference<WebView>(webView);
                         e.sync.needFull();
+                        install = true;
                     }
                     if (!site.equals(e.sync.site)) {
                         e.sync.site = site;
                         e.sync.needFull();
                     }
+                }
+                // The hooks go in once per WebView (document start for later documents), not on every check.
+                if (install && !CloudWebPage.of(webView).hooksInstalled()) {
+                    CloudWebPage.runOnMain(new Runnable() {
+                        @Override
+                        public void run() {
+                            CloudWebPage.of(webView).installHooks();
+                        }
+                    });
                 }
             }
         });

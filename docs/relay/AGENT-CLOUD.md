@@ -130,6 +130,35 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
   codes (`ok`/`denied`, a listed wall marker) only. The script waits for the page's calls to settle and reads its links
   and HTML, so it runs at most every 10 s, on a navigation, and for the commit's last delta.
 
+## The independent review (Android client, `1c71a01e0..637c2140d`)
+
+- **Use here** (`relaycloud://use-here?t=<token>`): acts only with a random token of a lease page this device served,
+  in the WebView it was served to, while that WebView still shows it, with the feature on; the address loaded after is
+  the lease's own (http(s), the lease's site). Any other `relaycloud:` navigation is consumed and ignored: no page can
+  force a Bring back or an un-fence, and `javascript:` never loads.
+- **Agent task pages get the lease** too (a main-frame navigation into a site held elsewhere), without Use here.
+- **Pending take-backs** are `takeBackPending`'s alone (adopted first). A page that never left (a refused takeover, no
+  mailbox) is kept as it is and never reloaded; its hand-over card still shows.
+- **Turning the setting off**: adoption and take-back still run for sites away or pending, and the routes are read every
+  5 s for a minute, so every give-back lands.
+- **The restore gate is up when the route turns phone** (`AgentSession.cloudPrepare`), before the mailbox is read.
+- **A commit with no answer** (no answer, 5xx) stays fenced, its released commands with the task, until
+  `GET /v2/cloud/routes` says whether it landed. Commands skipped by the claim fence during the commit are claimed after
+  all when the site stays (a refusal, a failure).
+- **Redirect hosts** are hosts whose main-frame navigation committed (BWVC `doUpdateVisitedHistory`), never attempts,
+  for 10 minutes, at most 8; the same-site known hosts reset when the page's site changes, at most 32.
+- **The mailbox**: a failure (no answer, 5xx) is told apart from none (404): the site stays away and is taken back later.
+- **The consent mirror**: `allowed_bots` are the bots that may start new tasks (allowed this session or Always Allow,
+  minus stopped and ask-next); `continue_tasks` are the live task keys, here or in the cloud. Both on the commit and on
+  `PUT /v2/cloud/allowed-bots {device_id, bots, tasks}`, retried until a 2xx (on the check, connect, routes and turning
+  the setting on), computed once per commit. A remote task never re-allows its bot; a task brought back goes on here
+  without a card, and a new task of that bot asks as usual (an Always Allow bot stays allowed).
+- **Socket back**: fenced pages resume only after the routes are read and the phone holds their site.
+- **Cleartext**: the service URL is parsed with OkHttp's `HttpUrl` (no user info, query or fragment; loopback for
+  cleartext); the service client follows no redirects, so the ticket never crosses hosts.
+- **Signals**: a page without the hooks' observer reports no `authFailures`/`apiCalls`/`lastAuth` (not zeros).
+- Smaller: the hooks go into a WebView once (not on every check); fenced WebViews are weak references.
+
 ## DEBUG remote (`org.relaychat.DEBUG_AGENT`)
 
 `cloud-state` (settings, routes, remote tasks, committed/fenced/kept, the sync's pages and log), `cloud-commit` (commit

@@ -39,12 +39,23 @@ public final class CloudWire {
     public static final String ALLOWED_BOTS = "v2/cloud/allowed-bots";
     public static final String ALLOWED_BOTS_FIELD = "allowed_bots";
     public static final String ALLOWED_BOTS_METHOD = "PUT";
+    /**
+     * The consent model (decided): {@code allowed_bots} are the bots that may start new tasks (allowed this session or
+     * Always Allow, not stopped or ask-next); {@code continue_tasks} are the live task keys ({@code <bot>/<task>}) on the
+     * phone or in the cloud, which go on whatever their bot's state. Both on the commit and on the PUT.
+     */
+    public static final String CONTINUE_TASKS_FIELD = "continue_tasks";
 
-    /** {@code PUT /v2/cloud/allowed-bots}. */
+    /** {@code PUT /v2/cloud/allowed-bots {"device_id", "bots", "tasks"}}. */
     public static JsonObject allowedBotsRequest(String deviceId, List<String> bots) {
+        return allowedBotsRequest(deviceId, bots, null);
+    }
+
+    public static JsonObject allowedBotsRequest(String deviceId, List<String> bots, List<String> tasks) {
         JsonObject o = new JsonObject();
         o.addProperty("device_id", deviceId);
         o.add("bots", CloudJson.array(bots));
+        if (tasks != null) o.add("tasks", CloudJson.array(tasks));
         return o;
     }
 
@@ -236,31 +247,25 @@ public final class CloudWire {
             int sep = b.indexOf("://");
             if (sep <= 0) return null;
             String scheme = b.substring(0, sep).toLowerCase(java.util.Locale.ROOT);
-            String rest = b.substring(sep + 3);
             boolean secure = scheme.equals("https") || scheme.equals("wss");
             boolean clear = scheme.equals("http") || scheme.equals("ws");
             if (!secure && !clear) return null;
-            if (clear && !isLoopback(rest)) return null;
+            // Parsed as a URL (OkHttp's HttpUrl), never by hand: "http://evil.com#@127.0.0.1" is evil.com.
+            okhttp3.HttpUrl u = okhttp3.HttpUrl.parse((secure ? "https://" : "http://") + b.substring(sep + 3));
+            if (u == null || !u.username().isEmpty() || !u.password().isEmpty() || u.fragment() != null || u.query() != null) return null;
+            if (clear && !isLoopback(u.host())) return null;
+            String path = u.encodedPath();
+            while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+            boolean defaultPort = u.port() == okhttp3.HttpUrl.defaultPort(u.scheme());
+            String host = u.host().contains(":") ? "[" + u.host() + "]" : u.host();
+            String rest = host + (defaultPort ? "" : ":" + u.port()) + path;
             if (socket) return (secure ? "wss://" : "ws://") + rest;
             return (secure ? "https://" : "http://") + rest;
         }
 
-        static boolean isLoopback(String rest) {
-            String hostPort = rest;
-            int slash = hostPort.indexOf('/');
-            if (slash >= 0) hostPort = hostPort.substring(0, slash);
-            int at = hostPort.lastIndexOf('@');
-            if (at >= 0) hostPort = hostPort.substring(at + 1);
-            String host;
-            if (hostPort.startsWith("[")) {
-                int end = hostPort.indexOf(']');
-                host = end > 0 ? hostPort.substring(1, end) : hostPort;
-            } else {
-                int colon = hostPort.indexOf(':');
-                host = colon >= 0 ? hostPort.substring(0, colon) : hostPort;
-            }
-            host = host.toLowerCase(java.util.Locale.ROOT);
-            return host.equals("127.0.0.1") || host.equals("localhost") || host.equals("::1");
+        static boolean isLoopback(String host) {
+            String h = host.toLowerCase(java.util.Locale.ROOT);
+            return h.equals("127.0.0.1") || h.equals("localhost") || h.equals("::1");
         }
 
         /** {@code {service_url}/v1/devices/ws?ticket=…} over wss (ws on loopback only); null when refused. */
@@ -535,6 +540,13 @@ public final class CloudWire {
     /** As above, with {@link #ALLOWED_BOTS_FIELD} (null: left out). */
     public static JsonObject commitRequest(String deviceId, long hideAt, Map<String, List<CommitTask>> sites,
                                            List<Interrupted> interrupted, List<String> released, List<String> allowedBots) {
+        return commitRequest(deviceId, hideAt, sites, interrupted, released, allowedBots, null);
+    }
+
+    /** As above, with {@link #CONTINUE_TASKS_FIELD} (null: left out). */
+    public static JsonObject commitRequest(String deviceId, long hideAt, Map<String, List<CommitTask>> sites,
+                                           List<Interrupted> interrupted, List<String> released, List<String> allowedBots,
+                                           List<String> continueTasks) {
         JsonObject o = new JsonObject();
         o.addProperty("device_id", deviceId);
         o.addProperty("hide_at", hideAt);
@@ -568,6 +580,7 @@ public final class CloudWire {
         o.add("interrupted", i);
         o.add("released", CloudJson.array(released != null ? released : new ArrayList<String>()));
         if (allowedBots != null) o.add(ALLOWED_BOTS_FIELD, CloudJson.array(allowedBots));
+        if (continueTasks != null) o.add(CONTINUE_TASKS_FIELD, CloudJson.array(continueTasks));
         return o;
     }
 

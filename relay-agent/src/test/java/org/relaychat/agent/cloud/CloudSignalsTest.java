@@ -49,6 +49,17 @@ public class CloudSignalsTest {
         assertNull(CloudSignals.phoneSignature(CloudJson.parse("[]")));
     }
 
+    @Test
+    public void aPageWithoutTheObserverReportsNoApiSignals() {
+        String w = CloudSignals.wrap("return s;");
+        assertTrue(w.contains("!!globalThis.__relayObs"));
+        assertTrue(w.contains("delete __relaySig.authFailures") && w.contains("delete __relaySig.apiCalls") && w.contains("delete __relaySig.lastAuth"));
+        // Left out, not zero: the service compares only what the phone sent.
+        JsonObject s = CloudSignals.phoneSignature(CloudJson.parseObject("{\"loginAffordance\":false}"));
+        assertFalse(s.has("authFailures"));
+        assertFalse(s.has("lastAuth"));
+    }
+
     /** The asset is the service's GENERIC_SIGNALS text: its signals and its wall markers are the ones kept here. */
     @Test
     public void theAssetComputesTheseSignals() throws Exception {

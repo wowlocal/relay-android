@@ -62,11 +62,21 @@ public class CloudWireTest {
         assertNull(ticket("http://127.0.0.1.evil.com:8975").socketUrl());
         assertNull(ticket("http://user@evil.com").socketUrl());
         assertNull(ticket("ftp://127.0.0.1").socketUrl());
+        // Parsed as a URL: the host is evil.com in each of these.
+        assertNull(ticket("http://evil.com#@127.0.0.1").socketUrl());
+        assertNull(ticket("http://evil.com?@127.0.0.1").serviceUrl("v1/x"));
+        assertNull(ticket("http://evil.com\\@127.0.0.1").socketUrl());
+        assertNull(ticket("https://u:p@cloud.example.com").socketUrl());
+        assertEquals("wss://cloud.example.com/base/v1/devices/ws?ticket=x", ticket("https://cloud.example.com/base/").socketUrl());
+        assertEquals("http://127.0.0.1:8976/v1/x", ticket("http://127.0.0.1:8976").serviceUrl("v1/x"));
         assertNull(CloudWire.Ticket.decode(CloudJson.parseObject("{\"ticket\":\"x\"}")));
     }
 
     static CloudWire.Ticket ticket(String serviceUrl) {
-        return CloudWire.Ticket.decode(CloudJson.parseObject("{\"ticket\":\"x\",\"service_url\":\"" + serviceUrl + "\"}"));
+        JsonObject o = new JsonObject();
+        o.addProperty("ticket", "x");
+        o.addProperty("service_url", serviceUrl);
+        return CloudWire.Ticket.decode(o);
     }
 
     @Test
@@ -128,6 +138,11 @@ public class CloudWireTest {
         assertEquals("[\"b\",\"b2\"]", allowed.get(CloudWire.ALLOWED_BOTS_FIELD).toString());
         assertFalse(body.has(CloudWire.ALLOWED_BOTS_FIELD));
         assertEquals("{\"device_id\":\"d1\",\"bots\":[\"b\"]}", CloudWire.allowedBotsRequest("d1", Collections.singletonList("b")).toString());
+        // The consent model: bots that may start tasks, and the live tasks that go on.
+        assertEquals("{\"device_id\":\"d1\",\"bots\":[],\"tasks\":[\"b/t\"]}",
+                CloudWire.allowedBotsRequest("d1", Collections.<String>emptyList(), Collections.singletonList("b/t")).toString());
+        JsonObject both = CloudWire.commitRequest("d1", 99, withEval, null, null, Arrays.asList("b"), Arrays.asList("b/pr", "b2/t"));
+        assertEquals("[\"b/pr\",\"b2/t\"]", both.get(CloudWire.CONTINUE_TASKS_FIELD).toString());
         assertEquals("v2/cloud/allowed-bots", CloudWire.ALLOWED_BOTS);
         assertEquals("{\"device_id\":\"d1\",\"site\":\"a.com\",\"reason\":\"idle\"}", CloudWire.bringBackRequest("d1", "a.com", "idle").toString());
         assertEquals("{\"bot\":\"b\",\"task\":\"t\"}", CloudWire.stopRequest("b", "t").toString());

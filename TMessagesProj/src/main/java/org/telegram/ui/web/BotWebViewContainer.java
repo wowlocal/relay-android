@@ -4251,6 +4251,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                         BrowserHistory.pushHistory(currentHistoryEntry);
                     }
                     d("doUpdateVisitedHistory " + url + " " + isReload);
+                    if (!bot) org.telegram.relay.agent.RelayAgentHooks.cloudCommitted(view, url); // Relay: an agent page's committed hosts (docs/relay/AGENT-CLOUD.md)
                     if (botWebViewContainer != null) {
                         botWebViewContainer.onURLChanged(dangerousUrl ? urlFallback : url, !canGoBack(), !canGoForward());
                     }

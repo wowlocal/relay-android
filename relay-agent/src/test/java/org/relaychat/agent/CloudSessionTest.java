@@ -228,10 +228,12 @@ public class CloudSessionTest {
         FakePlugin plugin = new FakePlugin();
         final Fakes.Device d = device(plugin);
         final List<List<String>> sent = java.util.Collections.synchronizedList(new ArrayList<List<String>>());
+        final List<List<String>> tasksSent = java.util.Collections.synchronizedList(new ArrayList<List<String>>());
         d.session.setCloudAllowedBotsListener(new AgentSession.CloudAllowedBotsListener() {
             @Override
-            public void allowedBotsChanged(List<String> bots) {
+            public void allowedBotsChanged(List<String> bots, List<String> continueTasks) {
                 sent.add(bots);
+                tasksSent.add(continueTasks);
             }
         });
         assertTrue(result(send(plugin, "a", "open", "{\"url\":\"https://shop.example/a\"}"), 10_000).get("ok").getAsBoolean());
@@ -242,24 +244,92 @@ public class CloudSessionTest {
             }
         }, 3_000));
         assertEquals(Collections.singletonList(FakePlugin.BOT), d.session.cloudAllowedBots());
-        // Two tasks; Stop on one ends only that one: the bot keeps its other task, so it stays in the set.
+        // The consent model: Stop on one of two tasks makes the bot ask before a new task (it leaves allowed_bots), and
+        // its other task goes on (continue_tasks).
         assertTrue(result(send(plugin, "b", "open", "{\"url\":\"https://shop.example/b\"}"), 10_000).get("ok").getAsBoolean());
         d.session.stopTask(FakePlugin.BOT + "/a", false);
         Thread.sleep(300);
-        assertEquals("a bot with a live task stays allowed after Stop on another", Collections.singletonList(FakePlugin.BOT), d.session.cloudAllowedBots());
-        // A task in the cloud counts too (as after a relaunch), stop-marked or not.
+        assertEquals(Collections.<String>emptyList(), d.session.cloudAllowedBots());
+        assertEquals(Collections.singletonList(FakePlugin.BOT + "/b"), d.session.cloudContinueTasks());
+        // A task in the cloud goes on too; it never re-allows its bot.
         d.session.setCloudTasks(tasksOf(routes("cloud", "flights")));
-        d.session.stopTask(FakePlugin.BOT + "/b", false);
         Thread.sleep(300);
-        assertEquals(Collections.singletonList(FakePlugin.BOT), d.session.cloudAllowedBots());
-        // Its last live task ends: the set drops it (and the host sends the PUT again).
+        assertEquals(Collections.<String>emptyList(), d.session.cloudAllowedBots());
+        assertEquals(java.util.Arrays.asList(FakePlugin.BOT + "/b", FakePlugin.BOT + "/flights"), d.session.cloudContinueTasks());
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return !tasksSent.isEmpty() && tasksSent.get(tasksSent.size() - 1).size() == 2;
+            }
+        }, 3_000));
+        d.session.stopTask(FakePlugin.BOT + "/b", false);
         d.session.setCloudTasks(tasksOf(new CloudRoutes()));
+        assertTrue(Fakes.await(new Fakes.Condition() {
+            @Override
+            public boolean holds() {
+                return !tasksSent.isEmpty() && tasksSent.get(tasksSent.size() - 1).isEmpty();
+            }
+        }, 3_000));
         assertTrue(Fakes.await(new Fakes.Condition() {
             @Override
             public boolean holds() {
                 return !sent.isEmpty() && sent.get(sent.size() - 1).isEmpty();
             }
         }, 3_000));
+    }
+
+    @Test
+    public void aTaskBroughtBackGoesOnButItsBotIsNotReallowedForNewTasks() throws Exception {
+        // A relaunch: the bot was never allowed in this process; its task is in the cloud.
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        d.session.setCloudTasks(tasksOf(routes("cloud", "flights")));
+        Thread.sleep(300);
+        assertEquals("a remote task does not re-allow its bot", Collections.<String>emptyList(), d.session.cloudAllowedBots());
+        String[] why = new String[1];
+        assertNotNull(why[0], d.session.cloudAdopt(FakePlugin.BOT, "flights", "flights", "Vitalik", FakePlugin.CHANNEL, "about:blank", why));
+        d.session.cloudRestoring(FakePlugin.BOT + "/flights", false);
+        d.session.setCloudTasks(tasksOf(new CloudRoutes()));
+        JsonObject res = result(send(plugin, "flights", "snapshot", null), 10_000);
+        assertTrue(res.toString(), res.get("ok").getAsBoolean());
+        assertEquals("the task went on without a card", 0, d.ui.asked.get());
+        assertTrue(result(send(plugin, "other", "open", "{\"url\":\"https://shop.example/o\"}"), 10_000).get("ok").getAsBoolean());
+        assertEquals("a new task of the bot asks", 1, d.ui.asked.get());
+    }
+
+    @Test
+    public void aCommandBeforeItsPageIsBackWaitsForIt() throws Exception {
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        d.session.setCloudTasks(tasksOf(routes("cloud", "flights")));
+        // The route turned phone: the task exists with its gate up before the mailbox is read.
+        d.session.cloudPrepare(FakePlugin.BOT, "flights", "flights", "Vitalik", FakePlugin.CHANNEL);
+        FakePlugin.Record r = send(plugin, "flights", "snapshot", null);
+        Thread.sleep(800);
+        assertNull("waits for the page and its state", r.result);
+        String[] why = new String[1];
+        assertNotNull(why[0], d.session.cloudAdopt(FakePlugin.BOT, "flights", "flights", "Vitalik", FakePlugin.CHANNEL, "about:blank", why));
+        d.session.cloudRestoring(FakePlugin.BOT + "/flights", false);
+        d.session.setCloudTasks(tasksOf(new CloudRoutes()));
+        JsonObject res = result(r, 10_000);
+        assertTrue(res.toString(), res.get("ok").getAsBoolean());
+    }
+
+    @Test
+    public void commandsSkippedDuringARefusedCommitAreClaimedAfterAll() throws Exception {
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        assertTrue(result(send(plugin, "a", "open", "{\"url\":\"https://shop.example/a\"}"), 10_000).get("ok").getAsBoolean());
+        d.session.cloudCommit(Collections.singletonList(FakePlugin.BOT + "/a"));
+        // The commit is in flight: a command of the task is not claimed (the plugin would hold it).
+        FakePlugin.Record skipped = send(plugin, "a", "snapshot", null);
+        Thread.sleep(400);
+        assertTrue(skipped.requests.isEmpty());
+        // The plugin answered, but refused the site: it stays here, and the skipped command is claimed after all.
+        d.session.cloudCommitAnswered(Collections.singletonList(FakePlugin.BOT + "/a"), true);
+        d.session.cloudUnfence(Collections.singletonList(FakePlugin.BOT + "/a"));
+        JsonObject res = result(skipped, 10_000);
+        assertTrue(res.toString(), res.get("ok").getAsBoolean());
     }
 
     @Test
