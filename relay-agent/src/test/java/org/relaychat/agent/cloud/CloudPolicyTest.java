@@ -245,4 +245,29 @@ public class CloudPolicyTest {
         assertTrue(CloudPolicy.tasksToReopen(null, null, null).isEmpty());
         assertTrue(CloudPolicy.endedPages(fromMailbox, null).isEmpty());
     }
+
+    @Test
+    public void aTakeBackWithNoPageWritesTheEndedTasksLocalStorageOfTheSitesOriginsOnly() {
+        // The bot closed its task in the cloud after a refresh-token rotation: the task-end mailbox carries the page
+        // (ended) and its origin's storage.
+        CloudWire.Mailbox mailbox = CloudWire.Mailbox.decode("{\"site\":\"127.0.0.1.sslip.io\",\"epoch\":1119,"
+                + "\"pages\":[{\"bot\":\"b\",\"task\":\"kc\",\"url\":\"http://oidc-app.127.0.0.1.sslip.io:8985/\",\"ended\":true}],"
+                + "\"origins\":{\"http://oidc-app.127.0.0.1.sslip.io:8985\":{\"localStorage\":{\"oidc.user:kc:ch-spa\":\"{rt2}\"},\"sessionStorage\":{}},"
+                + "\"https://evil.example\":{\"localStorage\":{\"x\":\"1\"}},"
+                + "\"http://gitea.127.0.0.1.sslip.io:8981\":{\"error\":\"TimeoutError\"},"
+                + "\"http://wp.127.0.0.1.sslip.io:8982\":{\"sessionStorage\":{\"a\":\"b\"}}}}");
+        assertTrue("the page is marked ended", mailbox.pages.get(0).ended);
+        CloudSite.ImportFilter filter = new CloudSite.ImportFilter(java.util.Collections.singletonList("127.0.0.1.sslip.io"), new java.util.HashSet<String>());
+        java.util.List<CloudWire.RouteTask> none = new java.util.ArrayList<CloudWire.RouteTask>();
+        // Only the site's origins with localStorage and no export error.
+        assertEquals(java.util.Collections.singletonList("http://oidc-app.127.0.0.1.sslip.io:8985"), CloudPolicy.pagelessStorageOrigins(none, mailbox, filter));
+        // A reopened page's own take-back writes every origin: nothing without a page then.
+        java.util.List<CloudWire.RouteTask> one = new java.util.ArrayList<CloudWire.RouteTask>();
+        one.add(new CloudWire.RouteTask());
+        assertTrue(CloudPolicy.pagelessStorageOrigins(one, mailbox, filter).isEmpty());
+        assertTrue(CloudPolicy.pagelessStorageOrigins(none, null, filter).isEmpty());
+        // An ended page is never reopened, even when the device has no memory of the site (a relaunch).
+        assertTrue(CloudPolicy.tasksToReopen(null, null, mailbox).isEmpty());
+        assertEquals(1, CloudPolicy.endedPages(none, mailbox).size());
+    }
 }

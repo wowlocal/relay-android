@@ -682,6 +682,8 @@ public final class CloudWire {
             public String task = "";
             public String url;
             public JsonElement pageState;
+            /** The task ended in the cloud (the bot closed it): its state comes back, its page is not reopened. */
+            public boolean ended;
         }
 
         public String site = "";
@@ -709,6 +711,7 @@ public final class CloudWire {
                 page.task = CloudJson.str(p, "task", "");
                 page.url = CloudJson.optStr(p, "url");
                 page.pageState = p.get("pageState");
+                page.ended = CloudJson.bool(p, "ended", false);
                 m.pages.add(page);
             }
             for (JsonElement e : CloudJson.arr(o, "cookies")) if (e != null && e.isJsonObject()) m.cookies.add(e.getAsJsonObject());

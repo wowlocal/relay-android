@@ -243,6 +243,7 @@ public final class CloudPolicy {
         }
         if (mailbox != null) {
             for (CloudWire.Mailbox.Page p : mailbox.pages) {
+                if (p.ended) continue; // the bot closed it in the cloud: its state only
                 CloudWire.RouteTask t = new CloudWire.RouteTask();
                 t.bot = p.bot;
                 t.task = p.task;
@@ -260,6 +261,25 @@ public final class CloudPolicy {
         java.util.Set<String> keys = new java.util.HashSet<String>();
         for (CloudWire.RouteTask t : reopened) keys.add(t.key());
         for (CloudWire.Mailbox.Page p : mailbox.pages) if (!keys.contains(p.bot + "/" + p.task)) out.add(p);
+        return out;
+    }
+
+    /**
+     * The origins whose localStorage a take-back writes without a task page: only when no page is reopened (every
+     * task ended in the cloud; a reopened page's take-back writes every origin of the mailbox itself), each origin the
+     * mailbox has localStorage for, without an export error, that {@code filter} allows. Sorted. The device writes
+     * them from a document of the origin that runs no site script (sessionStorage is the ended tab's: not written).
+     */
+    public static List<String> pagelessStorageOrigins(List<CloudWire.RouteTask> reopened, CloudWire.Mailbox mailbox, CloudSite.ImportFilter filter) {
+        List<String> out = new ArrayList<String>();
+        if (mailbox == null || (reopened != null && !reopened.isEmpty())) return out;
+        for (Map.Entry<String, JsonObject> e : mailbox.origins.entrySet()) {
+            JsonObject data = e.getValue();
+            if (data == null || data.has("error") || !data.has("localStorage") || !data.get("localStorage").isJsonObject()) continue;
+            if (filter != null && !filter.allowsOrigin(e.getKey())) continue;
+            out.add(e.getKey());
+        }
+        java.util.Collections.sort(out);
         return out;
     }
 

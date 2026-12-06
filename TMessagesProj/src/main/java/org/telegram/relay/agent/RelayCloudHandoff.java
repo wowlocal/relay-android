@@ -1071,8 +1071,8 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         boolean allApplied = true;
         boolean missing = false;
         if (mailbox != null && tasks.isEmpty() && !ended.isEmpty()) {
-            // Every task ended in the cloud: no page is reopened, the site's cookies still come back (its storage needs a
-            // page of the task, which is over).
+            // Every task ended in the cloud: no page is reopened; the site's cookies and its origins' localStorage still
+            // come back (a refresh token the cloud rotated must not stay used on the phone).
             CloudSyncState.Mirror mirror = null;
             Set<String> hosts = new HashSet<String>();
             for (CloudWire.Mailbox.Page p : ended) {
@@ -1084,16 +1084,29 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
                     hosts.addAll(m.hosts);
                 }
             }
+            CloudSite.ImportFilter filter = new CloudSite.ImportFilter(Collections.singletonList(site), hosts);
             CloudWebPage.Applied applied;
             try {
-                applied = CloudWebPage.applyCookies(mailbox, mirror, new CloudSite.ImportFilter(Collections.singletonList(site), hosts));
+                applied = CloudWebPage.applyCookies(mailbox, mirror, filter);
             } catch (Throwable e) {
                 applied = new CloudWebPage.Applied();
                 applied.ok = false;
                 Log.w(TAG, "[" + account + "] apply cookies", e);
             }
             if (!applied.ok) allApplied = false;
-            note("bring back " + site + ": the ended tasks' cookies: " + applied.cookiesSet + " set, " + applied.cookiesDeleted + " deleted");
+            // Their localStorage: from a document of each origin that runs no site script, in a short-lived WebView.
+            List<String> origins = CloudPolicy.pagelessStorageOrigins(tasks, mailbox, filter);
+            int written = 0;
+            if (!origins.isEmpty()) {
+                try {
+                    written = CloudWebPage.writeLocalStorageWithoutPage(ApplicationLoader.applicationContext, mailbox, origins, mirror, 30_000);
+                } catch (Throwable e) {
+                    written = -1;
+                    Log.w(TAG, "[" + account + "] pageless storage", e);
+                }
+            }
+            note("bring back " + site + ": the ended tasks' cookies: " + applied.cookiesSet + " set, " + applied.cookiesDeleted + " deleted; storage of "
+                    + Math.max(written, 0) + "/" + origins.size() + " origin(s)" + (written < origins.size() ? " (the rest cookies only)" : ""));
         }
         for (CloudWire.RouteTask t : tasks) {
             String key = t.key();

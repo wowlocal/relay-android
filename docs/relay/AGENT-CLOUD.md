@@ -152,9 +152,15 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
   mailbox) is kept as it is and never reloaded; its hand-over card still shows. A pending take-back reopens exactly
   its route's `tasks` (`CloudPolicy.tasksToReopen`; a route back on `phone` keeps its tasks only while pending): a task
   that ended in the cloud (the bot closed it) is not made again from the device's memory of the commit or from the
-  mailbox, which would leave a page nobody closes and, by the per-site rule, hold the site on the phone. Its mailbox
-  page brings back only the site's cookies (`CloudWebPage.applyCookies`); its storage needs a page of the task. The
-  device's own Bring back (the route lists no tasks) reopens the tasks it remembers, else the mailbox's pages.
+  mailbox, which would leave a page nobody closes and, by the per-site rule, hold the site on the phone. When no page
+  is reopened, the mailbox's cookies come back (`CloudWebPage.applyCookies`) and so does each origin's localStorage
+  (`CloudPolicy.pagelessStorageOrigins`, `CloudWebPage.writeLocalStorageWithoutPage`): a short-lived WebView of the
+  app's profile loads a document of the origin that runs no site script (`loadDataWithBaseURL`, no request), and the
+  usual per-key merge is written there, so a refresh token the cloud rotated replaces the used one on the phone (the
+  service now gives back an ended task's last state, its mailbox page marked `ended`). An origin that does not answer
+  stays cookies-only (logged). sessionStorage is the ended tab's: not written. A mailbox page marked `ended` is never
+  reopened. The device's own Bring back (the route lists no tasks) reopens the tasks it remembers, else the mailbox's
+  pages that did not end.
 - **Turning the setting off**: adoption and take-back still run for sites away or pending, and the routes are read every
   5 s for a minute, so every give-back lands.
 - **The restore gate is up when the route turns phone** (`AgentSession.cloudPrepare`), before the mailbox is read.
