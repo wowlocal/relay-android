@@ -333,18 +333,13 @@ public final class CloudWebPage {
     }
 
     /**
-     * Applies the cloud's final state into {@code webView} (a task's staged page, before its page loads): cookies
-     * three-way against the mirror's values; each origin's storage written from a blank document of it (sessionStorage
-     * lands in this tab), per key against the mirror's hashes, IndexedDB per store and Cache Storage when the cloud
-     * changed it; the final page's origin last. Then the page ({@code page}'s address, else the bundle's) with its
-     * scroll and fields. Only what {@code filter} allows is applied. The caller's thread (never the main thread).
+     * The cookie part of a take-back (the jar is the app's: once per site), three-way against the mirror's values. Also
+     * alone, for a mailbox page whose task ended in the cloud (no page is reopened for it). The caller's thread.
      */
-    public static Applied apply(CloudWire.Mailbox mailbox, CloudWire.Mailbox.Page page, CloudSyncState.Mirror mirror,
-                                CloudSite.ImportFilter filter, final WebView webView) {
+    public static Applied applyCookies(CloudWire.Mailbox mailbox, CloudSyncState.Mirror mirror, CloudSite.ImportFilter filter) {
         Applied applied = new Applied();
         CloudSyncState.Mirror base = mirror != null ? mirror : new CloudSyncState.Mirror();
         long now = System.currentTimeMillis();
-        // Cookies (the jar is the app's: once per site).
         Set<String> hosts = new TreeSet<String>(filter.hosts);
         for (JsonObject c : mailbox.cookies) {
             String d = CloudJson.str(c, "domain", "");
@@ -372,6 +367,20 @@ public final class CloudWebPage {
         CloudCookieJar.flush();
         for (String k : cookies.keptPhone) applied.keptPhone.add("cookie " + k.split("\\|")[0]);
         applied.filtered += cookies.filtered;
+        return applied;
+    }
+
+    /**
+     * Applies the cloud's final state into {@code webView} (a task's staged page, before its page loads): cookies
+     * three-way against the mirror's values; each origin's storage written from a blank document of it (sessionStorage
+     * lands in this tab), per key against the mirror's hashes, IndexedDB per store and Cache Storage when the cloud
+     * changed it; the final page's origin last. Then the page ({@code page}'s address, else the bundle's) with its
+     * scroll and fields. Only what {@code filter} allows is applied. The caller's thread (never the main thread).
+     */
+    public static Applied apply(CloudWire.Mailbox mailbox, CloudWire.Mailbox.Page page, CloudSyncState.Mirror mirror,
+                                CloudSite.ImportFilter filter, final WebView webView) {
+        Applied applied = applyCookies(mailbox, mirror, filter);
+        CloudSyncState.Mirror base = mirror != null ? mirror : new CloudSyncState.Mirror();
         CloudWebPage target = of(webView);
         String finalUrl = page != null && page.url != null ? page.url : mailbox.url;
         String finalOrigin = finalUrl != null ? CloudSite.origin(finalUrl) : null;

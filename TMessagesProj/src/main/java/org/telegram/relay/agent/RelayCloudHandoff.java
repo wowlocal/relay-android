@@ -833,7 +833,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         routes.takenBack(route.site);
         if (!route.tasks.isEmpty()) rememberAway(route);
         bringing.add(route.site);
-        finishBringBack(route.site, false, true);
+        finishBringBack(route.site, false, route);
     }
 
     /**
@@ -1021,22 +1021,25 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
      * devices, which took the mailbox): without a mailbox nothing is made here.
      */
     private void finishBringBack(String site, boolean requireMailbox) {
-        finishBringBack(site, requireMailbox, false);
+        finishBringBack(site, requireMailbox, null);
     }
 
-    /** {@code pending}: a {@code pending_takeback} this device just adopted. */
-    private void finishBringBack(String site, boolean requireMailbox, boolean pending) {
+    /**
+     * {@code pendingRoute}: a {@code pending_takeback} this device just adopted (null otherwise). Its tasks are exactly
+     * the ones reopened (CloudPolicy.tasksToReopen): a task that ended in the cloud is not made again from this
+     * device's memory of the commit or from the mailbox (it would hold the site on the phone with nobody to close it).
+     */
+    private void finishBringBack(String site, boolean requireMailbox, CloudWire.Route pendingRoute) {
         if (!bringing.contains(site)) return;
+        boolean pending = pendingRoute != null;
         CloudWire.Route was = cloudRoutes.get(site);
         // The tasks exist at once with their restore gate up, before the mailbox is read: a command arriving now waits
         // for its page and state instead of finding none.
         List<String> prepared = new ArrayList<String>();
-        if (was != null) {
-            for (CloudWire.RouteTask t : was.tasks) {
-                if (session.cloudHasLivePage(t.key())) continue;
-                session.cloudPrepare(t.bot, t.task, t.title, t.botName, t.channel);
-                prepared.add(t.key());
-            }
+        for (CloudWire.RouteTask t : CloudPolicy.tasksToReopen(pendingRoute, was, null)) {
+            if (session.cloudHasLivePage(t.key())) continue;
+            session.cloudPrepare(t.bot, t.task, t.title, t.botName, t.channel);
+            prepared.add(t.key());
         }
         CloudSync s = ensureSync();
         CloudSync.MailboxResult read = s.mailbox(site);
@@ -1059,19 +1062,37 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
             forgetAway(site);
             return;
         }
-        List<CloudWire.RouteTask> tasks = was != null ? was.tasks : new ArrayList<CloudWire.RouteTask>();
-        if (tasks.isEmpty() && mailbox != null) {
-            for (CloudWire.Mailbox.Page p : mailbox.pages) {
-                CloudWire.RouteTask t = new CloudWire.RouteTask();
-                t.bot = p.bot;
-                t.task = p.task;
-                t.url = p.url;
-                tasks.add(t);
-            }
-        }
-        note("bring back " + site + ": " + tasks.size() + " task(s), mailbox " + (mailbox != null ? "epoch " + mailbox.epoch : "none"));
+        List<CloudWire.RouteTask> tasks = CloudPolicy.tasksToReopen(pendingRoute, was, mailbox);
+        List<CloudWire.Mailbox.Page> ended = CloudPolicy.endedPages(tasks, mailbox);
+        note("bring back " + site + ": " + tasks.size() + " task(s), mailbox " + (mailbox != null ? "epoch " + mailbox.epoch : "none")
+                + (ended.isEmpty() ? "" : ", " + ended.size() + " ended in the cloud"));
         boolean allApplied = true;
         boolean missing = false;
+        if (mailbox != null && tasks.isEmpty() && !ended.isEmpty()) {
+            // Every task ended in the cloud: no page is reopened, the site's cookies still come back (its storage needs a
+            // page of the task, which is over).
+            CloudSyncState.Mirror mirror = null;
+            Set<String> hosts = new HashSet<String>();
+            for (CloudWire.Mailbox.Page p : ended) {
+                String key = p.bot + "/" + p.task;
+                CloudSyncState.Mirror m = mirrors.get(key);
+                if (m == null) m = mirrorStore.get(key);
+                if (m != null) {
+                    if (mirror == null) mirror = m;
+                    hosts.addAll(m.hosts);
+                }
+            }
+            CloudWebPage.Applied applied;
+            try {
+                applied = CloudWebPage.applyCookies(mailbox, mirror, new CloudSite.ImportFilter(Collections.singletonList(site), hosts));
+            } catch (Throwable e) {
+                applied = new CloudWebPage.Applied();
+                applied.ok = false;
+                Log.w(TAG, "[" + account + "] apply cookies", e);
+            }
+            if (!applied.ok) allApplied = false;
+            note("bring back " + site + ": the ended tasks' cookies: " + applied.cookiesSet + " set, " + applied.cookiesDeleted + " deleted");
+        }
         for (CloudWire.RouteTask t : tasks) {
             String key = t.key();
             CloudWire.Mailbox.Page page = mailbox != null ? mailbox.page(t.bot, t.task) : null;
@@ -1155,6 +1176,13 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
                 // A hand-over still open in the cloud: its card on the restored page; Done / I can't / Stop end it.
                 boolean shown = session.cloudHandOver(key, t.handover.id, t.botName, t.channel, t.handover.message);
                 note("bring back " + key + ": the bot's hand-over from the cloud " + (shown ? "shown" : "not shown (no page)"));
+            }
+        }
+        if (allApplied) {
+            // The ended tasks' merge bases are done with.
+            for (CloudWire.Mailbox.Page p : ended) {
+                mirrors.remove(p.bot + "/" + p.task);
+                mirrorStore.remove(p.bot + "/" + p.task);
             }
         }
         // Acknowledged only after every page took it (else the mailbox stays for the next take-back, kept 30 days).

@@ -196,4 +196,53 @@ public class CloudPolicyTest {
         // A memory written before the counted epochs (a flat map) still reads.
         assertEquals(NOW, CloudPolicy.Refusals.decode("{\"old.example\":" + NOW + "}").refusedAt("old.example", NOW + 1));
     }
+
+    static CloudWire.Route route(String json) {
+        return CloudWire.Route.decode(CloudJson.parseObject(json));
+    }
+
+    static java.util.List<String> keys(java.util.List<CloudWire.RouteTask> tasks) {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        for (CloudWire.RouteTask t : tasks) out.add(t.key());
+        return out;
+    }
+
+    @Test
+    public void aPendingTakeBackReopensOnlyItsRoutesTasksNeverOneThatEndedInTheCloud() {
+        // This device committed b/gitea earlier (its memory of the site's route); the bot then closed the task in the cloud:
+        // the give-back is a pending take-back with no task, and the mailbox still carries the page.
+        CloudWire.Route remembered = route("{\"site\":\"s.example\",\"state\":\"cloud\",\"epoch\":724,\"tasks\":[{\"bot\":\"b\",\"task\":\"gitea\"}]}");
+        CloudWire.Route pending = route("{\"site\":\"s.example\",\"state\":\"phone\",\"epoch\":725,\"pending_takeback\":true,\"tasks\":[]}");
+        CloudWire.Mailbox mailbox = CloudWire.Mailbox.decode("{\"site\":\"s.example\",\"epoch\":724,\"pages\":[{\"bot\":\"b\",\"task\":\"gitea\",\"url\":\"https://g.s.example/\"}],\"cookies\":[]}");
+        assertTrue("no restore gate for the ended task", CloudPolicy.tasksToReopen(pending, remembered, null).isEmpty());
+        java.util.List<CloudWire.RouteTask> reopen = CloudPolicy.tasksToReopen(pending, remembered, mailbox);
+        assertTrue("the ended task is not made again", reopen.isEmpty());
+        java.util.List<CloudWire.Mailbox.Page> ended = CloudPolicy.endedPages(reopen, mailbox);
+        assertEquals(1, ended.size());
+        assertEquals("gitea", ended.get(0).task);
+        // A task still running (handed over in the cloud) is on the pending route, with its hand-over: reopened.
+        CloudWire.Route live = route("{\"site\":\"s.example\",\"state\":\"phone\",\"epoch\":729,\"pending_takeback\":true,"
+                + "\"tasks\":[{\"bot\":\"b\",\"task\":\"wp\",\"handover\":{\"id\":\"h1\",\"message\":\"sign in\"}}]}");
+        CloudWire.Mailbox both = CloudWire.Mailbox.decode("{\"site\":\"s.example\",\"epoch\":728,\"pages\":[{\"bot\":\"b\",\"task\":\"wp\"},{\"bot\":\"b\",\"task\":\"gitea\"}]}");
+        reopen = CloudPolicy.tasksToReopen(live, remembered, both);
+        assertEquals(java.util.Collections.singletonList("b/wp"), keys(reopen));
+        assertEquals("h1", reopen.get(0).handover.id);
+        assertEquals(1, CloudPolicy.endedPages(reopen, both).size());
+    }
+
+    @Test
+    public void aBringBackOfItsOwnReopensTheRememberedTasksElseTheMailboxPages() {
+        // The device's own Bring back: the route back on phone lists no tasks (not pending); the device's memory says.
+        CloudWire.Route remembered = route("{\"site\":\"s.example\",\"state\":\"cloud\",\"epoch\":8,\"tasks\":[{\"bot\":\"b\",\"task\":\"t\"}]}");
+        CloudWire.Mailbox mailbox = CloudWire.Mailbox.decode("{\"site\":\"s.example\",\"epoch\":8,\"pages\":[{\"bot\":\"b\",\"task\":\"t\",\"url\":\"https://s.example/a\"}]}");
+        assertEquals(java.util.Collections.singletonList("b/t"), keys(CloudPolicy.tasksToReopen(null, remembered, null)));
+        assertEquals(java.util.Collections.singletonList("b/t"), keys(CloudPolicy.tasksToReopen(null, remembered, mailbox)));
+        assertTrue(CloudPolicy.endedPages(CloudPolicy.tasksToReopen(null, remembered, mailbox), mailbox).isEmpty());
+        // No memory (a relaunch): the mailbox's pages, at their addresses.
+        java.util.List<CloudWire.RouteTask> fromMailbox = CloudPolicy.tasksToReopen(null, null, mailbox);
+        assertEquals(java.util.Collections.singletonList("b/t"), keys(fromMailbox));
+        assertEquals("https://s.example/a", fromMailbox.get(0).url);
+        assertTrue(CloudPolicy.tasksToReopen(null, null, null).isEmpty());
+        assertTrue(CloudPolicy.endedPages(fromMailbox, null).isEmpty());
+    }
 }

@@ -142,7 +142,12 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
   force a Bring back or an un-fence, and `javascript:` never loads.
 - **Agent task pages get the lease** too (a main-frame navigation into a site held elsewhere), without Use here.
 - **Pending take-backs** are `takeBackPending`'s alone (adopted first). A page that never left (a refused takeover, no
-  mailbox) is kept as it is and never reloaded; its hand-over card still shows.
+  mailbox) is kept as it is and never reloaded; its hand-over card still shows. A pending take-back reopens exactly
+  its route's `tasks` (`CloudPolicy.tasksToReopen`; a route back on `phone` keeps its tasks only while pending): a task
+  that ended in the cloud (the bot closed it) is not made again from the device's memory of the commit or from the
+  mailbox, which would leave a page nobody closes and, by the per-site rule, hold the site on the phone. Its mailbox
+  page brings back only the site's cookies (`CloudWebPage.applyCookies`); its storage needs a page of the task. The
+  device's own Bring back (the route lists no tasks) reopens the tasks it remembers, else the mailbox's pages.
 - **Turning the setting off**: adoption and take-back still run for sites away or pending, and the routes are read every
   5 s for a minute, so every give-back lands.
 - **The restore gate is up when the route turns phone** (`AgentSession.cloudPrepare`), before the mailbox is read.

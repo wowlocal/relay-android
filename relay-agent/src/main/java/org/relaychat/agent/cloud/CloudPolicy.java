@@ -3,8 +3,10 @@ package org.relaychat.agent.cloud;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -217,6 +219,48 @@ public final class CloudPolicy {
                 if (last > 0 && nowMs - last >= IDLE_RETURN_MS) return ReturnAction.bringBack("idle");
                 return ReturnAction.of(ReturnKind.STAY);
         }
+    }
+
+    // MARK: Which tasks a take-back reopens
+
+    /**
+     * The tasks a take-back of a site reopens on the phone (relay-cloud-wire.md: "A route back on {@code phone} keeps its
+     * tasks only while it is a pending take-back"). A pending take-back ({@code pendingRoute}) reopens exactly its route's
+     * tasks: a task that ended in the cloud (the bot closed it, the give-back "task end") is not on it and is not made
+     * again, even when this device's memory of the commit ({@code remembered}) or the mailbox still names it. Otherwise
+     * (this device's own Bring back, a give-back it asked for: the route lists no tasks) the remembered tasks, else the
+     * mailbox's pages. {@code mailbox} null: before it is read (the restore gates).
+     */
+    public static List<CloudWire.RouteTask> tasksToReopen(CloudWire.Route pendingRoute, CloudWire.Route remembered, CloudWire.Mailbox mailbox) {
+        List<CloudWire.RouteTask> out = new ArrayList<CloudWire.RouteTask>();
+        if (pendingRoute != null) {
+            out.addAll(pendingRoute.tasks);
+            return out;
+        }
+        if (remembered != null && !remembered.tasks.isEmpty()) {
+            out.addAll(remembered.tasks);
+            return out;
+        }
+        if (mailbox != null) {
+            for (CloudWire.Mailbox.Page p : mailbox.pages) {
+                CloudWire.RouteTask t = new CloudWire.RouteTask();
+                t.bot = p.bot;
+                t.task = p.task;
+                t.url = p.url;
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
+    /** The mailbox's pages of tasks {@code reopened} does not name (ended in the cloud): only the site's cookies come back. */
+    public static List<CloudWire.Mailbox.Page> endedPages(List<CloudWire.RouteTask> reopened, CloudWire.Mailbox mailbox) {
+        List<CloudWire.Mailbox.Page> out = new ArrayList<CloudWire.Mailbox.Page>();
+        if (mailbox == null) return out;
+        java.util.Set<String> keys = new java.util.HashSet<String>();
+        for (CloudWire.RouteTask t : reopened) keys.add(t.key());
+        for (CloudWire.Mailbox.Page p : mailbox.pages) if (!keys.contains(p.bot + "/" + p.task)) out.add(p);
+        return out;
     }
 
     // MARK: The socket fence (finding 2)
