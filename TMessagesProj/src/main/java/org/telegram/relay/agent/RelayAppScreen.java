@@ -148,6 +148,21 @@ public final class RelayAppScreen extends BaseFragment {
         return (dark ? "dark:" : "light:") + appId;
     }
 
+    /** The page colour seen last for {@code key}: the memory cache, else the one kept across launches (pass 7). */
+    private static Integer seenColor(String key) {
+        Integer c = PAGE_COLORS.get(key);
+        if (c != null) return c;
+        int stored = org.telegram.messenger.ApplicationLoader.applicationContext.getSharedPreferences("relay_page_colors", android.content.Context.MODE_PRIVATE).getInt(key, 0);
+        if (stored == 0) return null;
+        PAGE_COLORS.put(key, stored);
+        return stored;
+    }
+
+    private static void rememberColor(String key, int color) {
+        PAGE_COLORS.put(key, color);
+        org.telegram.messenger.ApplicationLoader.applicationContext.getSharedPreferences("relay_page_colors", android.content.Context.MODE_PRIVATE).edit().putInt(key, color).apply();
+    }
+
     @Override
     public boolean isLightStatusBar() {
         if (pageColor != 0) return androidx.core.graphics.ColorUtils.calculateLuminance(pageColor) > 0.5;
@@ -171,10 +186,10 @@ public final class RelayAppScreen extends BaseFragment {
                 int color = parseCssColor(value);
                 if (color == 0 || color == pageColor || getParentActivity() == null) return;
                 pageColor = color;
-                PAGE_COLORS.put(colorKey(), color);
+                rememberColor(colorKey(), color);
                 // The card's colour shows under the status bar's padding too (webContainer is transparent): faded to
                 // while it grows (pass 6, MUST A), at once otherwise.
-                if (stage != null) stage.changeCardBackground(color, 200);
+                if (stage != null) stage.changeCardBackground(color, 120);
                 AndroidUtilities.setLightStatusBar(getParentActivity().getWindow(), isLightStatusBar());
                 setNavigationBarColor(color);
             });
@@ -221,7 +236,10 @@ public final class RelayAppScreen extends BaseFragment {
         setHasOwnBackground(true);
         // The stage: transparent while it morphs, so the live tab shows under the app; the app is its card.
         stage = new AppMorph.Stage(context);
-        Integer seen = PAGE_COLORS.get(colorKey());
+        Integer seen = seenColor(colorKey());
+        // Known from the start: the card, the strip under the status bar and the navigation bar are the page's colour
+        // from the first frame (pass 7, MUST 1: the icon's green lagged the growth on a cold cache).
+        if (seen != null) pageColor = seen;
         // The page's colour when known, else the tile's own (pass 5: the dark morph started from a pure black plate and
         // a black strip under the status bar until the page colour came).
         int plate = morph != null ? morph.plate() : 0;
@@ -374,6 +392,8 @@ public final class RelayAppScreen extends BaseFragment {
         }
         if (isOpen) {
             stage.prepareOpen(morph);
+            // The page colour as early as it can be read (a prewarmed page has loaded): the fade to it ends early.
+            if (page != null && page.loads() > 0) samplePageColor();
             // Shown once the card is placed on the tile (a stage not laid out yet places it in its first layout).
             if (stage.getWidth() > 0) {
                 stage.setAlpha(1f);

@@ -825,7 +825,8 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
             if (item.type != GridItem.Type.WIDGET) continue;
             tiles.add(new WidgetPool.Tile(WidgetKey.of(item), g[1] + f.top, g[1] + f.bottom));
         }
-        apps.widgets.setWindow(WidgetPool.window(tiles, top, bottom));
+        // Regular width (the tablet dashboard: more than one block of 4 columns): the live cap rises to what shows.
+        apps.widgets.setWindow(WidgetPool.window(tiles, top, bottom), WidgetPool.visibleCount(tiles, top, bottom), grid.columns() > 4);
     }
 
     private RectF morphRectWindow(int index, int[] gridLoc) {
@@ -836,6 +837,12 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
     // MARK: Opening (the morph)
 
     private final WidgetCellView.Listener cellListener = new WidgetCellView.Listener() {
+        @Override
+        public void onNeedsLive(WidgetCellView cell) {
+            RelayApps apps = apps();
+            if (apps != null) apps.widgets.promote(WidgetKey.of(cell.item));
+        }
+
         @Override
         public void onTouchDown(WidgetCellView cell) {
             RelayApps apps = apps();

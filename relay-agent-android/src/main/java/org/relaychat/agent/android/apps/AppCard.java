@@ -79,6 +79,10 @@ public final class AppCard extends FrameLayout {
         void collapsed();
 
         boolean isDark();
+
+        /** The card starts or ends a flight (open, close): the host holds its picture renders meanwhile. */
+        default void animating(boolean on) {
+        }
     }
 
     public static final String WAITING = "waiting", OPENING = "opening", OPEN = "open", CLOSING = "closing", CLOSED = "closed";
@@ -182,7 +186,9 @@ public final class AppCard extends FrameLayout {
         glp.topMargin = Math.round(6 * density);
         card.addView(grabber, glp);
         picture = new ImageView(context);
-        picture.setScaleType(ImageView.ScaleType.FIT_XY);
+        // Uniform scale only (pass 7: FIT_XY with a vertical scale stretched the picture ×1.1–1.2 in flight): an
+        // aspect fill of the card's visible part, centred across, from its top (fillPicture).
+        picture.setScaleType(ImageView.ScaleType.MATRIX);
         picture.setPivotX(0);
         picture.setPivotY(0);
         picture.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -319,6 +325,7 @@ public final class AppCard extends FrameLayout {
 
     private void runOpen() {
         state = OPENING;
+        host.animating(true);
         revealOnLoad = !pageLoaded;
         content.setAlpha(pageLoaded && picture.getVisibility() != VISIBLE ? 1f : 0f);
         probe = Probe.start("open", this);
@@ -342,6 +349,7 @@ public final class AppCard extends FrameLayout {
 
     private void finishOpen() {
         state = OPEN;
+        host.animating(false);
         mark("open_done");
         if (probe != null) probe.end(10);
         if (!revealOnLoad && !revealing) {
@@ -531,7 +539,7 @@ public final class AppCard extends FrameLayout {
         radius = (tileRadius + (dp(CardGeometry.CORNER_RADIUS) - tileRadius) * Math.min(1f, p)) / s;
         card.invalidateOutline();
         // The tile's picture over the visible part (its own aspect at the tile, stretched as the clip grows).
-        picture.setScaleY(Math.min(1f, clipH / rh));
+        fillPicture(rw, Math.min(rh, clipH));
         if (revealing) {
             // revealPage's fades own the two alphas.
         } else if (CLOSING.equals(state)) {
@@ -565,6 +573,26 @@ public final class AppCard extends FrameLayout {
             picture.setAlpha(1f);
             content.setAlpha(0f);
         }
+        // Never text over text (pass 7): while the picture is above 30%, the page stays at 30% or less.
+        if (!revealing && picture.getVisibility() == VISIBLE && picture.getAlpha() > 0.3f && content.getAlpha() > 0.3f) {
+            content.setAlpha(0.3f);
+        }
+    }
+
+    private final android.graphics.Matrix pictureMatrix = new android.graphics.Matrix();
+
+    /**
+     * The picture over the card's visible part ({@code w} × {@code h} of the card's own px): one scale for both axes,
+     * large enough to fill it, centred horizontally and from the top (the part a widget's picture shows is its top).
+     */
+    private void fillPicture(float w, float h) {
+        android.graphics.drawable.Drawable d = picture.getDrawable();
+        if (d == null || d.getIntrinsicWidth() <= 0 || d.getIntrinsicHeight() <= 0 || w <= 0 || h <= 0) return;
+        float bw = d.getIntrinsicWidth(), bh = d.getIntrinsicHeight();
+        float k = Math.max(w / bw, h / bh);
+        pictureMatrix.setScale(k, k);
+        pictureMatrix.postTranslate((w - bw * k) / 2f, 0f);
+        picture.setImageMatrix(pictureMatrix);
     }
 
     // MARK: Layout while it is up
@@ -646,6 +674,7 @@ public final class AppCard extends FrameLayout {
         driveToken++;
         closeFrom = Math.max(0f, Math.min(1.05f, from));
         state = CLOSING;
+        host.animating(true);
         revealOnLoad = false;
         if (revealing) {
             picture.animate().cancel();
@@ -705,6 +734,7 @@ public final class AppCard extends FrameLayout {
                 } else {
                     // The swipe went back: the card stays (and its tile stays hidden: only handOver shows it).
                     state = OPEN;
+                    host.animating(false);
                     picture.setVisibility(GONE);
                     picture.setAlpha(0f);
                     content.setAlpha(1f);
@@ -718,6 +748,7 @@ public final class AppCard extends FrameLayout {
     /** The end of the way back: the real tile shows and the card goes in the same frame. */
     private void handOver() {
         state = CLOSED;
+        host.animating(false);
         mark("close_done");
         if (probe != null) probe.end(0);
         host.setTileHidden(false);

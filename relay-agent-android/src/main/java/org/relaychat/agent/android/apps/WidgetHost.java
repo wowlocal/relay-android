@@ -505,9 +505,38 @@ public final class WidgetHost {
 
     /** The widget tiles in the live window, nearest first (the tab computes it as it scrolls; only changes matter). */
     public void setWindow(List<WidgetKey> keys) {
-        if (keys.equals(window)) return;
+        setWindow(keys, 0, false);
+    }
+
+    /** How many of the window lead on screen, and whether this is a regular-width (tablet) screen. */
+    private int windowVisible;
+    private boolean regularWidth;
+    /** A key the person touched while it showed only its picture (an interactive tile): live before the rest. */
+    private WidgetKey promoted;
+
+    /**
+     * The window with {@code visible} of its keys on screen; {@code regular}: a regular-width screen (its dashboard
+     * shows more at once: the live cap rises to the visible widgets, at most 12; iOS parity).
+     */
+    public void setWindow(List<WidgetKey> keys, int visible, boolean regular) {
+        if (keys.equals(window) && visible == windowVisible && regular == regularWidth) return;
         window = new ArrayList<WidgetKey>(keys);
+        windowVisible = visible;
+        regularWidth = regular;
         applyWindow();
+    }
+
+    /**
+     * An interactive tile showing only its picture was touched (past the live cap): it gets its live page now, ahead of
+     * the window (iOS parity). False when it is live already or unknown.
+     */
+    public boolean promote(WidgetKey key) {
+        Entry e = key != null ? entries.get(key) : null;
+        if (e == null || (e.page != null && e.tile != null && e.tile.liveShown())) return false;
+        promoted = key;
+        e.lastUsed = SystemClock.elapsedRealtime();
+        applyWindow();
+        return true;
     }
 
     public List<WidgetKey> window() {
@@ -515,8 +544,9 @@ public final class WidgetHost {
     }
 
     private void applyWindow() {
-        // No WebView is made or torn down while the grid scrolls (creating one costs the main thread tens of ms).
-        if (scrolling) return;
+        // No WebView is made or torn down while the grid scrolls (creating one costs the main thread tens of ms), nor
+        // while a card, the drawer or a morph animates (render holds: applied again when they end).
+        if (scrolling || rendersHeld) return;
         Map<WidgetKey, WidgetPool.EntryState> states = new LinkedHashMap<WidgetKey, WidgetPool.EntryState>();
         for (Entry e : entries.values()) {
             if (e.themeOld && e.page != null && window.contains(e.key)) {
@@ -526,7 +556,17 @@ public final class WidgetHost {
             boolean needsSnapshot = e.snapshot == null || e.stale || !theme.name().equals(e.snapshotTheme);
             states.put(e.key, new WidgetPool.EntryState(e.page != null, e.spec.interactive, needsSnapshot, e.lastUsed));
         }
-        WidgetPool.Plan plan = WidgetPool.plan(window, states, policy);
+        // Visible tiles without a current picture first (else the same tile past the cap never gets a page, hence never
+        // a picture: iOS parity), a promoted (touched) one before all; the cap rises on a regular-width screen.
+        List<WidgetKey> ordered = WidgetPool.prioritize(window, windowVisible, states);
+        int cap = WidgetPool.liveCap(regularWidth, windowVisible);
+        if (promoted != null && states.containsKey(promoted)) {
+            ordered.remove(promoted);
+            ordered.add(0, promoted);
+            if (!window.contains(promoted)) promoted = null; // out of the window: no longer held
+        }
+        WidgetPool.Plan plan = WidgetPool.plan(ordered, states, policy, cap);
+        queueOffscreen(WidgetPool.offscreenRenders(ordered, states, plan));
         long now = SystemClock.elapsedRealtime();
         for (WidgetKey key : plan.live) {
             Entry e = entries.get(key);
@@ -547,6 +587,76 @@ public final class WidgetHost {
             if (e.tile == null && e.page != null) detach(e.page.webView());
         }
         for (WidgetKey key : plan.teardown) teardown(entries.get(key));
+    }
+
+    // MARK: Off-screen pictures (tiles the live cap leaves without a page)
+
+    private static final ExecutorService OFFSCREEN = Executors.newSingleThreadExecutor();
+    private final java.util.Set<WidgetKey> offscreenQueued = new java.util.HashSet<WidgetKey>();
+    /** When a key's off-screen picture last failed (a page that never gets ready): tried again a minute later. */
+    private final Map<WidgetKey, Long> offscreenFailed = new java.util.HashMap<WidgetKey, Long>();
+
+    /**
+     * Renders each key's picture off screen, one at a time (a fresh page in the back holder, as the drawer's refresh),
+     * for the window's tiles that get no page and have no current picture: none keeps its fallback for good.
+     */
+    private void queueOffscreen(List<WidgetKey> keys) {
+        for (final WidgetKey key : keys) {
+            final Entry e = entries.get(key);
+            Long failed = offscreenFailed.get(key);
+            if (failed != null && SystemClock.elapsedRealtime() - failed < 60_000) continue;
+            if (e == null || !offscreenQueued.add(key)) continue;
+            final AppManifest.Widget spec = e.spec;
+            final String themeName = theme.name();
+            note(key + ": off-screen picture queued (no live page)");
+            OFFSCREEN.execute(new Runnable() {
+                @Override
+                public void run() {
+                    final boolean[] want = {false};
+                    final java.util.concurrent.CountDownLatch asked = new java.util.concurrent.CountDownLatch(1);
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            Entry cur = entries.get(key);
+                            want[0] = cur != null && window.contains(key) && theme.name().equals(themeName) && !scrolling && !rendersHeld
+                                    && (cur.snapshot == null || cur.stale || !themeName.equals(cur.snapshotTheme));
+                            asked.countDown();
+                        }
+                    });
+                    try {
+                        asked.await(2, TimeUnit.SECONDS);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                    boolean wanted = want[0];
+                    Bitmap made = null;
+                    if (wanted) {
+                        try {
+                            made = refreshPicture(key.app, spec, key.size, 8_000);
+                        } catch (RuntimeException ex) {
+                            Log.w(TAG, "off-screen picture " + key + ": " + ex);
+                        }
+                    }
+                    final boolean ok = made != null;
+                    final boolean tried = wanted;
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            offscreenQueued.remove(key);
+                            if (tried && !ok) offscreenFailed.put(key, SystemClock.elapsedRealtime());
+                            if (ok) offscreenFailed.remove(key);
+                            Entry cur = entries.get(key);
+                            if (!ok || cur == null || !theme.name().equals(themeName)) return;
+                            // A live page may have written a newer one meanwhile: the files are the truth.
+                            loadSnapshot(cur);
+                            count("offscreen.picture");
+                            if (cur.tile != null && cur.snapshot != null && !cur.tile.liveShown()) cur.tile.showSnapshot(cur.snapshot);
+                            applyWindow(); // re-ranked: it needs no picture now
+                        }
+                    });
+                }
+            });
+        }
     }
 
     // MARK: Ready and snapshots
@@ -596,8 +706,8 @@ public final class WidgetHost {
             public void run() {
                 e.snapshotWork = null;
                 if (entries.get(e.key) != e) return;
-                if (scrolling) {
-                    scheduleSnapshot(e, 500); // after the scroll: draw() and the PNG are not free
+                if (scrolling || rendersHeld) {
+                    scheduleSnapshot(e, 500); // after the scroll or the animation: draw() and the PNG are not free
                     return;
                 }
                 writeSnapshot(e, 2500, new Runnable() {
@@ -971,7 +1081,55 @@ public final class WidgetHost {
     /** A morph flies over the tab: pages do not come back into their tiles until it ends. */
     public void setMorphing(boolean on) {
         morphing = on;
+        holdRenders("morph", on);
         if (!on) bringPagesBack();
+    }
+
+    // MARK: Render holds (pass 7, MUST 2: picture renders ran during the card's animation and made it stutter)
+
+    private final java.util.Set<String> renderHolds = new java.util.HashSet<String>();
+    /** Read off the main thread by the off-screen renders (snapshotWidget waits while it is set). */
+    private volatile boolean rendersHeld;
+    private final Runnable rendersResume = new Runnable() {
+        @Override
+        public void run() {
+            if (!renderHolds.isEmpty()) return;
+            rendersHeld = false;
+            note("renders resume");
+            applyWindow(); // the off-screen queue picks up what it dropped
+            for (Entry e : entries.values()) {
+                if (e.snapshotPending && e.ready != null && isOnScreen(e)) scheduleSnapshot(e, 100);
+            }
+        }
+    };
+
+    /**
+     * No picture is rendered while {@code source} animates (a card opens or closes, the drawer moves, a morph flies):
+     * not a live tile's snapshot (draw() on the main thread), not an off-screen page. They resume 300 ms after the last
+     * hold ends. Main thread.
+     */
+    public void holdRenders(String source, boolean on) {
+        main.removeCallbacks(rendersResume);
+        if (on) {
+            renderHolds.add(source);
+            rendersHeld = true;
+        } else {
+            renderHolds.remove(source);
+            if (renderHolds.isEmpty()) main.postDelayed(rendersResume, 300);
+        }
+    }
+
+    /** Off the main thread: waits (at most {@code maxMs}) while renders are held. */
+    private void awaitRenderSlot(long maxMs) {
+        long end = SystemClock.elapsedRealtime() + maxMs;
+        while (rendersHeld && SystemClock.elapsedRealtime() < end) {
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
     }
 
     /**
@@ -1558,6 +1716,7 @@ public final class WidgetHost {
     /** {@link #snapshotWidget} with {@code relay.widget.relevance} set to {@code relevance} (a face, a verdict at a time). */
     public Shot snapshotWidget(final String app, final AppManifest.Widget spec, final AppManifest.Size size, final WidgetTheme theme, long timeoutMs,
                                final JsonObject relevance) {
+        if (Looper.myLooper() != Looper.getMainLooper()) awaitRenderSlot(Math.max(1_000, timeoutMs));
         long started = SystemClock.elapsedRealtime();
         final int[] px = env.glassSize(size);
         final float density = env.context().getResources().getDisplayMetrics().density;

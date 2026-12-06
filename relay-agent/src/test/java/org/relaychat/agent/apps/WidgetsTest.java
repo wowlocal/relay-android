@@ -84,6 +84,47 @@ public class WidgetsTest {
     }
 
     @Test
+    public void aRegularWidthScreenRaisesTheLiveCapToItsVisibleWidgetsAtMostTwelve() {
+        assertEquals(8, WidgetPool.liveCap(false, 20));
+        assertEquals(8, WidgetPool.liveCap(true, 3)); // never below the phone's
+        assertEquals(10, WidgetPool.liveCap(true, 10));
+        assertEquals(12, WidgetPool.liveCap(true, 18));
+        List<WidgetKey> window = new ArrayList<WidgetKey>();
+        Map<WidgetKey, WidgetPool.EntryState> e = new LinkedHashMap<WidgetKey, WidgetPool.EntryState>();
+        for (int i = 0; i < 14; i++) {
+            window.add(k("w" + i));
+            e.put(k("w" + i), st(false, false, false, i));
+        }
+        assertEquals(12, WidgetPool.plan(window, e, WidgetPool.Policy.LIVE, WidgetPool.liveCap(true, 14)).live.size());
+    }
+
+    @Test
+    public void visibleTilesWithoutAPictureGoFirstSoTheSameTileNeverLosesForGood() {
+        // A full dashboard: 10 visible, 2 off screen; v8 and v9 (past the cap of 8) have no picture.
+        List<WidgetPool.Tile> tiles = new ArrayList<WidgetPool.Tile>();
+        for (int i = 0; i < 10; i++) tiles.add(new WidgetPool.Tile(k("v" + i), 1000 + i * 10, 1100 + i * 10));
+        tiles.add(new WidgetPool.Tile(k("off0"), 2100, 2300));
+        tiles.add(new WidgetPool.Tile(k("off1"), 2200, 2400));
+        List<WidgetKey> window = WidgetPool.window(tiles, 1000, 2000);
+        int visible = WidgetPool.visibleCount(tiles, 1000, 2000);
+        assertEquals(10, visible);
+        Map<WidgetKey, WidgetPool.EntryState> e = new LinkedHashMap<WidgetKey, WidgetPool.EntryState>();
+        for (int i = 0; i < 10; i++) e.put(k("v" + i), st(i < 8, false, i >= 8, i));
+        e.put(k("off0"), st(false, false, true, 0)); // off screen and pictureless: keeps its place after the visible ones
+        e.put(k("off1"), st(false, false, false, 0));
+        List<WidgetKey> ordered = WidgetPool.prioritize(window, visible, e);
+        assertEquals(Arrays.asList(k("v8"), k("v9"), k("v0"), k("v1"), k("v2"), k("v3"), k("v4"), k("v5"), k("v6"), k("v7"),
+                k("off0"), k("off1")), ordered);
+        WidgetPool.Plan p = WidgetPool.plan(ordered, e, WidgetPool.Policy.LIVE);
+        assertTrue(p.live.contains(k("v8")) && p.live.contains(k("v9")));
+        // Whatever the plan leaves without a page and a picture is rendered off screen.
+        assertEquals(Arrays.asList(k("off0")), WidgetPool.offscreenRenders(ordered, e, p));
+        // Every visible tile has its picture: the window is as it was (stable).
+        for (int i = 0; i < 10; i++) e.put(k("v" + i), st(true, false, false, i));
+        assertEquals(window, WidgetPool.prioritize(window, visible, e));
+    }
+
+    @Test
     public void snapshotOnlyKeepsPagesOnlyForInteractiveOrMissingSnapshotsAndNoLru() {
         List<WidgetKey> window = Arrays.asList(k("plain"), k("tap"), k("fresh"));
         Map<WidgetKey, WidgetPool.EntryState> e = entries(

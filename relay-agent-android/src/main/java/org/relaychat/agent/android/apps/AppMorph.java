@@ -174,6 +174,7 @@ public final class AppMorph {
         final RectF rect = new RectF();
         final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
         private final RectF glyphRect = new RectF();
+        private final android.graphics.Rect src = new android.graphics.Rect();
 
         Picture(Context c) {
             super(c);
@@ -182,7 +183,17 @@ public final class AppMorph {
 
         @Override
         protected void onDraw(Canvas canvas) {
-            if (bitmap != null && !bitmap.isRecycled()) canvas.drawBitmap(bitmap, null, rect, paint);
+            if (bitmap != null && !bitmap.isRecycled() && rect.width() > 0 && rect.height() > 0) {
+                // Uniform scale (pass 7): the part of the picture with the rect's aspect, centred across, from its top.
+                float bw = bitmap.getWidth(), bh = bitmap.getHeight(), ra = rect.width() / rect.height();
+                if (bw / bh > ra) {
+                    float sw = bh * ra;
+                    src.set(Math.round((bw - sw) / 2f), 0, Math.round((bw + sw) / 2f), (int) bh);
+                } else {
+                    src.set(0, 0, (int) bw, Math.max(1, Math.round(bw / ra)));
+                }
+                canvas.drawBitmap(bitmap, src, rect, paint);
+            }
             if (glyph != null && !glyph.isRecycled() && scale > 0f) {
                 float gw = glyph.getWidth() / scale, gh = glyph.getHeight() / scale;
                 glyphRect.set(rect.centerX() - gw / 2f, rect.centerY() - gh / 2f, rect.centerX() + gw / 2f, rect.centerY() + gh / 2f);
@@ -535,7 +546,8 @@ public final class AppMorph {
                 card.setScaleY(s);
                 card.setTranslationX(0);
                 card.setTranslationY(0);
-                float a = Math.max(0f, Math.min(1f, (p - 0.25f) / 0.75f));
+                // The page over the list below is gone fast (pass 7: under 30% within the first third of the way back).
+                float a = Math.max(0f, Math.min(1f, (p - 0.7f) / 0.3f));
                 card.setAlpha(a);
                 dim.setAlpha(a);
                 clipH = h;

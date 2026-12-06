@@ -351,6 +351,12 @@ final class RelayAppCard implements AppCard.Host {
         return dark;
     }
 
+    @Override
+    public void animating(boolean on) {
+        // No picture renders while the card flies (pass 7: re-renders during the flight made it stutter).
+        if (apps != null && apps.widgets != null) apps.widgets.holdRenders("card", on);
+    }
+
     // MARK: Full screen
 
     /**

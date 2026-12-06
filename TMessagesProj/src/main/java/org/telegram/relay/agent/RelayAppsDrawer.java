@@ -845,13 +845,20 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             private boolean cancelled;
 
             @Override
+            public void onAnimationStart(Animator animation) {
+                apps.widgets.holdRenders("drawer", true); // no picture renders while the sheet moves (pass 7)
+            }
+
+            @Override
             public void onAnimationCancel(Animator animation) {
                 cancelled = true;
+                apps.widgets.holdRenders("drawer", false);
             }
 
             @Override
             public void onAnimationEnd(Animator animation) {
                 if (cancelled) return;
+                apps.widgets.holdRenders("drawer", false);
                 animator = null;
                 settled(target);
                 if (target == AppsDrawerDetents.Detent.CLOSED) removeNow("closed");
