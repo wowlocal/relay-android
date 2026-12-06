@@ -14,12 +14,16 @@ import java.util.Locale;
  * items. Without a query: "Suggested" is the first 8 icons (the Browser counts as an app), the top widgets the first 2
  * widgets, "All apps" and "More widgets" the rest in the same order; the hint says "Pull up for all N apps and M
  * widgets" unless everything fits (≤ 8 apps and ≤ 2 widgets: one detent, no hint). With a query (trimmed,
- * case-insensitive substring): icons whose name matches and widgets whose widget or app name matches, hidden ones
- * included, all in list order, in "All apps" and "More widgets".
+ * case-insensitive substring): icons whose name matches, hidden ones
+ * included, in list order, in "All apps" (search filters apps only). The search field shows only with at least 17
+ * visible icons ({@link #SEARCH_MIN_APPS}).
  */
 public final class AppsDrawerModel {
     public static final int SUGGESTED = 8;
     public static final int TOP_WIDGETS = 2;
+    /** Search shows at full with at least this many visible icons (the owner; the fixture's search_min_apps; the Browser
+     * counts, hidden and relevance-hidden ones do not). */
+    public static final int SEARCH_MIN_APPS = 17;
 
     public enum Kind { APP, WIDGET, BROWSER }
 
@@ -75,9 +79,12 @@ public final class AppsDrawerModel {
     public final boolean empty;
     /** The query this was made for ("" without one). */
     public final String query;
+    /** The search field shows (at full): at least {@link #SEARCH_MIN_APPS} visible icons, a query or not. */
+    public final boolean searchable;
 
     private AppsDrawerModel(List<Item> suggested, List<Item> topWidgets, List<Item> allApps, List<Item> moreWidgets,
-                            int appCount, int widgetCount, String hint, boolean singleDetent, boolean empty, String query) {
+                            int appCount, int widgetCount, String hint, boolean singleDetent, boolean empty, String query,
+                            boolean searchable) {
         this.suggested = Collections.unmodifiableList(suggested);
         this.topWidgets = Collections.unmodifiableList(topWidgets);
         this.allApps = Collections.unmodifiableList(allApps);
@@ -88,6 +95,7 @@ public final class AppsDrawerModel {
         this.singleDetent = singleDetent;
         this.empty = empty;
         this.query = query;
+        this.searchable = searchable;
     }
 
     /** The sections of {@code items} for {@code query} (null or blank: none). */
@@ -110,16 +118,15 @@ public final class AppsDrawerModel {
             }
             boolean single = apps <= SUGGESTED && widgets <= TOP_WIDGETS;
             String hint = single ? null : "Pull up for all " + apps + " apps and " + widgets + " widgets";
-            return new AppsDrawerModel(suggested, top, all, more, apps, widgets, hint, single, apps + widgets == 0, "");
+            return new AppsDrawerModel(suggested, top, all, more, apps, widgets, hint, single, apps + widgets == 0, "", apps >= SEARCH_MIN_APPS);
         }
+        // Search filters apps only (the owner): icons whose name matches, hidden ones included.
+        int visibleIcons = 0;
         for (Item it : items) {
-            if (it.icon()) {
-                if (matches(it.name, q)) all.add(it);
-            } else if (matches(it.name, q) || matches(it.app, q)) {
-                more.add(it);
-            }
+            if (it.icon() && it.visible()) visibleIcons++;
+            if (it.icon() && matches(it.name, q)) all.add(it);
         }
-        return new AppsDrawerModel(suggested, top, all, more, all.size(), more.size(), null, false, all.isEmpty() && more.isEmpty(), q);
+        return new AppsDrawerModel(suggested, top, all, more, all.size(), 0, null, false, all.isEmpty(), q, visibleIcons >= SEARCH_MIN_APPS);
     }
 
     /** "Search N apps" (the visible icons). */

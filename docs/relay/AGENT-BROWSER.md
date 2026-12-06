@@ -3260,4 +3260,10 @@ Plan and Fable's decisions: iOS `docs/relay-apps-drawer.md`; the owner's mock `~
   `state` has `drawer` and `appsButton.tapOpensDrawer`. Smoke: `relay_nav_smoke.py` step 3 (the tap opens the drawer on a
   phone) and step 7 (half, a real drag to full, search, a widget's card and back to the drawer, an app by its open mode,
   Back closes, the Hub excludes it).
-- Not yet run on a device (the eval workstream holds them). No blur behind the dim yet (the mock's backdrop blur).
+- **Backdrop:** the root's other children blurred with RenderEffect (Android 12+, up to 22 dp with the sheet's
+  progress) under a lighter dim; the dim alone before 12. The sheet has no elevation (an elevated sheet drew over the
+  card it hosts).
+- **Search (the owner):** the field shows at full only with at least 17 visible icons (`AppsDrawerModel.SEARCH_MIN_APPS`,
+  the fixture's `search_min_apps`; relevance-hidden ones do not count) and filters apps only.
+- Device (emulator-5554, 2026-12-06): nav smoke 43/45 (step 2's Activity counts flaky; 10/10 alone), step 7 with
+  `--seed-apps 10` 15/15; GIFs in `~/relay-builds/nav-shots/drawer-android`, QA stills in `~/relay-builds/nav-shots/qa-android`.

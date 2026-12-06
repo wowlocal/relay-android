@@ -65,8 +65,15 @@ public class AppsDrawerTest {
         assertEquals("[app:secret]", keys(s.allApps).toString());
         assertTrue(s.suggested.isEmpty() && s.topWidgets.isEmpty());
         assertNull(s.hint);
+        // Search filters apps only; the field shows with more than 16 visible apps.
         AppsDrawerModel w = AppsDrawerModel.of(items, "water");
-        assertEquals("[widget:water/today]", keys(w.moreWidgets).toString());
+        assertTrue(w.moreWidgets.isEmpty());
+        assertFalse(m.searchable);
+        List<AppsDrawerModel.Item> many = new ArrayList<AppsDrawerModel.Item>();
+        for (int i = 0; i < 17; i++) many.add(app("m" + i, "M " + i));
+        assertTrue(AppsDrawerModel.of(many, null).searchable);
+        many.remove(0);
+        assertFalse(AppsDrawerModel.of(many, null).searchable);
         assertTrue(AppsDrawerModel.of(items, "later").allApps.size() == 1);
         assertTrue(AppsDrawerModel.of(items, "zzz").empty);
     }
@@ -127,7 +134,9 @@ public class AppsDrawerTest {
 
     @Test
     public void fixtureSections() throws Exception {
-        JsonArray sections = fixture().getAsJsonArray("sections");
+        JsonObject f = fixture();
+        if (f.has("search_min_apps")) assertEquals(f.get("search_min_apps").getAsInt(), AppsDrawerModel.SEARCH_MIN_APPS);
+        JsonArray sections = f.getAsJsonArray("sections");
         assertTrue(sections.size() > 0);
         for (JsonElement el : sections) {
             JsonObject c = el.getAsJsonObject();
@@ -153,6 +162,8 @@ public class AppsDrawerTest {
             assertEquals(name + " hint", hint, m.hint);
             assertEquals(name + " singleDetent", bool(x, "singleDetent"), m.singleDetent);
             assertEquals(name + " empty", bool(x, "empty"), m.empty);
+            // The search field (the owner: more than search_min_apps visible apps), under either spelling.
+            if (x.has("searchable")) assertEquals(name + " searchable", bool(x, "searchable"), m.searchable);
         }
     }
 

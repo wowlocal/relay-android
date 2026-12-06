@@ -414,8 +414,12 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         return new AppsDrawerModel.Item(key, AppsDrawerModel.Kind.APP, app.name, null, hiddenIcon, relevanceHidden, it);
     }
 
+    /** The search field shows at full (at least 17 visible icons, AppsDrawerModel.searchable). */
+    private boolean searchEnabled;
+
     private void applyModel(AppsDrawerModel m) {
         model = m;
+        searchEnabled = m.searchable;
         hint.setText(m.hint != null ? m.hint : "");
         if (m.query.isEmpty()) search.setHint(m.searchPlaceholder());
         adapter.build(m);
@@ -440,6 +444,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         if (animator != null) animator.cancel();
         closing = true;
         note("removed: " + why);
+        clearBlur();
         hideSiblings(false);
         AndroidUtilities.hideKeyboard(search);
         AndroidUtilities.removeFromParent(this);
@@ -488,6 +493,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         // it, nor its card; it leaves the container so nothing finds a dead drawer there later.
         if (animator != null) animator.cancel();
         closing = true;
+        clearBlur();
         hideSiblings(false);
         if (card != null && card.isOpen()) card.collapseNow();
         final ViewGroup parent = getParent() instanceof ViewGroup ? (ViewGroup) getParent() : null;
@@ -563,12 +569,46 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         sheet.setTranslationY(y);
         float span = detents != null ? detents.closedY - detents.lowestY() : 1;
         float p = detents != null ? Math.max(0, Math.min(1, (detents.closedY - y) / Math.max(1, span))) : 0;
-        dim.setAlpha(0.36f * p);
+        dim.setAlpha((Build.VERSION.SDK_INT >= 31 ? 0.22f : 0.36f) * p);
+        blur(p);
         // The search field and the hint trade places towards full.
         if (detents != null && detents.has(AppsDrawerDetents.Detent.FULL) && detents.has(AppsDrawerDetents.Detent.HALF)) {
             float f = Math.max(0, Math.min(1, (detents.halfY - y) / Math.max(1, detents.halfY - detents.fullY)));
             hint.setAlpha(1 - f);
         }
+    }
+
+    private float blurApplied = -1;
+
+    /**
+     * The backdrop blur (the spec, the mock's frosted backdrop): the content behind the drawer (the root's other
+     * children: the pages and the tab bar) blurred with the sheet's progress on Android 12+; the dim alone before.
+     */
+    private void blur(float p) {
+        if (Build.VERSION.SDK_INT < 31) return;
+        float r = closing && p <= 0.001f ? 0 : dp(22) * Math.max(0, Math.min(1, p));
+        if (Math.abs(r - blurApplied) < 0.75f && !(r == 0 && blurApplied != 0)) return;
+        blurApplied = r;
+        android.graphics.RenderEffect effect = r > 0.5f ? android.graphics.RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP) : null;
+        for (int i = 0; i < container.getChildCount(); i++) {
+            View v = container.getChildAt(i);
+            if (v == this) continue;
+            v.setRenderEffect(effect);
+        }
+    }
+
+    private void clearBlur() {
+        if (Build.VERSION.SDK_INT < 31 || blurApplied == 0) return;
+        blurApplied = 0;
+        for (int i = 0; i < container.getChildCount(); i++) {
+            View v = container.getChildAt(i);
+            if (v != this) v.setRenderEffect(null);
+        }
+    }
+
+    /** DEBUG: the backdrop blur's radius now (px; 0 without, -1 before Android 12). */
+    float blurRadius() {
+        return Build.VERSION.SDK_INT >= 31 ? Math.max(0, blurApplied) : -1;
     }
 
     private boolean reduceMotion() {
@@ -625,7 +665,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         AppsDrawerDetents.Detent before = detent;
         detent = d;
         boolean full = d == AppsDrawerDetents.Detent.FULL;
-        search.setVisibility(full ? VISIBLE : GONE);
+        search.setVisibility(full && searchEnabled ? VISIBLE : GONE);
         if (!full && before == AppsDrawerDetents.Detent.FULL) {
             // Leaving full resigns and clears the search.
             AndroidUtilities.hideKeyboard(search);
@@ -662,7 +702,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 }
             });
             setClipToOutline(true);
-            setElevation(dp(8));
+            // No elevation: an elevated sheet draws over the card the drawer hosts above it (the card has none).
         }
 
         @Override
@@ -1484,7 +1524,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     /** drawer-search q= (the field shows at full only: the drawer goes full first). */
     public boolean debugSearch(String q) {
-        if (detents == null) return false;
+        if (detents == null || !searchEnabled) return false;
         if (detent != AppsDrawerDetents.Detent.FULL && detents.has(AppsDrawerDetents.Detent.FULL)) {
             if (animator != null) animator.cancel();
             placeSheet(detents.fullY);
@@ -1516,9 +1556,11 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         o.addProperty("animating", animator != null);
         o.addProperty("frozen", frozen);
         o.addProperty("reduceMotion", reduceMotion());
+        o.addProperty("blur", Math.round(blurRadius()));
         o.addProperty("hint", model.hint);
         o.addProperty("query", model.query);
         o.addProperty("searchShown", search.getVisibility() == VISIBLE);
+        o.addProperty("searchEnabled", searchEnabled);
         o.addProperty("searchPlaceholder", String.valueOf(search.getHint()));
         o.addProperty("appCount", model.appCount);
         o.addProperty("widgetCount", model.widgetCount);
