@@ -116,6 +116,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     private final DrawerList list;
     private final Adapter adapter;
     private final TextView emptyLabel;
+    private final View bottomScrim;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final boolean dark;
 
@@ -280,6 +281,17 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         sd.setColor(dark ? 0x1AFFFFFF : 0x12000000);
         search.setBackground(sd);
         search.setVisibility(GONE);
+        // A clear button while there is text (A8, as iOS).
+        final android.graphics.drawable.Drawable clear = context.getResources().getDrawable(org.telegram.messenger.R.drawable.msg_clear_input).mutate();
+        clear.setColorFilter(new android.graphics.PorterDuffColorFilter(secondary, android.graphics.PorterDuff.Mode.SRC_IN));
+        clear.setBounds(0, 0, dp(20), dp(20));
+        search.setOnTouchListener((v, ev) -> {
+            if (ev.getActionMasked() == MotionEvent.ACTION_UP && search.length() > 0 && ev.getX() > v.getWidth() - dp(40)) {
+                search.setText("");
+                return true;
+            }
+            return false;
+        });
         search.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {
@@ -291,6 +303,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
             @Override
             public void afterTextChanged(Editable s) {
+                search.setCompoundDrawables(null, null, s.length() > 0 ? clear : null, null);
                 applyModel(AppsDrawerModel.of(items, s.toString()));
             }
         });
@@ -321,6 +334,13 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         emptyLabel.setVisibility(GONE);
         sheet.addView(emptyLabel, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 24, 110, 24, 0));
         addView(sheet, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP));
+        // The bottom scrim (A5): content fades out under the gesture handle instead of running under it.
+        bottomScrim = new View(context);
+        bottomScrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+                dark ? new int[]{0xFF201E34, 0x00201E34} : new int[]{0xFFE9E8F3, 0x00E9E8F3}));
+        bottomScrim.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        bottomScrim.setAlpha(0f);
+        addView(bottomScrim, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 40, Gravity.BOTTOM));
         sheet.setVisibility(INVISIBLE);
         setupAccessibility();
     }
@@ -523,6 +543,11 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             sheet.setLayoutParams(lp);
         }
         list.setPadding(dp(10), dp(4), dp(10), safe[1] + dp(16));
+        LayoutParams sl = (LayoutParams) bottomScrim.getLayoutParams();
+        if (sl.height != safe[1] + dp(28)) {
+            sl.height = safe[1] + dp(28);
+            bottomScrim.setLayoutParams(sl);
+        }
     }
 
     /** {top (the status bar), bottom (the navigation bar)} px. */
@@ -546,7 +571,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         return h + dp(12);
     }
 
-    private static final int ICON_ROW_DP = 92;
+    private static final int ICON_ROW_DP = 104; // the icon, two lines of name
 
     /** A widget tile's height: half the row at the Apps grid's S aspect. */
     private int widgetHeightPx() {
@@ -572,9 +597,17 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         dim.setAlpha((Build.VERSION.SDK_INT >= 31 ? 0.22f : 0.36f) * p);
         blur(p);
         // The search field and the hint trade places towards full.
+        bottomScrim.setAlpha(p);
         if (detents != null && detents.has(AppsDrawerDetents.Detent.FULL) && detents.has(AppsDrawerDetents.Detent.HALF)) {
             float f = Math.max(0, Math.min(1, (detents.halfY - y) / Math.max(1, detents.halfY - detents.fullY)));
             hint.setAlpha(1 - f);
+            // Its row collapses on the way to full (A7): no empty band between "Apps" and the list.
+            ViewGroup.LayoutParams hl = hint.getLayoutParams();
+            int want = Math.round(dp(18) * (1 - f));
+            if (hl != null && hl.height != want) {
+                hl.height = want;
+                hint.setLayoutParams(hl);
+            }
         }
     }
 
@@ -960,7 +993,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 t.setAllCaps(true);
                 t.setLetterSpacing(0.04f);
                 t.setTextColor(dark ? 0x8CFFFFFF : 0x8C000000);
-                t.setPadding(dp(10), dp(12), dp(10), dp(6));
+                t.setPadding(dp(6), dp(12), dp(6), dp(6)); // the list's 10 + 6 = the tiles' left edge (A6)
                 androidx.core.view.ViewCompat.setAccessibilityHeading(t, true);
                 v = t;
                 v.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
@@ -1001,6 +1034,9 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         private final TextPaint namePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint badgePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         private final RectF r = new RectF();
+        private final Paint globe = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private android.text.StaticLayout nameLayout;
+        private int nameWidth;
         AppsDrawerModel.Item item;
         private int color;
         private String glyph;
@@ -1014,8 +1050,11 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             namePaint.setTextSize(dp(12));
             namePaint.setColor(dark ? 0xFFE9EAEE : 0xFF1C1C1E);
             namePaint.setTextAlign(Paint.Align.CENTER);
-            badgePaint.setTextSize(dp(11));
+            badgePaint.setTextSize(dp(9));
             badgePaint.setTypeface(AndroidUtilities.bold());
+            globe.setStyle(Paint.Style.STROKE);
+            globe.setStrokeWidth(dp(2.2f));
+            globe.setColor(0xFFFFFFFF);
             badgePaint.setColor(0xFFFFFFFF);
             badgePaint.setTextAlign(Paint.Align.CENTER);
             setOnClickListener(v -> tapped(item, this));
@@ -1026,7 +1065,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             GridItem g = (GridItem) i.tag;
             if (i.kind == AppsDrawerModel.Kind.BROWSER) {
                 color = 0xFF7B808A;
-                glyph = "🌐";
+                glyph = null; // the white globe glyph, as iOS (X6)
                 badge = null;
             } else {
                 AppSummary app = apps.sync.app(g.app);
@@ -1036,6 +1075,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 emojiPaint.setColor(0xFFFFFFFF);
             }
             hidden = g.equals(morphHidden);
+            nameLayout = null;
             setContentDescription(i.name + (badge != null ? ", " + badge : ""));
             invalidate();
         }
@@ -1058,8 +1098,17 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         private void drawIcon(Canvas canvas, RectF ic) {
             fill.setColor(color);
             canvas.drawRoundRect(ic, dp(15), dp(15), fill);
+            if (glyph == null) {
+                // The Browser: a white globe (a circle, its meridian and equator, two parallels).
+                float cx = ic.centerX(), cy = ic.centerY(), rr = ic.width() * 0.3f;
+                canvas.drawCircle(cx, cy, rr, globe);
+                r.set(cx - rr * 0.45f, cy - rr, cx + rr * 0.45f, cy + rr);
+                canvas.drawOval(r, globe);
+                canvas.drawLine(cx - rr, cy, cx + rr, cy, globe);
+                return;
+            }
             Paint.FontMetrics fm = emojiPaint.getFontMetrics();
-            canvas.drawText(glyph != null ? glyph : "", ic.centerX(), ic.centerY() - (fm.ascent + fm.descent) / 2f, emojiPaint);
+            canvas.drawText(glyph, ic.centerX(), ic.centerY() - (fm.ascent + fm.descent) / 2f, emojiPaint);
         }
 
         @Override
@@ -1067,14 +1116,28 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             if (item == null) return;
             RectF ic = iconRect();
             if (!hidden) drawIcon(canvas, ic);
-            String n = TextUtils.ellipsize(item.name, namePaint, getWidth() - dp(8), TextUtils.TruncateAt.END).toString();
-            canvas.drawText(n, getWidth() / 2f, ic.bottom + dp(17), namePaint);
+            // The name on up to two lines (A8: no identical cut prefixes).
+            int avail = Math.max(1, getWidth() - dp(6));
+            if (nameLayout == null || nameWidth != avail) {
+                nameWidth = avail;
+                namePaint.setTextAlign(Paint.Align.LEFT);
+                nameLayout = android.text.StaticLayout.Builder.obtain(item.name, 0, item.name.length(), namePaint, avail)
+                        .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER).setMaxLines(2)
+                        .setEllipsize(TextUtils.TruncateAt.END).setIncludePad(false).build();
+            }
+            canvas.save();
+            canvas.translate(dp(3), ic.bottom + dp(5));
+            nameLayout.draw(canvas);
+            canvas.restore();
             if (badge != null && !badge.isEmpty() && !hidden) {
-                float w = Math.max(dp(18), badgePaint.measureText(badge) + dp(10));
-                r.set(ic.right - w + dp(6), ic.top - dp(5), ic.right + dp(6), ic.top + dp(13));
-                fill.setColor(0xFFE5484D);
-                canvas.drawRoundRect(r, dp(9), dp(9), fill);
-                canvas.drawText(badge, r.centerX(), r.centerY() + dp(4), badgePaint);
+                // One "New" style everywhere (23): the Apps tab's green caps NEW (blue for an update).
+                String text = badge.toUpperCase(java.util.Locale.ROOT);
+                float w = Math.max(dp(16), badgePaint.measureText(text) + dp(10));
+                r.set(ic.right - w + dp(8), ic.top - dp(6), ic.right + dp(8), ic.top + dp(10));
+                fill.setColor("New".equalsIgnoreCase(badge) ? 0xFF34C759 : 0xFF007AFF);
+                canvas.drawRoundRect(r, dp(8), dp(8), fill);
+                Paint.FontMetrics bfm = badgePaint.getFontMetrics();
+                canvas.drawText(text, r.centerX(), r.centerY() - (bfm.ascent + bfm.descent) / 2f, badgePaint);
             }
         }
     }
@@ -1298,7 +1361,12 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         card = c;
         sheet.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS); // the card is its own modal
         c.start(this);
-        if (c.view() != null) c.view().setDimScale(0.55f); // a lighter dim over the drawer
+        // The drawer behind the card is blurred (A2, as iOS): no sharp fragments or nested corners ring the card. Before
+        // Android 12 there is no blur: the card's full dim instead of the lighter one.
+        if (Build.VERSION.SDK_INT >= 31) {
+            sheet.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(dp(18), dp(18), Shader.TileMode.CLAMP));
+            if (c.view() != null) c.view().setDimScale(0.55f);
+        }
         note("card " + RelevanceAccount.key(g));
     }
 
@@ -1428,6 +1496,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     @Override
     public void cardGone(RelayAppCard c) {
         if (card == c) card = null;
+        if (Build.VERSION.SDK_INT >= 31) sheet.setRenderEffect(null);
         if (org.telegram.ui.LaunchActivity.getSafeLastFragment() instanceof RelayAppScreen) {
             // The card went full screen and the app covers the root now: the drawer goes without animation.
             removeNow("card went full screen");

@@ -283,6 +283,9 @@ public class RelayThreadsActivity extends BaseFragment implements RelayThreads.L
     @Override
     public void onResume() {
         super.onResume();
+        // A page of the Activity tab can miss a theme switch while detached (another tab shown): its header's
+        // title kept the old colour (near-black on the dark header). Re-read the colours when it shows.
+        if (simpleActionBar != null) simpleActionBar.updateColors();
         if (hasMainTabs) {
             // The tab: the account may have joined or left teams, and the list follows the chat list's team folder.
             loadTeams();
@@ -578,14 +581,15 @@ public class RelayThreadsActivity extends BaseFragment implements RelayThreads.L
             dot = new View(context);
             circle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
             dot.setBackground(circle);
-            addView(dot, LayoutHelper.createFrame(8, 8, Gravity.LEFT | Gravity.TOP, 6, 22, 0, 0));
+            // The avatar matches the Mentions rows (56 dp, as the chat list's); the unread dot keeps 4 dp from it.
+            addView(dot, LayoutHelper.createFrame(8, 8, Gravity.LEFT | Gravity.TOP, 6, 24, 0, 0));
             avatar = new BackupImageView(context);
-            avatar.setRoundRadius(dp(23));
-            addView(avatar, LayoutHelper.createFrame(46, 46, Gravity.LEFT | Gravity.TOP, 18, 0, 0, 0));
+            avatar.setRoundRadius(dp(28));
+            addView(avatar, LayoutHelper.createFrame(56, 56, Gravity.LEFT | Gravity.TOP, 18, 0, 0, 0));
 
             LinearLayout column = new LinearLayout(context);
             column.setOrientation(LinearLayout.VERTICAL);
-            addView(column, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 76, 0, 16, 0));
+            addView(column, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 86, 0, 16, 0));
 
             FrameLayout top = new FrameLayout(context);
             column.addView(top, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
@@ -660,7 +664,7 @@ public class RelayThreadsActivity extends BaseFragment implements RelayThreads.L
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             if (divider) {
-                canvas.drawLine(dp(76), getHeight() - 1, getWidth(), getHeight() - 1, Theme.dividerPaint);
+                canvas.drawLine(dp(86), getHeight() - 1, getWidth(), getHeight() - 1, Theme.dividerPaint);
             }
         }
     }

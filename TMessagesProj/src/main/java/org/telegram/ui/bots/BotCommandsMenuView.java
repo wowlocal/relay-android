@@ -217,7 +217,12 @@ public class BotCommandsMenuView extends View implements Theme.Colorable {
                 relayIcon.setBounds(AndroidUtilities.dp(9), (getMeasuredHeight() - s) / 2, AndroidUtilities.dp(9) + s, (getMeasuredHeight() + s) / 2);
                 relayIcon.draw(canvas);
                 if (relayDot) {
-                    paint.setColor(Theme.getColor(Theme.key_chats_unreadCounter));
+                    // Relay (Fable A12): the "New" green (the Apps tab's NEW badge) in a ring of the pill's own colour (or
+                    // the panel's, icon only), visible on the blue pill and in both themes.
+                    int ring = drawBackgroundDrawable ? Theme.getColor(Theme.key_chat_messagePanelVoiceBackground) : Theme.getColor(Theme.key_chat_messagePanelBackground);
+                    paint.setColor(ring);
+                    canvas.drawCircle(AndroidUtilities.dp(29), AndroidUtilities.dp(7), AndroidUtilities.dp(5f), paint);
+                    paint.setColor(0xFF34C759);
                     canvas.drawCircle(AndroidUtilities.dp(29), AndroidUtilities.dp(7), AndroidUtilities.dp(3.5f), paint);
                     paint.setColor(Theme.getColor(Theme.key_chat_messagePanelVoiceBackground));
                 }

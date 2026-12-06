@@ -176,10 +176,14 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
             canvas.save();
 
             final float gap = dpf2(1.33f);
-            final float cx = viewWidth / 2f + dpf2(11);
             final float cy = dpf2(10);
             final float height = dpf2(16);
             final float width = Math.max(height, counter.getCurrentWidth() + dp(8));
+            // Relay: a wide counter ("@52") grows to the right from where a one-digit one starts, so it no longer covers
+            // half the icon; it stays inside the tab.
+            float cx = viewWidth / 2f + dpf2(11) - height / 2f + width / 2f;
+            cx = Math.min(cx, viewWidth - dpf2(2) - gap - width / 2f);
+            cx = Math.max(cx, viewWidth / 2f + dpf2(11));
             final float rOuter = dpf2(9.333f);
             final float rInner = dpf2(8f);
             tmpRectF.set(

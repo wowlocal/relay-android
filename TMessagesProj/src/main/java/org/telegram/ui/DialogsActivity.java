@@ -2748,6 +2748,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         return relayHubPull;
     }
 
+    /** Relay (nav): the new-chat button (the launcher hides it while its menu is up, Fable A9), or null. */
+    public View relayFloatingButton() {
+        return floatingButton3;
+    }
+
     public org.telegram.relay.hub.RelayHubHint relayHubHint() {
         return relayHubHint;
     }

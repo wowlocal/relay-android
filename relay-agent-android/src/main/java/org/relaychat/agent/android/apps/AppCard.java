@@ -509,6 +509,9 @@ public final class AppCard extends FrameLayout {
         picture.setScaleY(Math.min(1f, clipH / rh));
         if (CLOSING.equals(state)) {
             picture.setAlpha(Math.max(0f, Math.min(1f, 1f - p / 0.35f)));
+            // No double exposure on the way back (Fable A3): the live page and its controls fade out before the tile's
+            // picture fades in (gone by p = 0.35, where the picture starts), so the two never show over each other.
+            if (picture.getVisibility() == VISIBLE) content.setAlpha(Math.max(0f, Math.min(1f, (p - 0.35f) / 0.3f)));
         } else if (!revealOnLoad) {
             picture.setAlpha(Math.max(0f, Math.min(1f, 1f - p / 0.35f)));
         } else {
@@ -649,6 +652,7 @@ public final class AppCard extends FrameLayout {
                     state = OPEN;
                     picture.setVisibility(GONE);
                     picture.setAlpha(0f);
+                    content.setAlpha(1f);
                     apply(1f);
                     if (probe != null) probe.end(0);
                 }

@@ -140,6 +140,9 @@ public class RelayPostListActivity extends UniversalFragment implements MainTabs
     @Override
     public void onResume() {
         super.onResume();
+        // A page of the Activity tab can miss a theme switch while detached (another tab shown): its header's
+        // title kept the old colour (near-black on the dark header). Re-read the colours when it shows.
+        if (simpleActionBar != null) simpleActionBar.updateColors();
         if (!loading && fragmentView != null) {
             load();
         }
@@ -273,6 +276,20 @@ public class RelayPostListActivity extends UniversalFragment implements MainTabs
                 // Nav (Activity tab §2): the page's header is "Activity" with the segment strip under it.
                 simpleActionBar.setTitle(getString(R.string.RelayActivityTab));
                 stripBox = activityHost.attachStrip(this, contentView, getBaseSimpleGlass());
+                // The rows' avatars start where the Threads rows' do (18 dp), leaving the unread dot room on their left.
+                listView.addOnChildAttachStateChangeListener(new androidx.recyclerview.widget.RecyclerView.OnChildAttachStateChangeListener() {
+                    @Override
+                    public void onChildViewAttachedToWindow(@androidx.annotation.NonNull View child) {
+                        if (child instanceof org.telegram.ui.Cells.DialogCell && ((org.telegram.ui.Cells.DialogCell) child).avatarStart != 18) {
+                            ((org.telegram.ui.Cells.DialogCell) child).avatarStart = 18;
+                            child.requestLayout();
+                        }
+                    }
+
+                    @Override
+                    public void onChildViewDetachedFromWindow(@androidx.annotation.NonNull View child) {
+                    }
+                });
                 listView.addItemDecoration(new androidx.recyclerview.widget.RecyclerView.ItemDecoration() {
                     private final android.graphics.Paint dot = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
 
@@ -285,7 +302,8 @@ public class RelayPostListActivity extends UniversalFragment implements MainTabs
                             int pos = parent.getChildAdapterPosition(child);
                             UItem item = pos >= 0 ? listView.adapter.getItem(pos) : null;
                             if (item != null && item.object instanceof MessageObject && unread.contains(item.object)) {
-                                c.drawCircle(child.getLeft() + dp(7), child.getTop() + child.getHeight() / 2f, dp(4), dot);
+                                // 4 dp clear of the avatar (moved to 18 dp below, as the Threads rows).
+                                c.drawCircle(child.getLeft() + dp(10), child.getTop() + child.getHeight() / 2f, dp(4), dot);
                             }
                         }
                     }
