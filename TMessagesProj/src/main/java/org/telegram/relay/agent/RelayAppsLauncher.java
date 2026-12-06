@@ -66,7 +66,7 @@ public final class RelayAppsLauncher {
 
     private static ItemOptions shown;
     /** The menus' width (the launcher, the pill's bot menu): app names and "Bot · updated 4m ago" fit. */
-    static final int MENU_MIN_WIDTH_DP = 264;
+    static final int MENU_MIN_WIDTH_DP = 288; // "Agent Browser · updated 40m ago" fits a row
     private static String shownFrom = "";
     /** The shown menu's rows: {kind, title, app, widget} + the row's view (debug remote: real taps). */
     private static final List<Object[]> rows = new ArrayList<>();

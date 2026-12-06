@@ -1086,6 +1086,7 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
             // Room above the first row for a pin that straddles a tile's corner; the tiles are not clipped.
             setPadding(dp(12), dp(10), dp(12), dp(8));
             setClipChildren(false);
+            setClipToPadding(false); // the padding is that room: a clip at it cut the pin's top half
         }
 
         void setAvailableWidth(int w) {
