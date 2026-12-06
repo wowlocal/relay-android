@@ -322,7 +322,19 @@ public final class RelayAppScreen extends BaseFragment {
         }
         if (isOpen) {
             stage.prepareOpen(morph);
-            stage.setAlpha(1f);
+            // Shown once the card is placed on the tile (a stage not laid out yet places it in its first layout).
+            if (stage.getWidth() > 0) {
+                stage.setAlpha(1f);
+            } else {
+                stage.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                    @Override
+                    public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                        if (r - l <= 0) return;
+                        v.removeOnLayoutChangeListener(this);
+                        v.post(() -> v.setAlpha(1f));
+                    }
+                });
+            }
             apps.widgets.setMorphing(true);
             stage.startOpen(new Runnable() {
                 @Override
@@ -375,6 +387,7 @@ public final class RelayAppScreen extends BaseFragment {
         if (page != null && !page.isDestroyed()) page.webView().onResume();
         // The page's colour once it has drawn (and again a little later: a page that paints after its first load).
         if (fragmentView != null) {
+            fragmentView.postDelayed(this::samplePageColor, 250);
             fragmentView.postDelayed(this::samplePageColor, 700);
             fragmentView.postDelayed(this::samplePageColor, 2500);
         }

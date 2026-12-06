@@ -347,6 +347,7 @@ def main(argv=None):
                     time.sleep(2.5)
                     st = nav.state()
                     card = ((st.get("composer") or {}).get("card") or {}).get("up")
+            time.sleep(1.0)  # past the card's or the screen's fade (a mid-fade frame otherwise)
             nav.shot("06-pill", "The bot's DM: the Apps pill and what its tap opened (card or full screen)", "pill")
             if card:
                 nav.back()

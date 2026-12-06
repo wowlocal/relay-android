@@ -490,6 +490,9 @@ public final class AppMorph {
         @Override
         protected void onLayout(boolean changed, int l, int t, int r, int b) {
             super.onLayout(changed, l, t, r, b);
+            // A morph prepared before the first layout (apply needs the size): place the card now, or the page shows full
+            // screen for a frame before the morph starts (Fable A-N2's blank flash).
+            if (changed && morph != null && from != null) apply(progress);
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 // Gesture navigation keeps the edges for Back: the middle 200 dp of the left edge (Android's limit per
                 // edge) is the pan's. Back from the rest of the edge closes the app too, with the same morph.

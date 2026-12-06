@@ -797,6 +797,9 @@ public final class WidgetHost {
         WidgetTheme t = theme;
         Shot shot = snapshotWidget(app, spec, size, t, timeoutMs);
         if (shot == null || shot.image == null) return null;
+        // Only a page that got ready (not the timeout's picture, not a blank one) replaces the saved picture: a
+        // half-loaded page ("Loading …") would stay on the tiles and in the launcher's peeks until the next refresh.
+        if (shot.report != null && ("timeout".equals(Util.str(shot.report, "ready")) || Util.bool(shot.report, "blank", false))) return null;
         AppSummary summary = summary(app);
         int[] px = env.glassSize(size);
         WidgetReports.SnapshotMeta meta = new WidgetReports.SnapshotMeta(summary != null ? summary.headVersion() : "",

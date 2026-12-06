@@ -391,11 +391,13 @@ public final class AppCard extends FrameLayout {
 
     private void revealPage() {
         revealOnLoad = false;
-        content.animate().alpha(1f).setDuration(200).start();
-        picture.animate().alpha(0f).setDuration(200).withEndAction(new Runnable() {
+        // The tile's picture goes first, then the page comes (review 3, A-N4): one after the other, never text over text.
+        content.setAlpha(0f);
+        picture.animate().alpha(0f).setDuration(120).withEndAction(new Runnable() {
             @Override
             public void run() {
                 if (OPEN.equals(state)) picture.setVisibility(GONE);
+                content.animate().alpha(1f).setDuration(160).start();
             }
         }).start();
     }
@@ -512,12 +514,13 @@ public final class AppCard extends FrameLayout {
             // No double exposure on the way back (Fable A3): the live page and its controls fade out before the tile's
             // picture fades in (gone by p = 0.35, where the picture starts), so the two never show over each other.
             // (The two overlap a little at low alpha, so there is no blank card frame between them: A-N5.)
-            if (picture.getVisibility() == VISIBLE) content.setAlpha(Math.max(0f, Math.min(1f, (p - 0.25f) / 0.3f)));
+            // Swapped, never overlapping (review 3: text over text): the page is gone at p = 0.35, where the picture starts.
+            if (picture.getVisibility() == VISIBLE) content.setAlpha(Math.max(0f, Math.min(1f, (p - 0.35f) / 0.25f)));
         } else if (!revealOnLoad) {
             picture.setAlpha(Math.max(0f, Math.min(1f, 1f - p / 0.35f)));
             // The open likewise (A-N4): the page fades in as the tile's picture fades out, not text over text.
             if (OPENING.equals(state) && pageLoaded && picture.getVisibility() == VISIBLE) {
-                content.setAlpha(Math.max(0f, Math.min(1f, (p - 0.25f) / 0.3f)));
+                content.setAlpha(Math.max(0f, Math.min(1f, (p - 0.35f) / 0.25f)));
             } else if (OPEN.equals(state) && pageLoaded) {
                 content.setAlpha(1f);
             }

@@ -338,6 +338,9 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         list.setItemAnimator(null);
         list.setClipToPadding(false);
         list.setOverScrollMode(OVER_SCROLL_NEVER);
+        // Rows scrolled under the header fade instead of a hard cut (review 3); only the top edge fades.
+        list.setVerticalFadingEdgeEnabled(true);
+        list.setFadingEdgeLength(dp(18));
         list.setPadding(dp(10), dp(4), dp(10), dp(16));
         column.addView(list, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
         sheet.addView(column, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
@@ -743,7 +746,15 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         AppsDrawerDetents.Detent before = detent;
         detent = d;
         boolean full = d == AppsDrawerDetents.Detent.FULL;
-        search.setVisibility(full && searchEnabled ? VISIBLE : GONE);
+        boolean showSearch = full && searchEnabled;
+        if (showSearch && search.getVisibility() != VISIBLE) {
+            // Fades in (review 3: it popped in within one frame).
+            search.setAlpha(0f);
+            search.setVisibility(VISIBLE);
+            search.animate().alpha(1f).setDuration(reduceMotion() ? 0 : 180).start();
+        } else if (!showSearch) {
+            search.setVisibility(GONE);
+        }
         if (!full && before == AppsDrawerDetents.Detent.FULL) {
             // Leaving full resigns and clears the search.
             AndroidUtilities.hideKeyboard(search);
@@ -914,6 +925,11 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
         DrawerList(Context c) {
             super(c);
+        }
+
+        @Override
+        protected float getBottomFadingEdgeStrength() {
+            return 0f;
         }
 
         @Override
@@ -1283,19 +1299,48 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         return new WidgetKey(g.app, g.widget, size);
     }
 
+    /**
+     * The pictures shown before, per theme, across opens (review 3: dark tiles were fallbacks for a second at each
+     * open): a reopened drawer draws them at once; the disk read and the refresh then only replace stale ones.
+     */
+    private static final android.util.LruCache<String, Bitmap> SHOWN = new android.util.LruCache<>(32);
+
+    private String cacheKey(String itemKey) {
+        return itemKey + "@" + (dark ? "dark" : "light");
+    }
+
+    private void remember(String itemKey, Bitmap b) {
+        if (b == null) return;
+        pictures.put(itemKey, b);
+        SHOWN.put(cacheKey(itemKey), b);
+    }
+
     private void loadPictures() {
         final List<AppsDrawerModel.Item> want = new ArrayList<>();
-        for (AppsDrawerModel.Item i : visibleWidgets()) if (!pictures.containsKey(i.key)) want.add(i);
+        for (AppsDrawerModel.Item i : visibleWidgets()) {
+            if (pictures.containsKey(i.key)) continue;
+            Bitmap cached = SHOWN.get(cacheKey(i.key));
+            if (cached != null) pictures.put(i.key, cached);
+            want.add(i); // still read: the file may be newer, or stale (then refreshed)
+        }
         if (want.isEmpty()) return;
         final WidgetHost host = apps.widgets;
         READS.execute(() -> {
             for (final AppsDrawerModel.Item i : want) {
-                final WidgetKey key = pictureKey((GridItem) i.tag);
-                final WidgetHost.DiskPicture p = host.diskPicture(key);
+                final GridItem g = (GridItem) i.tag;
+                final WidgetKey key = pictureKey(g);
+                WidgetHost.DiskPicture p = host.diskPicture(key);
+                WidgetHost.DiskPicture interim = null;
+                if (p == null && g.size != key.size) {
+                    // No S picture yet: the placed one (scaled to fill) until the S render is written.
+                    interim = host.diskPicture(new WidgetKey(g.app, g.widget, g.size));
+                }
+                final WidgetHost.DiskPicture read = p, placed = interim;
                 AndroidUtilities.runOnUIThread(() -> {
                     if (closing) return;
-                    if (p != null) pictures.put(i.key, p.image);
-                    if (p == null || p.stale) stalePictures.add(i.key);
+                    if (read != null) remember(i.key, read.image);
+                    else if (placed != null && !pictures.containsKey(i.key)) pictures.put(i.key, placed.image);
+                    if (read == null || read.stale) stalePictures.add(i.key);
                     invalidateWidgets();
                     if (refreshStarted) refreshNext();
                 });
@@ -1359,7 +1404,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             AndroidUtilities.runOnUIThread(() -> {
                 refreshing.remove(item.key);
                 if (closing) return;
-                if (made != null) pictures.put(item.key, made);
+                if (made != null) remember(item.key, made);
                 invalidateWidgets();
                 refreshNext();
             });
