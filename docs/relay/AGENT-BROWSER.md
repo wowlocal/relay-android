@@ -3256,7 +3256,7 @@ Plan and Fable's decisions: iOS `docs/relay-apps-drawer.md`; the owner's mock `~
   the newest file is read; an off-screen picture (`refreshPicture`) replaces an entry's older in-memory one; and on a
   new head or data each of the app's entries that is not on screen gets a picture off screen
   (`queueAppPictures`), so the peeks and the tab have the new one within seconds. Smoke:
-  `tools/relay_demo_fixes_smoke.py` step `tiles` (pixels of the Apps tab, the drawer during a push, the peek).
+  `Tools/relay_demo_fixes_smoke.py` step `tiles` (pixels of the Apps tab, the drawer during a push, the peek).
 - **Live interactive widgets (2026-12-07, the owner: a widget's button did nothing in the drawer but worked on the Apps
   tab, because a picture tap never reaches the page):** at every settle (never during the opening animation), as iOS,
   the widgets shown at the detent (the top widgets at half; top and More at full) pick up to 4 interactive,

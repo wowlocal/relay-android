@@ -105,7 +105,7 @@ Without `mode` it answers the state only. A switch reloads the DM's cached histo
 
 - `cd relay-mattermost && ./gradlew test -PskipLive --tests '*BotTopicsTest*'`: which DMs, sticky, roots and thread
   ids, reply header shape, titles/placeholder, icon colour, read state, badge, topic paging, plugin JSON.
-- `tools/relay_demo_fixes_smoke.py --person bob --channel <channel id>` (steps `topics`, `commands`): the last topic on
+- `Tools/relay_demo_fixes_smoke.py --person bob --channel <channel id>` (steps `topics`, `commands`): the last topic on
   reopen, New Chat kept, `/approve` sent as a reply in the topic without the question, `/echo` still run, the question
   kept in an ordinary channel.
 - `Tools/relay-bot-topics-smoke.sh --bot-token-file <tgw-smoke token> [--force]`: with the scripted bot's DM open on
