@@ -7,8 +7,9 @@ import java.util.List;
 
 /**
  * A page off screen for {@code relay.browse} (docs/relay/AGENT-BROWSER.md §4.6; iOS {@code RelayAppHiddenPage}): on the
- * browser's cookies and user agent, laid out at the window's size, attached so it is not throttled. Every method
- * blocks the calling helper thread (never the main thread).
+ * browser's session ({@code session: 'shared'}) or a throwaway store of its own ({@code 'isolated'}), with the browser's
+ * user agent, laid out at the window's size, attached so it is not throttled. Every method blocks the calling helper
+ * thread (never the main thread).
  */
 public interface HiddenPage {
     /** Loads {@code url}: null when it finished, {@code "timeout"} when it still loads after {@code timeoutMs}, else why it failed. */
@@ -40,8 +41,41 @@ public interface HiddenPage {
     /** The main document's HTTP status (0: unknown). */
     int status();
 
-    /** Frees it (its views go on the main thread). */
+    /** Frees it (its views go on the main thread); an isolated page's store is deleted with it. */
     void close();
+
+    /** What the challenge probe reads now (main-frame status, the amount of text, its start, a captcha frame); null: unknown. */
+    default Challenge.Signals challengeSignals() {
+        return null;
+    }
+
+    /** The page's visible text ({@code innerText}), at most {@code max} characters ("" when unknown). */
+    default String text(int max) {
+        return "";
+    }
+
+    /** A JPEG of the page as laid out (off screen), or null. */
+    default byte[] screenshotJpeg() {
+        return null;
+    }
+
+    /** What the page logged since it was made ({@code console.*}, uncaught errors): the last 50 {@code {level, text}}. */
+    default JsonArray console() {
+        return new JsonArray();
+    }
+
+    /**
+     * The {@code Cookie} header this page's session would send to {@code url} (null: none). Only for the debug report's
+     * cookie NAMES: callers keep the names and drop the values at once ({@link BrowseDebug#cookieNames}).
+     */
+    default String cookieHeader(String url) {
+        return null;
+    }
+
+    /** The page's user agent, or null. */
+    default String userAgent() {
+        return null;
+    }
 
     /** The debug state's line for it (in the window, its size). */
     JsonObject debugState();
@@ -79,7 +113,26 @@ public interface HiddenPage {
 
     /** Makes hidden pages (main-thread work inside); null when Relay has no window for one. */
     interface Factory {
+        /** A page on the person's browser session ({@code session: 'shared'}). */
         HiddenPage create(String appId, String key);
+
+        /**
+         * A page on {@code session}: {@link BrowseRequest#SHARED} (the browser's store) or {@link BrowseRequest#ISOLATED}
+         * (a store of its own, deleted when the page closes). Null when it cannot be made.
+         */
+        default HiddenPage create(String appId, String key, String session) {
+            return BrowseRequest.ISOLATED.equals(session) ? null : create(appId, key);
+        }
+
+        /** The platform can give a page a store of its own (Android: the WebView's {@code MULTI_PROFILE}). */
+        default boolean isolatedSupported() {
+            return false;
+        }
+
+        /** Why not, for {@code session_unsupported} (e.g. the WebView's version). */
+        default String isolatedUnsupportedReason() {
+            return "this device's WebView cannot keep a separate store for a page (no multi-profile support)";
+        }
     }
 
     /**

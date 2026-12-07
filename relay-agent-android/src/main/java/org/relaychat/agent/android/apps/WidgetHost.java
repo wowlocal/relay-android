@@ -1689,10 +1689,49 @@ public final class WidgetHost {
      * a verdict at another time), else the live one.
      */
     AppWebPage.NativeHandler snapshotHandler(final JsonObject relevance) {
+        return snapshotHandler(relevance, null);
+    }
+
+    /**
+     * A snapshot's helper calls (the snapshot's {@code browse: true}): relay.browse runs (never shown: the helpers force
+     * {@code interactive: false} for origin {@code snapshot}), and the calls in flight are counted so the capture waits
+     * for them.
+     */
+    public static final class SnapshotCalls {
+        final java.util.concurrent.atomic.AtomicInteger inFlight = new java.util.concurrent.atomic.AtomicInteger();
+        volatile long lastDone = SystemClock.elapsedRealtime();
+        volatile int made;
+
+        /** Until no helper call is in flight and none started for {@code quietMs}, at most {@code maxMs}; how long it waited. */
+        long await(long maxMs, long quietMs) {
+            long t0 = SystemClock.elapsedRealtime();
+            long end = t0 + maxMs;
+            while (SystemClock.elapsedRealtime() < end) {
+                if (inFlight.get() == 0 && SystemClock.elapsedRealtime() - lastDone >= quietMs) break;
+                sleep(100);
+            }
+            return SystemClock.elapsedRealtime() - t0;
+        }
+    }
+
+    AppWebPage.NativeHandler snapshotHandler(final JsonObject relevance, final SnapshotCalls calls) {
         final AppWebPage.NativeHandler inner = env.nativeHandler();
         return new AppWebPage.NativeHandler() {
             @Override
             public void request(AppWebPage.NativeCall call) {
+                call.setOrigin("snapshot");
+                if (calls != null && (call.op.equals("fetch") || call.op.equals("browse"))) {
+                    calls.inFlight.incrementAndGet();
+                    calls.made++;
+                    calls.lastDone = SystemClock.elapsedRealtime();
+                    call.onAnswered(new Runnable() {
+                        @Override
+                        public void run() {
+                            calls.lastDone = SystemClock.elapsedRealtime();
+                            calls.inFlight.decrementAndGet();
+                        }
+                    });
+                }
                 if (call.op.equals("relevance")) {
                     JsonObject request = call.message != null && call.message.has("request") && call.message.get("request").isJsonObject()
                             ? call.message.getAsJsonObject("request") : new JsonObject();
@@ -1712,7 +1751,7 @@ public final class WidgetHost {
                         return;
                     }
                 }
-                if (refusedInSnapshot(call.op, call.message)) {
+                if (refusedInSnapshot(call.op, call.message) && !(calls != null && call.op.startsWith("browse"))) {
                     JsonObject out = new JsonObject();
                     out.addProperty("ok", false);
                     out.addProperty("error", "snapshot");
@@ -1745,6 +1784,16 @@ public final class WidgetHost {
     /** {@link #snapshotWidget} with {@code relay.widget.relevance} set to {@code relevance} (a face, a verdict at a time). */
     public Shot snapshotWidget(final String app, final AppManifest.Widget spec, final AppManifest.Size size, final WidgetTheme theme, long timeoutMs,
                                final JsonObject relevance) {
+        return snapshotWidget(app, spec, size, theme, timeoutMs, relevance, 0);
+    }
+
+    /**
+     * {@link #snapshotWidget} with the snapshot's {@code browse: true} ({@code browseWaitMs} > 0): relay.browse runs in
+     * the page and the capture waits for its helper calls, at most {@code browseWaitMs}.
+     */
+    public Shot snapshotWidget(final String app, final AppManifest.Widget spec, final AppManifest.Size size, final WidgetTheme theme, long timeoutMs,
+                               final JsonObject relevance, final long browseWaitMs) {
+        final SnapshotCalls calls = browseWaitMs > 0 ? new SnapshotCalls() : null;
         if (Looper.myLooper() != Looper.getMainLooper()) awaitRenderSlot(Math.max(1_000, timeoutMs));
         long started = SystemClock.elapsedRealtime();
         final int[] px = env.glassSize(size);
@@ -1784,7 +1833,7 @@ public final class WidgetHost {
                     public void onUsed() {
                     }
                 });
-                p.setNativeHandler(snapshotHandler(relevance));
+                p.setNativeHandler(snapshotHandler(relevance, calls));
                 blockFocus(p.webView());
                 h.addView(p.webView(), new FrameLayout.LayoutParams(px[0], px[1]));
                 made.set(p);
@@ -1808,6 +1857,11 @@ public final class WidgetHost {
                 WidgetReports.Ready r = readyRef.get();
                 if (r != null && ("signal".equals(r.how) || SystemClock.elapsedRealtime() - started > 1_500)) break;
                 sleep(40);
+            }
+            if (calls != null) {
+                report.addProperty("browse_wait_ms", calls.await(browseWaitMs, 800));
+                report.addProperty("native_calls", calls.made);
+                report.addProperty("native_in_flight", calls.inFlight.get());
             }
             sleep(150);
             image = onMain(new Callable<Bitmap>() {
@@ -1847,6 +1901,12 @@ public final class WidgetHost {
 
     /** The app's page for a bot: a fresh page (never the person's open app) at the back holder's size. Not on main. */
     public Shot snapshotPage(final String app, final String path, final boolean dark, final boolean full, long timeoutMs) {
+        return snapshotPage(app, path, dark, full, timeoutMs, 0);
+    }
+
+    /** {@link #snapshotPage} with the snapshot's {@code browse: true} ({@code browseWaitMs} > 0, as {@link #snapshotWidget}). */
+    public Shot snapshotPage(final String app, final String path, final boolean dark, final boolean full, long timeoutMs, final long browseWaitMs) {
+        final SnapshotCalls calls = browseWaitMs > 0 ? new SnapshotCalls() : null;
         long started = SystemClock.elapsedRealtime();
         final float density = env.context().getResources().getDisplayMetrics().density;
         final JsonObject report = new JsonObject();
@@ -1871,7 +1931,7 @@ public final class WidgetHost {
                 size[0] = Math.max(1, host.getWidth());
                 size[1] = Math.max(1, host.getHeight());
                 AppWebPage p = AppWebPage.create(env.context(), app, env.account(), source, dark, AppWebPage.Purpose.SHOW, null);
-                p.setNativeHandler(snapshotHandler());
+                p.setNativeHandler(snapshotHandler(null, calls));
                 p.setStartPath(path);
                 blockFocus(p.webView());
                 h.addView(p.webView(), new FrameLayout.LayoutParams(size[0], size[1]));
@@ -1888,15 +1948,22 @@ public final class WidgetHost {
             return new Shot(null, 0, 0, report);
         }
         try {
-            return pageShot(page, report, size, density, dark, full, timeoutMs, started);
+            return pageShot(page, report, size, density, dark, full, timeoutMs, started, calls, browseWaitMs);
         } finally {
             destroyLater(made);
         }
     }
 
-    private Shot pageShot(final AppWebPage page, JsonObject report, final int[] size, float density, boolean dark, boolean full, long timeoutMs, long started) {
+    private Shot pageShot(final AppWebPage page, JsonObject report, final int[] size, float density, boolean dark, boolean full, long timeoutMs, long started,
+                          SnapshotCalls calls, long browseWaitMs) {
         AppWebPage.LoadReport load = page.waitForLoad(null, timeoutMs);
         sleep(600);
+        if (calls != null) {
+            report.addProperty("browse_wait_ms", calls.await(browseWaitMs, 800));
+            report.addProperty("native_calls", calls.made);
+            report.addProperty("native_in_flight", calls.inFlight.get());
+            sleep(300);
+        }
         final String[] info = {null};
         onMain(new Callable<Boolean>() {
             @Override

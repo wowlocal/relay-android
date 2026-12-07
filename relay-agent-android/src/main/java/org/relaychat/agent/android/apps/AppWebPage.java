@@ -134,6 +134,10 @@ public final class AppWebPage {
         private final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
         private final java.util.concurrent.atomic.AtomicBoolean answered = new java.util.concurrent.atomic.AtomicBoolean();
         private volatile Runnable onCancel;
+        /** Where the call comes from for the activity log; a snapshot's handler says {@code snapshot}. */
+        private volatile String origin;
+        /** Runs once the call is answered (a snapshot counts its helper calls in flight). */
+        private final java.util.concurrent.atomic.AtomicReference<Runnable> onAnswered = new java.util.concurrent.atomic.AtomicReference<Runnable>();
 
         NativeCall(AppWebPage page, String op, JsonObject message, byte[] body, int rid, long generation) {
             this.page = page;
@@ -144,6 +148,33 @@ public final class AppWebPage {
             this.body = body;
             this.rid = rid;
             this.generation = generation;
+        }
+
+        /** {@code app} (an app screen), {@code widget} (a widget page) or {@code snapshot} (a bot's offscreen look). */
+        public String origin() {
+            String o = origin;
+            return o != null ? o : widget != null ? "widget" : "app";
+        }
+
+        public void setOrigin(String origin) {
+            this.origin = origin;
+        }
+
+        /** {@code r} runs once when the call is answered (at once if it already was). */
+        public void onAnswered(Runnable r) {
+            onAnswered.set(r);
+            if (answered.get()) runAnswered();
+        }
+
+        private void runAnswered() {
+            Runnable r = onAnswered.getAndSet(null);
+            if (r != null) {
+                try {
+                    r.run();
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "answered " + op, e);
+                }
+            }
         }
 
         /** The page aborted it ({@code AbortSignal}), went to a new document, or closed. */
@@ -175,6 +206,7 @@ public final class AppWebPage {
         public void answer(JsonObject head, String valueJson, byte[] body) {
             if (!answered.compareAndSet(false, true)) return;
             page.reply(this, head, valueJson, body);
+            runAnswered();
         }
     }
 

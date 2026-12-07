@@ -13,6 +13,8 @@ import com.google.gson.JsonObject;
 
 import org.relaychat.agent.android.page.BrowserUserAgent;
 import org.relaychat.agent.apps.Util;
+import org.relaychat.agent.helpers.BrowseDebug;
+import org.relaychat.agent.helpers.BrowseRequest;
 import org.relaychat.agent.helpers.BrowserCookies;
 import org.relaychat.agent.helpers.FetchRequest;
 import org.relaychat.agent.helpers.HiddenPage;
@@ -94,16 +96,79 @@ public final class AppNative {
         HiddenPage.Factory factory = new HiddenPage.Factory() {
             @Override
             public HiddenPage create(String appId, String key) {
+                return create(appId, key, BrowseRequest.SHARED);
+            }
+
+            @Override
+            public HiddenPage create(String appId, String key, final String session) {
+                final boolean isolated = BrowseRequest.ISOLATED.equals(session);
+                // An isolated page: a pooled profile reserved and wiped first (helper thread waits; never a dirty store).
+                final String profile = isolated ? onMain(new Callable<String>() {
+                    @Override
+                    public String call() {
+                        return HiddenWebPage.reserveIsolated();
+                    }
+                }, null, 5_000) : null;
+                if (isolated) {
+                    if (profile == null) {
+                        Log.w(TAG, "no isolated profile free");
+                        return null;
+                    }
+                    final CountDownLatch wiped = new CountDownLatch(1);
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            HiddenWebPage.wipe(profile, new Runnable() {
+                                @Override
+                                public void run() {
+                                    wiped.countDown();
+                                }
+                            });
+                        }
+                    });
+                    boolean clean;
+                    try {
+                        clean = wiped.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        clean = false;
+                    }
+                    if (!clean) {
+                        Log.w(TAG, "isolated profile " + profile + " not wiped in time: no page");
+                        releaseLater(profile);
+                        return null;
+                    }
+                }
                 HiddenPage page = onMain(new Callable<HiddenPage>() {
                     @Override
                     public HiddenPage call() {
                         ViewGroup root = host.hostView();
-                        if (root == null) return null;
-                        return new HiddenWebPage(root.getContext(), root, clock);
+                        if (root == null) {
+                            if (profile != null) HiddenWebPage.releaseIsolated(profile);
+                            return null;
+                        }
+                        try {
+                            return new HiddenWebPage(root.getContext(), root, clock, session, profile);
+                        } catch (RuntimeException e) {
+                            // An isolated page that could not get its own profile is never made on the person's.
+                            Log.w(TAG, "hidden page (" + session + ") not made: " + e);
+                            if (profile != null) HiddenWebPage.releaseIsolated(profile);
+                            return null;
+                        }
                     }
                 }, null, 5_000);
                 scheduleSweep();
                 return page;
+            }
+
+            @Override
+            public boolean isolatedSupported() {
+                return HiddenWebPage.isolatedSupported();
+            }
+
+            @Override
+            public String isolatedUnsupportedReason() {
+                return "this phone's Android System WebView" + webViewVersion(host.context()) + " has no multi-profile support (WebViewFeature.MULTI_PROFILE)";
             }
         };
         NativeHelpers.Environment env = new NativeHelpers.Environment() {
@@ -128,6 +193,16 @@ public final class AppNative {
             }
         };
         this.helpers = new NativeHelpers(new NativeFetch(clock), cookies, factory, person, env, clock);
+    }
+
+    /** " <version>" of the WebView package, or "". */
+    static String webViewVersion(Context context) {
+        try {
+            android.content.pm.PackageInfo p = androidx.webkit.WebViewCompat.getCurrentWebViewPackage(context);
+            return p != null && p.versionName != null ? " " + p.versionName : "";
+        } catch (RuntimeException e) {
+            return "";
+        }
     }
 
     static String acceptLanguage() {
@@ -167,7 +242,7 @@ public final class AppNative {
                                 }
                                 if (call.isCancelled()) c.cancel();
                             }
-                        });
+                        }, call.origin());
                         call.answer(a.head, null, a.body);
                     }
                 });
@@ -180,7 +255,7 @@ public final class AppNative {
                                 ? call.message.getAsJsonObject("request") : null;
                         NativeHelpers.Answer a;
                         try {
-                            a = helpers.browse(call.appId, desc, call);
+                            a = helpers.browse(call.appId, desc, call, call.origin());
                         } catch (RuntimeException e) {
                             Log.e(TAG, "browse", e);
                             JsonObject o = new JsonObject();
@@ -191,6 +266,16 @@ public final class AppNative {
                             return;
                         }
                         call.answer(a.head, a.valueJson, null);
+                    }
+                });
+                return true;
+            case "log":
+                // relay.log: one line in the app's activity log (a file write: off the main thread).
+                pool.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        NativeHelpers.Answer a = helpers.log(call.appId, call.message, call.origin());
+                        call.answer(a.head, null, null);
                     }
                 });
                 return true;
@@ -209,6 +294,20 @@ public final class AppNative {
             default:
                 return false;
         }
+    }
+
+    private void releaseLater(final String profile) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                HiddenWebPage.releaseIsolated(profile);
+            }
+        });
+    }
+
+    /** {@code app_browse_debug}: a hidden-tab browse run now (blocks the calling lane thread, never main). */
+    public NativeHelpers.DebugRun debugBrowse(String appId, BrowseDebug.Request request, org.relaychat.agent.agentcalls.AgentCalls.Cancel cancel) {
+        return helpers.debugBrowse(appId, request, cancel);
     }
 
     /** The app's last screen closed: its kept pages go. */

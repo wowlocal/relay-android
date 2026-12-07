@@ -8,7 +8,11 @@ import org.relaychat.agent.apps.Util;
 
 /**
  * One {@code relay.browse(url, fn, opts)} as the bridge describes it (iOS {@code RelayAppNative.parseBrowse}):
- * {@code {url, fn, args, world, timeout, waitFor: {selector}|{fn}, keep, show, interactive, reload, personTimeout}}.
+ * {@code {url, fn, args, world, session, timeout, waitFor: {selector}|{fn}, keep, show, interactive, reload, personTimeout}}.
+ *
+ * <p>{@code session}: {@code 'shared'} (the default: the person's in-app browser session, its cookies, storage and
+ * sign-ins, for every website) or {@code 'isolated'} (a clean, separate, throwaway store; nothing is read from or
+ * written to the person's session); anything else is {@code bad_args}.
  */
 public final class BrowseRequest {
     public static final long DEFAULT_TIMEOUT_MS = 30_000;
@@ -17,6 +21,8 @@ public final class BrowseRequest {
     public static final long DEFAULT_PERSON_MS = 600_000;
     public static final long MIN_PERSON_MS = 5_000;
     public static final long MAX_PERSON_MS = 1_800_000;
+    public static final String SHARED = "shared";
+    public static final String ISOLATED = "isolated";
 
     /** A CSS selector, or a function's source (run in the page with the call's args). */
     public static final class WaitFor {
@@ -42,9 +48,11 @@ public final class BrowseRequest {
     public final boolean interactive;
     public final boolean reload;
     public final long personTimeoutMs;
+    /** {@link #SHARED} or {@link #ISOLATED}. */
+    public final String session;
 
-    private BrowseRequest(String url, String source, JsonArray args, boolean isolated, long timeoutMs, WaitFor waitFor, String keep,
-                          boolean show, boolean interactive, boolean reload, long personTimeoutMs) {
+    BrowseRequest(String url, String source, JsonArray args, boolean isolated, long timeoutMs, WaitFor waitFor, String keep,
+                  boolean show, boolean interactive, boolean reload, long personTimeoutMs, String session) {
         this.url = url;
         this.source = source;
         this.args = args;
@@ -56,6 +64,20 @@ public final class BrowseRequest {
         this.interactive = interactive;
         this.reload = reload;
         this.personTimeoutMs = personTimeoutMs;
+        this.session = session;
+    }
+
+    /** The session a descriptor asks for: {@link #SHARED} when absent, else its value when valid, else null. */
+    public static String session(JsonObject d) {
+        JsonElement e = d != null ? d.get("session") : null;
+        if (e == null || e.isJsonNull()) return SHARED;
+        if (!e.isJsonPrimitive() || !e.getAsJsonPrimitive().isString()) return null;
+        String v = e.getAsString();
+        return SHARED.equals(v) || ISOLATED.equals(v) ? v : null;
+    }
+
+    public boolean isolatedSession() {
+        return ISOLATED.equals(session);
     }
 
     public static final class Parsed {
@@ -73,6 +95,11 @@ public final class BrowseRequest {
     public static Parsed parse(JsonObject d) {
         if (d == null) {
             return new Parsed(null, "bad_args", "the browse descriptor must be JSON");
+        }
+        String session = session(d);
+        if (session == null) {
+            return new Parsed(null, "bad_args", "relay.browse opts.session is 'shared' (the person's browser session, the default) or 'isolated' (a clean throwaway one), got "
+                    + Util.prefix(String.valueOf(d.get("session")), 60));
         }
         String source = Util.str(d, "fn");
         if (source == null || source.trim().isEmpty()) {
@@ -104,7 +131,7 @@ public final class BrowseRequest {
         return new Parsed(new BrowseRequest(url, source, args, "isolated".equals(Util.str(d, "world")),
                 clamp(d, "timeout", DEFAULT_TIMEOUT_MS, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS), waitFor, keep,
                 Util.bool(d, "show", false), Util.bool(d, "interactive", true), Util.bool(d, "reload", false),
-                clamp(d, "personTimeout", DEFAULT_PERSON_MS, MIN_PERSON_MS, MAX_PERSON_MS)), null, null);
+                clamp(d, "personTimeout", DEFAULT_PERSON_MS, MIN_PERSON_MS, MAX_PERSON_MS), session), null, null);
     }
 
     private static long clamp(JsonObject d, String key, long fallback, long low, long high) {
@@ -120,6 +147,7 @@ public final class BrowseRequest {
     public static String reason(java.util.List<String> blockers, String host, String appName) {
         if (blockers.contains("login")) return "Sign in on " + host + " so " + appName + " can read the page.";
         if (blockers.contains("two_factor")) return "Enter the code on " + host + " so " + appName + " can read the page.";
+        if (blockers.contains("challenge")) return "Complete the check on " + host + " so " + appName + " can read the page.";
         if (blockers.contains("captcha")) return "Solve the check on " + host + " so " + appName + " can read the page.";
         if (blockers.contains("payment")) return host + " shows a payment step; finish or close it.";
         return appName + " asked to show you this page.";

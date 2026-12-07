@@ -610,6 +610,39 @@ public final class AgentHost {
             return face == null ? widgetSnapshot(appId, widget, size, darks, timeoutMs) : null;
         }
 
+        /**
+         * {@code app_snapshot} with {@code browse: true}: {@code relay.browse} runs in the snapshot page (never shown) and
+         * the capture waits for the page's helper calls in flight, at most {@code browseWaitMs}; the report gets
+         * {@code native} (the activity-log entries of the snapshot). {@code browseWaitMs} 0: as {@link #appSnapshot}.
+         */
+        default Snapshot appSnapshot(String appId, String path, boolean[] darks, boolean full, long timeoutMs, long browseWaitMs) {
+            return appSnapshot(appId, path, darks, full, timeoutMs);
+        }
+
+        /** {@code widget_snapshot} with {@code browse: true} (as {@link #appSnapshot(String, String, boolean[], boolean, long, long)}). */
+        default Snapshot widgetSnapshot(String appId, String widget, String size, boolean[] darks, String face, long timeoutMs, long browseWaitMs) {
+            return widgetSnapshot(appId, widget, size, darks, face, timeoutMs);
+        }
+
+        /** The apps' activity log ({@code app_log}: native-helper outcomes and relay.log lines); null when this host keeps none. */
+        default org.relaychat.agent.helpers.ActivityLog activityLog() {
+            return null;
+        }
+
+        /** The ids of the apps {@code botUserId} made that this device lists. */
+        default java.util.List<String> appsOf(String botUserId) {
+            return new java.util.ArrayList<String>();
+        }
+
+        /**
+         * {@code app_browse_debug}: a hidden-tab browse run now as app {@code appId} would (null: none), and its report;
+         * null when this host cannot run one. Blocks (a lane thread).
+         */
+        default org.relaychat.agent.helpers.NativeHelpers.DebugRun browseDebug(String appId, org.relaychat.agent.helpers.BrowseDebug.Request request,
+                                                                                 org.relaychat.agent.agentcalls.AgentCalls.Cancel cancel) {
+            return null;
+        }
+
         /** This host runs the relevance engine: the ack lists relevance_explain, relevance_snapshot, widget_snapshot_face. */
         default boolean supportsRelevance() {
             return false;

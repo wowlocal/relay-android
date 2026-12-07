@@ -12,7 +12,8 @@ import java.util.Locale;
 
 /**
  * One {@code relay.fetch(input, init)} as the bridge describes it (docs/relay-agent-browser.md, "Native helpers"; iOS
- * {@code RelayAppNative.fetch}): {@code {url, method, headers: [[name, value]…], redirect, credentials, timeout}}. The
+ * {@code RelayAppNative.fetch}): {@code {url, method, headers: [[name, value]…], redirect, credentials, session, timeout}}. {@code session: 'isolated'} is
+ * {@code credentials: 'omit'}: nothing of the person's session goes out or comes back. The
  * body comes beside it (an ArrayBuffer message, docs/relay/AGENT-BROWSER.md §4.4).
  */
 public final class FetchRequest {
@@ -27,7 +28,7 @@ public final class FetchRequest {
     public final String ownCookie;
     /** {@code follow} (default), {@code manual} or {@code error}. */
     public final String redirect;
-    /** {@code credentials: 'omit'}: no cookies sent or saved. */
+    /** False for {@code credentials: 'omit'} or {@code session: 'isolated'}: no cookies sent or saved. */
     public final boolean withCookies;
     public final long timeoutMs;
 
@@ -85,7 +86,7 @@ public final class FetchRequest {
         }
         String redirect = Util.str(d, "redirect");
         if (!"manual".equals(redirect) && !"error".equals(redirect)) redirect = "follow";
-        boolean withCookies = !"omit".equals(Util.str(d, "credentials"));
+        boolean withCookies = !"omit".equals(Util.str(d, "credentials")) && !BrowseRequest.ISOLATED.equals(Util.str(d, "session"));
         long timeout = Util.num(d, "timeout", DEFAULT_TIMEOUT_MS);
         timeout = Math.max(1_000, Math.min(MAX_TIMEOUT_MS, timeout <= 0 ? DEFAULT_TIMEOUT_MS : timeout));
         return new Parsed(new FetchRequest(raw, method, headers, ownCookie, redirect, withCookies, timeout), null, null);

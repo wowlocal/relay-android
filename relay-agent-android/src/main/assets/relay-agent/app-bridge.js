@@ -7,7 +7,8 @@
 //   relay.data(key) -> {value, updatedAt} | undefined     relay.allData() -> {etag, updated_at, items}
 //   relay.onData(fn)  (the `relay:data` event: {keys, updatedAt, etag})
 //   relay.info() -> {app, version, name, bot, data_etag, data_updated_at}     relay.age(ms) -> "5 min ago"
-//   relay.fetch(input, init) -> Response, relay.browse(url, fn, opts), relay.browse.close(key),
+//   relay.fetch(input, init) -> Response, relay.browse(url, fn, opts), relay.browse.close(key), relay.log(...args)
+//   (a line in the app's activity log, read by its bot with app_log; relay.log.warn / .error / .debug set the level),
 //   relay.agent.{tools, call, ask, tell, status} (docs/relay-agent-browser.md "Native helpers", "relay.agent";
 //   docs/relay/AGENT-BROWSER.md §13), relay.event(type, props), relay.state.{get, set, all, onChange},
 //   relay.widget.{relevance, onRelevance, snooze, dismiss, done} (relevance design §3.6).
@@ -65,7 +66,7 @@
   Object.defineProperty(window, '__relaySetRequestHook', {value: (fn) => { requestHook = typeof fn === 'function' ? fn : null; }});
   const request = (op, payload, body, signal) => {
     const p = requestNative(op, payload, body, signal);
-    if (requestHook && op !== 'agent') { try { requestHook(p); } catch (e) {} }
+    if (requestHook && op !== 'agent' && op !== 'log') { try { requestHook(p); } catch (e) {} }
     return p;
   };
   // One request to native: resolves with the answer ({ok, ...}, `__bytes` for a body); an AbortSignal rejects at once
@@ -137,7 +138,9 @@
   const helperError = (Kind, name, out) => {
     const e = new Kind(name + ': ' + (out.message || out.error || 'failed'));
     e.code = out.error || 'failed';
-    for (const k of ['blockers', 'url', 'person', 'status']) if (out[k] !== undefined) e[k] = out[k];
+    for (const k of ['blockers', 'url', 'person', 'status', 'title', 'phase', 'session']) if (out[k] !== undefined) e[k] = out[k];
+    if (out.waited_ms !== undefined) e.waitedMs = out.waited_ms;
+    if (out.ms !== undefined) e.ms = out.ms;
     if (out.stack) e.pageStack = out.stack;
     return e;
   };
@@ -194,7 +197,9 @@
       }
     }
     const desc = {url: url, method: method, headers: Array.from(headers.values()), redirect: init.redirect || 'follow',
-      credentials: init.credentials === 'omit' ? 'omit' : 'include', timeout: init.timeout || 60000};
+      credentials: init.credentials === 'omit' || init.session === 'isolated' ? 'omit' : 'include', timeout: init.timeout || 60000};
+    // session: 'isolated' is credentials: 'omit' (nothing of the person's browser session goes out or comes back).
+    if (init.session !== undefined) desc.session = String(init.session);
     const m = await request('fetch', {request: desc}, payload, signal);
     if (!m.ok) throw helperError(TypeError, 'relay.fetch', m);
     const empty = [101, 103, 204, 205, 304].includes(m.status) || method === 'HEAD';
@@ -222,6 +227,8 @@
     const desc = {url: url == null ? null : String(url instanceof URL ? url.href : url), fn: fnSource(fn, 'fn'), args: opts.args || [],
       world: opts.world === 'isolated' ? 'isolated' : 'page', timeout: opts.timeout, show: !!opts.show,
       interactive: opts.interactive !== false, reload: !!opts.reload, personTimeout: opts.personTimeout};
+    // session: 'shared' (the default: the person's in-app browser session) or 'isolated' (a clean throwaway store).
+    if (opts.session !== undefined) desc.session = opts.session;
     if (opts.keep) desc.keep = opts.keep === true ? desc.url : String(opts.keep);
     if (opts.waitFor != null) desc.waitFor = typeof opts.waitFor === 'string' ? {selector: opts.waitFor} : {fn: fnSource(opts.waitFor, 'waitFor')};
     const out = strip(await request('browse', {request: desc}, null, opts.signal));
@@ -233,6 +240,15 @@
     return opts.detail ? out : out.value;
   };
   relay.browse.close = async (key) => strip(await request('browse.close', {keep: key == null ? null : String(key)}));
+  // relay.log(...args): one line in the app's activity log on this device (its bot reads it with app_log): strings as
+  // they are, anything else as JSON, joined with spaces, at most 500 characters. Never throws.
+  const logLine = (level, args) => request('log', {level: level, text: args.map((v) => {
+    if (typeof v === 'string') return v;
+    if (v instanceof Error) return String(v.message || v);
+    try { const s = JSON.stringify(v); return s === undefined ? String(v) : s; } catch (e) { return String(v); }
+  }).join(' ').slice(0, 500)}).then((m) => strip(m), () => ({ok: false}));
+  relay.log = (...args) => logLine('info', args);
+  for (const level of ['debug', 'info', 'warn', 'error']) relay.log[level] = (...args) => logLine(level, args);
   // relay.agent (docs/relay-agent-browser.md, "relay.agent"): the app calls its bot through Relay.
   class RelayAgentError extends Error {
     constructor(out) {

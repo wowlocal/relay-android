@@ -23,7 +23,10 @@ import java.util.TreeMap;
  * No permission: the apps are the person's own tools (the owner's direction).
  *
  * <p>Blocking: every call runs on a helper thread (the {@code relay-native} pool), never the main thread nor the
- * session's lanes. Android has no isolated world (§4.1): {@code world: 'isolated'} runs in the page world and the
+ * session's lanes. Every outcome, and every {@code relay.log} line, goes to the app's {@link ActivityLog} ({@code app_log}).
+ * A page runs on the person's browser session ({@code session: 'shared'}) or on a throwaway store of its own
+ * ({@code 'isolated'}, never shown to the person; {@code session_unsupported} where the platform cannot). A bot check that
+ * lasts ({@link Challenge}) is the blocker {@code challenge}. Android has no isolated world (§4.1): {@code world: 'isolated'} runs in the page world and the
  * answer says so ({@code world: "page"}, {@code world_requested: "isolated"}).
  */
 public final class NativeHelpers {
@@ -32,6 +35,13 @@ public final class NativeHelpers {
     public static final long POLL_MS = 250;
     public static final int SETTLE_QUIET_MS = 350;
     public static final long SETTLE_MAX_MS = 8_000;
+    /** Where a helper call came from, for the app's activity log. */
+    public static final String ORIGIN_APP = "app";
+    public static final String ORIGIN_WIDGET = "widget";
+    public static final String ORIGIN_SNAPSHOT = "snapshot";
+    public static final String ORIGIN_DEBUG = "debug";
+    /** The pages' owner for an {@code app_browse_debug} without an app. */
+    static final String DEBUG_APP = "relay-debug";
 
     /** What the platform gives the helpers. */
     public interface Environment {
@@ -80,18 +90,21 @@ public final class NativeHelpers {
         }
     }
 
-    private static final class Slot {
+    static final class Slot {
         final String appId;
         final String key;
+        /** {@link BrowseRequest#SHARED} or {@link BrowseRequest#ISOLATED}. */
+        final String session;
         final HiddenPage page;
         boolean busy;
         long lastUsed;
         boolean broken;
         boolean closeOnRelease;
 
-        Slot(String appId, String key, HiddenPage page, long now) {
+        Slot(String appId, String key, String session, HiddenPage page, long now) {
             this.appId = appId;
             this.key = key;
+            this.session = session;
             this.page = page;
             this.lastUsed = now;
         }
@@ -106,6 +119,8 @@ public final class NativeHelpers {
     private final List<Slot> slots = new ArrayList<Slot>();
     private final Map<String, Integer> stats = new TreeMap<String, Integer>();
     private final List<String> log = new ArrayList<String>();
+    /** Every app's recent outcomes and relay.log lines ({@code app_log}); in memory until Relay gives it the apps' folder. */
+    private volatile ActivityLog activity = new ActivityLog(null, null);
 
     public NativeHelpers(NativeFetch fetch, BrowserCookies cookies, HiddenPage.Factory factory, HiddenPage.Person person, Environment env, Clock clock) {
         this.fetch = fetch;
@@ -116,63 +131,247 @@ public final class NativeHelpers {
         this.clock = clock;
     }
 
+    public void setActivityLog(ActivityLog log) {
+        activity = log != null ? log : new ActivityLog(null, null);
+    }
+
+    public ActivityLog activityLog() {
+        return activity;
+    }
+
     // MARK: relay.fetch
 
     public Answer fetch(String appId, JsonObject descriptor, byte[] body, AgentCalls.Cancel cancel, NativeFetch.CallHolder holder) {
+        return fetch(appId, descriptor, body, cancel, holder, ORIGIN_APP);
+    }
+
+    /** {@code origin}: {@code app}, {@code widget} or {@code snapshot}, for the app's activity log. */
+    public Answer fetch(String appId, JsonObject descriptor, byte[] body, AgentCalls.Cancel cancel, NativeFetch.CallHolder holder, String origin) {
+        long started = clock.elapsedMs();
         FetchRequest.Parsed parsed = FetchRequest.parse(descriptor);
         if (parsed.request == null) {
             count("fetch." + parsed.error);
+            activity.append(appId, new ActivityLog.Entry(clock.wallMs(), "fetch", origin, parsed.error).url(Util.str(descriptor, "url"))
+                    .message(parsed.message));
             return failure(parsed.error, parsed.message, null);
         }
         FetchRequest req = parsed.request;
+        String session = req.withCookies ? BrowseRequest.SHARED : BrowseRequest.ISOLATED;
         NativeFetch.Result r = fetch.fetch(req, body, cookies, env.userAgent(), env.acceptLanguage(), cancel, holder);
         String host = host(req.url);
+        long ms = clock.elapsedMs() - started;
         if (!r.ok()) {
             count("fetch." + r.error);
             note("fetch " + appId + " " + req.method + " " + host + " → " + r.error + ": " + r.message);
+            activity.append(appId, new ActivityLog.Entry(clock.wallMs(), "fetch", origin, r.error).url(req.url).ms(ms)
+                    .message(r.message).session(session));
             return failure(r.error, r.message, r.meta);
         }
         count("fetch.ok");
-        note("fetch " + appId + " " + req.method + " " + host + Util.prefix(path(req.url), 60) + " → " + Util.num(r.meta, "status", 0)
+        int status = (int) Util.num(r.meta, "status", 0);
+        note("fetch " + appId + " " + req.method + " " + host + Util.prefix(path(req.url), 60) + " → " + status
                 + ", " + r.body.length + " bytes, " + Util.num(r.meta, "ms", 0) + " ms, cookies saved " + Util.num(r.meta, "cookies_saved", 0));
+        // An HTTP error is an answer for the app (ok: false), and the code the log keeps says so (as iOS).
+        String finalUrl = Util.str(r.meta, "url");
+        activity.append(appId, new ActivityLog.Entry(clock.wallMs(), "fetch", origin, status >= 200 && status <= 399 ? "ok" : "http_" + status)
+                .url(finalUrl != null ? finalUrl : req.url).status(status).ms(Util.num(r.meta, "ms", ms)).session(session));
         JsonObject head = r.meta.deepCopy();
         head.addProperty("ok", true);
         return new Answer(head, null, r.body);
     }
 
+    // MARK: relay.log
+
+    /**
+     * {@code relay.log(...args)}: one line in the app's activity log ({@code {level, text}}: level debug, info (the
+     * default), warn or error; the text at most 500 characters). Answers {@code {ok: true}}; allowed in a snapshot too.
+     */
+    public Answer log(String appId, JsonObject message, String origin) {
+        String level = message != null ? Util.str(message, "level") : null;
+        if (level == null || !(level.equals("debug") || level.equals("info") || level.equals("warn") || level.equals("error"))) level = "info";
+        String text = message != null ? Util.str(message, "text") : null;
+        activity.append(appId, new ActivityLog.Entry(clock.wallMs(), "log", origin, "ok").text(text != null ? text : "", level));
+        count("log");
+        JsonObject o = new JsonObject();
+        o.addProperty("ok", true);
+        return new Answer(o, null, null);
+    }
+
     // MARK: relay.browse
 
     public Answer browse(String appId, JsonObject descriptor, AgentCalls.Cancel cancel) {
+        return browse(appId, descriptor, cancel, ORIGIN_APP);
+    }
+
+    /**
+     * {@code origin}: {@code app}, {@code widget} or {@code snapshot} (a bot's offscreen look: the hidden tab runs, but
+     * nothing is ever shown to the person, so {@code interactive} and {@code show} are forced off).
+     */
+    public Answer browse(String appId, JsonObject descriptor, AgentCalls.Cancel cancel, String origin) {
+        long started = clock.elapsedMs();
+        if (ORIGIN_SNAPSHOT.equals(origin) && descriptor != null) {
+            descriptor = descriptor.deepCopy();
+            descriptor.addProperty("interactive", false);
+            descriptor.addProperty("show", false);
+        }
         BrowseRequest.Parsed parsed = BrowseRequest.parse(descriptor);
+        Answer answer;
         if (parsed.request == null) {
             count("browse." + parsed.error);
-            return failure(parsed.error, parsed.message, null);
+            JsonObject o = new JsonObject();
+            String session = BrowseRequest.session(descriptor);
+            decorate(o, null, Util.str(descriptor, "url"), session != null ? session : BrowseRequest.SHARED, new Trace(), started, false);
+            answer = failure(parsed.error, parsed.message, o);
+        } else {
+            answer = run(appId, parsed.request, cancel, origin, started, null, null);
         }
-        BrowseRequest req = parsed.request;
-        long started = clock.elapsedMs();
+        logBrowse(appId, origin, answer);
+        return answer;
+    }
+
+    /** What one browse did: where it is, how long each step took, whether waitFor matched (null: none). */
+    static final class Trace {
+        String phase = "load";
+        long loadMs, settleMs, waitMs, runMs, personMs;
+        Boolean waitMatched;
+
+        JsonObject timings(long totalMs) {
+            JsonObject t = new JsonObject();
+            t.addProperty("load_ms", loadMs);
+            t.addProperty("settle_ms", settleMs);
+            t.addProperty("wait_ms", waitMs);
+            t.addProperty("run_ms", runMs);
+            if (personMs > 0) t.addProperty("person_ms", personMs);
+            t.addProperty("total_ms", totalMs);
+            return t;
+        }
+    }
+
+    /** Reads the page before it is released (the debug report). */
+    interface Capture {
+        void before(HiddenPage page, String url);
+
+        void after(HiddenPage page, String url);
+    }
+
+    /** Acquires a page on the request's session, runs the flow, releases it (closed unless kept). */
+    private Answer run(String appId, BrowseRequest req, AgentCalls.Cancel cancel, String origin, long started, Trace trace, Capture capture) {
+        if (trace == null) trace = new Trace();
+        if (req.isolatedSession() && !factory.isolatedSupported()) {
+            count("browse.session_unsupported");
+            JsonObject o = new JsonObject();
+            decorate(o, null, req.url, req.session, trace, started, false);
+            return failure("session_unsupported", "relay.browse session: 'isolated' needs a separate browser store, and "
+                    + factory.isolatedUnsupportedReason() + "; nothing was loaded (Relay never falls back to the person's session)", o);
+        }
         Slot slot;
         try {
             slot = acquire(appId, req, started + req.timeoutMs, cancel);
         } catch (Gone g) {
             count("browse." + g.code);
-            return failure(g.code, g.getMessage(), null);
+            JsonObject o = new JsonObject();
+            decorate(o, null, req.url, req.session, trace, started, false);
+            return failure(g.code, g.getMessage(), o);
         }
         if (slot == null) {
+            JsonObject o = new JsonObject();
+            decorate(o, null, req.url, req.session, trace, started, false);
             if (cancel.isCancelled()) {
-                return failure("cancelled", "the app stopped waiting", null);
+                return failure("cancelled", "the app stopped waiting", o);
             }
             count("browse.timeout");
-            return failure("timeout", "no hidden page became free within the timeout (at most " + MAX_PAGES + " at once)", null);
+            return failure("timeout", "no hidden page became free within the timeout (at most " + MAX_PAGES + " at once)", o);
         }
         Answer answer;
+        String first = req.url != null ? req.url : slot.page.loadedUrl();
+        if (capture != null) capture.before(slot.page, first);
         try {
-            answer = browse(slot, appId, req, started, cancel);
+            answer = browse(slot, appId, req, started, cancel, trace);
         } catch (RuntimeException e) {
             slot.broken = true;
-            answer = failure("page_crashed", "the hidden page failed: " + e, null);
+            JsonObject o = new JsonObject();
+            decorate(o, slot.page, req.url, req.session, trace, started, false);
+            answer = failure("page_crashed", "the hidden page failed: " + e, o);
+        }
+        if (capture != null) {
+            try {
+                capture.after(slot.page, first);
+            } catch (RuntimeException ignore) {
+                // the report goes without what could not be read
+            }
         }
         release(slot, req.keep == null);
         return answer;
+    }
+
+    private void logBrowse(String appId, String origin, Answer a) {
+        JsonObject h = a.head;
+        boolean ok = a.ok();
+        List<String> blockers = new ArrayList<String>();
+        if (h.has("blockers") && h.get("blockers").isJsonArray()) {
+            for (com.google.gson.JsonElement e : h.getAsJsonArray("blockers")) blockers.add(e.getAsString());
+        }
+        String url = Util.str(h, "url");
+        activity.append(appId, new ActivityLog.Entry(clock.wallMs(), "browse", origin, ok ? "ok" : Util.str(h, "error"))
+                .url(url).status((int) Util.num(h, "status", 0)).ms(Util.num(h, "ms", 0)).blockers(blockers)
+                .title(Util.str(h, "title")).message(ok ? null : Util.str(h, "message")).session(Util.str(h, "session")));
+    }
+
+    // MARK: app_browse_debug
+
+    /** {@code app_browse_debug}'s outcome: the report and the page's JPEG (null when not asked for or not drawn). */
+    public static final class DebugRun {
+        public final JsonObject report;
+        public final byte[] jpeg;
+
+        public DebugRun(JsonObject report, byte[] jpeg) {
+            this.report = report;
+            this.jpeg = jpeg;
+        }
+    }
+
+    /**
+     * Runs a hidden-tab browse now, as the app {@code appId} would (null: no app; the page is the debug's own), and
+     * reports what happened ({@link BrowseDebug#report}). With an app, the run goes into its activity log, origin
+     * {@code debug}. Blocks for at most the request's timeout (plus the person's turn when interactive).
+     */
+    public DebugRun debugBrowse(String appId, BrowseDebug.Request debug, AgentCalls.Cancel cancel) {
+        long started = clock.elapsedMs();
+        final BrowseRequest req = debug.browseRequest();
+        final Trace trace = new Trace();
+        final String[] cookieHeaders = new String[2];
+        final String[] text = {""};
+        final JsonArray[] console = {new JsonArray()};
+        final String[] ua = {null};
+        final byte[][] jpeg = {null};
+        final boolean screenshot = debug.screenshot;
+        Answer answer = run(appId != null ? appId : DEBUG_APP, req, cancel, ORIGIN_DEBUG, started, trace, new Capture() {
+            @Override
+            public void before(HiddenPage page, String url) {
+                cookieHeaders[0] = page.cookieHeader(url);
+            }
+
+            @Override
+            public void after(HiddenPage page, String url) {
+                String at = page.url();
+                cookieHeaders[1] = page.cookieHeader(at != null && FetchRequest.isHttpUrl(at) ? at : url);
+                text[0] = page.text(BrowseDebug.MAX_TEXT_CHARS);
+                console[0] = page.console();
+                ua[0] = page.userAgent();
+                if (screenshot) jpeg[0] = page.screenshotJpeg();
+            }
+        });
+        if (appId != null) logBrowse(appId, ORIGIN_DEBUG, answer);
+        long total = clock.elapsedMs() - started;
+        JsonObject cookieReport = BrowseDebug.cookies(debug.url, cookieHeaders[0], cookieHeaders[1]);
+        // The headers held values: dropped here, only the names went into the report.
+        cookieHeaders[0] = null;
+        cookieHeaders[1] = null;
+        Boolean matched = req.waitFor == null ? null : Boolean.valueOf(Boolean.TRUE.equals(trace.waitMatched));
+        JsonObject report = BrowseDebug.report(answer, debug.fn != null, trace.timings(total), matched, text[0], console[0],
+                cookieReport, ua[0] != null ? ua[0] : env.userAgent());
+        note("browse debug " + (appId != null ? appId : "-") + " " + host(debug.url) + " → " + Util.str(report, "outcome") + ", " + total + " ms");
+        return new DebugRun(report, jpeg[0]);
     }
 
     private static final class Gone extends Exception {
@@ -184,7 +383,10 @@ public final class NativeHelpers {
         }
     }
 
-    /** A page for the call: the kept one, a new one, or (when 4 are alive) the oldest idle kept one closed first. */
+    /**
+     * A page for the call: the kept one (same key and session), a new one on the call's session, or (when 4 are alive)
+     * the oldest idle kept one closed first.
+     */
     private Slot acquire(String appId, BrowseRequest req, long deadline, AgentCalls.Cancel cancel) throws Gone {
         while (!cancel.isCancelled()) {
             List<Slot> toClose = new ArrayList<Slot>();
@@ -199,7 +401,7 @@ public final class NativeHelpers {
                 Slot kept = null;
                 if (req.keep != null) {
                     for (Slot s : slots) {
-                        if (s.appId.equals(appId) && req.keep.equals(s.key)) kept = s;
+                        if (keptMatches(s, appId, req)) kept = s;
                     }
                 }
                 if (kept != null) {
@@ -210,7 +412,8 @@ public final class NativeHelpers {
                     }
                 } else if (req.keep != null && req.url == null) {
                     closeAll(toClose);
-                    throw new Gone("bad_args", "the kept page \"" + req.keep + "\" is gone (closed, or idle for 5 minutes): pass a url");
+                    throw new Gone("bad_args", "the kept page \"" + req.keep + "\" (session " + req.session
+                            + ") is gone (closed, or idle for 5 minutes): pass a url");
                 } else if (slots.size() < MAX_PAGES) {
                     create = true;
                 } else {
@@ -228,11 +431,13 @@ public final class NativeHelpers {
             }
             closeAll(toClose);
             if (create) {
-                HiddenPage page = factory.create(appId, req.keep);
+                HiddenPage page = factory.create(appId, req.keep, req.session);
                 if (page == null) {
-                    throw new Gone("load_failed", "Relay has no window for a hidden page (it is not running in front)");
+                    throw new Gone("load_failed", req.isolatedSession()
+                            ? "Relay could not make an isolated hidden page (no window, or the separate store failed)"
+                            : "Relay has no window for a hidden page (it is not running in front)");
                 }
-                Slot s = new Slot(appId, req.keep, page, clock.elapsedMs());
+                Slot s = new Slot(appId, req.keep, req.session, page, clock.elapsedMs());
                 s.busy = true;
                 synchronized (this) {
                     slots.add(s);
@@ -245,6 +450,11 @@ public final class NativeHelpers {
             sleep(200);
         }
         return null;
+    }
+
+    /** A kept page answers a call of the same app, key AND session (an isolated page never serves a shared call). */
+    static boolean keptMatches(Slot s, String appId, BrowseRequest req) {
+        return s.appId.equals(appId) && req.keep != null && req.keep.equals(s.key) && s.session.equals(req.session);
     }
 
     private void closeAll(List<Slot> list) {
@@ -262,65 +472,97 @@ public final class NativeHelpers {
         if (closeIt) slot.page.close();
     }
 
-    private Answer browse(Slot slot, String appId, BrowseRequest req, long started, AgentCalls.Cancel cancel) {
+    /** Probes the page for a bot check and notes it in the watch; the challenge seen now. */
+    private Challenge probe(HiddenPage page, Challenge.Watch watch) {
+        Challenge c = Challenge.detect(page.challengeSignals());
+        watch.observe(c, clock.elapsedMs());
+        return c;
+    }
+
+    private Answer browse(Slot slot, String appId, BrowseRequest req, long started, AgentCalls.Cancel cancel, Trace trace) {
         HiddenPage page = slot.page;
         long[] deadline = {started + req.timeoutMs};
         JsonObject extra = new JsonObject();
         String appName = env.appName(appId);
         boolean reused = page.loadedUrl() != null;
+        trace.phase = "load";
+        long t = clock.elapsedMs();
         if (req.url != null && (!req.url.equals(page.loadedUrl()) || req.reload)) {
             String failure = page.load(req.url, remaining(deadline));
+            trace.loadMs = clock.elapsedMs() - t;
             if (failure != null) {
                 if (page.isCrashed()) {
                     slot.broken = true;
-                    return fail(page, req, appId, extra, "page_crashed", "the page's renderer ended while it loaded", null, null);
+                    return fail(page, req, appId, extra, "page_crashed", "the page's renderer ended while it loaded", null, null, trace, started);
                 }
                 if (failure.equals("timeout")) {
                     extra.addProperty("load_timed_out", true);
                 } else {
-                    return fail(page, req, appId, extra, "load_failed", failure, null, null);
+                    return fail(page, req, appId, extra, "load_failed", failure, null, null, trace, started);
                 }
             }
         } else if (page.loadedUrl() == null) {
-            return fail(page, req, appId, extra, "bad_args", "the kept page has no address yet: pass a url", null, null);
+            return fail(page, req, appId, extra, "bad_args", "the kept page has no address yet: pass a url", null, null, trace, started);
         }
         extra.addProperty("reused", reused);
+        trace.phase = "settle";
+        t = clock.elapsedMs();
         page.settle(Math.min(SETTLE_MAX_MS, remaining(deadline)));
+        trace.settleMs = clock.elapsedMs() - t;
 
         boolean showPending = req.show;
         int personRounds = 0;
+        Challenge.Watch watch = new Challenge.Watch();
         outer:
         while (true) {
+            trace.phase = "wait";
             if (cancel.isCancelled()) {
-                return fail(page, req, appId, extra, "cancelled", "the app stopped waiting", null, null);
+                return fail(page, req, appId, extra, "cancelled", "the app stopped waiting", null, null, trace, started);
             }
             if (page.isCrashed()) {
                 slot.broken = true;
-                return fail(page, req, appId, extra, "page_crashed", "the page's renderer ended", null, null);
+                return fail(page, req, appId, extra, "page_crashed", "the page's renderer ended", null, null, trace, started);
             }
             boolean satisfied = true;
             if (req.waitFor != null) {
+                t = clock.elapsedMs();
                 satisfied = page.check(req.waitFor, req.args, Math.min(5_000, remaining(deadline)));
+                trace.waitMs += clock.elapsedMs() - t;
+                if (satisfied) trace.waitMatched = true;
             }
             List<String> blockers = satisfied && req.waitFor != null ? Collections.<String>emptyList() : page.blockers();
+            if (!satisfied) {
+                probe(page, watch);
+                // A bot check counts once it has lasted (JavaScript checks often pass by themselves).
+                if (watch.persisted(clock.elapsedMs())) blockers = Challenge.union(blockers, watch.last().blockers());
+            }
             if (page.isFrozen()) {
                 slot.broken = true;
-                return fail(page, req, appId, extra, "page_frozen", "the page's JavaScript stopped answering", null, null);
+                return fail(page, req, appId, extra, "page_frozen", "the page's JavaScript stopped answering", null, null, trace, started);
             }
             if (showPending || !blockers.isEmpty()) {
+                trace.phase = "person";
                 String names = join(blockers);
                 if (personRounds >= 1) {
-                    return fail(page, req, appId, extra, "needs_person", "the page still needs the person (" + names + ") after they had it", blockers, null);
+                    return fail(page, req, appId, extra, "needs_person", "the page still needs the person (" + names + ") after they had it", blockers, null, trace, started);
+                }
+                if (req.isolatedSession()) {
+                    // The person's browser has the other store: what they would do there never reaches this page.
+                    extra.addProperty("person", "not_shown");
+                    return fail(page, req, appId, extra, "needs_person", (blockers.isEmpty() ? "show: true" : "the page needs the person (" + names + ")")
+                            + ", but it runs in an isolated session, which is never shown to the person (their browser has the other store, so what"
+                            + " they did there would not reach this page)" + challengeNote(blockers, watch), blockers, null, trace, started);
                 }
                 if (!req.interactive && !showPending) {
-                    return fail(page, req, appId, extra, "needs_person", "the page needs the person: " + names + " (interactive: false)", blockers, null);
+                    return fail(page, req, appId, extra, "needs_person", "the page needs the person: " + names + " (interactive: false)"
+                            + challengeNote(blockers, watch), blockers, null, trace, started);
                 }
                 String shown = page.url();
                 if (shown == null || shown.isEmpty() || shown.startsWith("about:")) shown = req.url != null ? req.url : page.loadedUrl();
                 if (shown == null || person == null || !env.isForeground()) {
                     extra.addProperty("person", "not_shown");
                     return fail(page, req, appId, extra, "needs_person", "the page needs the person (" + names
-                            + ") and Relay could not show it (in the background, or no window)", blockers, null);
+                            + ") and Relay could not show it (in the background, or no window)", blockers, null, trace, started);
                 }
                 showPending = false;
                 personRounds++;
@@ -330,24 +572,26 @@ public final class NativeHelpers {
                 long personStarted = clock.elapsedMs();
                 String outcome = person.present(shown, appId, appName, reason, req.personTimeoutMs, cancel);
                 long personMs = clock.elapsedMs() - personStarted;
+                trace.personMs += personMs;
                 deadline[0] += personMs;
                 extra.addProperty("person", outcome != null ? outcome : "not_shown");
                 extra.addProperty("person_ms", personMs);
                 note("browse " + appId + ": the person " + (outcome != null ? outcome : "was not shown the page") + " after " + personMs + " ms");
                 if (outcome == null) {
                     return fail(page, req, appId, extra, "needs_person", "the page needs the person (" + names
-                            + ") and Relay could not show it (in the background, or no window)", blockers, null);
+                            + ") and Relay could not show it (in the background, or no window)", blockers, null, trace, started);
                 }
                 if (outcome.equals("stopped")) {
-                    return fail(page, req, appId, extra, "cancelled", "the person tapped Stop", blockers, null);
+                    return fail(page, req, appId, extra, "cancelled", "the person tapped Stop", blockers, null, trace, started);
                 }
                 if (outcome.equals("timeout")) {
-                    return fail(page, req, appId, extra, "needs_person", "the person did not finish within personTimeout", blockers, null);
+                    return fail(page, req, appId, extra, "needs_person", "the person did not finish within personTimeout", blockers, null, trace, started);
                 }
                 if (outcome.equals("cancelled") || cancel.isCancelled()) {
-                    return fail(page, req, appId, extra, "cancelled", "the app stopped waiting", null, null);
+                    return fail(page, req, appId, extra, "cancelled", "the app stopped waiting", null, null, trace, started);
                 }
                 // Load the address again: after a sign-in it shows what the app asked for.
+                watch.reset();
                 if (page.loadedUrl() != null) {
                     page.load(page.loadedUrl(), remaining(deadline));
                     page.settle(Math.min(SETTLE_MAX_MS, remaining(deadline)));
@@ -355,55 +599,103 @@ public final class NativeHelpers {
                 continue;
             }
             if (!satisfied) {
+                trace.phase = "wait";
                 int ticks = 0;
+                long waitStarted = clock.elapsedMs();
                 while (clock.elapsedMs() < deadline[0]) {
                     sleep(POLL_MS);
                     if (cancel.isCancelled() || page.isCrashed()) {
+                        trace.waitMs += clock.elapsedMs() - waitStarted;
                         continue outer;
                     }
                     if (page.check(req.waitFor, req.args, Math.min(5_000, remaining(deadline)))) {
                         satisfied = true;
+                        trace.waitMatched = true;
                         break;
                     }
                     if (page.isFrozen()) {
+                        trace.waitMs += clock.elapsedMs() - waitStarted;
                         continue outer;
                     }
                     ticks++;
+                    if (ticks % 4 == 0) {
+                        probe(page, watch);
+                        if (watch.persisted(clock.elapsedMs())) {
+                            trace.waitMs += clock.elapsedMs() - waitStarted;
+                            continue outer;
+                        }
+                    }
                     if (ticks % 6 == 0 && personRounds == 0 && !page.blockers().isEmpty()) {
+                        trace.waitMs += clock.elapsedMs() - waitStarted;
                         continue outer;
                     }
                 }
+                trace.waitMs += clock.elapsedMs() - waitStarted;
                 if (!satisfied) {
+                    trace.waitMatched = false;
+                    // A bot check still there as the wait ends is why: needs_person, not wait_timeout.
+                    Challenge c = probe(page, watch);
+                    if (c.present) {
+                        List<String> b = Challenge.union(page.blockers(), c.blockers());
+                        return fail(page, req, appId, extra, "needs_person", "the page shows a bot check on " + host(page.url())
+                                + " (" + c.why + ") and waitFor never matched within the timeout; Relay does not get past bot checks"
+                                + (req.interactive && !req.isolatedSession() ? "" : " (interactive: " + req.interactive + (req.isolatedSession() ? ", isolated session" : "") + ")"),
+                                b, null, trace, started);
+                    }
                     String what = req.waitFor.selector != null ? "no element matches " + req.waitFor.selector : "waitFor never returned a truthy value";
-                    return fail(page, req, appId, extra, "wait_timeout", what + " within the timeout", page.blockers(), null);
+                    return fail(page, req, appId, extra, "wait_timeout", what + " within the timeout", page.blockers(), null, trace, started);
                 }
             }
             break;
         }
 
+        trace.phase = "run";
+        t = clock.elapsedMs();
         HiddenPage.RunOutcome outcome = page.run(req.source, req.args, remaining(deadline));
-        long ms = clock.elapsedMs() - started;
-        extra.addProperty("ms", ms);
+        trace.runMs = clock.elapsedMs() - t;
         if (outcome.frozen) {
             slot.broken = true;
-            return fail(page, req, appId, extra, "timeout", "fn did not finish within the timeout and the page's JavaScript stopped answering; the page was closed", null, null);
+            return fail(page, req, appId, extra, "timeout", "fn did not finish within the timeout and the page's JavaScript stopped answering; the page was closed", null, null, trace, started);
         }
         if (outcome.valueJson == null) {
             JsonObject more = new JsonObject();
             if (outcome.stack != null && !outcome.stack.isEmpty()) more.addProperty("stack", outcome.stack);
-            return fail(page, req, appId, extra, outcome.error, outcome.message, null, more);
+            return fail(page, req, appId, extra, outcome.error, outcome.message, null, more, trace, started);
         }
         JsonObject meta = extra.deepCopy();
         meta.addProperty("ok", true);
-        meta.addProperty("url", orEmpty(page.url()));
-        meta.addProperty("title", orEmpty(page.title()));
-        meta.addProperty("status", page.status());
+        decorate(meta, page, req.url, req.session, trace, started, true);
         meta.addProperty("kept", req.keep != null);
         world(meta, req);
         count("browse.ok");
-        note("browse " + appId + " " + host(page.url()) + " → ok, " + outcome.valueJson.length() + " chars of JSON, " + ms + " ms"
+        note("browse " + appId + " " + host(page.url()) + " → ok, " + outcome.valueJson.length() + " chars of JSON, " + Util.num(meta, "ms", 0) + " ms"
                 + (extra.has("person") ? ", person " + Util.str(extra, "person") : ""));
         return new Answer(meta, outcome.valueJson, null);
+    }
+
+    private static String challengeNote(List<String> blockers, Challenge.Watch watch) {
+        if (!blockers.contains("challenge") || watch.last().why == null) return "";
+        return "; a bot check (" + watch.last().why + ") lasted " + (Challenge.PERSIST_MS / 1000) + " s or more, and Relay does not get past bot checks";
+    }
+
+    /**
+     * Every browse answer's common fields: {@code url} (the final address), {@code title}, {@code status} (the main
+     * document's HTTP status, 0 when unknown), {@code ms}, {@code session}; a failure also {@code phase} (load, settle,
+     * wait, run or person) and {@code waited_ms}.
+     */
+    private void decorate(JsonObject o, HiddenPage page, String requested, String session, Trace trace, long started, boolean ok) {
+        String url = page != null ? page.url() : null;
+        if (url == null || url.isEmpty() || url.startsWith("about:")) url = requested != null ? requested : page != null ? orEmpty(page.loadedUrl()) : "";
+        o.addProperty("url", url);
+        String title = page != null ? page.title() : null;
+        o.addProperty("title", title != null ? title : "");
+        o.addProperty("status", page != null ? page.status() : 0);
+        o.addProperty("ms", clock.elapsedMs() - started);
+        o.addProperty("session", session);
+        if (!ok) {
+            o.addProperty("phase", trace.phase);
+            o.addProperty("waited_ms", trace.waitMs);
+        }
     }
 
     /** §4.1: both worlds run in the page world on Android; the answer says what really happened. */
@@ -415,13 +707,13 @@ public final class NativeHelpers {
         }
     }
 
-    private Answer fail(HiddenPage page, BrowseRequest req, String appId, JsonObject extra, String code, String message, List<String> blockers, JsonObject more) {
+    private Answer fail(HiddenPage page, BrowseRequest req, String appId, JsonObject extra, String code, String message, List<String> blockers,
+                        JsonObject more, Trace trace, long started) {
         JsonObject o = extra.deepCopy();
         o.addProperty("ok", false);
         o.addProperty("error", code);
         o.addProperty("message", message);
-        String url = page.url();
-        o.addProperty("url", url != null && !url.isEmpty() && !url.startsWith("about:") ? url : req.url != null ? req.url : orEmpty(page.loadedUrl()));
+        decorate(o, page, req.url, req.session, trace, started, false);
         if (blockers != null) {
             JsonArray b = new JsonArray();
             for (String s : blockers) b.add(s);

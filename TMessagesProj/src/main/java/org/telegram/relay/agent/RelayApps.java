@@ -177,6 +177,8 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 return !ApplicationLoader.mainInterfacePaused;
             }
         }, RelayPersonPage.forAccount(owner), clock, String.valueOf(owner.account));
+        // app_log: every app's helper outcomes and relay.log lines, in its own folder (relay-apps/<account>/<app>/native-log.json).
+        this.appNative.helpers.setActivityLog(new org.relaychat.agent.helpers.ActivityLog(cache.files, cache.dir));
         this.widgets = new org.relaychat.agent.android.apps.WidgetHost(new org.relaychat.agent.android.apps.WidgetHost.Environment() {
             @Override
             public android.content.Context context() {
@@ -471,6 +473,8 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
 
     @Override
     public void widgetForgotten(final String app, final String widget) {
+        // The whole app (its folder, with native-log.json, goes with AppCache.forget): its activity log too.
+        if (widget == null) appNative.helpers.activityLog().forget(app);
         RelayMain.post(new Runnable() {
             @Override
             public void run() {
@@ -957,6 +961,10 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     /** {@code widget_snapshot} with {@code face} (relevance SPEC.md §8): that face's relay.widget.relevance, evaluated now. */
     @Override
     public AgentHost.Snapshot widgetSnapshot(String appId, String widget, String size, boolean[] darks, String face, long timeoutMs) {
+        return widgetSnapshotOf(appId, widget, size, darks, face, timeoutMs, 0);
+    }
+
+    private AgentHost.Snapshot widgetSnapshotOf(String appId, String widget, String size, boolean[] darks, String face, long timeoutMs, long browseWaitMs) {
         JsonObject faceRelevance = null;
         if (face != null) {
             if (widget == null || widget.isEmpty()) return AgentHost.Snapshot.refused("bad_args", "face needs widget");
@@ -987,7 +995,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 if (wanted != null && !spec.sizes.contains(wanted)) {
                     return AgentHost.Snapshot.refused("bad_args", "widget " + spec.id + " does not have size " + wanted.wire);
                 }
-                org.relaychat.agent.android.apps.WidgetHost.Shot shot = widgets.snapshotWidget(appId, spec, chosen, theme, timeoutMs, faceRelevance);
+                org.relaychat.agent.android.apps.WidgetHost.Shot shot = widgets.snapshotWidget(appId, spec, chosen, theme, timeoutMs, faceRelevance, browseWaitMs);
                 shot.report.addProperty("shown_in_tab", placed.containsKey(spec.id));
                 if (placed.containsKey(spec.id)) shot.report.addProperty("placed_size", placed.get(spec.id).wire);
                 reports.add(shot.report);
@@ -1052,12 +1060,54 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
 
     @Override
     public AgentHost.Snapshot appSnapshot(String appId, String path, boolean[] darks, boolean full, long timeoutMs) {
+        return appSnapshot(appId, path, darks, full, timeoutMs, 0);
+    }
+
+    // MARK: The hidden tab's debugging (app_log, app_browse_debug, snapshots with browse: true)
+
+    @Override
+    public org.relaychat.agent.helpers.ActivityLog activityLog() {
+        return appNative.helpers.activityLog();
+    }
+
+    @Override
+    public java.util.List<String> appsOf(String botUserId) {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        if (botUserId == null) return out;
+        for (AppSummary a : sync.apps()) if (botUserId.equals(a.botUserId)) out.add(a.id);
+        return out;
+    }
+
+    @Override
+    public org.relaychat.agent.helpers.NativeHelpers.DebugRun browseDebug(String appId, org.relaychat.agent.helpers.BrowseDebug.Request request,
+                                                                          org.relaychat.agent.agentcalls.AgentCalls.Cancel cancel) {
+        return appNative.debugBrowse(appId, request, cancel);
+    }
+
+    /** The snapshot's activity-log entries ({@code native}), made since {@code sinceWall} by the snapshot's pages. */
+    private void addNative(AgentHost.Snapshot shot, String appId, long sinceWall) {
+        if (shot == null) return;
+        shot.report.add("native", org.relaychat.agent.helpers.ActivityLog.json(
+                appNative.helpers.activityLog().since(appId, sinceWall, org.relaychat.agent.helpers.NativeHelpers.ORIGIN_SNAPSHOT)));
+    }
+
+    @Override
+    public AgentHost.Snapshot widgetSnapshot(String appId, String widget, String size, boolean[] darks, String face, long timeoutMs, long browseWaitMs) {
+        long since = System.currentTimeMillis();
+        AgentHost.Snapshot shot = widgetSnapshotOf(appId, widget, size, darks, face, timeoutMs, browseWaitMs);
+        if (browseWaitMs > 0) addNative(shot, appId, since);
+        return shot;
+    }
+
+    @Override
+    public AgentHost.Snapshot appSnapshot(String appId, String path, boolean[] darks, boolean full, long timeoutMs, long browseWaitMs) {
+        long since = System.currentTimeMillis();
         if (sync.headSnapshot(appId) == null) return AgentHost.Snapshot.refused("version_not_cached", "the device has no version of " + appId + " yet");
         java.util.List<java.util.List<org.relaychat.agent.android.apps.WidgetHost.Shot>> columns = new java.util.ArrayList<java.util.List<org.relaychat.agent.android.apps.WidgetHost.Shot>>();
         JsonObject page = null;
         JsonArray errors = new JsonArray();
         for (boolean dark : darks) {
-            org.relaychat.agent.android.apps.WidgetHost.Shot shot = widgets.snapshotPage(appId, path, dark, full, timeoutMs);
+            org.relaychat.agent.android.apps.WidgetHost.Shot shot = widgets.snapshotPage(appId, path, dark, full, timeoutMs, browseWaitMs);
             if (page == null) page = shot.report;
             if (shot.report.has("errors")) for (com.google.gson.JsonElement e : shot.report.getAsJsonArray("errors")) if (!errors.contains(e)) errors.add(e);
             java.util.List<org.relaychat.agent.android.apps.WidgetHost.Shot> cells = new java.util.ArrayList<org.relaychat.agent.android.apps.WidgetHost.Shot>();
@@ -1074,7 +1124,9 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         JsonObject report = new JsonObject();
         report.add("page", page);
         if (page != null && page.has("title")) report.addProperty("title", page.get("title").getAsString());
-        return new AgentHost.Snapshot(png, px[0], px[1], report);
+        AgentHost.Snapshot shot = new AgentHost.Snapshot(png, px[0], px[1], report);
+        if (browseWaitMs > 0) addNative(shot, appId, since);
+        return shot;
     }
 
     @Override

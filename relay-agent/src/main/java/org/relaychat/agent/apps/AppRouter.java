@@ -32,7 +32,7 @@ import java.util.Set;
 public final class AppRouter {
     public static final String HOST_SUFFIX = ".relayapp.invalid";
     public static final Set<String> NATIVE_PATHS = Collections.unmodifiableSet(new HashSet<String>(Arrays.asList(
-            "/__relay/fetch", "/__relay/browse", "/__relay/browse/close", "/__relay/agent")));
+            "/__relay/fetch", "/__relay/browse", "/__relay/browse/close", "/__relay/agent", "/__relay/log")));
 
     /** What the router reads of the account's apps ({@link AppSync} implements it through {@link #source}). */
     public interface Source {

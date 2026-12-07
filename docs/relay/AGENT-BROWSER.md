@@ -495,8 +495,10 @@ cannot use iOS's `POST /__relay/*` to the scheme handler.
 
 ### 4.6 Hidden pages for `relay.browse` (D6)
 
-- A WebView on the browser's default profile, with the browser's UA, sized to the window, inside a 1 px holder
-  (`FrameLayout`, alpha 0.01, `IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS`, no touches).
+- A WebView on the browser's default profile (`session: 'shared'`, the default), or on a throwaway profile of its own
+  (`session: 'isolated'`, see "Hidden tab sessions and debugging" at the end), with the browser's UA, sized to the
+  window, inside a 1 px holder (`FrameLayout`, alpha 0.01, `IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS`, no
+  touches).
 - The holder is attached to `LaunchActivity`'s content root (`Screens.windowContainer()`, the analogue of iOS's
   `mainWindow.hostView.containerView`), so the page is in the real view hierarchy.
 - Media never autoplays, other-app links are cancelled, and a new window opens in the same page.
@@ -3267,3 +3269,93 @@ Plan and Fable's decisions: iOS `docs/relay-apps-drawer.md`; the owner's mock `~
   the fixture's `search_min_apps`; relevance-hidden ones do not count) and filters apps only.
 - Device (emulator-5554, 2026-12-06): nav smoke 43/45 (step 2's Activity counts flaky; 10/10 alone), step 7 with
   `--seed-apps 10` 15/15; GIFs in `~/relay-builds/nav-shots/drawer-android`, QA stills in `~/relay-builds/nav-shots/qa-android`.
+
+## 25. Hidden tab sessions and debugging (2026-12-07)
+
+Branch `relay-hidden-tab-session` (from `relay-agent-browser`). The incident: the Ozon "Ёлка" price widget's
+`relay.browse(url, readOffer, {interactive: false, waitFor: readOffer, timeout: 20000})` ended `wait_timeout` with no
+blockers. The hidden page loaded Ozon's real product page (200, its JS check passed), but the app's parser knew only the
+desktop price widgets, and the error carried no title or status, so nobody could tell. The contract below is shared
+with iOS (names identical); this is the Android side.
+
+**Sessions.** Relay's browser (`BotWebViewContainer.MyWebView` / `RelayAgentWebView`) never calls `setProfile`, so it is
+on WebView's default profile and `CookieManager.getInstance()`; so are hidden pages (`HiddenWebPage`, no `setProfile`)
+and `relay.fetch`'s jar (`AppNative`'s `BrowserCookies` over `CookieManager.getInstance()`). App pages are on
+`relay-apps-<account>` (§4.3) and see none of it.
+
+- `relay.browse(url, fn, {session})`: `'shared'` (default: the person's in-app browser session, its cookies, storage and
+  sign-ins, for every website) or `'isolated'` (a clean, separate, throwaway store; nothing read from or written to the
+  person's session). The descriptor's `session`; any other value is `bad_args`.
+- Isolated on Android: `WebViewFeature.MULTI_PROFILE` (`session_unsupported` without it, the WebView's version in the
+  message; never a silent fallback). WebView never deletes a profile that was loaded in the running process (measured on
+  WebView 147: `deleteProfile` still threw "in use" 44 s after the page's WebView was destroyed), so a profile per page
+  would leave a browser context behind for every call. Isolated pages therefore use a pool, `relay-hidden-0..3` (at
+  most 4 hidden pages at once): one is reserved per page, wiped before the page starts (the helper thread waits; a
+  profile not wiped in 10 s gives no page) and after it closes (`WebStorageCompat.deleteBrowsingData`: cookies, storage,
+  cache; where WebView lacks `DELETE_BROWSING_DATA`, cookies and web storage, and the page clears its cache), set with
+  `WebViewCompat.setProfile` before anything else is done with the WebView, with its own `CookieManager`. Every
+  `relay-hidden-*` profile is deleted when the next process makes its first isolated page.
+- A kept page (`opts.keep`) is matched by key **and** session. An isolated page is never shown to the person (their
+  browser has the other store): blockers (and `show: true`) answer `needs_person`, saying so.
+- `relay.fetch(url, {session: 'isolated'})` is `credentials: 'omit'`.
+
+**Every browse answer** carries `url` (final), `title`, `status` (the document's `performance` navigation entry
+`responseStatus`, else the last main-frame HTTP error, else 200 after a load that did not fail; 0 unknown), `ms`,
+`session`; a failure also `phase` (`load`, `settle`, `wait`, `run`, `person`) and `waited_ms`. `RelayBrowseError` has
+`title`, `status`, `phase`, `session`, `waitedMs`, `ms`.
+
+**The `challenge` blocker** (`Challenge`): a probe in the hidden page (once a second while waiting) reads the status, the
+amount of visible text, the title and the first 3,000 characters, and visible captcha frames or widgets (reCAPTCHA,
+hCaptcha, Turnstile, SmartCaptcha; an invisible v3 frame does not count). A challenge is 403/429/503 with under 3,000
+characters of text, or the wording ("just a moment", "checking your browser", "verify you are human", "are you a robot",
+"доступ ограничен", "подтвердите, что вы не робот", "antibot"), or a captcha (then also `captcha`). It counts once it
+has lasted 6 s while waiting, or is there when `waitFor` times out: `needs_person` with `challenge` instead of
+`wait_timeout`. With `interactive: true` the person gets it once ("Complete the check on <host> so <app> can read the
+page."). Relay never tries to get past one.
+
+**`relay.log(...args)`**: one line in the app's activity log (`{level, text}`; strings as they are, the rest JSON, joined
+with spaces, 500 characters); `relay.log.debug/info/warn/error(...)` set the level. Answers `{ok: true}`, also in a
+snapshot. On Android it goes over the bridge (`op: 'log'`; `/__relay/log` is in `AppRouter.NATIVE_PATHS`), as fetch and
+browse do (§4.4: no POST bodies in `shouldInterceptRequest`).
+
+**The activity log** (`ActivityLog`, iOS `RelayAppActivityLog`): every `relay.fetch` / `relay.browse` outcome and every
+`relay.log` line, the last 50 per app, in `relay-apps/<account>/<app>/native-log.json` (deleted with the app). An entry:
+`{at, kind: fetch|browse|log, origin: app|widget|snapshot|debug, url (scheme://host/path), status, code ('ok', the error
+code, or http_<status> for a fetch outside 200–399), ms, blockers?, title? (≤ 80), message? (≤ 200), session?, text?
+(≤ 500), level?}`. Never a cookie, a token, a query string or a header.
+
+**Device commands** (claimed at once like the snapshots, `AgentSession.SNAPSHOTS`; the claim's `features` gain
+`app_browse_debug`, `app_log` and `snapshot_browse`, which server plugin 0.16.3 gates them on):
+
+- `app_log {app, last? (20, at most 50), clear?}` → `{app, entries (oldest first), count}`. Only the app's own bot.
+- `app_browse_debug {app?, url, wait_for?, fn?, session? ('shared'), interactive? (false), timeout_ms? (30000,
+  1000..120000), screenshot? (true)}` runs a hidden-tab browse now, as the app would (`NativeHelpers.debugBrowse`), and
+  answers ok with `report: {outcome, message, url, status, title, blockers, session, timings: {load_ms, settle_ms,
+  wait_ms, run_ms, total_ms}, wait_for_matched, value? (≤ 4000), text (≤ 2000), console (≤ 50, console.* and uncaught
+  errors from `onConsoleMessage`), cookies: {host, before: {count, names}, after: {count, names}}, user_agent}` and a JPEG
+  of the page. `wait_for` is a waitFor function when it starts with `function`, `async`, `(` or `ident =>`, else a CSS
+  selector. With `app`: its own bot only, and the run goes into its log (origin `debug`); without: the bot must have an
+  app on the device (`not_allowed`).
+- `app_snapshot` / `widget_snapshot` take `browse: true` (`browse_wait_ms`, 25 s, at most 60 s): `relay.browse` runs in
+  the snapshot page (forced `interactive: false`, never shown), the capture waits until the page's helper calls in
+  flight have finished (and 800 ms passed without a new one) or the wait ends, and the report gets `native` (the
+  snapshot's log entries) plus `browse_wait_ms`, `native_calls`, `native_in_flight`. Without it, `relay.browse` still
+  answers `snapshot`.
+
+**Tests:** `HiddenTabTest` (helpers: sessions, kept pages, session_unsupported, fetch isolated, challenge detection and
+timing, answer fields, the log, the debug run and report) and `HiddenTabVerbsTest` (the session's commands).
+
+
+**Device (2026-12-07, Pixel_8_API_35 on mbp-128, Android 15, WebView 147.0.7727.55, mmdev plugin 0.16.3,
+`Tools/relay-hidden-tab/hidden_tab_e2e.py` as `hiddentab-android`):** 21/21 checks pass (the first run's one failure was
+the script reading the debug remote's `js` answer wrongly). A cookie set in the person's visible in-app browser is sent
+by a shared hidden-tab browse and by `relay.fetch`, and not by `session: 'isolated'`. A kept isolated page keeps its own
+cookie, and a shared call with the same key does not get that page. A later isolated page starts clean.
+`session: 'private'` answers `bad_args`. A 403 "Just a moment..." page answers `needs_person [challenge]` after 7.1 s
+(waited 6.1 s; timeout 20 s). `wait_timeout` carries title, status and phase. `app_log` gives 15 entries with no cookie
+value. `app_browse_debug` shared took 568 ms (load 90, settle 452) with the cookie name and the value. Isolated on the
+challenge page it answered `needs_person` in 6.7 s with console lines and no cookies. `app_snapshot browse: true` gives
+`native` with the snapshot's log and browse entries, and the page text shows the browse's value; without `browse` the
+page's `relay.browse` answers `snapshot`. Afterwards only `relay-hidden-0` is in the profile list. The real Ozon product
+page from the emulator (the iOS lead's command on this device): a persistent 403 bot check ("status 403 with little
+text") → `needs_person [challenge]` in 8.4 s.

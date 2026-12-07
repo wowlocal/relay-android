@@ -119,7 +119,7 @@ public final class AgentSession implements PluginEvents.Listener {
     static final Set<String> BACKGROUND = new HashSet<String>(Arrays.asList("page_text", "app_report"));
     /** Offscreen snapshots (docs/relay-widget-snapshot.md): claimed at once, no task page, no queue, nothing shown. */
     static final Set<String> SNAPSHOTS = new HashSet<String>(Arrays.asList("widget_snapshot", "app_snapshot", "chat_widget_snapshot",
-            "relevance_explain", "relevance_snapshot"));
+            "relevance_explain", "relevance_snapshot", "app_log", "app_browse_debug"));
 
     public static final String CONSENT_DETAIL = "It will open pages, read them and tap and type on them in Relay's browser. Its page reads leave out what you type into password fields. You can take the page over or stop it at any time.";
 
@@ -961,8 +961,9 @@ public final class AgentSession implements PluginEvents.Listener {
      */
     AgentResult runSnapshot(AgentCommand command) {
         long started = clock.elapsedMs();
-        if (command.action.startsWith("relevance_")) {
-            AgentResult r = relevanceResult(command);
+        if (command.action.startsWith("relevance_") || command.action.equals("app_log") || command.action.equals("app_browse_debug")) {
+            AgentResult r = command.action.equals("app_log") ? appLogResult(command)
+                    : command.action.equals("app_browse_debug") ? browseDebugResult(command) : relevanceResult(command);
             if (!r.extra.has("total_ms")) r.extra.addProperty("total_ms", clock.elapsedMs() - started);
             return r;
         }
@@ -984,16 +985,16 @@ public final class AgentSession implements PluginEvents.Listener {
         if (appId.isEmpty()) return AgentResult.failure("bad_args", command.action + " needs app (the app id)");
         AgentHost.Apps a = apps;
         if (a == null) return AgentResult.failure("unsupported", "this Relay has no bot apps");
-        if (a.botOf(appId) == null) a.pull(command.action + " " + appId);
-        String bot = a.botOf(appId);
-        if (bot == null) return AgentResult.failure("app_not_found", "the device has no app " + appId + " (deleted, or not this person's)");
-        if (!bot.equals(command.botUserId)) return AgentResult.failure("not_your_app", appId + " was made by another bot");
+        AgentResult refused = ownApp(a, command, appId);
+        if (refused != null) return refused;
         String version = command.string("version");
         if (version != null && !version.isEmpty()) a.ensureVersion(appId, version);
         String cached = a.cachedVersion(appId);
         if (cached == null || cached.isEmpty()) return AgentResult.failure("version_not_cached", "the device has no version of " + appId + " yet");
         boolean[] darks = snapshotThemes(command.string("theme"));
         if (darks == null) return AgentResult.failure("bad_args", "theme is light, dark or both");
+        long browseWaitMs = snapshotBrowseWaitMs(command);
+        if (browseWaitMs < 0) return AgentResult.failure("bad_args", "browse_wait_ms is a number of milliseconds (at most " + SNAPSHOT_BROWSE_MAX_MS + ")");
         AgentHost.Snapshot shot;
         if (command.action.equals("app_snapshot")) {
             if (!a.hasPage(appId)) return AgentResult.failure("no_page", appId + " is a widget-only app (relay.json page: false): widget_snapshot shows its widgets");
@@ -1001,13 +1002,15 @@ public final class AgentSession implements PluginEvents.Listener {
             if (path == null || path.isEmpty()) path = "/";
             if (!path.startsWith("/")) path = "/" + path;
             Boolean full = command.bool("full");
-            shot = a.appSnapshot(appId, path, darks, full != null && full, 8_000);
+            shot = a.appSnapshot(appId, path, darks, full != null && full, 8_000, browseWaitMs);
         } else {
             String size = command.string("size");
             if (size != null && !size.isEmpty() && !size.matches("[sml]")) return AgentResult.failure("bad_args", "size is s, m or l");
             String face = command.string("face");
             if (face != null && face.isEmpty()) face = null;
-            shot = a.widgetSnapshot(appId, command.string("widget"), size == null || size.isEmpty() ? null : size, darks, face, 5_000);
+            shot = browseWaitMs > 0
+                    ? a.widgetSnapshot(appId, command.string("widget"), size == null || size.isEmpty() ? null : size, darks, face, 5_000, browseWaitMs)
+                    : a.widgetSnapshot(appId, command.string("widget"), size == null || size.isEmpty() ? null : size, darks, face, 5_000);
             if (shot != null && face != null && !shot.report.has("error")) shot.report.addProperty("face", face);
         }
         if (shot == null) return AgentResult.failure("unsupported", "this Relay cannot render " + command.action);
@@ -1038,6 +1041,106 @@ public final class AgentSession implements PluginEvents.Listener {
         result.extra.addProperty("app", appId);
         result.extra.addProperty("version", cached);
         return result;
+    }
+
+    static final long SNAPSHOT_BROWSE_DEFAULT_MS = 25_000;
+    static final long SNAPSHOT_BROWSE_MAX_MS = 60_000;
+
+    /**
+     * A snapshot's {@code browse: true}: how long the capture waits for the page's relay.browse / relay.fetch calls
+     * ({@code browse_wait_ms}, default 25 s, at most 60 s); 0 without {@code browse} (relay.browse answers
+     * {@code snapshot}); -1 for a bad value.
+     */
+    static long snapshotBrowseWaitMs(AgentCommand command) {
+        Boolean browse = command.bool("browse");
+        if (browse == null || !browse) return 0;
+        if (command.args == null || !command.args.has("browse_wait_ms") || command.args.get("browse_wait_ms").isJsonNull()) return SNAPSHOT_BROWSE_DEFAULT_MS;
+        Integer ms = command.integer("browse_wait_ms");
+        if (ms == null || ms < 0) return -1;
+        return Math.max(1_000, Math.min(SNAPSHOT_BROWSE_MAX_MS, ms));
+    }
+
+    /** Only the app's own bot (as the snapshots): null when {@code command}'s bot made {@code appId}, else the refusal. */
+    private AgentResult ownApp(AgentHost.Apps a, AgentCommand command, String appId) {
+        if (a.botOf(appId) == null) a.pull(command.action + " " + appId);
+        String bot = a.botOf(appId);
+        if (bot == null) return AgentResult.failure("app_not_found", "the device has no app " + appId + " (deleted, or not this person's)");
+        if (!bot.equals(command.botUserId)) return AgentResult.failure("not_your_app", appId + " was made by another bot");
+        return null;
+    }
+
+    static final int APP_LOG_DEFAULT = 20;
+
+    /**
+     * {@code app_log {app, last?, clear?}}: the app's activity log on this device (its relay.fetch / relay.browse
+     * outcomes and relay.log lines, oldest first; {@code last} default 20, at most 50), then cleared when asked. Only the
+     * app's own bot. A lane thread.
+     */
+    AgentResult appLogResult(AgentCommand command) {
+        String raw = command.string("app");
+        String appId = raw != null ? raw.trim().toLowerCase(java.util.Locale.ROOT) : "";
+        if (appId.isEmpty()) return AgentResult.failure("bad_args", "app_log needs app (the app id)");
+        int last = APP_LOG_DEFAULT;
+        if (command.args != null && command.args.has("last") && !command.args.get("last").isJsonNull()) {
+            Integer n = command.integer("last");
+            if (n == null) return AgentResult.failure("bad_args", "last is a number of entries (1.." + org.relaychat.agent.helpers.ActivityLog.LIMIT + ")");
+            last = Math.max(1, Math.min(org.relaychat.agent.helpers.ActivityLog.LIMIT, n));
+        }
+        Boolean clear = command.bool("clear");
+        AgentHost.Apps a = apps;
+        if (a == null) return AgentResult.failure("unsupported", "this Relay has no bot apps");
+        AgentResult refused = ownApp(a, command, appId);
+        if (refused != null) return refused;
+        org.relaychat.agent.helpers.ActivityLog log = a.activityLog();
+        if (log == null) return AgentResult.failure("unsupported", "this Relay keeps no activity log for apps");
+        List<org.relaychat.agent.helpers.ActivityLog.Entry> entries = log.entries(appId, last);
+        if (clear != null && clear) log.clear(appId);
+        AgentResult r = AgentResult.ok(entries.size() + " entr" + (entries.size() == 1 ? "y" : "ies") + " of " + appId + "'s activity log on this device"
+                + (clear != null && clear ? " (then cleared)" : ""));
+        r.extra.addProperty("app", appId);
+        r.extra.add("entries", org.relaychat.agent.helpers.ActivityLog.json(entries));
+        r.extra.addProperty("count", entries.size());
+        return r;
+    }
+
+    /**
+     * {@code app_browse_debug {app?, url, wait_for?, fn?, session?, interactive?, timeout_ms?, screenshot?}}: a hidden-tab
+     * browse run now, as the app would, with its report and a JPEG of the page. With {@code app}: only its own bot, and
+     * the run goes into its activity log (origin {@code debug}); without: the bot must have an app on this device. A
+     * lane thread.
+     */
+    AgentResult browseDebugResult(final AgentCommand command) {
+        org.relaychat.agent.helpers.BrowseDebug.Parsed parsed = org.relaychat.agent.helpers.BrowseDebug.parse(command.args);
+        if (parsed.request == null) return AgentResult.failure(parsed.error, parsed.message);
+        org.relaychat.agent.helpers.BrowseDebug.Request req = parsed.request;
+        AgentHost.Apps a = apps;
+        if (a == null) return AgentResult.failure("unsupported", "this Relay has no bot apps");
+        if (req.app != null) {
+            AgentResult refused = ownApp(a, command, req.app);
+            if (refused != null) return refused;
+        } else if (a.appsOf(command.botUserId).isEmpty()) {
+            a.pull(command.action);
+            if (a.appsOf(command.botUserId).isEmpty()) {
+                return AgentResult.failure("not_allowed", "app_browse_debug runs for a bot that has an app on this device, and this bot has none here");
+            }
+        }
+        org.relaychat.agent.helpers.NativeHelpers.DebugRun run = a.browseDebug(req.app, req, new org.relaychat.agent.agentcalls.AgentCalls.Cancel() {
+            @Override
+            public boolean isCancelled() {
+                return stopped;
+            }
+        });
+        if (run == null) return AgentResult.failure("unsupported", "this Relay cannot run a hidden-tab browse");
+        String outcome = run.report.has("outcome") ? run.report.get("outcome").getAsString() : "";
+        AgentResult r = AgentResult.ok("ran a hidden-tab browse of " + req.url.replaceAll("[?#].*$", "") + " on this device (" + req.session + " session): " + outcome
+                + (run.report.has("message") && !"ok".equals(outcome) ? " — " + run.report.get("message").getAsString() : ""));
+        if (req.app != null) r.extra.addProperty("app", req.app);
+        r.extra.add("report", run.report);
+        if (run.jpeg != null) {
+            r.imageJpeg = run.jpeg;
+            r.imageMime = "image/jpeg";
+        }
+        return r;
     }
 
     /**
@@ -1188,6 +1291,10 @@ public final class AgentSession implements PluginEvents.Listener {
         JsonArray features = body.has("features") ? body.getAsJsonArray("features") : new JsonArray();
         features.add("widget_snapshot");
         features.add("app_snapshot");
+        // The hidden tab's debugging (docs/relay/AGENT-BROWSER.md "Hidden tab sessions and debugging").
+        features.add("app_browse_debug");
+        features.add("app_log");
+        features.add("snapshot_browse");
         AgentHost.Apps host = apps;
         if (host != null && host.supportsRelevance()) {
             // The relevance engine's verification commands (relevance SPEC.md §8).
