@@ -366,6 +366,7 @@ public final class AgentSession implements PluginEvents.Listener {
             if (now - it.next().getValue().at > timing.evictedMemoryMs) it.remove();
         }
         updatePresence();
+        checkAllowedBots();
     }
 
     /** Logged out or the account's live path stopped: nothing more is claimed or posted. */
@@ -720,6 +721,8 @@ public final class AgentSession implements PluginEvents.Listener {
      */
     private void releaseBotIfIdle(String bot, Task except) {
         if (bot == null) return;
+        // Cloud hand-off (finding 6): Allow lasts while any page of the bot lives, here or in the cloud.
+        if (botInCloud(bot)) return;
         for (Task t : tasks.values()) {
             if (t == except || !bot.equals(t.botKey)) continue;
             if (t.hasLivePage() || t.running != null || !t.queue.isEmpty() || t.reserved) return;
@@ -898,6 +901,15 @@ public final class AgentSession implements PluginEvents.Listener {
             c = c.withTask("", c.taskTitle);
         }
         final AgentCommand command = c;
+        Task fenced = tasks.get(command.taskKey());
+        if (fenced != null && fenced.cloudFenced) {
+            // Committed to the cloud (docs relay-cloud-handoff.md): the plugin holds and re-targets its commands. Kept
+            // until the commit is answered: a refused or failed commit claims them then (else they end no_ack).
+            store.forgetSeen(command.id);
+            if (fenced.cloudSkipped.size() < 50) fenced.cloudSkipped.add(command);
+            note("not claimed (committed to the cloud): " + command);
+            return;
+        }
         if (!app.isSelectedAccount()) {
             note("not claimed (another account shown): " + command);
             return;
@@ -1197,6 +1209,17 @@ public final class AgentSession implements PluginEvents.Listener {
                     return object.get("remaining_ms").getAsLong();
                 }
                 if (response.status < 500) {
+                    if (response.status == 409 && object.has("error") && org.relaychat.agent.cloud.CloudWire.ROUTED_ELSEWHERE.equals(object.get("error").getAsString())) {
+                        // Cloud hand-off (plugin 0.16.0): the site is held elsewhere; the same id comes again when the
+                        // route returns to the phone, so only claimed ids count as seen.
+                        final String again = command.id;
+                        post(new Runnable() {
+                            @Override
+                            public void run() {
+                                store.forgetSeen(again);
+                            }
+                        });
+                    }
                     final String why = "claim " + shortId(command.id) + ": " + response.status + " " + (object.has("error") ? object.get("error").getAsString() : "");
                     post(new Runnable() {
                         @Override
@@ -1780,6 +1803,7 @@ public final class AgentSession implements PluginEvents.Listener {
      * stack and its count, the list). A task page the session drops shows "✓ <bot> finished" once when it was the last.
      */
     private void updatePresence() {
+        checkAllowedBots();
         List<AgentHost.Presence> all = new ArrayList<AgentHost.Presence>();
         Task frontTask = null;
         for (Task t : tasks.values()) {
@@ -1787,11 +1811,13 @@ public final class AgentSession implements PluginEvents.Listener {
             if (p == null) continue;
             all.add(p);
         }
+        addCloudPresence(all);
         AgentHost.Presence next = null;
         if (!all.isEmpty()) {
             frontTask = front();
             AgentHost.Presence head = null;
-            if (frontTask != null) for (AgentHost.Presence p : all) if (p.key.equals(frontTask.key)) head = p;
+            if (frontTask != null) for (AgentHost.Presence p : all) if (p.key.equals(frontTask.key) && !p.cloud) head = p;
+            if (head == null) for (AgentHost.Presence p : all) if (!p.cloud) head = p;
             if (head == null) head = all.get(all.size() - 1);
             List<AgentHost.Presence> ordered = new ArrayList<AgentHost.Presence>();
             ordered.add(head);
@@ -2632,6 +2658,596 @@ public final class AgentSession implements PluginEvents.Listener {
     }
 
 
+    // MARK: Cloud hand-off (docs relay-cloud-handoff.md in the iOS repo, "The task on the phone while its page is in the cloud")
+
+    /** The person's tasks the cloud holds, from the routes the host keeps (Relay: {@code RelayCloudHandoff}). */
+    public interface CloudTasks {
+        List<org.relaychat.agent.cloud.CloudRoutes.RemoteTask> remoteTasks();
+    }
+
+    private volatile CloudTasks cloudTasks;
+    /** Task keys brought back from the cloud: they go on (as they did there) whatever their bot's permission now. */
+    private final Set<String> cloudContinue = new HashSet<String>();
+    /** Bots that had a task in the cloud at the last route change (their permission is re-checked when it ends). */
+    private final Set<String> cloudBots = new HashSet<String>();
+
+    public void setCloudTasks(CloudTasks c) {
+        cloudTasks = c;
+        cloudChanged();
+    }
+
+    private List<org.relaychat.agent.cloud.CloudRoutes.RemoteTask> remoteTasksNow() {
+        CloudTasks c = cloudTasks;
+        try {
+            return c != null ? c.remoteTasks() : new ArrayList<org.relaychat.agent.cloud.CloudRoutes.RemoteTask>();
+        } catch (RuntimeException e) {
+            return new ArrayList<org.relaychat.agent.cloud.CloudRoutes.RemoteTask>();
+        }
+    }
+
+    private boolean botInCloud(String bot) {
+        for (org.relaychat.agent.cloud.CloudRoutes.RemoteTask t : remoteTasksNow()) if (t.bot.equals(bot)) return true;
+        return false;
+    }
+
+    /**
+     * The routes changed (any thread): the pill and the list follow, and a remote task counts as a live page for its
+     * bot's permission (finding 6), also after a relaunch rebuilt it from the routes, unless the person stopped the bot.
+     */
+    public void cloudChanged() {
+        post(new Runnable() {
+            @Override
+            public void run() {
+                Set<String> now = new HashSet<String>();
+                for (org.relaychat.agent.cloud.CloudRoutes.RemoteTask t : remoteTasksNow()) now.add(t.bot);
+                // Never re-allow a bot because the plugin reports a remote task of it (the consent model): its tasks go on
+                // (continue_tasks), new ones ask. A bot already allowed keeps the permission while a task of it is away.
+                for (String bot : new ArrayList<String>(cloudBots)) {
+                    if (!now.contains(bot)) releaseBotIfIdle(bot, null);
+                }
+                cloudBots.clear();
+                cloudBots.addAll(now);
+                updatePresence();
+            }
+        });
+    }
+
+    /** {@code GET /v2/cloud/routes}'s {@code ask_next}, and a remote task's Stop: the bot asks again before any new page. */
+    public void cloudAskNext(final List<String> bots) {
+        post(new Runnable() {
+            @Override
+            public void run() {
+                for (String bot : bots) {
+                    if (askAgain.add(bot)) note("ask next time: " + prefix(bot, 8) + " (stopped in the cloud)");
+                }
+            }
+        });
+    }
+
+    /** Session thread: the remote tasks' rows (a task brought back here already has its own row). */
+    private void addCloudPresence(List<AgentHost.Presence> all) {
+        for (org.relaychat.agent.cloud.CloudRoutes.RemoteTask t : remoteTasksNow()) {
+            Task local = tasks.get(t.key);
+            if (local != null && local.hasLivePage()) continue;
+            boolean needs = t.handover != null;
+            String message = needs ? (t.handover.message != null && !t.handover.message.isEmpty() ? AgentText.clean(t.handover.message, 200) : "Needs you") : null;
+            boolean forgettable = permissions != null && permissions.alwaysAllowed.contains(t.bot);
+            AgentHost.Presence p = new AgentHost.Presence(needs ? "attention" : "idle", AgentText.clean(t.botName == null || t.botName.isEmpty() ? "Agent" : t.botName, 60),
+                    t.site, "in the cloud", message, false, false, forgettable, null);
+            p.key = t.key;
+            p.title = t.title != null ? t.title : "";
+            p.cloud = true;
+            all.add(p);
+        }
+    }
+
+    /** What the session knows of a task page for the committable rule (CloudPolicy.PageFacts) and the commit. */
+    public static final class CloudFacts {
+        public String key;
+        public String bot;
+        public String botName;
+        public String task;
+        public String title;
+        public String channel;
+        public String url = "";
+        public boolean livePage;
+        public boolean personHasPage;
+        public boolean questionUp;
+        public boolean inTransit;
+        public boolean popupStack;
+        public boolean appPage;
+        /** Committed already (fenced). */
+        public boolean fenced;
+        /** A command runs (or is queued) now. */
+        public boolean busy;
+        /** Since its last command ended (ms), -1 when none yet. */
+        public long idleMs;
+        /** The page (for the host's WebView lookups), or null. */
+        public AgentHost.BrowserPage page;
+    }
+
+    /** The offscreen task pages now (any thread but the session's and the main one). */
+    public List<CloudFacts> cloudFacts() {
+        List<CloudFacts> out = onSession(new Callable<List<CloudFacts>>() {
+            @Override
+            public List<CloudFacts> call() {
+                List<CloudFacts> list = new ArrayList<CloudFacts>();
+                if (!offscreen) return list;
+                long now = clock.elapsedMs();
+                for (Task t : tasks.values()) {
+                    if (t.browser == null) continue;
+                    CloudFacts f = new CloudFacts();
+                    f.key = t.key;
+                    f.bot = t.botKey;
+                    f.botName = t.activeBot != null ? t.activeBot.botName() : t.cloudBotName != null ? t.cloudBotName : t.botName;
+                    f.task = t.taskId;
+                    f.title = t.title;
+                    f.channel = t.channelId;
+                    f.url = t.pageUrlCached;
+                    f.livePage = t.hasLivePage() && t.browser.isAlive();
+                    f.appPage = t.browser.appId() != null;
+                    f.personHasPage = t.handOverId != null || t.takenOverSince >= 0;
+                    f.questionUp = t.waitingConsent || evalTask == t;
+                    f.inTransit = screens.inTransit(t.browser);
+                    f.popupStack = screens.openerOf(t.browser) != null;
+                    f.fenced = t.cloudFenced;
+                    f.busy = t.running != null || t.executing || !t.queue.isEmpty();
+                    f.idleMs = t.lastActivity() < 0 ? -1 : now - t.lastActivity();
+                    f.page = t.browser;
+                    list.add(f);
+                }
+                return list;
+            }
+        });
+        return out != null ? out : new ArrayList<CloudFacts>();
+    }
+
+    /** What a commit names besides its pages (docs relay-cloud-wire.md, {@code POST /v2/cloud/commit}). */
+    public static final class CloudCommitParts {
+        /** {id, phase}: commands still running at the commit (the plugin answers them app_backgrounded). */
+        public final List<String[]> interrupted = new ArrayList<String[]>();
+        /** Claimed by this device, not started: the plugin re-targets them. */
+        public final List<String> released = new ArrayList<String>();
+        /**
+         * Task key → its eval grant at the commit (the wire's {@code sites[].tasks[].eval}): the same rule the device
+         * uses to run the bot's code without asking, and the origins the person allowed the bot.
+         */
+        public final Map<String, org.relaychat.agent.cloud.CloudWire.EvalGrant> eval = new HashMap<String, org.relaychat.agent.cloud.CloudWire.EvalGrant>();
+        /** The bots the device lets start new tasks without asking now (the wire's {@code allowed_bots}). */
+        public List<String> allowedBots = new ArrayList<String>();
+        /** Every live task key, here or in the cloud (the wire's {@code continue_tasks}). */
+        public List<String> continueTasks = new ArrayList<String>();
+    }
+
+    /**
+     * The commit landed ({@code landed}: the plugin answered for these tasks' sites, it re-targets their released
+     * commands) or did not ({@code false}: no answer, refused): the released commands come back to the queue, seen
+     * again, in their order, and the tasks take commands here. Any thread.
+     */
+    public void cloudCommitAnswered(final java.util.Collection<String> keys, final boolean landed) {
+        post(new Runnable() {
+            @Override
+            public void run() {
+                for (String key : keys) {
+                    Task t = tasks.get(key);
+                    if (t == null) continue;
+                    List<AgentCommand> released = new ArrayList<AgentCommand>(t.cloudReleased);
+                    t.cloudReleased.clear();
+                    if (landed) continue;
+                    t.cloudFenced = false;
+                    for (int i = released.size() - 1; i >= 0; i--) {
+                        AgentCommand c = released.get(i);
+                        if (resolvedIds.contains(c.id)) continue;
+                        store.markSeen(c.id);
+                        store.setPhase(CommandStore.Phase.QUEUED, c);
+                        t.queue.addFirst(c);
+                    }
+                    note("cloud: " + key + " not committed: " + released.size() + " released command(s) back in the queue");
+                    t.runNext();
+                    reclaimSkipped(t);
+                }
+                updatePresence();
+            }
+        });
+    }
+
+    /**
+     * Session thread: the commands of a task that were not claimed while its commit was in flight, claimed now that the
+     * site stays on the phone (a refused or failed commit): the plugin still offers them within their ack window.
+     */
+    private void reclaimSkipped(Task t) {
+        if (t.cloudSkipped.isEmpty()) return;
+        List<AgentCommand> skipped = new ArrayList<AgentCommand>(t.cloudSkipped);
+        t.cloudSkipped.clear();
+        for (final AgentCommand c : skipped) {
+            if (resolvedIds.contains(c.id) || clock.elapsedMs() > c.deadlineMs() || !store.markSeen(c.id)) continue;
+            note("cloud: " + t.key + " stays here: claiming " + shortId(c.id) + " after all");
+            claimsInFlight++;
+            try {
+                ackLane.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        claimAndQueue(c);
+                    }
+                });
+            } catch (RuntimeException e) {
+                claimsInFlight--;
+            }
+        }
+    }
+
+    /**
+     * The route of a site turned phone for this device (a Bring back, a give-back): the task's record exists at once,
+     * with its restore gate up, so a command arriving before its page and state are back waits for them (bounded),
+     * instead of finding no page. Any thread.
+     */
+    public void cloudPrepare(final String bot, final String taskId, final String title, final String botName, final String channel) {
+        post(new Runnable() {
+            @Override
+            public void run() {
+                String key = bot + "/" + (taskId != null ? taskId : "");
+                Task t = tasks.get(key);
+                if (t == null) {
+                    t = new Task(bot, taskId);
+                    tasks.put(t.key, t);
+                    refreshSnapshot();
+                    note("task " + t.key + " made (coming back from the cloud)");
+                }
+                if (title != null && !title.isEmpty()) t.title = title;
+                if (botName != null && !botName.isEmpty()) {
+                    t.botName = botName;
+                    t.cloudBotName = botName;
+                }
+                if (channel != null && !channel.isEmpty()) t.channelId = channel;
+                if (t.browser == null) t.cloudRestoringUntil = clock.elapsedMs() + CLOUD_RESTORE_MAX_MS;
+            }
+        });
+    }
+
+    /** Whether the task has a live page here now (a pending take-back of a refused takeover keeps it). Any thread. */
+    public boolean cloudHasLivePage(final String key) {
+        Boolean b = onSession(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                Task t = tasks.get(key);
+                return t != null && t.browser != null && t.browser.isAlive() && t.browser.appId() == null;
+            }
+        });
+        return b != null && b;
+    }
+
+    /** How long a page's commands wait for the cloud's state to be applied (Bring back). */
+    public static final long CLOUD_RESTORE_MAX_MS = 60_000;
+
+    /** The cloud's state is applied to the task's page ({@code on}) or done: its commands wait meanwhile, bounded. */
+    public void cloudRestoring(final String key, final boolean on) {
+        if (!on && Thread.currentThread() != sessionThread) {
+            // The take-back loaded the page, not a command: its address (the task's site, CloudFacts.url) is read now, off
+            // the session thread (the host's main thread answers), or the task has no site until its next command and a
+            // takeover of the site would leave its phone page open.
+            try {
+                Task t0 = onSession(new Callable<Task>() {
+                    @Override
+                    public Task call() {
+                        return tasks.get(key);
+                    }
+                });
+                if (t0 != null) t0.pageUrl();
+            } catch (RuntimeException ignore) {
+            }
+        }
+        post(new Runnable() {
+            @Override
+            public void run() {
+                Task t = tasks.get(key);
+                if (t == null) return;
+                t.cloudRestoringUntil = on ? clock.elapsedMs() + CLOUD_RESTORE_MAX_MS : -1;
+                if (!on) {
+                    t.runNext();
+                    // A gate lifted on a task whose page was not brought back (it ended in the cloud, its page could not
+                    // be made): nothing queued, no page, it goes.
+                    if (t.browser == null) t.dropIfEmpty();
+                }
+            }
+        });
+    }
+
+    /** The host's side of the allowed-bots set (sent to {@code PUT /v2/cloud/allowed-bots} when it changes). */
+    public interface CloudAllowedBotsListener {
+        /** {@code allowed_bots} and {@code continue_tasks} changed. */
+        void allowedBotsChanged(List<String> bots, List<String> continueTasks);
+    }
+
+    private volatile CloudAllowedBotsListener allowedBotsListener;
+    private List<String> lastAllowedBots;
+    private List<String> lastContinueTasks;
+
+    /**
+     * The host's side of a task page the bot closes: called on the command's thread before the page closes and before the
+     * close answers the bot (the cloud hand-off sends the page's last state there, bounded). Never for a frozen page.
+     */
+    public interface CloudPageClosing {
+        void beforeClose(String key, AgentHost.BrowserPage page);
+    }
+
+    private volatile CloudPageClosing cloudPageClosing;
+
+    public void setCloudPageClosing(CloudPageClosing c) {
+        cloudPageClosing = c;
+    }
+
+    public void setCloudAllowedBotsListener(CloudAllowedBotsListener l) {
+        allowedBotsListener = l;
+        post(new Runnable() {
+            @Override
+            public void run() {
+                lastAllowedBots = null;
+                lastContinueTasks = null;
+                checkAllowedBots();
+            }
+        });
+    }
+
+    /**
+     * Session thread: {@code allowed_bots}, the bots that may start new tasks without asking (the consent model):
+     * allowed this session or Always Allow, and not stopped (ask again) or ask-next. A bot's live tasks go on through
+     * {@code continue_tasks} ({@link #cloudContinueTasksNow}) whatever its state: a per-task Stop ends only that task.
+     */
+    private List<String> cloudAllowedBotsNow() {
+        java.util.TreeSet<String> out = new java.util.TreeSet<String>();
+        Permissions p = permissions != null ? permissions : Permissions.empty();
+        out.addAll(allowedBots);
+        out.addAll(p.alwaysAllowed);
+        out.removeAll(askAgain);
+        out.removeAll(p.askNextTime);
+        return new ArrayList<String>(out);
+    }
+
+    /** Session thread: {@code continue_tasks}: every live task key, on the phone or in the cloud. */
+    private List<String> cloudContinueTasksNow() {
+        java.util.TreeSet<String> out = new java.util.TreeSet<String>();
+        for (Task t : tasks.values()) if (t.hasLivePage()) out.add(t.key);
+        for (org.relaychat.agent.cloud.CloudRoutes.RemoteTask t : remoteTasksNow()) out.add(t.key);
+        return new ArrayList<String>(out);
+    }
+
+    /** Session thread: tells the host when the set changed. */
+    private void checkAllowedBots() {
+        CloudAllowedBotsListener l = allowedBotsListener;
+        if (l == null || permissions == null) return;
+        List<String> now = cloudAllowedBotsNow();
+        List<String> tasksNow = cloudContinueTasksNow();
+        if (now.equals(lastAllowedBots) && tasksNow.equals(lastContinueTasks)) return;
+        lastAllowedBots = now;
+        lastContinueTasks = tasksNow;
+        try {
+            l.allowedBotsChanged(now, tasksNow);
+        } catch (RuntimeException e) {
+            note("allowed bots listener: " + e);
+        }
+    }
+
+    /** Any thread: {@code continue_tasks} now. */
+    public List<String> cloudContinueTasks() {
+        List<String> out = onSession(new Callable<List<String>>() {
+            @Override
+            public List<String> call() {
+                return cloudContinueTasksNow();
+            }
+        });
+        return out != null ? out : new ArrayList<String>();
+    }
+
+    /** Any thread: the set now (the host's debug state). */
+    public List<String> cloudAllowedBots() {
+        List<String> out = onSession(new Callable<List<String>>() {
+            @Override
+            public List<String> call() {
+                return cloudAllowedBotsNow();
+            }
+        });
+        return out != null ? out : new ArrayList<String>();
+    }
+
+    /**
+     * The commit of {@code keys} (finding 3): their pages are fenced (the host blocks their loads), queued commands are
+     * released (no result here; their ids may come again), a running one is named interrupted. Any thread but the
+     * session's.
+     */
+    public CloudCommitParts cloudCommit(final java.util.Collection<String> keys) {
+        CloudCommitParts out = onSession(new Callable<CloudCommitParts>() {
+            @Override
+            public CloudCommitParts call() {
+                CloudCommitParts parts = new CloudCommitParts();
+                // Once, before anything changes: the consent state and every live task (they go on in the cloud).
+                parts.allowedBots = cloudAllowedBotsNow();
+                parts.continueTasks = cloudContinueTasksNow();
+                for (String key : keys) {
+                    Task t = tasks.get(key);
+                    if (t == null) continue;
+                    t.cloudFenced = true;
+                    for (AgentCommand c : t.queue) {
+                        parts.released.add(c.id);
+                        store.clearPhase(c.id);
+                        store.forgetSeen(c.id);
+                        t.cloudReleased.add(c);
+                    }
+                    t.queue.clear();
+                    if (t.running != null) parts.interrupted.add(new String[]{t.running.id, "executing"});
+                    // Evaluated before anything changes (the bot still holds the page here).
+                    parts.eval.put(key, new org.relaychat.agent.cloud.CloudWire.EvalGrant(
+                            EvalGrants.isTrusted(t.botKey, allowedBots, effectivePermissions()), evalGrants.sites(t.botKey)));
+                    note("cloud: " + key + " committed (" + parts.released.size() + " released, " + parts.interrupted.size() + " interrupted)");
+                }
+                updatePresence();
+                return parts;
+            }
+        });
+        return out != null ? out : new CloudCommitParts();
+    }
+
+    /** The commit did not land, or the phone kept the sites (un-fenced): their tasks take commands here again. */
+    public void cloudUnfence(final java.util.Collection<String> keys) {
+        post(new Runnable() {
+            @Override
+            public void run() {
+                for (String key : keys) {
+                    Task t = tasks.get(key);
+                    if (t != null && t.cloudFenced) {
+                        t.cloudFenced = false;
+                        note("cloud: " + key + " un-fenced");
+                    }
+                    if (t != null) reclaimSkipped(t);
+                }
+            }
+        });
+    }
+
+    /**
+     * The cloud took the task's page over (its route went moving/cloud): the phone's stale copy closes quietly and frees
+     * its cap slot; the task is a remote task now (its bot keeps the permission). Any thread.
+     */
+    public void cloudRelease(final String key) {
+        post(new Runnable() {
+            @Override
+            public void run() {
+                Task t = tasks.get(key);
+                if (t == null || t.browser == null) return;
+                note("cloud: " + key + " is in the cloud: its phone page closes");
+                t.cloudFenced = false;
+                t.cloudSkipped.clear(); // the plugin re-targets them to the cloud
+                List<AgentCommand> waiting = new ArrayList<AgentCommand>(t.queue);
+                t.queue.clear();
+                for (AgentCommand c : waiting) {
+                    store.clearPhase(c.id);
+                    store.forgetSeen(c.id);
+                }
+                t.closePage("cloud");
+                updatePresence();
+            }
+        });
+    }
+
+    /** A remote task's Stop went to the plugin: the bot asks again before its next page (as a per-task Stop). */
+    public void cloudStopped(final String bot) {
+        cloudAskNext(java.util.Collections.singletonList(bot));
+    }
+
+    /**
+     * A hand-over the bot made in the cloud, still open when the site came back (relay-cloud-wire.md, "What a device
+     * reads on a route"): the request card on the restored page and the person-wait under the hand-over's id, exactly
+     * as for a hand-over made on the phone: Done, I can't and Stop end it with {@code POST /v2/handovers/{id}/end}
+     * (which also clears it from the route). Any thread but the session's. False when the task has no page here.
+     */
+    public boolean cloudHandOver(final String key, final String handoverId, final String botName, final String channel, final String message) {
+        Boolean ok = onSession(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                Task t = tasks.get(key);
+                if (t == null || t.browser == null || handoverId == null || handoverId.isEmpty()) return false;
+                if (t.handOverId != null) return handoverId.equals(t.handOverId);
+                String name = botName != null && !botName.isEmpty() ? botName : !t.botName.isEmpty() ? t.botName : "Agent";
+                String ch = channel != null && !channel.isEmpty() ? channel : t.channelId;
+                // Plugin 0.16.0 knows "declined" (I can't), as every plugin since 0.8.2.
+                t.startHandOver(handoverId, t.botKey, name, "handed the page over in the cloud", null, message, true, null);
+                store.addPersonWait(new CommandStore.PersonWait(handoverId, "hand_over", t.botKey, ch, true, key));
+                note("cloud: " + key + " handed over in the cloud: the request card on the restored page (" + prefix(handoverId, 12) + ")");
+                return true;
+            }
+        });
+        return ok != null && ok;
+    }
+
+    /**
+     * Bring back (docs relay-cloud-handoff.md "Open → phone" step 3): the task's page is made on the stage at {@code url}
+     * through the cap (evict an idle page, or wait as a new page does, at most 5 s), before its state is applied. The
+     * caller's thread (never the main thread or the session's). Null when none could be made ({@code why[0]}: busy …).
+     */
+    public AgentHost.BrowserPage cloudAdopt(final String bot, final String taskId, final String title, final String botName, final String channel,
+                                            final String url, final String[] why) {
+        final Task t = onSession(new Callable<Task>() {
+            @Override
+            public Task call() {
+                String key = bot + "/" + (taskId != null ? taskId : "");
+                Task x = tasks.get(key);
+                if (x == null) {
+                    x = new Task(bot, taskId);
+                    tasks.put(x.key, x);
+                    refreshSnapshot();
+                    note("task " + x.key + " made (brought back from the cloud)");
+                }
+                if (title != null && !title.isEmpty()) x.title = title;
+                if (botName != null && !botName.isEmpty()) {
+                    x.botName = botName;
+                    x.cloudBotName = botName;
+                }
+                if (channel != null && !channel.isEmpty()) x.channelId = channel;
+                x.cloudFenced = false;
+                return x;
+            }
+        });
+        if (t == null) {
+            if (why != null) why[0] = "no session";
+            return null;
+        }
+        AgentHost.BrowserPage existing = onSession(new Callable<AgentHost.BrowserPage>() {
+            @Override
+            public AgentHost.BrowserPage call() {
+                return t.browser != null && t.browser.isAlive() && t.browser.appId() == null ? t.browser : null;
+            }
+        });
+        if (existing != null) return existing;
+        final long deadline = clock.elapsedMs() + OVER_CAP_WAIT_MS;
+        AgentResult capped;
+        for (;;) {
+            final boolean last = clock.elapsedMs() >= deadline;
+            capped = onSession(new Callable<AgentResult>() {
+                @Override
+                public AgentResult call() {
+                    return reserveSlot(t, true, last);
+                }
+            });
+            if (capped != OVER_CAP_WAIT) break;
+            sleep(50);
+        }
+        if (capped != null) {
+            if (why != null) why[0] = capped.error + (capped.extra.has("reason") ? " (" + capped.extra.get("reason").getAsString() + ")" : "");
+            onSessionRun(new Runnable() {
+                @Override
+                public void run() {
+                    t.dropIfEmpty();
+                }
+            });
+            return null;
+        }
+        final AgentHost.BrowserPage opened = screens.openAgentPage(t.key, url != null ? url : "about:blank");
+        onSessionRun(new Runnable() {
+            @Override
+            public void run() {
+                t.reserved = false;
+                if (opened == null) {
+                    t.dropIfEmpty();
+                    return;
+                }
+                t.browser = opened;
+                t.createdAt = clock.elapsedMs();
+                t.lastCommandEndAt = clock.elapsedMs();
+                // Its commands wait for the cloud's state (the host ends it with cloudRestoring(key, false)).
+                t.cloudRestoringUntil = clock.elapsedMs() + CLOUD_RESTORE_MAX_MS;
+                evicted.remove(t.key);
+                // The task goes on here as it did in the cloud (continue_tasks); its bot is not re-allowed for new tasks
+                // because of it. An Always Allow bot (the person's own standing choice) is allowed as on any page.
+                cloudContinue.add(t.key);
+                Permissions p = permissions != null ? permissions : Permissions.empty();
+                if (p.alwaysAllowed.contains(bot) && !p.askNextTime.contains(bot) && !askAgain.contains(bot)) allowedBots.add(bot);
+                note("cloud: " + t.key + " brought back to the stage");
+                updatePresence();
+            }
+        });
+        if (opened == null && why != null) why[0] = "no stage (no activity)";
+        return opened;
+    }
+
     // MARK: A task (parallel tasks; session-thread state unless marked volatile)
 
     /**
@@ -2722,6 +3338,16 @@ public final class AgentSession implements PluginEvents.Listener {
         String barMode = "driving";
         String barReason;
         boolean barShown;
+        /** Cloud hand-off: committed (fenced: its commands are the plugin's to hold), or adopted back from the cloud. */
+        volatile boolean cloudFenced;
+        /** The bot's name for a page brought back from the cloud before its first command here (the pill's line). */
+        String cloudBotName;
+        /** Commands released at the commit, kept until the plugin answered it (a failed commit puts them back). */
+        final List<AgentCommand> cloudReleased = new ArrayList<AgentCommand>();
+        /** Commands not claimed while the commit was in flight (fenced): claimed after all if the site stays here. */
+        final List<AgentCommand> cloudSkipped = new ArrayList<AgentCommand>();
+        /** The cloud's state is being applied to this page: its commands wait until then (bounded), -1 when not. */
+        long cloudRestoringUntil = -1;
 
         Task(String bot, String taskId) {
             this.botKey = bot;
@@ -2734,6 +3360,30 @@ public final class AgentSession implements PluginEvents.Listener {
         private void runNext() {
             if (running != null || queue.isEmpty() || personHasPage()) {
                 return;
+            }
+            if (cloudRestoringUntil >= 0) {
+                long left = cloudRestoringUntil - clock.elapsedMs();
+                if (left > 0) {
+                    // Bring back: the page gets the cloud's state first; its commands wait (at most CLOUD_RESTORE_MAX_MS).
+                    try {
+                        awakeTimer.schedule(new Runnable() {
+                            @Override
+                            public void run() {
+                                post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        runNext();
+                                    }
+                                });
+                            }
+                        }, Math.min(left, 500), TimeUnit.MILLISECONDS);
+                    } catch (RuntimeException ignore) {
+                        // shut down
+                    }
+                    return;
+                }
+                cloudRestoringUntil = -1;
+                note("cloud: " + key + " restore took too long: its commands run");
             }
             while (!queue.isEmpty() && failsInBackground(queue.peekFirst())) {
                 AgentCommand waiting = queue.removeFirst();
@@ -2944,7 +3594,8 @@ public final class AgentSession implements PluginEvents.Listener {
                 @Override
                 public Boolean call() {
                     // A bot stopped on one of its tasks asks again before any new page (a new task name included).
-                    return allowedBots.contains(command.botUserId) && !((askAgain.contains(command.botUserId)
+                    return (allowedBots.contains(command.botUserId) || (cloudContinue.contains(key) && browser != null))
+                            && !((askAgain.contains(command.botUserId)
                             || permissions.askNextTime.contains(command.botUserId)) && noPage && opens);
                 }
             });
@@ -3635,6 +4286,16 @@ public final class AgentSession implements PluginEvents.Listener {
                 }
             });
             if (page != null) {
+                // The page's last state goes to the cloud's shadow before the close answers the bot (its last step may
+                // have rotated a refresh token; the bot, or whatever follows, may end Relay right after the answer).
+                CloudPageClosing closing = cloudPageClosing;
+                if (!frozen && closing != null) {
+                    try {
+                        closing.beforeClose(key, page);
+                    } catch (RuntimeException e) {
+                        note("cloud: before close of " + key + ": " + e);
+                    }
+                }
                 page.close(frozen);
             }
         }
@@ -4344,6 +5005,8 @@ public final class AgentSession implements PluginEvents.Listener {
                     || handOverId != null || takenOverSince >= 0) {
                 return;
             }
+            if (cloudRestoringUntil >= 0 && clock.elapsedMs() < cloudRestoringUntil) return; // its page is being brought back
+            cloudContinue.remove(key);
             if (tasks.get(key) == this) {
                 tasks.remove(key);
                 refreshSnapshot();
@@ -4356,14 +5019,14 @@ public final class AgentSession implements PluginEvents.Listener {
 
         /** The task's pill state (null when it has no offscreen page). */
         AgentHost.Presence presence() {
-            if (!offscreen || browser == null || browser.appId() != null || activeBot == null) return null;
+            if (!offscreen || browser == null || browser.appId() != null || (activeBot == null && cloudBotName == null)) return null;
             String state;
             if (handOverId != null) state = "attention";
             else if (executing || (lastDriveAt >= 0 && clock.elapsedMs() - lastDriveAt < PILL_IDLE_MS)) state = "working";
             else state = "idle";
             boolean forgettable = permissions != null && permissions.alwaysAllowed.contains(botKey);
             String activity = handOverId != null ? "" : executing ? barActivity : "";
-            AgentHost.Presence p = new AgentHost.Presence(state, AgentText.clean(activeBot.botName(), 60), agentHost, activity,
+            AgentHost.Presence p = new AgentHost.Presence(state, AgentText.clean(activeBot != null ? activeBot.botName() : cloudBotName, 60), agentHost, activity,
                     handOverId != null ? handOverMessage : null, awake.holding(awakeAccount, key) && awake.state(awakeAccount, key) == KeepAwake.State.WORKING,
                     takenOverSince >= 0, forgettable, browser);
             p.key = key;
@@ -4401,6 +5064,7 @@ public final class AgentSession implements PluginEvents.Listener {
             o.addProperty("bar", barShown ? barState().text() : "");
             o.addProperty("requestCard", requestCard != null ? requestCard.text() : "");
             o.addProperty("keepAwake", awake.state(awakeAccount, key).name());
+            o.addProperty("cloudFenced", cloudFenced);
             return o;
         }
 

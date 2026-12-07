@@ -416,6 +416,10 @@ final class RelayAgentPresence {
             openList();
             return;
         }
+        if (s.presence != null && s.presence.cloud) { // cloud hand-off: the one task is in the cloud
+            RelayCloudUi.watch(UserConfig.selectedAccount, s.presence.key);
+            return;
+        }
         off("watch", new Runnable() {
             @Override
             public void run() {
@@ -453,6 +457,11 @@ final class RelayAgentPresence {
         if (l == null) return;
         java.util.List<org.relaychat.agent.android.ui.TaskList.Row> rows = new ArrayList<org.relaychat.agent.android.ui.TaskList.Row>();
         for (AgentHost.Presence t : all) {
+            if (t.cloud) { // cloud hand-off: a remote task, with the glyph and "in the cloud"
+                rows.add(new org.relaychat.agent.android.ui.TaskList.Row(t.key, "☁ " + t.who(), (t.host.isEmpty() ? "" : t.host + " · ") + "in the cloud"
+                        + (t.attention() ? " · Needs you" : ""), t.state, false, null));
+                continue;
+            }
             String line = (t.host.isEmpty() ? "" : t.host + " · ") + (t.attention() ? "Needs you: " + t.attention
                     : t.personHasPage ? "You have the page" : "working".equals(t.state) ? (t.activity.isEmpty() ? "Working…" : t.activity) : "Idle");
             rows.add(new org.relaychat.agent.android.ui.TaskList.Row(t.key, t.who(), line, t.state, t.awake, thumbOf(t)));
@@ -465,6 +474,11 @@ final class RelayAgentPresence {
             @Override
             public void onWatch(final String key) {
                 closeList();
+                AgentHost.Presence row = rowOf(key);
+                if (row != null && row.cloud) { // cloud hand-off: the cloud's frames
+                    RelayCloudUi.watch(UserConfig.selectedAccount, key);
+                    return;
+                }
                 final AgentHost.PresenceActions a = actionsNow();
                 if (a != null) off("watch-task", new Runnable() {
                     @Override
@@ -498,6 +512,13 @@ final class RelayAgentPresence {
         });
     }
 
+    /** The list's row {@code key} as shown now, or null. */
+    private static AgentHost.Presence rowOf(String key) {
+        AccountState s = state(UserConfig.selectedAccount);
+        for (AgentHost.Presence t : tasksOf(s != null ? s.presence : null)) if (t.key.equals(key)) return t;
+        return null;
+    }
+
     private static AgentHost.PresenceActions actionsNow() {
         AccountState s = state(UserConfig.selectedAccount);
         return s != null ? s.actions : null;
@@ -529,6 +550,15 @@ final class RelayAgentPresence {
         for (AgentHost.Presence t : tasksOf(s != null ? s.presence : null)) if (t.key.equals(key)) row = t;
         final AgentHost.PresenceActions a = actionsNow();
         if (row == null || a == null) return;
+        if (row.cloud) { // cloud hand-off: Watch, Bring back to phone, Keep on phone, Stop
+            RelayCloudUi.rowMenu(UserConfig.selectedAccount, row, anchor, new Runnable() {
+                @Override
+                public void run() {
+                    closeList();
+                }
+            });
+            return;
+        }
         java.util.List<String> titles = new ArrayList<String>();
         java.util.List<Boolean> red = new ArrayList<Boolean>();
         java.util.List<Runnable> picks = new ArrayList<Runnable>();
@@ -597,6 +627,10 @@ final class RelayAgentPresence {
     private static void pillHeld(View anchor) {
         AccountState s = state(UserConfig.selectedAccount);
         if (s == null || s.presence == null) return;
+        if (s.presence.cloud) { // cloud hand-off
+            RelayCloudUi.rowMenu(UserConfig.selectedAccount, s.presence, anchor, null);
+            return;
+        }
         final AgentHost.PresenceActions a = s.actions;
         AgentHost.Presence p = s.presence;
         // Every item acts on the task the pill showed when the menu opened, not the one in front when it is picked

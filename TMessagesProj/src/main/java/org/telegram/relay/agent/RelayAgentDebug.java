@@ -246,6 +246,40 @@ public final class RelayAgentDebug {
                     }
                 }, new JsonObject()));
                 return true;
+            // Cloud hand-off (docs/relay/AGENT-CLOUD.md): state, commit now, bring back, the local fence, the setting.
+            case "cloud-state":
+                extra.add("cloud", c.cloud.debugState());
+                return true;
+            case "cloud-commit":
+                extra.addProperty("result", c.cloud.debugCommit());
+                extra.add("cloud", c.cloud.debugState());
+                return true;
+            case "cloud-bringback": {
+                String result = c.cloud.debugBringBack(intent.getStringExtra("site"));
+                extra.addProperty("result", result);
+                return !result.startsWith("no ") && !result.startsWith("site=");
+            }
+            case "cloud-forget-refused":
+                // The lab's cases share one site: a correctly refused case would keep every later one on the phone.
+                extra.addProperty("result", c.cloud.debugForgetRefused());
+                return true;
+            case "cloud-fence":
+                extra.addProperty("result", c.cloud.debugFence(!"0".equals(intent.getStringExtra("on"))));
+                return true;
+            case "cloud-settings": {
+                // --es enabled 1|0 --es tier auto|standard|reliable (absent: read the server's again)
+                final String en = intent.getStringExtra("enabled");
+                final String tier = intent.getStringExtra("tier");
+                if (en == null && tier == null) {
+                    c.cloud.refreshSettings();
+                } else {
+                    String[] error = new String[1];
+                    org.relaychat.agent.cloud.CloudWire.Settings st = c.cloud.putSettings(en == null ? null : "1".equals(en), tier, null, error);
+                    if (st == null) out.addProperty("error", error[0]);
+                }
+                extra.add("cloud", c.cloud.debugState());
+                return out.get("error") == null;
+            }
             case "keep-awake-gap":
             case "keep-awake-cap": {
                 String v = intent.getStringExtra("s");

@@ -594,6 +594,55 @@ public final class RelayAgentHooks {
         }
     }
 
+    // MARK: Cloud hand-off (docs/relay/AGENT-CLOUD.md)
+
+    /**
+     * BWVC's {@code shouldInterceptRequest} (a WebView thread): a fenced task page gets an empty 204 for every request
+     * (the commit, the socket fence); a main-frame navigation into a site the cloud holds gets the lease page in place
+     * of the site: the person's browser with Use here, an agent's task page without it (a bot never brings a site back
+     * by a click; the other holder keeps it). Null: load as usual.
+     */
+    public static android.webkit.WebResourceResponse cloudIntercept(WebView view, android.webkit.WebResourceRequest request) {
+        try {
+            if (request == null) return null;
+            android.webkit.WebResourceResponse fenced = org.relaychat.agent.android.cloud.CloudFence.intercept(view);
+            if (fenced != null) return fenced;
+            if (!request.isForMainFrame()) return null;
+            String url = request.getUrl() != null ? request.getUrl().toString() : null;
+            return RelayCloudHandoff.leaseFor(view, url, everAgent(view));
+        } catch (Throwable t) {
+            Log.e(TAG, "cloud intercept", t);
+            return null;
+        }
+    }
+
+    /**
+     * BWVC's {@code shouldOverrideUrlLoading}: the lease page's Use here ({@code relaycloud://use-here}). Any
+     * {@code relaycloud:} navigation is consumed (never handed to another app); only the lease page's own link, with its
+     * token, in the WebView that shows it, acts.
+     */
+    public static boolean cloudOverride(WebView view, String url) {
+        if (url == null || !url.regionMatches(true, 0, RelayCloudHandoff.USE_HERE_SCHEME + ":", 0, RelayCloudHandoff.USE_HERE_SCHEME.length() + 1)) return false;
+        try {
+            RelayCloudHandoff.useHere(view, url);
+        } catch (Throwable t) {
+            Log.e(TAG, "cloud use here", t);
+        }
+        return true;
+    }
+
+    /**
+     * BWVC's {@code doUpdateVisitedHistory}: a main-frame navigation of an agent's page committed. Its host counts as a
+     * redirect host of the page's hand-off (a sign-in's identity provider) for a while; an attempt never does.
+     */
+    public static void cloudCommitted(WebView view, String url) {
+        try {
+            if (view != null && url != null && everAgent(view)) org.relaychat.agent.android.cloud.CloudWebPage.of(view).noteCommitted(url);
+        } catch (Throwable t) {
+            Log.e(TAG, "cloud committed", t);
+        }
+    }
+
     /** BWVC.destroyWebView: its "This page stopped" goes with it. */
     public static void onContainerDestroyed(BotWebViewContainer container) {
         try {
