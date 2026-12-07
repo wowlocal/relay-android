@@ -483,7 +483,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         if (it.type == GridItem.Type.WIDGET) {
             AppManifest.Widget spec = layout != null ? layout.widget(it.app, it.widget) : null;
             if (spec == null) return null;
-            return new AppsDrawerModel.Item(key, AppsDrawerModel.Kind.WIDGET, spec.name, app.name, hiddenIcon, relevanceHidden, it);
+            return new AppsDrawerModel.Item(key, AppsDrawerModel.Kind.WIDGET, spec.name, app.name, hiddenIcon, relevanceHidden, it, false, it.size);
         }
         // A widget-only app (no page) is never a search result (the shared rule).
         return new AppsDrawerModel.Item(key, AppsDrawerModel.Kind.APP, app.name, null, hiddenIcon, relevanceHidden, it, !apps.sync.hasPage(it.app));
@@ -692,22 +692,13 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     }
 
     /**
-     * All the drawer's widgets packed once, widgets only, in layout order (shared rule, 2026-12-07 S1: Top packed on its
-     * own left an M then an S with an empty half row): {Top (whole bands from the first until they hold at least
-     * {@link AppsDrawerModel#TOP_WIDGETS} widgets), More (the rest)}.
+     * {Top, More} as bands: the model splits the widgets by whole bands of one widget-only packing (2026-12-07 S1:
+     * at least 2 widgets in Top); each part packed on its own lays out exactly as in that packing (Top's bands are
+     * whole, so nothing of More back-fills them).
      */
     @SuppressWarnings("unchecked")
     private List<Band>[] widgetBands(AppsDrawerModel m) {
-        List<AppsDrawerModel.Item> all = new ArrayList<>(m.topWidgets);
-        all.addAll(m.moreWidgets);
-        List<Band> bands = bands(all);
-        int top = 0, held = 0;
-        for (Band b : bands) {
-            top++;
-            held += b.items.size();
-            if (held >= AppsDrawerModel.TOP_WIDGETS) break;
-        }
-        return new List[]{new ArrayList<>(bands.subList(0, top)), new ArrayList<>(bands.subList(top, bands.size()))};
+        return new List[]{bands(m.topWidgets), bands(m.moreWidgets)};
     }
 
     private List<Band> bands(List<AppsDrawerModel.Item> widgets) {

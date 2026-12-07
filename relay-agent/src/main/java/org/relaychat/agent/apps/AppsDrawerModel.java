@@ -11,9 +11,12 @@ import java.util.Locale;
  *
  * <p>{@code items} is the Apps tab's composed list in order (the bots' layouts, the person's arrangement, relevance's
  * pins, promotions and demotions), plus the items only search reaches: icons the person hid and relevance-hidden
- * items. Without a query: "Suggested" is the first 8 icons (the Browser counts as an app), the top widgets the first 2
- * widgets, "All apps" and "More widgets" the rest in the same order; the hint says "Pull up for all N apps and M
- * widgets" unless everything fits (≤ 8 apps and ≤ 2 widgets: one detent, no hint). With a query (trimmed,
+ * items. Without a query: "Suggested" is the first 8 icons (the Browser counts as an app), "All apps" the rest; the
+ * widgets (each at its size, S by default) are packed once, widgets only, in layout order with the tab's packer
+ * ({@link GridPacker}, {@link #COLUMNS} columns) and grouped in bands (runs of rows no widget spans out of): the top
+ * widgets are whole bands from the first until they hold at least {@link #TOP_WIDGETS}, "More widgets" the rest, each
+ * in layout order (2026-12-07 S1). The hint says "Pull up for all N apps and M widgets" unless everything fits (≤ 8
+ * apps and no more widgets: one detent, no hint). With a query (trimmed,
  * case-insensitive substring): icons whose name matches, hidden ones
  * included, in list order, in "All apps" (search filters apps only). The search field shows only with at least 17
  * visible icons ({@link #SEARCH_MIN_APPS}).
@@ -21,6 +24,8 @@ import java.util.Locale;
 public final class AppsDrawerModel {
     public static final int SUGGESTED = 8;
     public static final int TOP_WIDGETS = 2;
+    /** The packing's columns (a phone's block, the fixture's "columns"). */
+    public static final int COLUMNS = 4;
     /** Search shows at full with at least this many visible icons (the owner; the fixture's search_min_apps; the Browser
      * counts, hidden and relevance-hidden ones do not). */
     public static final int SEARCH_MIN_APPS = 17;
@@ -43,12 +48,20 @@ public final class AppsDrawerModel {
         public final Object tag;
         /** A widget-only app (no page): search never lists it. */
         public final boolean widgetOnly;
+        /** A widget's size in the layout (S when not given); null for icons. */
+        public final AppManifest.Size size;
 
         public Item(String key, Kind kind, String name, String app, boolean hiddenIcon, boolean relevanceHidden, Object tag) {
             this(key, kind, name, app, hiddenIcon, relevanceHidden, tag, false);
         }
 
         public Item(String key, Kind kind, String name, String app, boolean hiddenIcon, boolean relevanceHidden, Object tag, boolean widgetOnly) {
+            this(key, kind, name, app, hiddenIcon, relevanceHidden, tag, widgetOnly, null);
+        }
+
+        public Item(String key, Kind kind, String name, String app, boolean hiddenIcon, boolean relevanceHidden, Object tag, boolean widgetOnly,
+                    AppManifest.Size size) {
+            this.size = kind == Kind.WIDGET ? (size != null ? size : AppManifest.Size.S) : null;
             this.key = key;
             this.kind = kind;
             this.name = name != null ? name : "";
@@ -122,7 +135,8 @@ public final class AppsDrawerModel {
         String q = query != null ? query.trim().toLowerCase(Locale.ROOT) : "";
         List<Item> suggested = new ArrayList<Item>(), top = new ArrayList<Item>(), all = new ArrayList<Item>(), more = new ArrayList<Item>();
         if (q.isEmpty()) {
-            int apps = 0, widgets = 0;
+            int apps = 0;
+            List<Item> widgetItems = new ArrayList<Item>();
             for (Item it : items) {
                 if (!it.visible()) continue;
                 if (it.icon()) {
@@ -130,12 +144,13 @@ public final class AppsDrawerModel {
                     if (suggested.size() < SUGGESTED) suggested.add(it);
                     else all.add(it);
                 } else {
-                    widgets++;
-                    if (top.size() < TOP_WIDGETS) top.add(it);
-                    else more.add(it);
+                    widgetItems.add(it);
                 }
             }
-            boolean single = apps <= SUGGESTED && widgets <= TOP_WIDGETS;
+            int widgets = widgetItems.size();
+            boolean[] inTop = topBands(widgetItems);
+            for (int i = 0; i < widgets; i++) (inTop[i] ? top : more).add(widgetItems.get(i));
+            boolean single = apps <= SUGGESTED && more.isEmpty();
             String hint = single ? null : "Pull up for all " + apps + " apps and " + widgets + " widgets";
             return new AppsDrawerModel(suggested, top, all, more, apps, widgets, hint, single, apps + widgets == 0, "", apps >= SEARCH_MIN_APPS);
         }
@@ -146,6 +161,34 @@ public final class AppsDrawerModel {
             if (it.icon() && !it.widgetOnly && matches(it.name, q)) all.add(it);
         }
         return new AppsDrawerModel(suggested, top, all, more, all.size(), 0, null, false, all.isEmpty(), q, visibleIcons >= SEARCH_MIN_APPS);
+    }
+
+    /**
+     * Which widgets are in the top: the widget-only packing's whole bands from the first until they hold at least
+     * {@link #TOP_WIDGETS} widgets (at least one band).
+     */
+    static boolean[] topBands(List<Item> widgets) {
+        boolean[] out = new boolean[widgets.size()];
+        if (widgets.isEmpty()) return out;
+        int[][] spans = new int[widgets.size()][];
+        for (int i = 0; i < spans.length; i++) {
+            AppManifest.Size s = widgets.get(i).size != null ? widgets.get(i).size : AppManifest.Size.S;
+            spans[i] = new int[]{s.columns, s.rows};
+        }
+        List<GridPacker.Placement> placed = GridPacker.pack(spans, COLUMNS);
+        List<int[]> bands = GridPacker.bandsOf(placed);
+        int held = 0;
+        for (int[] band : bands) {
+            for (int i = 0; i < placed.size(); i++) {
+                GridPacker.Placement p = placed.get(i);
+                if (p.row >= band[0] && p.row <= band[1]) {
+                    out[i] = true;
+                    held++;
+                }
+            }
+            if (held >= TOP_WIDGETS) break;
+        }
+        return out;
     }
 
     /** "Search N apps" (the visible icons). */

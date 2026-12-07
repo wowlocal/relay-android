@@ -232,7 +232,7 @@ public class AppsDrawerTest {
                 AppsDrawerModel.Kind k = "widget".equals(kind) ? AppsDrawerModel.Kind.WIDGET : "browser".equals(kind) ? AppsDrawerModel.Kind.BROWSER : AppsDrawerModel.Kind.APP;
                 items.add(new AppsDrawerModel.Item(i.get("key").getAsString(), k, i.has("name") ? i.get("name").getAsString() : "",
                         i.has("app") && !i.get("app").isJsonNull() ? i.get("app").getAsString() : null, bool(i, "hiddenIcon"), bool(i, "relevanceHidden"), null,
-                        bool(i, "widgetOnly")));
+                        bool(i, "widgetOnly"), i.has("size") ? AppManifest.Size.of(i.get("size").getAsString()) : null));
             }
             String query = c.has("query") && !c.get("query").isJsonNull() ? c.get("query").getAsString() : null;
             AppsDrawerModel m = AppsDrawerModel.of(items, query);

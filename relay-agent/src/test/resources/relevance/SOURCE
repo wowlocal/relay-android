@@ -1,7 +1,7 @@
-# Copied by Tools/relay-relevance-sync.sh from /private/tmp/claude-502/-Users-michael-Developer/f634ed10-f7a4-46ed-ae9f-67b5913d9578/scratchpad/fixture-b796/infra/relay-browser/relevance (commit unknown). Do not edit: re-run the script.
+# Copied by Tools/relay-relevance-sync.sh from /private/tmp/claude-502/-Users-michael-Developer/f634ed10-f7a4-46ed-ae9f-67b5913d9578/scratchpad/fixture-ecd4/infra/relay-browser/relevance (commit unknown). Do not edit: re-run the script.
 5e72517087b5872f3ea72e210ec0012086428631e1c05281fb9155dbccbb39da  library.json
 b6a20ac1ab207ea2571d1c0705e76316f28ef4b1b7b17f510b8c99c42d767a7b  catalog.json
-77c9e86df4eb9e6ef7be1abe8370a424109ad5b5ac199e461e82105d9195dcb9  vectors/apps-drawer.json
+c9455401bb155e877b956f7c0d490fb65b0eb98aa39f962232066f2583b1d3a2  vectors/apps-drawer.json
 89ee401915ed31cffb897dcea72e9979d2ec25d2b0f71c8dcc740fef7775cd63  vectors/compose-hub.json
 77ccae07796b532a8638e5c71ebb14c39f7d7cab53146428cfddbeb5126c3536  vectors/operators.json
 bf6e41ee56ed002ed74e11ae5aeeba91aae24a5504c5415c35cf188bbf975866  vectors/returns.json

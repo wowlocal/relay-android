@@ -106,6 +106,33 @@ public final class GridPacker {
         return result;
     }
 
+    /**
+     * The rows of {@code placements} in runs that no item spans out of ({@code {firstRow, lastRow}}, top to bottom).
+     */
+    public static List<int[]> bandsOf(List<Placement> placements) {
+        List<int[]> out = new ArrayList<int[]>();
+        int rows = 0;
+        for (Placement p : placements) rows = Math.max(rows, p.row + p.rows);
+        int start = 0;
+        while (start < rows) {
+            int end = start;
+            boolean grew = true;
+            while (grew) {
+                grew = false;
+                for (Placement p : placements) {
+                    int last = p.row + p.rows - 1;
+                    if (p.row <= end && last > end) {
+                        end = last;
+                        grew = true;
+                    }
+                }
+            }
+            out.add(new int[]{start, end});
+            start = end + 1;
+        }
+        return out;
+    }
+
     private static boolean free(List<boolean[]> occupied, int columns, int column, int row, int w, int h) {
         if (column + w > columns) {
             return false;
@@ -298,26 +325,7 @@ public final class GridPacker {
          * as one strip of its own (the Apps drawer's widget rows), an L widget's two rows always in the same one.
          */
         public List<int[]> bands() {
-            List<int[]> out = new ArrayList<int[]>();
-            int rows = rowHeight.length;
-            int start = 0;
-            while (start < rows) {
-                int end = start;
-                boolean grew = true;
-                while (grew) {
-                    grew = false;
-                    for (Placement p : placements) {
-                        int last = p.row + p.rows - 1;
-                        if (p.row <= end && last > end) {
-                            end = last;
-                            grew = true;
-                        }
-                    }
-                }
-                out.add(new int[]{start, end});
-                start = end + 1;
-            }
-            return out;
+            return bandsOf(placements);
         }
 
         /**
