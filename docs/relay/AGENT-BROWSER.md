@@ -3333,7 +3333,13 @@ code, or http_<status> for a fetch outside 200–399), ms, blockers?, title? (�
   answers ok with `report: {outcome, message, url, status, title, blockers, session, timings: {load_ms, settle_ms,
   wait_ms, run_ms, total_ms}, wait_for_matched, value? (≤ 4000), text (≤ 2000), console (≤ 50, console.* and uncaught
   errors from `onConsoleMessage`), cookies: {host, before: {count, names}, after: {count, names}}, user_agent}` and a JPEG
-  of the page. `wait_for` is a waitFor function when it starts with `function`, `async`, `(` or `ident =>`, else a CSS
+  of the page. Cookie values the page itself shows or logs (`document.cookie` printed, Ozon's console
+  `--DEBUG_INFO-- {"xcid": …}`) never reach the bot: after the run the values of every cookie the page's session would
+  send to the requested and the final URL (at least 6 characters, and their percent-decoded spelling, longest first)
+  are replaced by `[cookie]` in `text`, each console line, `value`, `title`, `url`, `message` and `stack`, and in the
+  run's activity-log entry (`BrowseDebug.secrets` / `scrub`; text is scrubbed before it is cut). Checked on the
+  emulator against the iOS session site's `/leak` (a 32-hex `relay_note` cookie printed and logged): the value
+  appears nowhere in the answer, shared or isolated, and `[cookie]` does. `wait_for` is a waitFor function when it starts with `function`, `async`, `(` or `ident =>`, else a CSS
   selector. With `app`: its own bot only, and the run goes into its log (origin `debug`); without: the bot must have an
   app on the device (`not_allowed`).
 - `app_snapshot` / `widget_snapshot` take `browse: true` (`browse_wait_ms`, 25 s, at most 60 s): `relay.browse` runs in

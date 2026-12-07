@@ -305,6 +305,11 @@ public final class NativeHelpers {
     }
 
     private void logBrowse(String appId, String origin, Answer a) {
+        logBrowse(appId, origin, a, null);
+    }
+
+    /** {@code secrets}: cookie values scrubbed from the title and message (the debug run knows them). */
+    private void logBrowse(String appId, String origin, Answer a, List<String> secrets) {
         JsonObject h = a.head;
         boolean ok = a.ok();
         List<String> blockers = new ArrayList<String>();
@@ -314,7 +319,8 @@ public final class NativeHelpers {
         String url = Util.str(h, "url");
         activity.append(appId, new ActivityLog.Entry(clock.wallMs(), "browse", origin, ok ? "ok" : Util.str(h, "error"))
                 .url(url).status((int) Util.num(h, "status", 0)).ms(Util.num(h, "ms", 0)).blockers(blockers)
-                .title(Util.str(h, "title")).message(ok ? null : Util.str(h, "message")).session(Util.str(h, "session")));
+                .title(BrowseDebug.scrub(Util.str(h, "title"), secrets)).message(ok ? null : BrowseDebug.scrub(Util.str(h, "message"), secrets))
+                .session(Util.str(h, "session")));
     }
 
     // MARK: app_browse_debug
@@ -339,7 +345,7 @@ public final class NativeHelpers {
         long started = clock.elapsedMs();
         final BrowseRequest req = debug.browseRequest();
         final Trace trace = new Trace();
-        final String[] cookieHeaders = new String[2];
+        final String[] cookieHeaders = new String[3];
         final String[] text = {""};
         final JsonArray[] console = {new JsonArray()};
         final String[] ua = {null};
@@ -355,21 +361,26 @@ public final class NativeHelpers {
             public void after(HiddenPage page, String url) {
                 String at = page.url();
                 cookieHeaders[1] = page.cookieHeader(at != null && FetchRequest.isHttpUrl(at) ? at : url);
-                text[0] = page.text(BrowseDebug.MAX_TEXT_CHARS);
+                // For the scrub only: what the session sends to the address asked for, too.
+                cookieHeaders[2] = page.cookieHeader(url);
+                // More than the report keeps: it is scrubbed before it is cut.
+                text[0] = page.text(BrowseDebug.MAX_TEXT_CHARS + 4_000);
                 console[0] = page.console();
                 ua[0] = page.userAgent();
                 if (screenshot) jpeg[0] = page.screenshotJpeg();
             }
         });
-        if (appId != null) logBrowse(appId, ORIGIN_DEBUG, answer);
         long total = clock.elapsedMs() - started;
         JsonObject cookieReport = BrowseDebug.cookies(debug.url, cookieHeaders[0], cookieHeaders[1]);
-        // The headers held values: dropped here, only the names went into the report.
+        // The values, only to scrub them out of what the page showed or logged (never into the report).
+        List<String> secrets = BrowseDebug.secrets(cookieHeaders[0], cookieHeaders[1], cookieHeaders[2]);
         cookieHeaders[0] = null;
         cookieHeaders[1] = null;
+        cookieHeaders[2] = null;
+        if (appId != null) logBrowse(appId, ORIGIN_DEBUG, answer, secrets);
         Boolean matched = req.waitFor == null ? null : Boolean.valueOf(Boolean.TRUE.equals(trace.waitMatched));
         JsonObject report = BrowseDebug.report(answer, debug.fn != null, trace.timings(total), matched, text[0], console[0],
-                cookieReport, ua[0] != null ? ua[0] : env.userAgent());
+                cookieReport, ua[0] != null ? ua[0] : env.userAgent(), secrets);
         note("browse debug " + (appId != null ? appId : "-") + " " + host(debug.url) + " → " + Util.str(report, "outcome") + ", " + total + " ms");
         return new DebugRun(report, jpeg[0]);
     }

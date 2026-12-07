@@ -76,6 +76,8 @@ public class HiddenTabTest {
         String cookie = "sid=SECRET-SESSION-VALUE; theme=dark";
         String title = "Ёлка — купить";
         int status = 200;
+        /** The page prints and logs its cookies (document.cookie, a debug blob). */
+        boolean leaks;
 
         Page(String session) {
             this.session = session;
@@ -137,6 +139,7 @@ public class HiddenTabTest {
 
         @Override
         public String title() {
+            if (leaks) return "sid SECRET-SESSION-VALUE";
             return challenged() ? "Доступ ограничен" : title;
         }
 
@@ -163,13 +166,20 @@ public class HiddenTabTest {
 
         @Override
         public String text(int max) {
-            String t = "Ёлка искусственная 180 см\n1 990 ₽";
+            String t = "Ёлка искусственная 180 см\n1 990 ₽" + (leaks ? "\ncookies: " + cookie : "");
             return t.length() > max ? t.substring(0, max) : t;
         }
 
         @Override
         public JsonArray console() {
             JsonArray a = new JsonArray();
+            if (leaks) {
+                JsonObject l = new JsonObject();
+                l.addProperty("level", "log");
+                l.addProperty("text", "--DEBUG_INFO-- {\"xcid\":\"SECRET-SESSION-VALUE\",\"page\":1}");
+                a.add(l);
+                return a;
+            }
             for (int i = 0; i < 60; i++) {
                 JsonObject l = new JsonObject();
                 l.addProperty("level", i == 59 ? "error" : "log");
@@ -806,6 +816,46 @@ public class HiddenTabTest {
         isolatedSupported = false;
         JsonObject un = helpers.debugBrowse(null, BrowseDebug.parse(d("{\"url\":\"https://x.test/\",\"session\":\"isolated\"}")).request, AgentCalls.NEVER).report;
         assertEquals("session_unsupported", Util.str(un, "outcome"));
+    }
+
+    @Test
+    public void scrubReplacesCookieValuesNotShortOnes() {
+        String header = "xcid=0f3a9c1e77d24b8f; abt=1; __Secure-ETC=hello%20world%21; lang=ru";
+        List<String> secrets = BrowseDebug.secrets(header, null, "xcid=0f3a9c1e77d24b8f");
+        assertEquals(Arrays.asList("0f3a9c1e77d24b8f", "hello%20world%21", "hello world!"), secrets);
+        String ozon = "--DEBUG_INFO-- {\"xcid\":\"0f3a9c1e77d24b8f\",\"abt\":1,\"page\":1}";
+        assertEquals("--DEBUG_INFO-- {\"xcid\":\"[cookie]\",\"abt\":1,\"page\":1}", BrowseDebug.scrub(ozon, secrets));
+        assertEquals("the percent-decoded spelling too", "note: [cookie] and [cookie]", BrowseDebug.scrub("note: hello world! and hello%20world%21", secrets));
+        assertEquals("a short value (\"1\", \"ru\") is left alone", "page 1 of 10, lang ru", BrowseDebug.scrub("page 1 of 10, lang ru", secrets));
+        // Longest first: a value inside a longer one does not leave the rest behind.
+        List<String> nested = BrowseDebug.secrets("a=abcdef; b=abcdefgh123");
+        assertEquals("[[cookie]]", BrowseDebug.scrub("[abcdefgh123]", nested));
+        assertEquals("x", BrowseDebug.scrub("x", null));
+        assertEquals(Arrays.asList("quoted-value"), BrowseDebug.secrets("q=\"quoted-value\""));
+        assertEquals("caf\u00e9-latte", BrowseDebug.percentDecode("caf%C3%A9-latte"));
+        assertEquals("bad%zzvalue", BrowseDebug.percentDecode("bad%zzvalue"));
+    }
+
+    @Test
+    public void theDebugReportScrubsValuesThePagePrintsOrLogs() {
+        files.write("relay-apps/acct/elka/data.json", new byte[]{'{', '}'});
+        setup = new Setup() {
+            @Override
+            public void apply(Page p) {
+                p.leaks = true;
+                p.runValue = "{\"cookie\":\"sid=SECRET-SESSION-VALUE; theme=dark\"}";
+            }
+        };
+        NativeHelpers.DebugRun run = helpers.debugBrowse("elka", BrowseDebug.parse(d("{\"app\":\"elka\",\"url\":\"https://shop.test/leak\",\"fn\":\"() => ({cookie: document.cookie})\"}")).request,
+                AgentCalls.NEVER);
+        String all = run.report.toString();
+        assertFalse(all, all.contains("SECRET-SESSION-VALUE"));
+        assertTrue(Util.str(run.report, "text"), Util.str(run.report, "text").contains("sid=[cookie]; theme=dark"));
+        assertEquals("--DEBUG_INFO-- {\"xcid\":\"[cookie]\",\"page\":1}", Util.str(run.report.getAsJsonArray("console").get(0).getAsJsonObject(), "text"));
+        assertEquals("sid [cookie]", Util.str(run.report, "title"));
+        assertEquals("sid=[cookie]; theme=dark", Util.str(run.report.getAsJsonObject("value"), "cookie"));
+        assertEquals("[\"sid\",\"theme\"]", run.report.getAsJsonObject("cookies").getAsJsonObject("after").get("names").toString());
+        assertFalse("nor in the app's log", ActivityLog.json(log.entries("elka", 50)).toString().contains("SECRET-SESSION-VALUE"));
     }
 
     @Test

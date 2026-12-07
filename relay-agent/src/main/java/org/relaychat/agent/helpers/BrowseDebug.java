@@ -195,15 +195,26 @@ public final class BrowseDebug {
      */
     public static JsonObject report(NativeHelpers.Answer answer, boolean hadFn, JsonObject timings, Boolean waitForMatched,
                                     String text, JsonArray console, JsonObject cookies, String userAgent) {
+        return report(answer, hadFn, timings, waitForMatched, text, console, cookies, userAgent, null);
+    }
+
+    /**
+     * {@link #report} with every cookie value in {@code secrets} ({@link #secrets}) replaced by {@code [cookie]} wherever
+     * the page itself showed or logged it: the text, each console line, fn's value, the title, the URL, the message and
+     * the stack. (A page that prints {@code document.cookie}, or logs a debug blob with a cookie's value, never hands
+     * that value to the bot: the owner's rule, never expose cookie values to bots.)
+     */
+    public static JsonObject report(NativeHelpers.Answer answer, boolean hadFn, JsonObject timings, Boolean waitForMatched,
+                                    String text, JsonArray console, JsonObject cookies, String userAgent, List<String> secrets) {
         JsonObject head = answer.head;
         JsonObject r = new JsonObject();
         boolean ok = answer.ok();
         r.addProperty("outcome", ok ? "ok" : orEmpty(Util.str(head, "error")));
         String message = Util.str(head, "message");
-        r.addProperty("message", message != null ? message : ok ? (hadFn ? "the page loaded and fn ran" : "the page loaded") : "");
-        r.addProperty("url", orEmpty(Util.str(head, "url")));
+        r.addProperty("message", scrub(message != null ? message : ok ? (hadFn ? "the page loaded and fn ran" : "the page loaded") : "", secrets));
+        r.addProperty("url", scrub(orEmpty(Util.str(head, "url")), secrets));
         r.addProperty("status", (int) Util.num(head, "status", 0));
-        r.addProperty("title", orEmpty(Util.str(head, "title")));
+        r.addProperty("title", scrub(orEmpty(Util.str(head, "title")), secrets));
         r.add("blockers", head.has("blockers") && head.get("blockers").isJsonArray() ? head.getAsJsonArray("blockers").deepCopy() : new JsonArray());
         r.addProperty("session", orEmpty(Util.str(head, "session")));
         if (!ok && Util.str(head, "phase") != null) r.addProperty("phase", Util.str(head, "phase"));
@@ -211,28 +222,120 @@ public final class BrowseDebug {
         if (waitForMatched == null) r.add("wait_for_matched", JsonNull.INSTANCE);
         else r.addProperty("wait_for_matched", waitForMatched);
         if (hadFn && ok && answer.valueJson != null) {
-            if (answer.valueJson.length() <= MAX_VALUE_CHARS) {
+            String value = scrub(answer.valueJson, secrets);
+            if (value.length() <= MAX_VALUE_CHARS) {
                 try {
-                    r.add("value", JsonParser.parseString(answer.valueJson));
+                    r.add("value", JsonParser.parseString(value));
                 } catch (RuntimeException e) {
-                    r.addProperty("value", answer.valueJson);
+                    r.addProperty("value", value);
                 }
             } else {
-                r.addProperty("value", answer.valueJson.substring(0, MAX_VALUE_CHARS));
+                r.addProperty("value", value.substring(0, MAX_VALUE_CHARS));
                 r.addProperty("value_truncated", true);
             }
         }
-        if (head.has("stack")) r.addProperty("stack", Util.prefix(Util.str(head, "stack"), 2_000));
-        String t = text != null ? text : "";
+        if (head.has("stack")) r.addProperty("stack", Util.prefix(scrub(Util.str(head, "stack"), secrets), 2_000));
+        // Scrubbed before it is cut, so a value at the cut is never left half there.
+        String t = scrub(text != null ? text : "", secrets);
         r.addProperty("text", t.length() <= MAX_TEXT_CHARS ? t : t.substring(0, MAX_TEXT_CHARS));
         JsonArray lines = new JsonArray();
         if (console != null) {
-            for (int i = Math.max(0, console.size() - MAX_CONSOLE); i < console.size(); i++) lines.add(console.get(i));
+            for (int i = Math.max(0, console.size() - MAX_CONSOLE); i < console.size(); i++) {
+                JsonElement e = console.get(i);
+                if (e.isJsonObject()) {
+                    JsonObject line = e.getAsJsonObject().deepCopy();
+                    if (Util.str(line, "text") != null) line.addProperty("text", scrub(Util.str(line, "text"), secrets));
+                    lines.add(line);
+                } else if (e.isJsonPrimitive()) {
+                    lines.add(scrub(e.getAsString(), secrets));
+                }
+            }
         }
         r.add("console", lines);
         r.add("cookies", cookies != null ? cookies : BrowseDebug.cookies(Util.str(head, "url"), null, null));
         r.addProperty("user_agent", orEmpty(userAgent));
         return r;
+    }
+
+    // MARK: Scrubbing cookie values
+
+    public static final String SCRUBBED = "[cookie]";
+    /** Shorter values are left alone ("1", "ru", "true" are everywhere in a page). */
+    public static final int MIN_SECRET_CHARS = 6;
+
+    /** The values in a {@code Cookie} header ({@code a=1; b=2} → {@code [1, 2]}); only for {@link #secrets}. */
+    public static List<String> cookieValues(String header) {
+        List<String> values = new ArrayList<String>();
+        if (header == null) return values;
+        for (String part : header.split(";")) {
+            String p = part.trim();
+            int eq = p.indexOf('=');
+            if (eq < 0) continue;
+            String v = p.substring(eq + 1).trim();
+            if (v.length() >= 2 && v.startsWith("\"") && v.endsWith("\"")) v = v.substring(1, v.length() - 1);
+            if (!v.isEmpty()) values.add(v);
+        }
+        return values;
+    }
+
+    /**
+     * What to scrub: every value of these {@code Cookie} headers of at least {@link #MIN_SECRET_CHARS} characters, and
+     * its percent-decoded spelling, without repeats, longest first (so a value inside a longer one is not cut first).
+     */
+    public static List<String> secrets(String... headers) {
+        List<String> out = new ArrayList<String>();
+        for (String h : headers) {
+            for (String v : cookieValues(h)) {
+                addSecret(out, v);
+                addSecret(out, percentDecode(v));
+            }
+        }
+        java.util.Collections.sort(out, new java.util.Comparator<String>() {
+            @Override
+            public int compare(String a, String b) {
+                return b.length() != a.length() ? b.length() - a.length() : a.compareTo(b);
+            }
+        });
+        return out;
+    }
+
+    private static void addSecret(List<String> out, String v) {
+        if (v != null && v.length() >= MIN_SECRET_CHARS && !out.contains(v)) out.add(v);
+    }
+
+    /** {@code %XX} decoded as UTF-8 ({@code +} stays); the input itself when it has none or is malformed. */
+    static String percentDecode(String s) {
+        if (s.indexOf('%') < 0) return s;
+        StringBuilder b = new StringBuilder(s.length());
+        java.io.ByteArrayOutputStream run = new java.io.ByteArrayOutputStream();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '%') {
+                if (i + 2 >= s.length()) return s;
+                int hi = Character.digit(s.charAt(i + 1), 16), lo = Character.digit(s.charAt(i + 2), 16);
+                if (hi < 0 || lo < 0) return s;
+                run.write(hi * 16 + lo);
+                i += 2;
+            } else {
+                if (run.size() > 0) {
+                    b.append(new String(run.toByteArray(), java.nio.charset.StandardCharsets.UTF_8));
+                    run.reset();
+                }
+                b.append(c);
+            }
+        }
+        if (run.size() > 0) b.append(new String(run.toByteArray(), java.nio.charset.StandardCharsets.UTF_8));
+        return b.toString();
+    }
+
+    /** {@code text} with every occurrence of each secret (longest first) replaced by {@link #SCRUBBED}. */
+    public static String scrub(String text, List<String> secrets) {
+        if (text == null || secrets == null || secrets.isEmpty()) return text;
+        String out = text;
+        for (String s : secrets) {
+            if (s.length() >= MIN_SECRET_CHARS && out.contains(s)) out = out.replace(s, SCRUBBED);
+        }
+        return out;
     }
 
     private static String orEmpty(String s) {
