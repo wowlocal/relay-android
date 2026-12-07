@@ -48,6 +48,18 @@ public class WidgetsTest {
     }
 
     @Test
+    public void aPictureInMemoryIsCurrentOnlyForTheAppsHeadAndData() {
+        // 2026-12-08: the host's in-memory picture of the old head was handed to the launcher's peeks (and kept by the
+        // tab's entry) after a bot's push; only one of the current head and data is.
+        WidgetReports.SnapshotMeta v1 = new WidgetReports.SnapshotMeta("v1", "e1", 459, 459, 1L, WidgetReports.SnapshotMeta.REVISION, true, 2f);
+        assertTrue(WidgetReports.SnapshotMeta.current(v1, "v1", "e1"));
+        assertFalse("a new head", WidgetReports.SnapshotMeta.current(v1, "v2", "e1"));
+        assertFalse("new data", WidgetReports.SnapshotMeta.current(v1, "v1", "e2"));
+        assertFalse("no meta: unknown origin", WidgetReports.SnapshotMeta.current(null, "v1", "e1"));
+        assertTrue("an app the device does not list", WidgetReports.SnapshotMeta.current(v1, null, null));
+    }
+
+    @Test
     public void keysPrintAndParseAsIos() {
         WidgetKey key = new WidgetKey("water", "today", AppManifest.Size.M);
         assertEquals("water/today:m", key.toString());

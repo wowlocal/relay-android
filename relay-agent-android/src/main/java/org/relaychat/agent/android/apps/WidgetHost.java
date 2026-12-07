@@ -201,6 +201,61 @@ public final class WidgetHost {
         this.env = env;
     }
 
+    // MARK: Pictures for other surfaces (the Apps drawer, the launcher's peeks)
+
+    /**
+     * What other surfaces that show widget pictures hear (2026-12-08: after a bot's push the drawer kept the old head's
+     * pictures until relaunch). Main thread.
+     */
+    public interface PictureListener {
+        /** The app has a new head or new data: its pictures shown elsewhere are made again. */
+        void appChanged(String app);
+
+        /**
+         * A new picture of {@code key} in {@code themeName} was taken (a tile's, or an off-screen one); {@code meta} says
+         * which head and data it shows (a tile's page may still be on the old head for a moment).
+         */
+        void pictureChanged(WidgetKey key, String themeName, Bitmap image, WidgetReports.SnapshotMeta meta);
+    }
+
+    private final List<PictureListener> pictureListeners = new ArrayList<>();
+
+    public void addPictureListener(PictureListener l) {
+        if (l != null && !pictureListeners.contains(l)) pictureListeners.add(l);
+    }
+
+    public void removePictureListener(PictureListener l) {
+        pictureListeners.remove(l);
+    }
+
+    private void firePictureChanged(WidgetKey key, String themeName, Bitmap image, WidgetReports.SnapshotMeta meta) {
+        for (PictureListener l : new ArrayList<>(pictureListeners)) {
+            try {
+                l.pictureChanged(key, themeName, image, meta);
+            } catch (RuntimeException ex) {
+                Log.w(TAG, "picture listener", ex);
+            }
+        }
+    }
+
+    private void fireAppChanged(String app) {
+        for (PictureListener l : new ArrayList<>(pictureListeners)) {
+            try {
+                l.appChanged(app);
+            } catch (RuntimeException ex) {
+                Log.w(TAG, "picture listener", ex);
+            }
+        }
+    }
+
+    /** The entry's picture shows the app's head and data now (a picture of an older head is not handed out). */
+    private boolean snapshotCurrent(Entry e) {
+        if (e == null || e.snapshot == null || !theme.name().equals(e.snapshotTheme)) return false;
+        AppSummary app = summary(e.key.app);
+        if (app == null) return e.snapshotMeta != null;
+        return WidgetReports.SnapshotMeta.current(e.snapshotMeta, app.headVersion(), app.dataEtag != null ? app.dataEtag : "");
+    }
+
     // MARK: Small things
 
     private void count(String key) {
@@ -738,10 +793,28 @@ public final class WidgetHost {
      * for the window's tiles that get no page and have no current picture: none keeps its fallback for good.
      */
     private void queueOffscreen(List<WidgetKey> keys) {
+        queueOffscreen(keys, false, 0);
+    }
+
+    /**
+     * A new head or new data of {@code app} (2026-12-08: the launcher's peeks and the drawer showed the old head's
+     * picture until relaunch): each of its entries that is not on screen in its tile (whose page cannot take its
+     * picture) gets one off screen, so every surface that shows pictures has the new one within seconds.
+     */
+    private void queueAppPictures(String app) {
+        List<WidgetKey> keys = new ArrayList<WidgetKey>();
+        for (Entry e : entries.values()) {
+            if (e.key.app.equals(app) && !isOnScreen(e)) keys.add(e.key);
+        }
+        if (!keys.isEmpty()) queueOffscreen(keys, true, 0);
+    }
+
+    /** {@code forHead}: an entry off screen whose picture is not of the current head and data; else the window's. */
+    private void queueOffscreen(List<WidgetKey> keys, final boolean forHead, final int attempt) {
         for (final WidgetKey key : keys) {
             final Entry e = entries.get(key);
             Long failed = offscreenFailed.get(key);
-            if (failed != null && SystemClock.elapsedRealtime() - failed < 60_000) continue;
+            if (!forHead && failed != null && SystemClock.elapsedRealtime() - failed < 60_000) continue;
             if (e == null || !offscreenQueued.add(key)) continue;
             final AppManifest.Widget spec = e.spec;
             final String themeName = theme.name();
@@ -750,13 +823,20 @@ public final class WidgetHost {
                 @Override
                 public void run() {
                     final boolean[] want = {false};
+                    final boolean[] later = {false};
                     final java.util.concurrent.CountDownLatch asked = new java.util.concurrent.CountDownLatch(1);
                     main.post(new Runnable() {
                         @Override
                         public void run() {
                             Entry cur = entries.get(key);
-                            want[0] = cur != null && window.contains(key) && theme.name().equals(themeName) && !scrolling && !rendersHeld
-                                    && (cur.snapshot == null || cur.stale || !themeName.equals(cur.snapshotTheme));
+                            if (forHead) {
+                                boolean due = cur != null && theme.name().equals(themeName) && !isOnScreen(cur) && !snapshotCurrent(cur);
+                                want[0] = due && !scrolling && !rendersHeld;
+                                later[0] = due && !want[0]; // a scroll, a sheet or a menu holds renders: again shortly
+                            } else {
+                                want[0] = cur != null && window.contains(key) && theme.name().equals(themeName) && !scrolling && !rendersHeld
+                                        && (cur.snapshot == null || cur.stale || !themeName.equals(cur.snapshotTheme));
+                            }
                             asked.countDown();
                         }
                     });
@@ -782,10 +862,20 @@ public final class WidgetHost {
                             offscreenQueued.remove(key);
                             if (tried && !ok) offscreenFailed.put(key, SystemClock.elapsedRealtime());
                             if (ok) offscreenFailed.remove(key);
+                            if (later[0] && attempt < 10) {
+                                main.postDelayed(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        queueOffscreen(java.util.Collections.singletonList(key), true, attempt + 1);
+                                    }
+                                }, 1500);
+                            }
                             Entry cur = entries.get(key);
                             if (!ok || cur == null || !theme.name().equals(themeName)) return;
-                            // A live page may have written a newer one meanwhile: the files are the truth.
-                            loadSnapshot(cur);
+                            if (forHead) count("offscreen.headPicture");
+                            // A live page may have written a newer one meanwhile: the files are the truth (unless the
+                            // entry already took the new picture: the file may still be being written).
+                            if (!snapshotCurrent(cur)) loadSnapshot(cur);
                             count("offscreen.picture");
                             if (cur.tile != null && cur.snapshot != null && !cur.tile.liveShown()) cur.tile.showSnapshot(cur.snapshot);
                             applyWindow(); // re-ranked: it needs no picture now
@@ -902,6 +992,7 @@ public final class WidgetHost {
                 if (e.tile != null) e.tile.updateSnapshot(image);
                 count("snapshots");
                 writeFiles(e.key, themeName, image, e.snapshotMeta);
+                firePictureChanged(e.key, themeName, image, e.snapshotMeta);
                 if (then != null) then.run();
             }
         });
@@ -1056,8 +1147,30 @@ public final class WidgetHost {
         int[] px = env.glassSize(size);
         WidgetReports.SnapshotMeta meta = new WidgetReports.SnapshotMeta(summary != null ? summary.headVersion() : "",
                 summary != null ? summary.dataEtag : "", px[0], px[1], System.currentTimeMillis(), WidgetReports.SnapshotMeta.REVISION, true, density());
-        writeFiles(new WidgetKey(app, spec.id, size), t.name(), shot.image, meta);
-        return shot.image;
+        final WidgetKey key = new WidgetKey(app, spec.id, size);
+        writeFiles(key, t.name(), shot.image, meta);
+        final Bitmap image = shot.image;
+        final String themeName = t.name();
+        // The tab's entry takes it unless it has a current picture of its own (a live tile's): its in-memory picture
+        // was of the old head, and the launcher's peeks and the tab showed it until relaunch (2026-12-08).
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                Entry e = entries.get(key);
+                if (e != null && theme.name().equals(themeName) && !snapshotCurrent(e)) {
+                    e.snapshot = image;
+                    e.snapshotTheme = themeName;
+                    e.snapshotMeta = meta;
+                    e.snapshotFresh = false;
+                    if (e.page == null) e.stale = false;
+                    if (e.tile != null && !e.tile.liveShown()) e.tile.showSnapshot(image);
+                    count("pictureAdopted");
+                    note(key + ": off-screen picture adopted (" + meta.version + ")");
+                }
+                firePictureChanged(key, themeName, image, meta);
+            }
+        });
+        return image;
     }
 
     private AppSummary summary(String app) {
@@ -1139,6 +1252,8 @@ public final class WidgetHost {
             }
         }
         applyWindow();
+        queueAppPictures(app);
+        fireAppChanged(app);
     }
 
     /** New data: a page that listens gets {@code relay:data}, one that read it reloads, one that never did is left alone. */
@@ -1182,6 +1297,8 @@ public final class WidgetHost {
             }
         }
         applyWindow();
+        queueAppPictures(app);
+        fireAppChanged(app);
     }
 
     /**
@@ -1479,9 +1596,13 @@ public final class WidgetHost {
         return new int[]{displayed, settled, live, pages};
     }
 
+    /**
+     * The entry's picture while it shows the app's current head and data, else null (the caller reads the newest one on
+     * disk): an entry made for an older head (a push's widget report, a tile off screen) kept its picture.
+     */
     public Bitmap snapshot(WidgetKey key) {
         Entry e = entries.get(key);
-        return e != null ? e.snapshot : null;
+        return snapshotCurrent(e) ? e.snapshot : null;
     }
 
     /** The live page's WebView (ready or not), or null. */

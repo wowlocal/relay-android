@@ -3247,6 +3247,16 @@ Plan and Fable's decisions: iOS `docs/relay-apps-drawer.md`; the owner's mock `~
 - **Widgets are pictures (and live pages for interactive ones, below):** `WidgetHost.diskPicture` reads the tab's saved snapshot (S when the spec allows S, else the
   placed size scaled to fill) without a grid; missing or stale (head or data etag) ones are refreshed one at a time
   after the sheet settles (`WidgetHost.refreshPicture`, a fresh page in the back holder, same files).
+- **New heads and data reach every picture (2026-12-08, demo recording: after a bot's `relay_app_push` the tiles kept
+  the old code until relaunch while the open app reloaded):** the drawer listens to the widget host
+  (`WidgetHost.PictureListener`): a new head or data etag makes the app's pictures again even while the drawer is open
+  and even ones already refreshed in this opening (`AppsDrawerModel.widgetKeysOf`), and a newer picture taken elsewhere
+  replaces the one shown (only one of the current head and data, `SnapshotMeta.current`). The host hands out its
+  in-memory picture (`WidgetHost.snapshot`, the launcher's peeks) only while it shows the current head and data, else
+  the newest file is read; an off-screen picture (`refreshPicture`) replaces an entry's older in-memory one; and on a
+  new head or data each of the app's entries that is not on screen gets a picture off screen
+  (`queueAppPictures`), so the peeks and the tab have the new one within seconds. Smoke:
+  `tools/relay_demo_fixes_smoke.py` step `tiles` (pixels of the Apps tab, the drawer during a push, the peek).
 - **Live interactive widgets (2026-12-07, the owner: a widget's button did nothing in the drawer but worked on the Apps
   tab, because a picture tap never reaches the page):** at every settle (never during the opening animation), as iOS,
   the widgets shown at the detent (the top widgets at half; top and More at full) pick up to 4 interactive,

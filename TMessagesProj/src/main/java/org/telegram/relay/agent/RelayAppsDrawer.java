@@ -52,6 +52,7 @@ import org.relaychat.agent.android.apps.AppMorph;
 import org.relaychat.agent.android.apps.AppTileView;
 import org.relaychat.agent.android.apps.AppWebPage;
 import org.relaychat.agent.android.apps.WidgetHost;
+import org.relaychat.agent.android.apps.WidgetTheme;
 import org.relaychat.agent.apps.AppManifest;
 import org.relaychat.agent.apps.AppSummary;
 import org.relaychat.agent.apps.AppsComposition;
@@ -62,6 +63,7 @@ import org.relaychat.agent.apps.GridItem;
 import org.relaychat.agent.apps.GridPacker;
 import org.relaychat.agent.apps.LayoutState;
 import org.relaychat.agent.apps.WidgetKey;
+import org.relaychat.agent.apps.WidgetReports;
 import org.relaychat.agent.relevance.RelevanceAccount;
 import org.relaychat.agent.relevance.RelevanceCompose;
 import org.telegram.messenger.AndroidUtilities;
@@ -534,6 +536,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         if (animator != null) animator.cancel();
         closing = true;
         note("removed: " + why);
+        apps.widgets.removePictureListener(pictureWatch);
         releaseLive();
         clearBlur();
         releasePictures();
@@ -585,6 +588,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         getViewTreeObserver().addOnGlobalLayoutListener(insetWatch);
+        apps.widgets.addPictureListener(pictureWatch);
         org.telegram.messenger.NotificationCenter.getGlobalInstance().addObserver(themeWatch, org.telegram.messenger.NotificationCenter.didSetNewTheme);
     }
 
@@ -602,6 +606,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     @Override
     protected void onDetachedFromWindow() {
         getViewTreeObserver().removeOnGlobalLayoutListener(insetWatch);
+        apps.widgets.removePictureListener(pictureWatch);
         org.telegram.messenger.NotificationCenter.getGlobalInstance().removeObserver(themeWatch, org.telegram.messenger.NotificationCenter.didSetNewTheme);
         super.onDetachedFromWindow();
         // Its screen went away with the drawer up (a push removed the root's view, the tabs recreated): nothing keeps
@@ -2047,6 +2052,42 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         pictures.put(itemKey, b);
         SHOWN.put(cacheKey(itemKey), b);
     }
+
+    /**
+     * While the drawer is open (2026-12-08: a bot's push left the old head's pictures until relaunch): a new head or new
+     * data makes the app's pictures again (even ones already refreshed in this opening), and a newer picture taken
+     * elsewhere (a tile, an off-screen render) replaces the one shown.
+     */
+    private final WidgetHost.PictureListener pictureWatch = new WidgetHost.PictureListener() {
+        @Override
+        public void appChanged(String app) {
+            if (closing) return;
+            List<String> keys = AppsDrawerModel.widgetKeysOf(visibleWidgets(), app);
+            if (keys.isEmpty()) return;
+            for (String k : keys) {
+                stalePictures.add(k);
+                SHOWN.remove(cacheKey(k));
+            }
+            note("app changed " + app + ": " + keys.size() + " picture(s) again");
+            if (refreshStarted) refreshNext();
+        }
+
+        @Override
+        public void pictureChanged(WidgetKey key, String themeName, Bitmap image, WidgetReports.SnapshotMeta meta) {
+            if (closing || image == null || key == null) return;
+            WidgetTheme t = apps.widgets.theme();
+            if (t == null || !t.name().equals(themeName)) return;
+            AppSummary a = apps.sync.app(key.app);
+            if (a != null && !WidgetReports.SnapshotMeta.current(meta, a.headVersion(), a.dataEtag != null ? a.dataEtag : "")) return;
+            boolean changed = false;
+            for (AppsDrawerModel.Item i : visibleWidgets()) {
+                if (!(i.tag instanceof GridItem) || !key.equals(pictureKey((GridItem) i.tag))) continue;
+                remember(i.key, image);
+                changed = true;
+            }
+            if (changed) invalidateWidgets();
+        }
+    };
 
     private void loadPictures() {
         final List<AppsDrawerModel.Item> want = new ArrayList<>();

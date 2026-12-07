@@ -269,6 +269,15 @@ public final class WidgetReports {
             return (headVersion != null && !headVersion.equals(version)) || (dataEtag != null && !dataEtag.equals(this.dataEtag));
         }
 
+        /**
+         * A picture kept in memory is the widget's picture only while it shows the app's current head and data
+         * (2026-12-08: after a bot's push the launcher's peeks kept the old head's picture until relaunch). No meta (a
+         * picture of unknown origin): not current. An app this device does not list (null head): current.
+         */
+        public static boolean current(SnapshotMeta meta, String headVersion, String dataEtag) {
+            return meta != null && !meta.staleFor(headVersion, dataEtag);
+        }
+
         /** Taken at another size (more than 1 px off). */
         public boolean sizeDiffers(int width, int height) {
             return Math.abs(this.width - width) > 1 || Math.abs(this.height - height) > 1;
