@@ -459,13 +459,19 @@ public final class RelayAppsLauncher {
     }
 
     /**
-     * The widget's snapshot on disk (the current theme), or null. A placed size (M, L) first: the peek is wide, and the
-     * S picture is the drawer's own (pass 4, S6: the light peek showed the drawer's narrow S picture as a small centred
-     * block, the dark one the placed M picture full width).
+     * The widget's snapshot on disk (the current theme), or null: its placed size first (the tile's own picture, as the
+     * tab and the drawer show it, owner 2026-12-07), then a wide one (M, L), then S (pass 4, S6: a narrow S picture
+     * showed as a small centred block). The peek fits it, never cropped.
      */
     static File snapshotFile(RelayApps apps, String app, String widget) {
         String theme = apps.widgets.theme() != null ? apps.widgets.theme().name() : "light";
         File dir = new File(new File(new File(new File(ApplicationLoader.applicationContext.getFilesDir(), "relay-apps"), RelayApps.safe(apps.userId)), app), "widgets");
+        LayoutState layout = apps.sync.layout();
+        GridItem placed = layout != null ? findWidget(layout, app, widget) : null;
+        if (placed != null && placed.size != null) {
+            File png = new File(dir, widget + "-" + placed.size.wire + "-" + theme + ".png");
+            if (png.exists()) return png;
+        }
         for (String size : new String[]{"m", "l", "s"}) {
             File png = new File(dir, widget + "-" + size + "-" + theme + ".png");
             if (png.exists()) return png;

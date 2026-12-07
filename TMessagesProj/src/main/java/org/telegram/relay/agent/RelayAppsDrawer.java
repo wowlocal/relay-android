@@ -54,9 +54,11 @@ import org.relaychat.agent.android.apps.WidgetHost;
 import org.relaychat.agent.apps.AppManifest;
 import org.relaychat.agent.apps.AppSummary;
 import org.relaychat.agent.apps.AppsComposition;
+import org.relaychat.agent.apps.AppsDrawerBackdrop;
 import org.relaychat.agent.apps.AppsDrawerDetents;
 import org.relaychat.agent.apps.AppsDrawerModel;
 import org.relaychat.agent.apps.GridItem;
+import org.relaychat.agent.apps.GridPacker;
 import org.relaychat.agent.apps.LayoutState;
 import org.relaychat.agent.apps.WidgetKey;
 import org.relaychat.agent.relevance.RelevanceAccount;
@@ -259,6 +261,12 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         backdrop.setAlpha(0f);
         backdrop.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         addView(backdrop, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        // The full detent's blur when it differs from the half's (AppsDrawerBackdrop): over the half's, faded in towards full.
+        backdropFull = new android.widget.ImageView(context);
+        backdropFull.setScaleType(android.widget.ImageView.ScaleType.FIT_XY);
+        backdropFull.setAlpha(0f);
+        backdropFull.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addView(backdropFull, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         dim = new View(context);
         dim.setBackgroundColor(0xFF000000);
         dim.setAlpha(0f);
@@ -337,7 +345,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             @Override
             public int getSpanSize(int position) {
                 int t = adapter.getItemViewType(position);
-                return t == Row.ICON ? 1 : t == Row.WIDGET ? 2 : 4;
+                return t == Row.ICON ? 1 : 4; // a widget row is a band of the Apps tab's grid, the full width
             }
         });
         list.setLayoutManager(glm);
@@ -538,6 +546,10 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
         retakePictures(w, h, oldw, oldh);
+        // The widgets' bands follow the width (the tab's metrics for it).
+        if (oldw > 0 && w != oldw && !closing) post(() -> {
+            if (!closing) adapter.build(model);
+        });
         // A rotation (configChanges keeps the activity): new detents; the sheet goes to its detent there at once.
         if (oldh > 0 && h != oldh && detents != null && !closing) {
             post(() -> {
@@ -602,8 +614,12 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         // The bottom fade's height first: the half detent's content ends above it, so it never washes out the top
         // widgets' lower part (Fable final pass: ~80 px of the two widgets sat under it at half).
         int scrimH = Math.max(dp(40), safe[1] * 2 + dp(24)); // the solid half covers the navigation bar
-        int contentHalf = contentHalfPx() + Math.max(0, scrimH - safe[1] - dp(18)) + dp(4);
-        boolean single = model.singleDetent && contentHalf + safe[1] <= 0.62f * h;
+        int extra = Math.max(0, scrimH - safe[1] - dp(18)) + dp(4);
+        // Half: Suggested and the top widgets' FIRST band (owner 2026-12-07: an M or L there shows whole, within 45–80%,
+        // the shared fixture's rule); the rest of the top widgets come with a pull up.
+        int contentHalf = contentHalfPx(1) + extra;
+        // One detent only when everything (all the top widgets' bands) fits that half.
+        boolean single = model.singleDetent && contentHalfPx() + extra + safe[1] <= AppsDrawerDetents.halfHeight(h, safe[1], (float) contentHalf) + 0.5f;
         detents = new AppsDrawerDetents(h, safe[0] + dp(8) - 8, safe[1], (float) contentHalf, compactHeight, single);
         LayoutParams lp = (LayoutParams) sheet.getLayoutParams();
         int sheetH = Math.round(h - (detents.has(AppsDrawerDetents.Detent.FULL) ? detents.fullY : detents.halfY));
@@ -630,25 +646,77 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         return new int[]{topInset, bottom};
     }
 
-    /** The content through the top widgets (the half detent's sheet, without the bottom inset), px. */
+    /** The content through all the top widgets (without the bottom inset), px. */
     private int contentHalfPx() {
+        return contentHalfPx(Integer.MAX_VALUE);
+    }
+
+    /** The content through the first {@code bandsAtMost} bands of the top widgets, px. */
+    private int contentHalfPx(int bandsAtMost) {
         int header = dp(8 + 5 + 8) + Math.max(dp(22), title.getLineHeight()) + dp(18);
         int icons = model.suggested.size();
         int rows = (icons + 3) / 4;
         int h = header + dp(4) + dp(36) + rows * dp(ICON_ROW_DP);
-        if (!model.topWidgets.isEmpty()) h += widgetHeightPx() + dp(12);
-        return h + dp(12);
+        List<Band> top = bands(model.topWidgets);
+        // Through the band's bottom and the row gap under it (header + the first band's bottom + 16).
+        for (int i = 0; i < top.size() && i < bandsAtMost; i++) h += bandRowPx(top.get(i));
+        return top.isEmpty() ? h + dp(12) : h;
     }
 
     private static final int ICON_ROW_DP = 104; // the icon, two lines of name
 
+    // MARK: Widget sizes (owner 2026-12-07: "the widget sizes should be the same on the all apps page and in drawer")
+
     /**
-     * A widget tile's height: its width, the S widget's square (the home screen's proportions; owner 2026-12-06: the
-     * tiles had grown taller than wide once their names went).
+     * Widgets packed as on the Apps tab: each at its own size in this device's layout (S, M, L), with the tab's
+     * {@link GridPacker} and metrics for this width (so a tile is exactly the tab's), in rows of the packing that no
+     * widget spans out of ({@link GridPacker.Layout#bands()}). Each band is one row of the list.
      */
-    private int widgetHeightPx() {
-        int w = (getWidth() > 0 ? getWidth() : container.getWidth()) - dp(10) * 2;
-        return w / 2 - dp(12);
+    static final class Band {
+        final List<AppsDrawerModel.Item> items = new ArrayList<>();
+        /** {x (from the grid's left), y (from the band's top), w, h} in dp, one per item. */
+        final List<float[]> frames = new ArrayList<>();
+        final List<AppManifest.Size> sizes = new ArrayList<>();
+        /** The grid's width and the band's height (dp). */
+        float gridWidth;
+        float height;
+    }
+
+    /** The grid's metrics for the drawer's width: the Apps tab's for the same window width (its side gutters). */
+    private GridPacker.Metrics gridMetrics() {
+        int w = getWidth() > 0 ? getWidth() : container.getWidth();
+        if (w <= 0) w = getResources().getDisplayMetrics().widthPixels;
+        return org.relaychat.agent.android.apps.AppsGridView.metricsFor(w, AndroidUtilities.density);
+    }
+
+    private List<Band> bands(List<AppsDrawerModel.Item> widgets) {
+        List<Band> out = new ArrayList<>();
+        if (widgets.isEmpty()) return out;
+        GridPacker.Metrics m = gridMetrics();
+        List<GridItem> grid = new ArrayList<>();
+        for (AppsDrawerModel.Item i : widgets) grid.add((GridItem) i.tag);
+        GridPacker.Layout layout = GridPacker.Layout.of(m, grid, 0);
+        for (int[] rows : layout.bands()) {
+            Band b = new Band();
+            b.gridWidth = m.width;
+            float top = layout.rowTop(rows[0]);
+            b.height = layout.bandHeight(rows[0], rows[1]);
+            for (int i = 0; i < grid.size(); i++) {
+                GridPacker.Placement p = layout.placements.get(i);
+                if (p.row < rows[0] || p.row > rows[1]) continue;
+                float[] f = layout.frame(i, m.width, grid.get(i).size);
+                b.items.add(widgets.get(i));
+                b.sizes.add(grid.get(i).size);
+                b.frames.add(new float[]{f[0], f[1] - top, f[2], f[3]});
+            }
+            out.add(b);
+        }
+        return out;
+    }
+
+    /** A band's row in the list: the band and the row gap under it (the tab's), px. */
+    private int bandRowPx(Band b) {
+        return Math.round((b.height + GridPacker.Metrics.ROW_GAP) * AndroidUtilities.density);
     }
 
     private void placeSheet(float y) {
@@ -656,8 +724,10 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         sheet.setTranslationY(y);
         float span = detents != null ? detents.closedY - detents.lowestY() : 1;
         float p = detents != null ? Math.max(0, Math.min(1, (detents.closedY - y) / Math.max(1, span))) : 0;
-        dim.setAlpha((Build.VERSION.SDK_INT >= 31 ? 0.22f : 0.36f) * p);
-        blur(p);
+        float toFull = towardsFull(y);
+        blur(p, toFull);
+        // The design call's dim (black, no tint), times the progress; the stronger one when nothing blurs.
+        dim.setAlpha(BACKDROP.dim(dark, p, toFull, blurs()));
         // The search field and the hint trade places towards full.
         bottomScrim.setAlpha(p);
         if (detents != null && detents.has(AppsDrawerDetents.Detent.FULL) && detents.has(AppsDrawerDetents.Detent.HALF)) {
@@ -675,8 +745,25 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     private float blurApplied = -1;
     private android.widget.ImageView backdrop;
+    private android.widget.ImageView backdropFull;
     private android.widget.ImageView frost;
     private boolean backdropTaken;
+    /** The last progress shown ({@link #placeSheet}): a retaken picture fades to it. */
+    private float lastShown, lastTowardsFull;
+
+    /** The backdrop's blur and dim (owner 2026-12-07: "background blur is to much"; Fable's design call). */
+    static final AppsDrawerBackdrop BACKDROP = AppsDrawerBackdrop.DESIGN;
+
+    /** 0 at half → 1 at full (0 without both). */
+    private float towardsFull(float y) {
+        if (detents == null || !detents.has(AppsDrawerDetents.Detent.FULL) || !detents.has(AppsDrawerDetents.Detent.HALF)) return 0f;
+        return Math.max(0, Math.min(1, (detents.halfY - y) / Math.max(1, detents.halfY - detents.fullY)));
+    }
+
+    /** Something blurs the backdrop (a picture, or the live views' RenderEffect): the lighter dim goes with it. */
+    private boolean blurs() {
+        return !backdropTaken || backdrop.getDrawable() != null || liveBlur;
+    }
 
     /**
      * A blurred picture of {@code views} (drawn at their places in {@code w} × {@code h}), made small and blurred once
@@ -711,12 +798,16 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     /**
      * The backdrop blur (the spec, the mock's frosted backdrop): what the drawer covers (the root's other children: the
-     * pages and the tab bar), blurred with the sheet's progress on Android 12+ (the dim alone before). Pass 6: a
-     * picture blurred once and faded (the per-frame radius re-blurred the screen each frame).
+     * pages and the tab bar), a picture blurred once and faded in with the sheet's progress, all in by 60% of the way
+     * (pass 6: the per-frame radius re-blurred the screen each frame). The radius and the dim are the design call's
+     * ({@link AppsDrawerBackdrop}: about 8 dp; the stack blur's radius on the 1/8 picture follows the density). A
+     * software picture: any API level; where it cannot be drawn, the live views blurred with a RenderEffect (12+).
      */
-    private void blur(float p) {
-        if (Build.VERSION.SDK_INT < 31) return;
-        float a = closing && p <= 0.001f ? 0 : Math.max(0, Math.min(1, p));
+    private void blur(float p, float towardsFull) {
+        lastShown = p;
+        lastTowardsFull = towardsFull;
+        float a = closing && p <= 0.001f ? 0 : AppsDrawerBackdrop.pictureAlpha(p);
+        AppsDrawerBackdrop.Look half = BACKDROP.half(dark), full = BACKDROP.full(dark);
         if (!backdropTaken && a > 0f) {
             backdropTaken = true;
             java.util.List<View> covered = new ArrayList<>();
@@ -724,18 +815,28 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 View v = container.getChildAt(i);
                 if (v != this) covered.add(v);
             }
-            Bitmap b = blurredPicture(covered, container.getWidth(), container.getHeight(), 8, 7, true);
-            if (b != null) {
-                backdrop.setImageBitmap(b);
-            } else {
+            Bitmap small = smallPicture(covered, container.getWidth(), container.getHeight(), 8, true);
+            if (small != null) {
+                Bitmap other = BACKDROP.oneBlur(dark) ? null : small.copy(Bitmap.Config.ARGB_8888, true);
+                int r = AppsDrawerBackdrop.stackRadius(half.blurDp, AndroidUtilities.density);
+                if (r > 0) org.telegram.messenger.Utilities.stackBlurBitmap(small, r);
+                backdrop.setImageBitmap(small);
+                if (other != null) {
+                    int rf = AppsDrawerBackdrop.stackRadius(full.blurDp, AndroidUtilities.density);
+                    if (rf > 0) org.telegram.messenger.Utilities.stackBlurBitmap(other, rf);
+                    backdropFull.setImageBitmap(other);
+                }
+            } else if (Build.VERSION.SDK_INT >= 31 && half.blurDp > 0f) {
                 // Not drawable in software: the live views blurred at one fixed radius (set once, never per frame).
                 liveBlur = true;
-                android.graphics.RenderEffect effect = android.graphics.RenderEffect.createBlurEffect(dp(22), dp(22), Shader.TileMode.CLAMP);
+                float r = dp(AppsDrawerBackdrop.renderEffectDp(half.blurDp));
+                android.graphics.RenderEffect effect = android.graphics.RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP);
                 for (View v : covered) v.setRenderEffect(effect);
             }
         }
         backdrop.setAlpha(a);
-        blurApplied = dp(22) * a;
+        backdropFull.setAlpha(backdropFull.getDrawable() != null ? a * Math.max(0, Math.min(1, towardsFull)) : 0f);
+        blurApplied = dp(AppsDrawerBackdrop.renderEffectDp(BACKDROP.at(dark, towardsFull).blurDp)) * a;
     }
 
     private boolean liveBlur;
@@ -743,6 +844,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     /** The pictures' bitmaps are let go (the drawer left, or they are re-taken). */
     private void releasePictures() {
         releasePicture(backdrop);
+        releasePicture(backdropFull);
         releasePicture(frost);
         backdropTaken = false;
     }
@@ -766,8 +868,9 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         post(() -> {
             if (closing) return;
             releasePicture(backdrop);
+            releasePicture(backdropFull);
             backdropTaken = false;
-            blur(blurApplied >= 0 ? blurApplied / Math.max(1f, dp(22)) : 0f);
+            blur(lastShown, lastTowardsFull);
             if (frosted && card != null) {
                 releasePicture(frost);
                 frostSheet(true, 0);
@@ -778,6 +881,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     private void clearBlur() {
         blurApplied = 0;
         if (backdrop != null) backdrop.setAlpha(0f);
+        if (backdropFull != null) backdropFull.setAlpha(0f);
         if (liveBlur && Build.VERSION.SDK_INT >= 31) {
             liveBlur = false;
             for (int i = 0; i < container.getChildCount(); i++) {
@@ -830,9 +934,9 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         }
     }
 
-    /** DEBUG: the backdrop blur's radius now (px; 0 without, -1 before Android 12). */
+    /** DEBUG: the backdrop blur's radius now (px, the RenderEffect-equivalent; 0 without). */
     float blurRadius() {
-        return Build.VERSION.SDK_INT >= 31 ? Math.max(0, blurApplied) : -1;
+        return Math.max(0, blurApplied);
     }
 
     private boolean reduceMotion() {
@@ -1020,6 +1124,29 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             });
             setClipToOutline(true);
             // No elevation: an elevated sheet draws over the card the drawer hosts above it (the card has none).
+        }
+
+        private final Paint hairline = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int hairlineFor = -1;
+
+        /**
+         * A 1 px hairline along the top edge and its corners (the design call: white 0.12 in dark, black 0.08 in
+         * light), fading out down the sides below the corners.
+         */
+        @Override
+        public void draw(@NonNull Canvas canvas) {
+            super.draw(canvas);
+            int r = dp(30);
+            if (hairlineFor != getWidth()) {
+                hairlineFor = getWidth();
+                int c = dark ? 0x1FFFFFFF : 0x14000000;
+                hairline.setStyle(Paint.Style.STROKE);
+                hairline.setStrokeWidth(1f);
+                hairline.setShader(new LinearGradient(0, 0, 0, r + dp(12), new int[]{c, c, c & 0x00FFFFFF}, new float[]{0f, r / (float) (r + dp(12)), 1f},
+                        Shader.TileMode.CLAMP));
+            }
+            rect.set(0.5f, 0.5f, getWidth() - 0.5f, getHeight() + r);
+            canvas.drawRoundRect(rect, r, r, hairline);
         }
 
         @Override
@@ -1244,12 +1371,23 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         final int type;
         final String text;
         final AppsDrawerModel.Item item;
+        /** A widget row: its band of tiles. */
+        final Band band;
 
         Row(int type, String text, AppsDrawerModel.Item item) {
+            this(type, text, item, null);
+        }
+
+        Row(int type, String text, AppsDrawerModel.Item item, Band band) {
             this.type = type;
             this.text = text;
             this.item = item;
+            this.band = band;
         }
+    }
+
+    private void addWidgets(List<Row> rows, List<AppsDrawerModel.Item> widgets) {
+        for (Band b : bands(widgets)) rows.add(new Row(Row.WIDGET, null, null, b));
     }
 
     private final class Adapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
@@ -1262,14 +1400,14 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                     rows.add(new Row(Row.SECTION, "Suggested", null));
                     for (AppsDrawerModel.Item i : m.suggested) rows.add(new Row(Row.ICON, null, i));
                 }
-                for (AppsDrawerModel.Item i : m.topWidgets) rows.add(new Row(Row.WIDGET, null, i));
+                addWidgets(rows, m.topWidgets);
                 if (!m.allApps.isEmpty()) {
                     rows.add(new Row(Row.SECTION, "All apps · " + m.appCount, null));
                     for (AppsDrawerModel.Item i : m.allApps) rows.add(new Row(Row.ICON, null, i));
                 }
                 if (!m.moreWidgets.isEmpty()) {
                     rows.add(new Row(Row.SECTION, "More widgets", null));
-                    for (AppsDrawerModel.Item i : m.moreWidgets) rows.add(new Row(Row.WIDGET, null, i));
+                    addWidgets(rows, m.moreWidgets);
                 }
             } else {
                 if (!m.allApps.isEmpty()) {
@@ -1278,7 +1416,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 }
                 if (!m.moreWidgets.isEmpty()) {
                     rows.add(new Row(Row.SECTION, "Widgets · " + m.moreWidgets.size(), null));
-                    for (AppsDrawerModel.Item i : m.moreWidgets) rows.add(new Row(Row.WIDGET, null, i));
+                    addWidgets(rows, m.moreWidgets);
                 }
             }
             notifyDataSetChanged();
@@ -1313,8 +1451,8 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 v = new IconView(parent.getContext());
                 v.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ICON_ROW_DP)));
             } else {
-                v = new WidgetView(parent.getContext());
-                v.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, widgetHeightPx() + dp(12)));
+                v = new BandView(parent.getContext());
+                v.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             }
             return new RecyclerView.ViewHolder(v) {
             };
@@ -1329,12 +1467,12 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 ((IconView) holder.itemView).bind(r.item);
             } else {
                 ViewGroup.LayoutParams lp = holder.itemView.getLayoutParams();
-                int want = widgetHeightPx() + dp(12);
+                int want = bandRowPx(r.band);
                 if (lp.height != want) {
                     lp.height = want;
                     holder.itemView.setLayoutParams(lp);
                 }
-                ((WidgetView) holder.itemView).bind(r.item);
+                ((BandView) holder.itemView).bind(r.band);
             }
         }
     }
@@ -1476,6 +1614,64 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     }
 
     /** A widget: its saved picture (fitted to fill, rounded), or the app's icon on glass while there is none. */
+    /**
+     * Where a picture goes in a tile, never cropped or offset (owner 2026-12-07): its own size's picture fills the tile;
+     * another size's is fitted to the width from the top, or, when that would run past the tile's bottom, to the height
+     * (top-aligned, centred across).
+     */
+    static RectF fitPicture(float pw, float ph, RectF t) {
+        pw = Math.max(1f, pw);
+        ph = Math.max(1f, ph);
+        float scale = t.width() / pw;
+        if (ph * scale > t.height() * 1.02f) scale = t.height() / ph;
+        float w = pw * scale, h = ph * scale;
+        return new RectF(t.centerX() - w / 2f, t.top, t.centerX() + w / 2f, t.top + h);
+    }
+
+    /** One band of widget tiles (a row of the list), laid out at the Apps tab's frames, the grid centred. */
+    private final class BandView extends ViewGroup {
+        Band band;
+
+        BandView(Context c) {
+            super(c);
+            setClipChildren(false);
+        }
+
+        void bind(Band b) {
+            band = b;
+            while (getChildCount() < b.items.size()) addView(new WidgetView(getContext()));
+            while (getChildCount() > b.items.size()) removeViewAt(getChildCount() - 1);
+            for (int i = 0; i < b.items.size(); i++) ((WidgetView) getChildAt(i)).bind(b.items.get(i), b.sizes.get(i));
+            requestLayout();
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int width = MeasureSpec.getSize(widthMeasureSpec);
+            float d = AndroidUtilities.density;
+            for (int i = 0; band != null && i < getChildCount() && i < band.frames.size(); i++) {
+                float[] f = band.frames.get(i);
+                getChildAt(i).measure(MeasureSpec.makeMeasureSpec(Math.round(f[2] * d), MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(Math.round(f[3] * d), MeasureSpec.EXACTLY));
+            }
+            setMeasuredDimension(width, band != null ? bandRowPx(band) : 0);
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            if (band == null) return;
+            float d = AndroidUtilities.density;
+            // The grid centred in the window as on the tab: this row spans the list's width inside its padding.
+            int left = (int) Math.floor((getWidth() - band.gridWidth * d) / 2f);
+            for (int i = 0; i < getChildCount() && i < band.frames.size(); i++) {
+                float[] f = band.frames.get(i);
+                View v = getChildAt(i);
+                int x = left + Math.round(f[0] * d), y = Math.round(f[1] * d);
+                v.layout(x, y, x + v.getMeasuredWidth(), y + v.getMeasuredHeight());
+            }
+        }
+    }
+
     private final class WidgetView extends View {
         private final Paint glass = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1484,6 +1680,8 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         private final TextPaint emojiPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         private final Path clip = new Path();
         AppsDrawerModel.Item item;
+        /** Its size in this device's layout (the tile is that size's glass, as on the Apps tab). */
+        AppManifest.Size size = AppManifest.Size.S;
         boolean hidden;
 
         WidgetView(Context c) {
@@ -1499,15 +1697,22 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             setOnClickListener(v -> tapped(item, this));
         }
 
-        void bind(AppsDrawerModel.Item i) {
+        void bind(AppsDrawerModel.Item i, AppManifest.Size s) {
             item = i;
+            size = s != null ? s : AppManifest.Size.S;
             hidden = i.tag.equals(morphHidden);
             setContentDescription(i.name + ", " + (i.app != null ? i.app : "") + " widget");
             invalidate();
         }
 
+        /** The tile: the whole view (sized to its glass by its band). */
         RectF tileRect() {
-            return new RectF(dp(6), dp(6), getWidth() - dp(6), getHeight() - dp(6));
+            return new RectF(0, 0, getWidth(), getHeight());
+        }
+
+        /** The Apps tab's corner radius for its size (px). */
+        float radius() {
+            return dp(GridPacker.Metrics.cornerRadius(size));
         }
 
         Bitmap picture() {
@@ -1532,7 +1737,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         }
 
         private void drawTile(Canvas canvas, RectF t) {
-            drawTile(canvas, t, dp(20));
+            drawTile(canvas, t, radius());
         }
 
         private void drawTile(Canvas canvas, RectF t, float radius) {
@@ -1543,11 +1748,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 clip.addRoundRect(t, radius, radius, Path.Direction.CW);
                 canvas.save();
                 canvas.clipPath(clip);
-                // Fit to width from the top (pass 8): one scale, never stretched; an S picture fits exactly.
-                float scale = t.width() / pic.getWidth();
-                float w = pic.getWidth() * scale, h = pic.getHeight() * scale;
-                RectF dst = new RectF(t.centerX() - w / 2f, t.top, t.centerX() + w / 2f, t.top + h);
-                canvas.drawBitmap(pic, null, dst, bitmapPaint);
+                canvas.drawBitmap(pic, null, fitPicture(pic.getWidth(), pic.getHeight(), t), bitmapPaint);
                 canvas.restore();
             } else if (item != null) {
                 GridItem g = (GridItem) item.tag;
@@ -1569,11 +1770,9 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     // MARK: Pictures (the tab's saved snapshots; refreshed one at a time after the sheet settles)
 
+    /** The tile's picture: at its own size in this device's layout (the tab's, the same files). */
     private WidgetKey pictureKey(GridItem g) {
-        LayoutState layout = apps.sync.layout();
-        AppManifest.Widget spec = layout != null ? layout.widget(g.app, g.widget) : null;
-        AppManifest.Size size = spec != null && spec.sizes.contains(AppManifest.Size.S) ? AppManifest.Size.S : g.size;
-        return new WidgetKey(g.app, g.widget, size);
+        return new WidgetKey(g.app, g.widget, g.size);
     }
 
     /**
@@ -1608,9 +1807,13 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 final WidgetKey key = pictureKey(g);
                 WidgetHost.DiskPicture p = host.diskPicture(key);
                 WidgetHost.DiskPicture interim = null;
-                if (p == null && g.size != key.size) {
-                    // No S picture yet: the placed one (scaled to fill) until the S render is written.
-                    interim = host.diskPicture(new WidgetKey(g.app, g.widget, g.size));
+                if (p == null) {
+                    // None at its size yet: another size's, fitted (never cropped), until its own is rendered.
+                    for (AppManifest.Size other : new AppManifest.Size[]{AppManifest.Size.M, AppManifest.Size.L, AppManifest.Size.S}) {
+                        if (other == key.size) continue;
+                        interim = host.diskPicture(new WidgetKey(g.app, g.widget, other));
+                        if (interim != null) break;
+                    }
                 }
                 final WidgetHost.DiskPicture read = p, placed = interim;
                 AndroidUtilities.runOnUIThread(() -> {
@@ -1632,7 +1835,21 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     }
 
     private void invalidateWidgets() {
-        for (int i = 0; i < list.getChildCount(); i++) list.getChildAt(i).invalidate();
+        for (View v : tileViews()) v.invalidate();
+    }
+
+    /** The list's icon and widget views on screen (widgets inside their bands). */
+    private List<View> tileViews() {
+        List<View> out = new ArrayList<>();
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View v = list.getChildAt(i);
+            if (v instanceof BandView) {
+                for (int k = 0; k < ((BandView) v).getChildCount(); k++) out.add(((BandView) v).getChildAt(k));
+            } else {
+                out.add(v);
+            }
+        }
+        return out;
     }
 
     /** After the sheet settles: missing or stale pictures, one at a time, in the widget host's hidden holder. */
@@ -1791,8 +2008,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     }
 
     private View viewOf(GridItem g) {
-        for (int i = 0; i < list.getChildCount(); i++) {
-            View v = list.getChildAt(i);
+        for (View v : tileViews()) {
             if (v instanceof IconView && ((IconView) v).item != null && g.equals(((IconView) v).item.tag)) return v;
             if (v instanceof WidgetView && ((WidgetView) v).item != null && g.equals(((WidgetView) v).item.tag)) return v;
         }
@@ -1831,7 +2047,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             r = new RectF(loc[0] + t.left, loc[1] + t.top, loc[0] + t.right, loc[1] + t.bottom);
             pic = ((WidgetView) v).picture();
             plate = tilePlate(v);
-            radius = dp(20);
+            radius = ((WidgetView) v).radius();
         }
         int[] l = new int[2];
         list.getLocationInWindow(l);
@@ -2022,8 +2238,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     /** drawer-tap id= (an item key: browser, app:<id>, widget:<app>/<widget>): as a tap on its tile. */
     public boolean debugTap(String key) {
-        for (int i = 0; i < list.getChildCount(); i++) {
-            View v = list.getChildAt(i);
+        for (View v : tileViews()) {
             AppsDrawerModel.Item it = v instanceof IconView ? ((IconView) v).item : v instanceof WidgetView ? ((WidgetView) v).item : null;
             if (it != null && it.key.equals(key)) {
                 tapped(it, v);
@@ -2067,8 +2282,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         JsonArray tiles = new JsonArray();
         int[] l = new int[2];
         list.getLocationOnScreen(l);
-        for (int i = 0; i < list.getChildCount(); i++) {
-            View v = list.getChildAt(i);
+        for (View v : tileViews()) {
             AppsDrawerModel.Item it = v instanceof IconView ? ((IconView) v).item : v instanceof WidgetView ? ((WidgetView) v).item : null;
             if (it == null) continue;
             int[] loc = new int[2];
@@ -2078,7 +2292,22 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             t.addProperty("key", it.key);
             t.addProperty("kind", it.kind.name().toLowerCase(java.util.Locale.ROOT));
             t.addProperty("name", it.name);
-            if (v instanceof WidgetView) t.addProperty("picture", pictures.containsKey(it.key));
+            if (v instanceof WidgetView) {
+                t.addProperty("picture", pictures.containsKey(it.key));
+                t.addProperty("size", ((WidgetView) v).size.wire);
+                Bitmap pic = pictures.get(it.key);
+                if (pic != null) {
+                    t.addProperty("pictureW", pic.getWidth());
+                    t.addProperty("pictureH", pic.getHeight());
+                    RectF dst = fitPicture(pic.getWidth(), pic.getHeight(), ((WidgetView) v).tileRect());
+                    JsonObject fit = new JsonObject();
+                    fit.addProperty("x", Math.round(dst.left));
+                    fit.addProperty("y", Math.round(dst.top));
+                    fit.addProperty("w", Math.round(dst.width()));
+                    fit.addProperty("h", Math.round(dst.height()));
+                    t.add("pictureFit", fit);
+                }
+            }
             JsonObject r = new JsonObject();
             r.addProperty("x", loc[0]);
             r.addProperty("y", loc[1]);

@@ -573,9 +573,20 @@ def run_drawer(nav, check, btn, seed=(0, "", "", "")):
     def drawer(op="drawer-state", **extras):
         return (nav.remote(op, **extras).get("extra") or {}).get("drawer") or {}
 
+    # The Apps tab's widget glasses (owner 2026-12-07: the drawer's widgets are the tab's sizes).
+    nav.remote("tab", name="apps")
+    time.sleep(1.5)
+    tab = {}
+    for t in ((nav.remote_action("org.relaychat.DEBUG_APPS", "state").get("extra") or {}).get("widgets") or {}).get("tiles") or []:
+        if t.get("item", "").startswith("widget:"):
+            tab["widget:" + t["item"][len("widget:"):].rsplit(":", 1)[0]] = t.get("frame")
+    nav.remote("tab", name="chats")
+    time.sleep(1.0)
+
     nav.tap(btn)
     time.sleep(1.6)
     d = drawer()
+    drawer_sizes(check, d, tab, "half")
     first = "full" if d.get("detents", {}).get("half") is None else "half"
     check.ok("tap: the drawer opens at its first detent", d.get("open") and d.get("detent") == first, json.dumps({k: d.get(k) for k in ("open", "detent", "detents", "hint", "appCount", "widgetCount")}))
     check.ok("Suggested: up to 8 icons, then up to 2 widgets", 0 < len(d.get("suggested") or []) <= 8 and len(d.get("topWidgets") or []) <= 2, json.dumps({"suggested": d.get("suggested"), "topWidgets": d.get("topWidgets")}))
@@ -591,6 +602,7 @@ def run_drawer(nav, check, btn, seed=(0, "", "", "")):
         want_search = d.get("appCount", 0) >= SEARCH_MIN_APPS
         check.ok("a real drag up: full height (search only from %d apps)" % SEARCH_MIN_APPS, d.get("detent") == "full" and bool(d.get("searchShown")) == want_search,
                  json.dumps({k: d.get(k) for k in ("detent", "top", "appCount", "searchShown", "log")})[:600])
+        drawer_sizes(check, d, tab, "full")
         nav.shot("12-drawer-full", "Full height: All apps, More widgets (no search at %d apps)" % d.get("appCount", 0), "drawer")
         drawer("drawer-detent", value="half")
         time.sleep(0.6)
@@ -646,6 +658,30 @@ def run_drawer(nav, check, btn, seed=(0, "", "", "")):
     nav.remote("hub-close")
     time.sleep(0.6)
     nav.home()
+
+def drawer_sizes(check, d, tab, where):
+    """Every widget tile in the drawer is its size's glass, the Apps tab's own for the same widget (±2 px), and its
+    picture is never cropped or offset: fitted inside the tile from its top (owner 2026-12-07)."""
+    widgets = [t for t in d.get("tiles") or [] if t.get("kind") == "widget"]
+    if not widgets:
+        return
+    bad_size, bad_fit, compared = [], [], 0
+    for t in widgets:
+        r, size = t.get("rect") or {}, t.get("size")
+        w, h = r.get("w", 0), r.get("h", 0)
+        shape = {"s": abs(w - h) <= 2, "m": w > 1.8 * h, "l": abs(w - h) <= 0.06 * w}.get(size, False)
+        f = tab.get(t["key"])
+        same = f is None or (abs(f[2] - w) <= 2 and abs(f[3] - h) <= 2)
+        compared += f is not None
+        if not shape or not same:
+            bad_size.append({"key": t["key"], "size": size, "w": w, "h": h, "tab": f})
+        fit = t.get("pictureFit")
+        if fit and (fit["x"] < -1 or fit["y"] != 0 or fit["x"] + fit["w"] > w + 1 or fit["h"] > h + 1):
+            bad_fit.append({"key": t["key"], "tile": [w, h], "fit": fit, "picture": [t.get("pictureW"), t.get("pictureH")]})
+    check.ok("%s: each widget is its own size's glass, the Apps tab's (%d compared)" % (where, compared), not bad_size,
+             json.dumps(bad_size or [{"key": t["key"], "size": t.get("size"), "w": t["rect"]["w"], "h": t["rect"]["h"]} for t in widgets])[:700])
+    check.ok("%s: no widget picture is cropped or offset (fitted from the top)" % where, not bad_fit, json.dumps(bad_fit)[:700])
+
 
 def drawer_seeded_search(nav, check, btn, drawer, seed):
     """Seeds apps for the person until at least SEARCH_MIN_APPS icons show (counted from the drawer, not assumed), checks

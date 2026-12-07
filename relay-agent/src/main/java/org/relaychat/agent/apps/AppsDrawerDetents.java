@@ -6,8 +6,8 @@ package org.relaychat.agent.apps;
  * unit (dp on Android, pt on iOS), velocity in that unit per second, down positive.
  *
  * <ul>
- *   <li>full: {@code safeTop + 8}; half: a sheet of {@code contentHalf + safeBottom} (the content through the top
- *       widgets), clamped to 45–62% of the window, 52% when unknown; closed: the window's height.
+ *   <li>full: {@code safeTop + 8}; half: a sheet of {@code contentHalf + safeBottom} (the content through the first
+ *       widget row), clamped to 45–80% of the window (never above full), 52% when unknown; closed: the window's height.
  *   <li>Everything fits: half only. Compact height (landscape phone): full only.
  *   <li>A release is projected {@code y + velocity · 0.2 s}; below the lowest detent's y plus 25% of its sheet height it
  *       closes, otherwise it goes to the nearest detent. A release from full never goes past half.
@@ -27,13 +27,27 @@ public final class AppsDrawerDetents {
     public final float halfY;
     public final float closedY;
 
+    /** The half detent's sheet at most (a fraction of the window): room for an L widget in the first widget row. */
+    public static final float HALF_MAX = 0.80f;
+    public static final float HALF_MIN = 0.45f;
+
+    /**
+     * {@code contentHalf}: the content through the first widget row (Suggested, then the top widgets' first band; owner
+     * 2026-12-07: widgets at their own sizes, an M or L there shows whole), null when unknown.
+     */
     public AppsDrawerDetents(float height, float safeTop, float safeBottom, Float contentHalf, boolean compactHeight, boolean singleDetent) {
         this.height = height;
         this.closedY = height;
-        float halfHeight = contentHalf == null ? 0.52f * height
-                : Math.max(0.45f * height, Math.min(0.62f * height, contentHalf + safeBottom));
-        this.halfY = compactHeight ? Float.NaN : height - halfHeight;
-        this.fullY = singleDetent && !compactHeight ? Float.NaN : safeTop + 8f;
+        float full = safeTop + 8f;
+        float halfHeight = halfHeight(height, safeBottom, contentHalf);
+        this.halfY = compactHeight ? Float.NaN : Math.max(full, height - halfHeight);
+        this.fullY = singleDetent && !compactHeight ? Float.NaN : full;
+    }
+
+    /** The half detent's sheet height: {@code contentHalf + safeBottom} within 45–80% of the window, 52% when unknown. */
+    public static float halfHeight(float height, float safeBottom, Float contentHalf) {
+        if (contentHalf == null) return 0.52f * height;
+        return Math.max(HALF_MIN * height, Math.min(HALF_MAX * height, contentHalf + safeBottom));
     }
 
     public boolean has(Detent d) {

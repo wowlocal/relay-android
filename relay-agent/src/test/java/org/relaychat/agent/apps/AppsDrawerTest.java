@@ -39,6 +39,71 @@ public class AppsDrawerTest {
         return out;
     }
 
+    private static GridPacker.Layout widgets(AppManifest.Size... sizes) {
+        List<GridItem> items = new ArrayList<GridItem>();
+        for (int i = 0; i < sizes.length; i++) items.add(GridItem.widget("a" + i, "w", sizes[i]));
+        return GridPacker.Layout.of(new GridPacker.Metrics(362f), items, 0);
+    }
+
+    private static String bands(GridPacker.Layout layout) {
+        StringBuilder b = new StringBuilder();
+        for (int[] band : layout.bands()) b.append(b.length() > 0 ? " " : "").append(band[0]).append("-").append(band[1]);
+        return b.toString();
+    }
+
+    @Test
+    public void widgetsPackAtTheirOwnSizesInBandsAsOnTheTab() {
+        // Owner 2026-12-07: a wide M (DHL) shows full width in the drawer, as on the Apps tab; an S beside an S.
+        GridPacker.Layout l = widgets(AppManifest.Size.M, AppManifest.Size.S, AppManifest.Size.S, AppManifest.Size.L, AppManifest.Size.S);
+        assertEquals("0-1 2-3 4-7 8-9", bands(l)); // grid rows: S and M span 2, L 4
+        assertEquals(171f, l.bandHeight(0, 1), 0.01f); // M: 362 × 171
+        assertEquals(358f, l.bandHeight(4, 7), 0.01f); // L: 362 × 358, all its rows in one band
+        float[] m = l.frame(0, 362f, AppManifest.Size.M);
+        assertEquals(362f, m[2], 0.01f);
+        assertEquals(171f, m[3], 0.01f);
+        float[] s = l.frame(2, 362f, AppManifest.Size.S);
+        assertEquals(191f, s[0], 0.01f); // the second S beside the first
+        assertEquals(171f, s[2], 0.01f);
+        // An S, an M, an S: first-fit back-fills the second S beside the first (the tab's packing).
+        assertEquals("0-1 2-3", bands(widgets(AppManifest.Size.S, AppManifest.Size.M, AppManifest.Size.S)));
+        assertEquals("", bands(widgets()));
+    }
+
+    @Test
+    public void theHalfFollowsTheFirstWidgetRowTo80Percent() {
+        float h = 956f;
+        // An L in the first widget row: past 62%, as the content (the fixture's phone-tall-content).
+        assertEquals(222f, new AppsDrawerDetents(h, 62f, 34f, 700f, false, false).halfY, 0.01f);
+        // Taller still: 80% (phone-clamped-content).
+        assertEquals(191.2f, new AppsDrawerDetents(h, 62f, 34f, 900f, false, false).halfY, 0.01f);
+        // Short: 45%; unknown: 52%.
+        assertEquals(0.45f * h, AppsDrawerDetents.halfHeight(h, 34f, 100f), 0.01f);
+        assertEquals(0.52f * h, AppsDrawerDetents.halfHeight(h, 34f, null), 0.01f);
+        // Never above full.
+        assertEquals(70f, new AppsDrawerDetents(300f, 62f, 34f, 900f, false, false).halfY, 0.01f);
+    }
+
+    @Test
+    public void theBackdropIsTheDesignCall() {
+        AppsDrawerBackdrop b = AppsDrawerBackdrop.DESIGN;
+        assertEquals(0.30f, b.dim(true, 1f, 0f, true), 0.001f);
+        assertEquals(0.22f, b.dim(false, 1f, 1f, true), 0.001f);
+        assertEquals(0.11f, b.dim(false, 0.5f, 0f, true), 0.001f);
+        assertEquals(0.36f, b.dim(true, 1f, 0f, false), 0.001f);
+        assertTrue(b.oneBlur(true));
+        assertTrue(b.oneBlur(false));
+        // About 8 dp on the 1/8 picture: 5 at 420 dpi, 6 at 3.0, 8 at 3.5; at least 2.
+        assertEquals(5, AppsDrawerBackdrop.stackRadius(8f, 2.625f));
+        assertEquals(6, AppsDrawerBackdrop.stackRadius(8f, 3.0f));
+        assertEquals(8, AppsDrawerBackdrop.stackRadius(8f, 3.5f));
+        assertEquals(2, AppsDrawerBackdrop.stackRadius(8f, 1.0f));
+        assertEquals(0, AppsDrawerBackdrop.stackRadius(0f, 2.625f));
+        assertEquals(13f, AppsDrawerBackdrop.renderEffectDp(8f), 0.001f);
+        // All in by 60% of the way.
+        assertEquals(0.5f, AppsDrawerBackdrop.pictureAlpha(0.3f), 0.001f);
+        assertEquals(1f, AppsDrawerBackdrop.pictureAlpha(0.6f), 0.001f);
+    }
+
     @Test
     public void sectionsFollowTheComposedOrder() {
         List<AppsDrawerModel.Item> items = new ArrayList<AppsDrawerModel.Item>();
@@ -94,7 +159,9 @@ public class AppsDrawerTest {
         AppsDrawerDetents d = new AppsDrawerDetents(800, 40, 30, 380f, false, false);
         assertEquals(48, d.fullY, 0.01);
         assertEquals(800 - 410, d.halfY, 0.01);
-        assertEquals(800 - 0.62f * 800, new AppsDrawerDetents(800, 40, 30, 600f, false, false).halfY, 0.01);
+        // Tall content (an L in the first widget row) past 62%, to 80% (the fixture's rule since b79621ded5).
+        assertEquals(800 - 630, new AppsDrawerDetents(800, 40, 30, 600f, false, false).halfY, 0.01);
+        assertEquals(800 - 0.80f * 800, new AppsDrawerDetents(800, 40, 30, 700f, false, false).halfY, 0.01);
         assertEquals(800 - 0.52f * 800, new AppsDrawerDetents(800, 40, 30, null, false, false).halfY, 0.01);
         // A slow drag up from half to near full goes full; a fling down from full stops at half, never closed.
         assertEquals(AppsDrawerDetents.Detent.FULL, d.snap(AppsDrawerDetents.Detent.HALF, 150, -100));

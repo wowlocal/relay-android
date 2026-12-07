@@ -293,6 +293,38 @@ public final class GridPacker {
             return rowHeight.length == 0 ? 0f : height - Metrics.ROW_GAP;
         }
 
+        /**
+         * The rows in runs that no item spans out of ({@code {firstRow, lastRow}}, top to bottom): each run can be shown
+         * as one strip of its own (the Apps drawer's widget rows), an L widget's two rows always in the same one.
+         */
+        public List<int[]> bands() {
+            List<int[]> out = new ArrayList<int[]>();
+            int rows = rowHeight.length;
+            int start = 0;
+            while (start < rows) {
+                int end = start;
+                boolean grew = true;
+                while (grew) {
+                    grew = false;
+                    for (Placement p : placements) {
+                        int last = p.row + p.rows - 1;
+                        if (p.row <= end && last > end) {
+                            end = last;
+                            grew = true;
+                        }
+                    }
+                }
+                out.add(new int[]{start, end});
+                start = end + 1;
+            }
+            return out;
+        }
+
+        /** The height of rows {@code first}..{@code last} and the gaps between them (dp). */
+        public float bandHeight(int first, int last) {
+            return rowTop[last] + rowHeight[last] - rowTop[first];
+        }
+
         public float rowTop(int row) {
             return rowTop[row];
         }
