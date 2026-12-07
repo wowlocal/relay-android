@@ -268,12 +268,24 @@ public final class RelayComposer {
         public final boolean notFound;
         public final String error;
         public final String gotoLocation;
+        /** The chat is a DM with a bot (Hermes reads its "/…" commands as messages). */
+        public final boolean directWithBot;
 
         CommandResult(boolean ok, boolean notFound, String error, String gotoLocation) {
+            this(ok, notFound, error, gotoLocation, false);
+        }
+
+        CommandResult(boolean ok, boolean notFound, String error, String gotoLocation, boolean directWithBot) {
             this.ok = ok;
             this.notFound = notFound;
             this.error = error;
             this.gotoLocation = gotoLocation;
+            this.directWithBot = directWithBot;
+        }
+
+        /** Unknown to the server in a DM with a bot: sent as a plain message, no question. */
+        public boolean sendsAsMessage() {
+            return org.telegram.relay.mattermost.agents.BotTopics.sendsUnknownCommandAsMessage(notFound, directWithBot);
         }
     }
 
@@ -288,10 +300,11 @@ public final class RelayComposer {
         }
         RelayBridge.get(accountNum).post(() -> {
             CommandResult result;
+            Channel channel = null;
             try {
                 RelayReadPath path = RelayReadPath.of(account);
                 String channelId = path.directory.channelIdOf(dialogId);
-                Channel channel = channelId != null ? path.directory.channel(channelId) : null;
+                channel = channelId != null ? path.directory.channel(channelId) : null;
                 String rootId = null;
                 if (channelId != null && replyToMsgId != 0) {
                     RelayHistory.Unit unit = path.history.unitAt(channelId, replyToMsgId);
@@ -306,8 +319,10 @@ public final class RelayComposer {
                 result = new CommandResult(true, false, null, goTo.isEmpty() ? null : goTo);
             } catch (MattermostException e) {
                 boolean notFound = COMMAND_NOT_FOUND.equals(e.getErrorId());
-                RelayConfig.log(TAG, "command " + commandTrigger(text) + " failed: " + e.getErrorId() + " " + e.getMessage());
-                result = new CommandResult(false, notFound, e.getMessage(), null);
+                boolean withBot = notFound && isDirectWithBot(account, channel);
+                RelayConfig.log(TAG, "command " + commandTrigger(text) + " failed: " + e.getErrorId() + " " + e.getMessage()
+                        + (withBot ? " (a bot's DM: sent as a message)" : ""));
+                result = new CommandResult(false, notFound, e.getMessage(), null, withBot);
             } catch (Throwable t) {
                 RelayConfig.logError(TAG, "command failed", t);
                 result = new CommandResult(false, false, String.valueOf(t.getMessage()), null);
@@ -315,6 +330,30 @@ public final class RelayComposer {
             CommandResult r = result;
             AndroidUtilities.runOnUIThread(() -> callback.done(r));
         });
+    }
+
+    /** A DM whose other member is a Mattermost bot (cached user, else fetched once). Bridge thread. */
+    private static boolean isDirectWithBot(RelayAccount account, Channel channel) {
+        if (channel == null || !channel.isDirect()) {
+            return false;
+        }
+        String other = channel.getDirectMessageTeammateId(account.session.userId);
+        if (other == null || other.equals(account.session.userId)) {
+            return false;
+        }
+        org.telegram.relay.mattermost.model.User user = account.cachedUser(other);
+        if (user == null) {
+            try {
+                user = account.client.user(other);
+                if (user != null) {
+                    account.rememberUser(user);
+                }
+            } catch (Throwable t) {
+                RelayConfig.log(TAG, "command: DM partner unknown: " + t);
+                return false;
+            }
+        }
+        return user != null && user.isBot;
     }
 
     // MARK: - @channel / @here confirmation

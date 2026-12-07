@@ -3028,6 +3028,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                         } else if (userId != 0) {
                             NotificationCenter.getInstance(intentAccount[0]).postNotificationName(NotificationCenter.closeChats);
                             push_user_id = userId;
+                            if (org.telegram.relay.RelayConfig.ENABLED) push_topic_id = topicId; // Relay bot topics: a topic's notification
                         } else if (encId != 0) {
                             NotificationCenter.getInstance(intentAccount[0]).postNotificationName(NotificationCenter.closeChats);
                             push_enc_id = encId;
@@ -3094,8 +3095,17 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                     if (push_msg_id != 0) {
                         args.putInt("message_id", push_msg_id);
                     }
+                    if (org.telegram.relay.RelayConfig.ENABLED) {
+                        args.putBoolean("relay_explicit_open", true); // Relay bot topics: a notification opens what it names, not the topic last in
+                    }
                     if (mainFragmentsStack.isEmpty() || MessagesController.getInstance(intentAccount[0]).checkCanOpenChat(args, mainFragmentsStack.get(mainFragmentsStack.size() - 1))) {
                         ChatActivity fragment = new ChatActivity(args);
+                        if (org.telegram.relay.RelayConfig.ENABLED && push_topic_id > 0) { // Relay bot topics: that topic, when known
+                            TLRPC.TL_forumTopic pushTopic = MessagesController.getInstance(intentAccount[0]).getTopicsController().findTopic(-push_user_id, push_topic_id);
+                            if (pushTopic != null && pushTopic.topicStartMessage != null) {
+                                ForumUtilities.applyTopic(fragment, MessagesStorage.TopicKey.of(push_user_id, push_topic_id));
+                            }
+                        }
                         if (getActionBarLayout().presentFragment(new INavigationLayout.NavigationParams(fragment).setNoAnimation(true))) {
                             pushOpened = true;
                             LaunchActivity.dismissAllWeb();

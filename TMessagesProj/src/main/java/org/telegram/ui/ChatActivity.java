@@ -2782,6 +2782,13 @@ public class ChatActivity extends BaseFragment implements
                 QuickRepliesController.getInstance(currentAccount).load();
 //                hasQuickReplies = QuickRepliesController.getInstance(currentAccount).hasReplies();
             }
+            // Relay bot topics: a plain open of a bot forum DM returns to the topic the person was last in (not a
+            // message, a thread, a deep link or a notification: they open what they name).
+            if (org.telegram.relay.RelayConfig.ENABLED && chatMode == 0 && threadMessageId == 0 && startLoadFromMessageId == 0
+                    && startLoadFromDate == 0 && inlineQuery == null && TextUtils.isEmpty(botUser) && textToSet == null
+                    && attachMenuBotToOpen == null && !arguments.getBoolean("relay_explicit_open", false)) {
+                org.telegram.relay.bridge.RelayBotTopics.reopenLastTopic(this, currentAccount, dialog_id);
+            }
         } else if (encId != 0) {
             currentEncryptedChat = getMessagesController().getEncryptedChat(encId);
             final MessagesStorage messagesStorage = getMessagesStorage();
@@ -3349,6 +3356,7 @@ public class ChatActivity extends BaseFragment implements
     @Override
     public void onFragmentDestroy() {
         if (org.telegram.relay.RelayConfig.ENABLED) {
+            relayNoteTopic("leave"); // Relay bot topics: where the person was when leaving the DM
             org.telegram.relay.agent.RelayChatAppCard.chatDestroyed(this); // Relay (nav): its app card goes
             org.telegram.relay.hub.RelayHubPanel.closeIfOpen(fragmentView, true); // and a Hub panel over it
         }
@@ -10582,6 +10590,7 @@ public class ChatActivity extends BaseFragment implements
             updateTopPanel(true);
             updateBottomOverlay(true);
             getMessagesController().setForumLastTopicId(-getDialogId(), getTopicId());
+            relayNoteTopic("tab"); // Relay bot topics: the topic the person is in now
             reloadPinnedMessages();
             hideFloatingDateView(true);
             hideFieldPanel(true);
@@ -25476,6 +25485,12 @@ public class ChatActivity extends BaseFragment implements
         }
     }
 
+    /** Relay bot topics: remembers the topic shown now ("New Chat" = 0) of a bot forum DM, for its next plain open. */
+    private void relayNoteTopic(String why) {
+        if (!org.telegram.relay.RelayConfig.ENABLED || chatMode != 0 || currentUser == null || dialog_id <= 0) return;
+        org.telegram.relay.bridge.RelayBotTopics.noteTopic(currentAccount, dialog_id, getTopicId(), why);
+    }
+
     /** Relay bot topics: the topic headers on screen read their topic's title again. */
     private void relayRefreshTopicHeaders() {
         if (chatListView == null) {
@@ -30962,6 +30977,7 @@ public class ChatActivity extends BaseFragment implements
     @Override
     public void onPause() {
         super.onPause();
+        relayNoteTopic("pause"); // Relay bot topics: where the person was when leaving the DM
         scrolling = false;
         if (scrimPopupWindow != null) {
             scrimPopupWindow.setPauseNotifications(false);

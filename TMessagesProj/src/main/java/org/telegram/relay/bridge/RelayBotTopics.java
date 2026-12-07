@@ -996,6 +996,7 @@ public final class RelayBotTopics {
             return;
         }
         long dialogId = path.directory.dialogId(channel);
+        LAST_TOPICS.forgetDialog(account.account, dialogId); // topic ids are root ids: the remembered one moved
         MessagesStorage storage = MessagesStorage.getInstance(account.account);
         storage.getStorageQueue().postRunnable(() -> {
             try {
@@ -1061,6 +1062,51 @@ public final class RelayBotTopics {
         }
         TLRPC.User user = MessagesController.getInstance(account).getUser(dialogId);
         return user != null && user.bot_forum_view;
+    }
+
+    // MARK: - The topic last in (2026-12-08: re-entering a bot's DM always selected "New Chat")
+
+    private static final BotTopics.LastTopics LAST_TOPICS = new BotTopics.LastTopics();
+
+    /** {@code ChatActivity}: the bot forum DM shows {@code topicId} ("New Chat" = 0); {@code why}: tab, pause, leave. */
+    public static void noteTopic(int account, long dialogId, long topicId, String why) {
+        if (!isBotForumDialog(account, dialogId)) {
+            return;
+        }
+        Long before = LAST_TOPICS.remembered(account, dialogId);
+        LAST_TOPICS.record(account, dialogId, topicId);
+        if (before == null || before != Math.max(0, topicId)) {
+            RelayConfig.log(TAG, "last topic of " + dialogId + ": " + topicId + " (" + why + ")");
+        }
+    }
+
+    /** The remembered topic of a DM (0: "New Chat"), or null (debug, tests). */
+    public static Long lastTopic(int account, long dialogId) {
+        return LAST_TOPICS.remembered(account, dialogId);
+    }
+
+    /**
+     * {@code ChatActivity.onFragmentCreate} for a plain open (no message, thread, deep link or notification): a bot forum
+     * DM opens on the topic the person was last in, "New Chat" when that was where they were or the topic is gone.
+     */
+    public static void reopenLastTopic(org.telegram.ui.ChatActivity chat, int account, long dialogId) {
+        if (!isBotForumDialog(account, dialogId)) {
+            return;
+        }
+        Long remembered = LAST_TOPICS.remembered(account, dialogId);
+        TLRPC.TL_forumTopic topic = remembered != null && remembered > 0
+                ? MessagesController.getInstance(account).getTopicsController().findTopic(-dialogId, remembered) : null;
+        long open = BotTopics.topicToOpen(true, remembered, topic != null && topic.topicStartMessage != null);
+        if (open == 0) {
+            if (remembered != null && remembered > 0) {
+                RelayConfig.log(TAG, "last topic " + remembered + " of " + dialogId + " is gone: New Chat");
+            }
+            return;
+        }
+        ArrayList<org.telegram.messenger.MessageObject> objects = new ArrayList<>();
+        objects.add(new org.telegram.messenger.MessageObject(account, topic.topicStartMessage, false, false));
+        chat.setThreadMessages(objects, null, topic.id, topic.read_inbox_max_id, topic.read_outbox_max_id, topic);
+        RelayConfig.log(TAG, "reopened " + dialogId + " on its last topic " + open);
     }
 
     /** {@code BotForumHelper.beforeSendingFinalRequest}: Relay sends from "New Chat" as roots, never through createForumTopic. */

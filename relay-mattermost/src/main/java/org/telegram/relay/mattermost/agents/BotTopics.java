@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -133,6 +134,55 @@ public final class BotTopics {
     /** A slash command ("/…"): sent from "New Chat" it goes out top-level and never becomes a topic. */
     public static boolean isSlashCommand(String text) {
         return text != null && text.startsWith("/");
+    }
+
+    /**
+     * A slash command the server does not know ({@code api.command.execute_command.not_found.app_error}) in a DM with a
+     * bot goes out as a plain message, without the "Unknown command" question (2026-12-08: Hermes bots read
+     * {@code /approve}, {@code /deny}, {@code /stop}, {@code /new} … as messages). Elsewhere the question stays; a command
+     * the server ran, or one that failed otherwise, is never sent as text.
+     */
+    public static boolean sendsUnknownCommandAsMessage(boolean notFound, boolean directWithBot) {
+        return notFound && directWithBot;
+    }
+
+    /**
+     * Where the person last was in each bot forum DM (2026-12-08: re-entering the DM always selected "New Chat", so the
+     * next message started a new topic by mistake): account + dialog → topic id, 0 for "New Chat". For the app session
+     * (topic ids are local message ids, which a renumber changes: {@link #forgetDialog}).
+     */
+    public static final class LastTopics {
+        private final Map<String, Long> topics = new HashMap<>();
+
+        private static String key(int account, long dialogId) {
+            return account + ":" + dialogId;
+        }
+
+        /** The person is in {@code topicId} (0: "New Chat") of the DM now, or left it there. */
+        public synchronized void record(int account, long dialogId, long topicId) {
+            if (dialogId == 0) return;
+            topics.put(key(account, dialogId), Math.max(0, topicId));
+        }
+
+        /** The topic last in (0: "New Chat"), or null when the DM was not open in this session. */
+        public synchronized Long remembered(int account, long dialogId) {
+            return topics.get(key(account, dialogId));
+        }
+
+        /** The DM's topic ids changed (a renumber): nothing is remembered for it. */
+        public synchronized void forgetDialog(int account, long dialogId) {
+            topics.remove(key(account, dialogId));
+        }
+    }
+
+    /**
+     * The topic a bot forum DM opens on: the one the person was last in when the DM is opened plainly (the chat list,
+     * a profile, the Apps pill; not a message, a thread, a deep link or a notification), else "New Chat" (0). A
+     * remembered topic that no longer exists ({@code exists} false) opens "New Chat".
+     */
+    public static long topicToOpen(boolean plainOpen, Long remembered, boolean exists) {
+        if (!plainOpen || remembered == null || remembered <= 0 || !exists) return 0;
+        return remembered;
     }
 
     /** The thread id of a message in a forum DM: a reply's root's local id, a topic root's own, else none (0). */

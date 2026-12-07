@@ -79,7 +79,15 @@ Upstream files touched (each line marked `Relay bot topics`): `BotForumHelper`, 
 - **Tab label**: upstream 13.2.2 draws the first tab as "All"; Relay shows "New Chat" (iOS's strip).
 - **Badge**: Telegram's forum rule (cleared when every topic is read, never lowered by reading one) is replaced by
   Σ topics + unread posts outside topics, counted from the client's topic records.
-- **Opening the DM** lands in "New Chat" (Android upstream), with "Continue last thread"; iOS lands in the latest topic.
+- **Opening the DM** plainly (chat list, profile, Apps pill) lands on the topic the person was last in, or "New Chat"
+  when that was where they were (2026-12-08; before, it always landed on "New Chat" and the next message started a new
+  topic by mistake). Remembered per account + dialog for the app session (`RelayBotTopics.noteTopic` on a tab switch,
+  pause and leave; `BotTopics.LastTopics`; a renumber forgets it). A message, thread, deep link or notification opens
+  what it names (`relay_explicit_open`; a notification with a `topicId` opens that topic when known).
+- **Slash commands** the server does not know (`not_found`) in a bot's DM go out as plain messages without the
+  "Unknown command" question (Hermes reads `/approve`, `/deny`, `/stop`, `/new` …): in a topic as a reply there, from
+  "New Chat" top-level. Real Mattermost commands still run; other chats keep the question
+  (`BotTopics.sendsUnknownCommandAsMessage`, `RelayComposer.CommandResult.directWithBot`).
 - **Read anchor**: a topic never viewed reads up to its root (the root counts as read, unread starts after it; never
   ≤ 1), as iOS.
 
@@ -97,6 +105,9 @@ Without `mode` it answers the state only. A switch reloads the DM's cached histo
 
 - `cd relay-mattermost && ./gradlew test -PskipLive --tests '*BotTopicsTest*'`: which DMs, sticky, roots and thread
   ids, reply header shape, titles/placeholder, icon colour, read state, badge, topic paging, plugin JSON.
+- `tools/relay_demo_fixes_smoke.py --person bob --channel <channel id>` (steps `topics`, `commands`): the last topic on
+  reopen, New Chat kept, `/approve` sent as a reply in the topic without the question, `/echo` still run, the question
+  kept in an ordinary channel.
 - `Tools/relay-bot-topics-smoke.sh --bot-token-file <tgw-smoke token> [--force]`: with the scripted bot's DM open on
   "New Chat", sends one message and checks topic creation, mirrored typing, the live title, the thread answer and the
   stored title (6 checks). The bot is `tools/relay_bot_topics_smoke.py serve` from the iOS tree.
