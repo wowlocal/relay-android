@@ -696,6 +696,30 @@ def run_hub_inline(nav, check, bot, wid, slug_a, slug_b, wait_for):
     nav.home()
 
 
+def hub_inline_more(nav, check, inline):
+    """"N more" (iOS parity): a real tap on the footer shows every card inline, the band growing in place; closing the
+    Hub collapses it."""
+    st = inline("hub-inline-open")
+    time.sleep(0.8)
+    st = inline()
+    fr = st.get("footerRect")
+    if not fr or "more" not in (st.get("footer") or ""):
+        print("  (no \"N more\": the expand check is skipped)")
+        return
+    before = st.get("cards", 0)
+    nav.tap(fr)
+    time.sleep(1.2)
+    st2 = inline()
+    check.ok("\"N more\": every card inline, the band open at its full height", st2.get("expanded") and st2.get("cards", 0) > before
+             and (st2.get("mode") or {}).get("revealed", 0) >= 0.95 and "more" not in (st2.get("footer") or ""),
+             json.dumps({k: st2.get(k) for k in ("expanded", "cards", "heightDp", "footer", "mode")}))
+    inline("hub-inline-close")
+    time.sleep(1.5)
+    st3 = inline()
+    check.ok("closing the Hub collapses it to its first cards", not st3.get("expanded") and st3.get("cards", 0) == before,
+             json.dumps({k: st3.get(k) for k in ("expanded", "cards", "footer")}))
+
+
 def hub_inline_review(nav, check, inline, w, h):
     """The review's cases (2026-12-07): a hold then a drag on a card leaves the list where it is (the menu, no scroll);
     with search open, a tap where the cards were opens no card; the Hub is only on the main list (not a folder tab)."""
@@ -732,21 +756,21 @@ def hub_inline_review(nav, check, inline, w, h):
         time.sleep(0.6)
         nav.back()
         time.sleep(1.0)
-    # A folder tab: no Hub; back on the main list: the Hub again.
-    tab = ui_text_rect(nav, "Engineering")
-    if tab:
-        nav.tap(tab)
+    # A folder tab: no Hub; back on the main list: the Hub again (the tabs are drawn, not text nodes: by their bar).
+    tabs = (inline().get("mode") or {}).get("tabs") or {}
+    if tabs.get("count", 0) >= 2:
+        each = tabs["w"] / tabs["count"]
+        cy = tabs["y"] + tabs["h"] // 2
+        nav.tap({"cx": int(tabs["x"] + each * 1.5), "cy": cy})
         time.sleep(1.5)
         off = inline()
-        allc = ui_text_rect(nav, "All Chats") or ui_text_rect(nav, "All")
-        if allc:
-            nav.tap(allc)
-            time.sleep(1.5)
+        nav.tap({"cx": int(tabs["x"] + each * 0.5), "cy": cy})
+        time.sleep(1.5)
         on = inline()
         check.ok("the Hub only on the main list (not on a folder tab)", not (off.get("mode") or {}).get("on") and (on.get("mode") or {}).get("on"),
                  json.dumps({"folder": off.get("mode"), "main": on.get("mode")}))
     else:
-        print("  (no folder tab named Engineering: the folder-tab check is skipped)")
+        print("  (fewer than two folder tabs: the folder-tab check is skipped)")
 
 
 def drawer_sizes(check, d, tab, where):

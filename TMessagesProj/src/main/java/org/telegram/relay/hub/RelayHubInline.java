@@ -62,6 +62,8 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
     /** "N more · N hidden for now · N bots muted · Unmute": only when one applies; its tap offers them. */
     private final TextView footer;
     private int moreCount, hiddenCount;
+    /** "N more" tapped: every card shown inline (no cap) until the Hub closes (iOS parity, 2026-12-07). */
+    private boolean expanded;
     private final List<String> mutedBots = new ArrayList<>();
     private Runnable onChanged;
     private java.util.concurrent.Callable<View> dragTarget;
@@ -159,14 +161,16 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
             }
             for (HubComposer.Entry e : plan.more) {
                 HubWidget w = hub.store.widget(e.widget.id);
-                if (w != null && !w.muted && !w.expired(now)) moreCount++;
+                if (w == null || w.muted || w.expired(now)) continue;
+                if (expanded) out.add(w);
+                else moreCount++;
             }
             if (plan.smart) hiddenCount = plan.hidden.size();
         } else {
             for (HubLayout.Tile t : hub.store.tiles(now)) out.add(t.widget);
         }
         mutedBots.addAll(hub.store.mutedBots());
-        if (out.size() > MAX_CARDS) {
+        if (!expanded && out.size() > MAX_CARDS) {
             moreCount += out.size() - MAX_CARDS;
             out = new ArrayList<>(out.subList(0, MAX_CARDS));
         }
@@ -197,13 +201,39 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
         if (color != 0) t.setSpan(new android.text.style.ForegroundColorSpan(color), at, t.length(), android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
     }
 
-    /** The footer's tap: Show All (the panel's full list), Show Hidden for Now (the panel), Unmute <bot>. */
+    /** "N more": every card inline, the band growing in place (it stays open; it collapses when the Hub closes). */
+    public void expand() {
+        if (expanded) return;
+        expanded = true;
+        RelayConfig.log("RelayHub", "inline: all cards");
+        rebuild();
+    }
+
+    /** The Hub closed: back to the first cards ("N more" again). */
+    public void collapse() {
+        if (!expanded) return;
+        expanded = false;
+        rebuild();
+    }
+
+    public boolean expanded() {
+        return expanded;
+    }
+
+    /**
+     * The footer's tap: only "N more" applies: all the cards inline at once; else a menu: N more (inline), Hidden for
+     * Now (the panel's list of them), Unmute <bot>.
+     */
     private void footerMenu() {
         final RelayHub hub = RelayHub.of(account);
         if (hub == null || host.getParentActivity() == null) return;
+        if (moreCount > 0 && hiddenCount == 0 && mutedBots.isEmpty()) {
+            expand();
+            return;
+        }
         ItemOptions o = ItemOptions.makeOptions(host, footer);
         o.setLongPressSelectionEnabled(false);
-        if (moreCount > 0) o.add(R.drawable.relay_hub_stack, LocaleController.formatString(R.string.RelayHubMore, moreCount), () -> RelayHub.openPanel(host, "inline-more"));
+        if (moreCount > 0) o.add(R.drawable.relay_hub_stack, LocaleController.formatString(R.string.RelayHubMore, moreCount), this::expand);
         if (hiddenCount > 0) o.add(R.drawable.msg_mute_period, LocaleController.formatString(R.string.RelayHubHiddenForNow, hiddenCount), () -> RelayHub.openPanel(host, "inline-hidden"));
         for (final String bot : new ArrayList<>(mutedBots)) {
             o.add(R.drawable.msg_unmute, LocaleController.getString(R.string.RelayHubUnmute) + " " + RelayHubPanel.botDisplayName(account, bot), () -> {
@@ -554,6 +584,7 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
     public JsonObject debugState() {
         JsonObject o = new JsonObject();
         o.addProperty("cards", cards.size());
+        o.addProperty("expanded", expanded);
         o.addProperty("heightDp", heightDp());
         o.addProperty("shown", getVisibility() == VISIBLE && isAttachedToWindow());
         o.addProperty("clipTop", clipTop);

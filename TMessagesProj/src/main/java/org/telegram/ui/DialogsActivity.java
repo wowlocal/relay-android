@@ -1641,6 +1641,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 boolean revealed = hidden < 0.05f;
                 if (revealed && !relayHubRevealed) relayHubInline.revealed();
                 relayHubRevealed = revealed;
+                // Closed again: the expanded band ("N more" tapped) goes back to its first cards (not during the draw).
+                if (hidden > 0.98f && relayHubInline.expanded() && viewPages != null && viewPages[0] != null
+                        && viewPages[0].listView.getScrollState() == RecyclerView.SCROLL_STATE_IDLE) {
+                    AndroidUtilities.runOnUIThread(() -> { if (relayHubInline != null) relayHubInline.collapse(); });
+                }
             }
         }
         dialogStoriesCell.setAlpha((1f - progressToActionMode) * alpha * progressToDialogStoriesCell * (1f - factorSearch));
@@ -2839,6 +2844,18 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         int h = getMaxScrollYOffsetWithoutSearch();
         o.addProperty("revealed", relayHubMode && h > 0 ? Math.round(100f * (1f - Math.min(1f, Math.max(0f, -scrollYOffset / h)))) / 100f : 0f);
         o.addProperty("overscroll", Math.round(storiesOverscroll));
+        o.addProperty("mainList", viewPages != null && viewPages[0] != null && viewPages[0].dialogsType == DIALOGS_TYPE_DEFAULT);
+        if (filterTabsView != null && filterTabsView.getVisibility() == View.VISIBLE) {
+            int[] l = new int[2];
+            filterTabsView.getLocationOnScreen(l);
+            com.google.gson.JsonObject r = new com.google.gson.JsonObject();
+            r.addProperty("x", l[0]);
+            r.addProperty("y", l[1]);
+            r.addProperty("w", filterTabsView.getWidth());
+            r.addProperty("h", filterTabsView.getHeight());
+            r.addProperty("count", filterTabsView.getTabsCount());
+            o.add("tabs", r);
+        }
         return o;
     }
 
