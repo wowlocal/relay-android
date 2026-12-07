@@ -114,7 +114,7 @@ public class LayoutAndGridTest {
         assertEquals(210f, phone.rowsHeight(2), 0.001);
         float[] glassL = phone.glassSize(AppManifest.Size.L);
         assertEquals(362f, glassL[0], 0.001);
-        assertEquals(436f, glassL[1], 0.001); // the whole 4×4 slot (no name under widgets)
+        assertEquals(358f, glassL[1], 0.001); // two S and a row gap (the home screen's proportions)
         // As iOS: 1 block of 4 under 700 dp of content, then one more per 360 dp (8 to 1060, 12 to 1420, then 16);
         // each block at most 600 wide, so a wide grid is centred.
         assertEquals(4, new GridPacker.Metrics(699.5f).columns);
@@ -196,5 +196,84 @@ public class LayoutAndGridTest {
         policy.cancel();
         scheduler.advance(500);
         assertEquals(1, counts[0]);
+    }
+
+    private static GridPacker.Layout layout(GridPacker.Metrics m, GridItem... items) {
+        return GridPacker.Layout.of(m, java.util.Arrays.asList(items), 0);
+    }
+
+    private static GridItem icon(String id) {
+        return GridItem.app(id);
+    }
+
+    private static GridItem tile(String id, AppManifest.Size size) {
+        return GridItem.widget(id, "w", size);
+    }
+
+    /** Owner 2026-12-06: widgets keep the home screen's proportions; their rows never grow for a name they do not have. */
+    @Test
+    public void widgetsHaveHomeScreenProportions() {
+        GridPacker.Metrics phone = new GridPacker.Metrics(362);
+        assertEquals(171f, phone.unit(), 0.001);
+        float[] s = phone.glassSize(AppManifest.Size.S), m = phone.glassSize(AppManifest.Size.M), l = phone.glassSize(AppManifest.Size.L);
+        assertEquals(s[0], s[1], 0.001); // S is square
+        assertEquals(2 * s[0] + GridPacker.Metrics.GUTTER, m[0], 0.001); // M: two S and a gutter wide
+        assertEquals(s[1], m[1], 0.001); // ... one S high
+        assertEquals(m[0], l[0], 0.001); // L: two S and a gap each way
+        assertEquals(2 * s[1] + GridPacker.Metrics.ROW_GAP, l[1], 0.001);
+        // A tablet's block keeps the same unit square at its column width.
+        GridPacker.Metrics tablet = new GridPacker.Metrics(1000);
+        float[] ts = tablet.glassSize(AppManifest.Size.S);
+        assertEquals(ts[0], ts[1], 0.001);
+        assertEquals(tablet.spanWidth(2), ts[0], 0.001);
+    }
+
+    @Test
+    public void rowsOfWidgetsAreAsTallAsTheWidgets() {
+        GridPacker.Metrics phone = new GridPacker.Metrics(362);
+        // Two S side by side, then an M: no icon rows, so the grid is S + gap + M + gap.
+        GridPacker.Layout g = layout(phone, tile("a", AppManifest.Size.S), tile("b", AppManifest.Size.S), tile("c", AppManifest.Size.M));
+        assertEquals(171f + 16f + 171f + 16f, g.height, 0.001);
+        float[] first = g.frame(0, 362, AppManifest.Size.S);
+        assertEquals(171f, first[2], 0.001);
+        assertEquals(171f, first[3], 0.001);
+        float[] m = g.frame(2, 362, AppManifest.Size.M);
+        assertEquals(171f + 16f, m[1], 0.001);
+        assertEquals(362f, m[2], 0.001);
+        assertEquals(171f, m[3], 0.001);
+        // An L is two S and a gap tall.
+        GridPacker.Layout big = layout(phone, tile("l", AppManifest.Size.L));
+        assertEquals(358f + 16f, big.height, 0.001);
+        assertEquals(358f, big.slot(0, 362)[3], 0.001);
+    }
+
+    @Test
+    public void iconRowsKeepTheirNamesAndAWidgetBesideThemKeepsItsSquare() {
+        GridPacker.Metrics phone = new GridPacker.Metrics(362);
+        // "S + four icons": the icons' two rows (97 each, their names) hold the S square at their top.
+        GridPacker.Layout g = layout(phone, tile("s", AppManifest.Size.S), icon("1"), icon("2"), icon("3"), icon("4"));
+        assertEquals(2, g.rows());
+        assertEquals(97f, g.rowHeight(0), 0.001);
+        assertEquals(97f, g.rowHeight(1), 0.001);
+        assertEquals(2 * (97f + 16f), g.height, 0.001);
+        float[] s = g.frame(0, 362, AppManifest.Size.S);
+        assertEquals(171f, s[2], 0.001);
+        assertEquals(171f, s[3], 0.001); // never stretched to the 210 dp slot
+        assertEquals(210f, g.slot(0, 362)[3], 0.001);
+        float[] icon = g.frame(3, 362, null);
+        assertEquals(97f + 16f, icon[1], 0.001);
+        assertEquals(97f, icon[3], 0.001);
+    }
+
+    @Test
+    public void aWideColumnsSquareTallerThanTwoIconRowsGrowsThem() {
+        // A tablet block: S is wider than two icon rows are tall; the rows beside it grow to hold the square.
+        GridPacker.Metrics tablet = new GridPacker.Metrics(1000);
+        float side = tablet.unit();
+        org.junit.Assume.assumeTrue(side > 2 * 97f + 16f);
+        GridPacker.Layout g = layout(tablet, tile("s", AppManifest.Size.S), icon("1"), icon("2"), icon("3"), icon("4"));
+        float[] s = g.frame(0, 1000, AppManifest.Size.S);
+        assertEquals(side, s[3], 0.001);
+        assertEquals(side, g.slot(0, 1000)[3], 0.001);
     }
 }

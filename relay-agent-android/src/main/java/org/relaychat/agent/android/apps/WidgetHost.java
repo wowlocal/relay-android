@@ -505,18 +505,75 @@ public final class WidgetHost {
 
     /** The widget tiles in the live window, nearest first (the tab computes it as it scrolls; only changes matter). */
     public void setWindow(List<WidgetKey> keys) {
-        if (keys.equals(window)) return;
+        setWindow(keys, 0, false);
+    }
+
+    /** How many of the window lead on screen, and whether this is a regular-width (tablet) screen. */
+    private int windowVisible;
+    private boolean regularWidth;
+    /** A key the person touched while it showed only its picture (an interactive tile): live before the rest. */
+    private WidgetKey promoted;
+
+    /**
+     * The window with {@code visible} of its keys on screen; {@code regular}: a regular-width screen (its dashboard
+     * shows more at once: the live cap rises to the visible widgets, at most 12; iOS parity).
+     */
+    public void setWindow(List<WidgetKey> keys, int visible, boolean regular) {
+        if (keys.equals(window) && visible == windowVisible && regular == regularWidth) return;
         window = new ArrayList<WidgetKey>(keys);
+        windowVisible = visible;
+        regularWidth = regular;
         applyWindow();
+    }
+
+    /**
+     * An interactive tile showing only its picture was touched (past the live cap): it gets its live page now, ahead of
+     * the window (iOS parity). False when it is live already or unknown.
+     */
+    public boolean promote(WidgetKey key) {
+        Entry e = key != null ? entries.get(key) : null;
+        if (e == null || (e.page != null && e.tile != null && e.tile.liveShown())) return false;
+        promoted = key;
+        e.lastUsed = SystemClock.elapsedRealtime();
+        applyWindow();
+        return true;
     }
 
     public List<WidgetKey> window() {
         return new ArrayList<WidgetKey>(window);
     }
 
+    /** The screen density now (the context's: a display-size change updates it). */
+    private float density() {
+        return env.context().getResources().getDisplayMetrics().density;
+    }
+
+    private float pagesDensity;
+
+    /**
+     * The density changed (display size, a wm override): pages made at the old one lay their content out at the old scale
+     * (pass 8: a tile's picture at 0.76×), so they are made again and every picture is stale.
+     */
+    private void checkDensity() {
+        float d = density();
+        if (pagesDensity == 0f) {
+            pagesDensity = d;
+            return;
+        }
+        if (Math.abs(d - pagesDensity) < 0.01f) return;
+        note("density " + pagesDensity + " → " + d + ": pages made again, pictures stale");
+        pagesDensity = d;
+        for (Entry e : new ArrayList<Entry>(entries.values())) {
+            if (e.page != null) teardown(e);
+            e.stale = true;
+        }
+    }
+
     private void applyWindow() {
-        // No WebView is made or torn down while the grid scrolls (creating one costs the main thread tens of ms).
-        if (scrolling) return;
+        checkDensity();
+        // No WebView is made or torn down while the grid scrolls (creating one costs the main thread tens of ms), nor
+        // while a card, the drawer or a morph animates (render holds: applied again when they end).
+        if (scrolling || rendersHeld) return;
         Map<WidgetKey, WidgetPool.EntryState> states = new LinkedHashMap<WidgetKey, WidgetPool.EntryState>();
         for (Entry e : entries.values()) {
             if (e.themeOld && e.page != null && window.contains(e.key)) {
@@ -526,7 +583,17 @@ public final class WidgetHost {
             boolean needsSnapshot = e.snapshot == null || e.stale || !theme.name().equals(e.snapshotTheme);
             states.put(e.key, new WidgetPool.EntryState(e.page != null, e.spec.interactive, needsSnapshot, e.lastUsed));
         }
-        WidgetPool.Plan plan = WidgetPool.plan(window, states, policy);
+        // Visible tiles without a current picture first (else the same tile past the cap never gets a page, hence never
+        // a picture: iOS parity), a promoted (touched) one before all; the cap rises on a regular-width screen.
+        List<WidgetKey> ordered = WidgetPool.prioritize(window, windowVisible, states);
+        int cap = WidgetPool.liveCap(regularWidth, windowVisible);
+        if (promoted != null && states.containsKey(promoted)) {
+            ordered.remove(promoted);
+            ordered.add(0, promoted);
+            if (!window.contains(promoted)) promoted = null; // out of the window: no longer held
+        }
+        WidgetPool.Plan plan = WidgetPool.plan(ordered, states, policy, cap);
+        queueOffscreen(WidgetPool.offscreenRenders(ordered, states, plan));
         long now = SystemClock.elapsedRealtime();
         for (WidgetKey key : plan.live) {
             Entry e = entries.get(key);
@@ -547,6 +614,76 @@ public final class WidgetHost {
             if (e.tile == null && e.page != null) detach(e.page.webView());
         }
         for (WidgetKey key : plan.teardown) teardown(entries.get(key));
+    }
+
+    // MARK: Off-screen pictures (tiles the live cap leaves without a page)
+
+    private static final ExecutorService OFFSCREEN = Executors.newSingleThreadExecutor();
+    private final java.util.Set<WidgetKey> offscreenQueued = new java.util.HashSet<WidgetKey>();
+    /** When a key's off-screen picture last failed (a page that never gets ready): tried again a minute later. */
+    private final Map<WidgetKey, Long> offscreenFailed = new java.util.HashMap<WidgetKey, Long>();
+
+    /**
+     * Renders each key's picture off screen, one at a time (a fresh page in the back holder, as the drawer's refresh),
+     * for the window's tiles that get no page and have no current picture: none keeps its fallback for good.
+     */
+    private void queueOffscreen(List<WidgetKey> keys) {
+        for (final WidgetKey key : keys) {
+            final Entry e = entries.get(key);
+            Long failed = offscreenFailed.get(key);
+            if (failed != null && SystemClock.elapsedRealtime() - failed < 60_000) continue;
+            if (e == null || !offscreenQueued.add(key)) continue;
+            final AppManifest.Widget spec = e.spec;
+            final String themeName = theme.name();
+            note(key + ": off-screen picture queued (no live page)");
+            OFFSCREEN.execute(new Runnable() {
+                @Override
+                public void run() {
+                    final boolean[] want = {false};
+                    final java.util.concurrent.CountDownLatch asked = new java.util.concurrent.CountDownLatch(1);
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            Entry cur = entries.get(key);
+                            want[0] = cur != null && window.contains(key) && theme.name().equals(themeName) && !scrolling && !rendersHeld
+                                    && (cur.snapshot == null || cur.stale || !themeName.equals(cur.snapshotTheme));
+                            asked.countDown();
+                        }
+                    });
+                    try {
+                        asked.await(2, TimeUnit.SECONDS);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                    boolean wanted = want[0];
+                    Bitmap made = null;
+                    if (wanted) {
+                        try {
+                            made = refreshPicture(key.app, spec, key.size, 8_000);
+                        } catch (RuntimeException ex) {
+                            Log.w(TAG, "off-screen picture " + key + ": " + ex);
+                        }
+                    }
+                    final boolean ok = made != null;
+                    final boolean tried = wanted;
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            offscreenQueued.remove(key);
+                            if (tried && !ok) offscreenFailed.put(key, SystemClock.elapsedRealtime());
+                            if (ok) offscreenFailed.remove(key);
+                            Entry cur = entries.get(key);
+                            if (!ok || cur == null || !theme.name().equals(themeName)) return;
+                            // A live page may have written a newer one meanwhile: the files are the truth.
+                            loadSnapshot(cur);
+                            count("offscreen.picture");
+                            if (cur.tile != null && cur.snapshot != null && !cur.tile.liveShown()) cur.tile.showSnapshot(cur.snapshot);
+                            applyWindow(); // re-ranked: it needs no picture now
+                        }
+                    });
+                }
+            });
+        }
     }
 
     // MARK: Ready and snapshots
@@ -596,8 +733,8 @@ public final class WidgetHost {
             public void run() {
                 e.snapshotWork = null;
                 if (entries.get(e.key) != e) return;
-                if (scrolling) {
-                    scheduleSnapshot(e, 500); // after the scroll: draw() and the PNG are not free
+                if (scrolling || rendersHeld) {
+                    scheduleSnapshot(e, 500); // after the scroll or the animation: draw() and the PNG are not free
                     return;
                 }
                 writeSnapshot(e, 2500, new Runnable() {
@@ -650,7 +787,7 @@ public final class WidgetHost {
                 e.snapshotFresh = settled && request == e.snapshotRequest;
                 AppSummary app = summary(e.key.app);
                 e.snapshotMeta = new WidgetReports.SnapshotMeta(page.pinnedVersion(), app != null ? app.dataEtag : "", e.width, e.height,
-                        System.currentTimeMillis(), WidgetReports.SnapshotMeta.REVISION, settled);
+                        System.currentTimeMillis(), WidgetReports.SnapshotMeta.REVISION, settled, density());
                 e.stale = false;
                 if (e.tile != null) e.tile.updateSnapshot(image);
                 count("snapshots");
@@ -742,6 +879,75 @@ public final class WidgetHost {
         AppSummary app = summary(e.key.app);
         if (app != null && meta.staleFor(app.headVersion(), app.dataEtag != null ? app.dataEtag : "")) e.stale = true;
         if (meta.sizeDiffers(e.width, e.height)) e.stale = true;
+        if (meta.densityDiffers(density())) e.stale = true;
+    }
+
+    // MARK: The Apps drawer's pictures (docs relay-apps-drawer.md: pictures only, no grid, no live pages)
+
+    /** A saved picture of a widget at a size, read from disk for the current theme. */
+    public static final class DiskPicture {
+        public final Bitmap image;
+        /** It no longer shows the app's head or data: refresh it ({@link #refreshPicture}). */
+        public final boolean stale;
+
+        DiskPicture(Bitmap image, boolean stale) {
+            this.image = image;
+            this.stale = stale;
+        }
+    }
+
+    /**
+     * The picture the Apps tab saved for {@code key} in the current theme (the same files), read without an entry or a
+     * tile; null when there is none. Disk: not on the main thread.
+     */
+    public DiskPicture diskPicture(WidgetKey key) {
+        File base = snapshotBase(key, theme.name());
+        try {
+            File json = new File(base.getPath() + ".json");
+            File png = new File(base.getPath() + ".png");
+            if (!json.exists() || !png.exists()) return null;
+            byte[] raw;
+            try (java.io.FileInputStream in = new java.io.FileInputStream(json)) {
+                ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                byte[] chunk = new byte[4096];
+                int n;
+                while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+                raw = buf.toByteArray();
+            }
+            WidgetReports.SnapshotMeta meta = WidgetReports.SnapshotMeta.fromJson(Util.parseObject(raw));
+            if (meta == null) return null;
+            Bitmap image = BitmapFactory.decodeFile(png.getPath());
+            if (image == null) return null;
+            AppSummary app = summary(key.app);
+            boolean stale = app != null && meta.staleFor(app.headVersion(), app.dataEtag != null ? app.dataEtag : "");
+            // A picture of another size (the tiles' proportions changed) is shown until it is re-rendered, never kept.
+            int[] px = env.glassSize(key.size);
+            if (px != null && meta.sizeDiffers(px[0], px[1])) stale = true;
+            if (meta.densityDiffers(density())) stale = true;
+            return new DiskPicture(image, stale);
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    /**
+     * Takes a fresh picture of {@code app}'s widget at {@code size} off screen (a fresh page in the back holder, as the
+     * bots' snapshots) and writes it where the tab and the drawer read it; the image, or null. Blocks: not on the main
+     * thread; one at a time is the caller's job.
+     */
+    public Bitmap refreshPicture(String app, AppManifest.Widget spec, AppManifest.Size size, long timeoutMs) {
+        WidgetTheme t = theme;
+        Shot shot = snapshotWidget(app, spec, size, t, timeoutMs);
+        if (shot == null || shot.image == null) return null;
+        // Only a page that got ready (not the timeout's picture, not a blank one) replaces the saved picture: a
+        // half-loaded page ("Loading …") would stay on the tiles and in the launcher's peeks until the next refresh.
+        if (shot.report != null && ("timeout".equals(Util.str(shot.report, "ready")) || Util.bool(shot.report, "blank", false))) return null;
+        AppSummary summary = summary(app);
+        int[] px = env.glassSize(size);
+        WidgetReports.SnapshotMeta meta = new WidgetReports.SnapshotMeta(summary != null ? summary.headVersion() : "",
+                summary != null ? summary.dataEtag : "", px[0], px[1], System.currentTimeMillis(), WidgetReports.SnapshotMeta.REVISION, true, density());
+        writeFiles(new WidgetKey(app, spec.id, size), t.name(), shot.image, meta);
+        return shot.image;
     }
 
     private AppSummary summary(String app) {
@@ -904,7 +1110,55 @@ public final class WidgetHost {
     /** A morph flies over the tab: pages do not come back into their tiles until it ends. */
     public void setMorphing(boolean on) {
         morphing = on;
+        holdRenders("morph", on);
         if (!on) bringPagesBack();
+    }
+
+    // MARK: Render holds (pass 7, MUST 2: picture renders ran during the card's animation and made it stutter)
+
+    private final java.util.Set<String> renderHolds = new java.util.HashSet<String>();
+    /** Read off the main thread by the off-screen renders (snapshotWidget waits while it is set). */
+    private volatile boolean rendersHeld;
+    private final Runnable rendersResume = new Runnable() {
+        @Override
+        public void run() {
+            if (!renderHolds.isEmpty()) return;
+            rendersHeld = false;
+            note("renders resume");
+            applyWindow(); // the off-screen queue picks up what it dropped
+            for (Entry e : entries.values()) {
+                if (e.snapshotPending && e.ready != null && isOnScreen(e)) scheduleSnapshot(e, 100);
+            }
+        }
+    };
+
+    /**
+     * No picture is rendered while {@code source} animates (a card opens or closes, the drawer moves, a morph flies):
+     * not a live tile's snapshot (draw() on the main thread), not an off-screen page. They resume 300 ms after the last
+     * hold ends. Main thread.
+     */
+    public void holdRenders(String source, boolean on) {
+        main.removeCallbacks(rendersResume);
+        if (on) {
+            renderHolds.add(source);
+            rendersHeld = true;
+        } else {
+            renderHolds.remove(source);
+            if (renderHolds.isEmpty()) main.postDelayed(rendersResume, 300);
+        }
+    }
+
+    /** Off the main thread: waits (at most {@code maxMs}) while renders are held. */
+    private void awaitRenderSlot(long maxMs) {
+        long end = SystemClock.elapsedRealtime() + maxMs;
+        while (rendersHeld && SystemClock.elapsedRealtime() < end) {
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
     }
 
     /**
@@ -1491,6 +1745,7 @@ public final class WidgetHost {
     /** {@link #snapshotWidget} with {@code relay.widget.relevance} set to {@code relevance} (a face, a verdict at a time). */
     public Shot snapshotWidget(final String app, final AppManifest.Widget spec, final AppManifest.Size size, final WidgetTheme theme, long timeoutMs,
                                final JsonObject relevance) {
+        if (Looper.myLooper() != Looper.getMainLooper()) awaitRenderSlot(Math.max(1_000, timeoutMs));
         long started = SystemClock.elapsedRealtime();
         final int[] px = env.glassSize(size);
         final float density = env.context().getResources().getDisplayMetrics().density;

@@ -67,9 +67,25 @@ final class RelayAppsHiddenSheet extends BottomSheet {
 
     RelayAppsHiddenSheet(Context context, List<Row> rows, boolean suggestionsOnTop, final Listener listener) {
         super(context, false);
+        // A plain rounded sheet, edge to edge: Telegram's shadow drawable pads the sides, which showed as 1-2 px
+        // borders down to the navigation bar (visual review A21).
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Theme.getColor(Theme.key_dialogBackground));
+        bg.setCornerRadii(new float[]{dp(16), dp(16), dp(16), dp(16), 0, 0, 0, 0});
+        shadowDrawable = bg;
+        backgroundPaddingLeft = 0;
+        backgroundPaddingTop = 0;
         fixNavigationBar();
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
+
+        // The grabber (as the drawer's and iOS's sheets).
+        View grabber = new View(context);
+        android.graphics.drawable.GradientDrawable bar = new android.graphics.drawable.GradientDrawable();
+        bar.setColor(Theme.multAlpha(Theme.getColor(Theme.key_dialogTextGray2), 0.45f));
+        bar.setCornerRadius(dp(2));
+        grabber.setBackground(bar);
+        column.addView(grabber, LayoutHelper.createLinear(36, 4, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 0));
 
         TextView title = new TextView(context);
         title.setText("Hidden for Now");
@@ -77,7 +93,7 @@ final class RelayAppsHiddenSheet extends BottomSheet {
         title.setTypeface(AndroidUtilities.bold());
         title.setTextColor(Theme.getColor(Theme.key_dialogTextBlack));
         title.setGravity(Gravity.CENTER);
-        column.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 16, 16, 8));
+        column.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 12, 16, 8));
 
         if (rows.isEmpty()) {
             TextView empty = new TextView(context);
@@ -118,6 +134,9 @@ final class RelayAppsHiddenSheet extends BottomSheet {
 
         LinearLayout text = new LinearLayout(context);
         text.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout head = new LinearLayout(context);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
         TextView name = new TextView(context);
         name.setText(row.title);
         name.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
@@ -125,7 +144,11 @@ final class RelayAppsHiddenSheet extends BottomSheet {
         name.setTextColor(Theme.getColor(Theme.key_dialogTextBlack));
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
-        text.addView(name);
+        head.addView(name, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        // Open: a compact trailing button (the row's tap opens too), so the actions below fit one line.
+        TextView open = action(context, "Open", () -> act(listener, row.key, Action.OPEN));
+        head.addView(open, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 4, 0, -6, 0));
+        text.addView(head);
         TextView detail = new TextView(context);
         StringBuilder b = new StringBuilder(row.snoozed ? "You asked to be reminded later" : row.reason != null && !row.reason.isEmpty() ? row.reason : "Hidden by its rules");
         if (row.back != null) b.append(" · ").append(row.back);
@@ -141,9 +164,8 @@ final class RelayAppsHiddenSheet extends BottomSheet {
         if (row.snoozed) actions.addView(action(context, "End Snooze", () -> act(listener, row.key, Action.END_SNOOZE)));
         actions.addView(action(context, "Show Now", () -> act(listener, row.key, Action.SHOW_NOW)));
         actions.addView(action(context, "Always Show", () -> act(listener, row.key, Action.ALWAYS_SHOW)));
-        actions.addView(action(context, "Open", () -> act(listener, row.key, Action.OPEN)));
         // The actions wrap onto a second line on a narrow screen (never cut off).
-        text.addView(actions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, -8, 4, 0, 0));
+        text.addView(actions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, -6, 4, 0, 0));
 
         r.addView(text, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
         // A tap on the row opens it too (as iOS's row).
@@ -161,10 +183,11 @@ final class RelayAppsHiddenSheet extends BottomSheet {
         TextView t = new TextView(context);
         t.setText(label);
         t.setTag("relay-hidden-action-" + label);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
         t.setTypeface(AndroidUtilities.bold());
         t.setTextColor(Theme.getColor(Theme.key_dialogTextBlue2));
-        t.setPadding(dp(8), dp(8), dp(8), dp(8));
+        t.setSingleLine(true);
+        t.setPadding(dp(6), dp(7), dp(6), dp(7));
         t.setBackground(Theme.createRadSelectorDrawable(Theme.multAlpha(Theme.getColor(Theme.key_dialogTextBlue2), 0.12f), 8, 8));
         t.setOnClickListener(v -> run.run());
         return t;
@@ -211,7 +234,7 @@ final class RelayAppsHiddenSheet extends BottomSheet {
         }
     }
 
-    /** The tile's picture: the app's emoji on its colour (a widget's a little wider, as its glass). */
+    /** The tile's picture: the app's emoji on its colour, as its icon (readable at 52 dp; no decoration). */
     private static final class Thumb extends View {
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint emoji = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -225,21 +248,15 @@ final class RelayAppsHiddenSheet extends BottomSheet {
             this.widget = widget;
             fill.setColor(color);
             emoji.setTextAlign(Paint.Align.CENTER);
-            emoji.setTextSize(dp(widget ? 22 : 26));
+            emoji.setTextSize(dp(26));
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
             rect.set(0, 0, getWidth(), getHeight());
             canvas.drawRoundRect(rect, dp(12), dp(12), fill);
-            if (widget) {
-                Paint glass = new Paint(Paint.ANTI_ALIAS_FLAG);
-                glass.setColor(0x33FFFFFF);
-                rect.set(dp(6), getHeight() - dp(14), getWidth() - dp(6), getHeight() - dp(8));
-                canvas.drawRoundRect(rect, dp(3), dp(3), glass);
-            }
             Paint.FontMetrics fm = emoji.getFontMetrics();
-            float y = (widget ? getHeight() * 0.42f : getHeight() / 2f) - (fm.ascent + fm.descent) / 2f;
+            float y = getHeight() / 2f - (fm.ascent + fm.descent) / 2f;
             canvas.drawText(glyph, getWidth() / 2f, y, emoji);
         }
     }

@@ -255,15 +255,17 @@ public class RelayHubTileView extends View {
         float titleLeft = left;
         float titleRight = right;
         if (entered) {
-            // Entered since the last open: a small accent dot, top-leading.
+            // Entered since the last open: a small accent dot inside the tile, before the title (A15).
             fill.setColor(accent);
-            canvas.drawCircle(dp(9), dp(9), dp(3.5f), fill);
+            canvas.drawCircle(titleLeft + dp(3.5f), titleBase - dp(4.5f), dp(3.5f), fill);
+            titleLeft += dp(11);
         }
         String size = tile.size;
         HubTemplate.Plan plan = model.plan(size);
         titlePaint.setColor(secondary);
         String title = model.title != null ? model.title : tile.widget.title;
-        boolean toned = model.tone != null && model.tone != HubTemplate.Tone.NEUTRAL;
+        // One dot by a title (A-N11): the arrival dot when the tile is new, else the tone's.
+        boolean toned = !entered && model.tone != null && model.tone != HubTemplate.Tone.NEUTRAL;
         String t = ellipsize(title, titlePaint, titleRight - titleLeft - (toned ? dp(12) : 0));
         canvas.drawText(t, titleLeft, titleBase, titlePaint);
         if (toned) {
@@ -339,9 +341,17 @@ public class RelayHubTileView extends View {
         valuePaint.setColor(text);
         String value = model.value != null ? model.value : "–";
         float avail = sparkLeft - left - dp(8);
+        // A long headline shrinks (to 17 dp) before it is cut (A16).
+        float size = dp(26);
+        valuePaint.setTextSize(size);
+        while (size > dp(17) && valuePaint.measureText(value) > avail) {
+            size -= dp(1);
+            valuePaint.setTextSize(size);
+        }
         String v = ellipsize(value, valuePaint, avail);
         canvas.drawText(v, left, valueBase, valuePaint);
         float x = left + valuePaint.measureText(v) + dp(4);
+        valuePaint.setTextSize(dp(26));
         if (plan.showUnit && model.unit != null && x < sparkLeft - dp(20)) {
             unitPaint.setColor(secondary);
             String u = ellipsize(model.unit, unitPaint, sparkLeft - x - dp(4));

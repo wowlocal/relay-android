@@ -136,6 +136,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     private MainTabsLayout tabsView;
     private BlurredBackgroundDrawable tabsViewBackground;
     private View fadeView;
+    private View relayNavScrim; // Relay (A18): solid page background under the gesture handle
 
     public MainTabsActivity() {
         super();
@@ -330,6 +331,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     @Override
     public void onPause() {
         super.onPause();
+        // Relay (apps drawer): a push the drawer did not start closes it at once.
+        if (org.telegram.relay.RelayConfig.ENABLED && contentView != null) org.telegram.relay.agent.RelayAppsDrawer.hostPaused(contentView);
         if (accountSwitchHint != null) {
             accountSwitchHint.hide();
         }
@@ -425,6 +428,18 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         fadeView.setBackground(fadeDrawable);
 
         contentView.addView(fadeView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 0, Gravity.BOTTOM));
+        if (org.telegram.relay.RelayConfig.ENABLED) {
+            // Relay (visual review A18): the navigation bar's height under the floating tab bar is solid page
+            // background, so no row text runs under the gesture handle; the blurred fade starts above it.
+            relayNavScrim = new View(context) {
+                @Override
+                protected void onDraw(android.graphics.Canvas canvas) {
+                    canvas.drawColor(getEstBackgroundColor());
+                }
+            };
+            relayNavScrim.setWillNotDraw(false);
+            contentView.addView(relayNavScrim, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 0, Gravity.BOTTOM));
+        }
 
         if (org.telegram.relay.RelayConfig.ENABLED) {
             // Relay (nav §1): the Apps page as a round glass button at the end of the bar.
@@ -438,6 +453,11 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                 @Override
                 public void onTap(org.telegram.relay.nav.RelayAppsButton button) {
                     if (viewPager.isManualScrolling() || viewPager.isTouch()) {
+                        return;
+                    }
+                    if (org.telegram.relay.agent.RelayAppsDrawer.usesDrawer(button.getContext())) {
+                        // Relay (apps drawer, phones): the tap opens the drawer over the root screen; the tab is not selected.
+                        org.telegram.relay.agent.RelayAppsDrawer.open(MainTabsActivity.this, relayContentView());
                         return;
                     }
                     if (viewPager.getCurrentPosition() == POSITION_RELAY_APPS) {
@@ -869,6 +889,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     @Override
     public boolean onBackPressed(boolean invoked) {
+        if (org.telegram.relay.RelayConfig.ENABLED && org.telegram.relay.agent.RelayAppsDrawer.onBack(contentView, invoked)) {
+            return false; // Relay (apps drawer): Back collapses its card, else closes it (no half step); the probe only reports
+        }
         if (org.telegram.relay.RelayConfig.ENABLED && org.telegram.relay.hub.RelayHubPanel.closeIfOpen(contentView, invoked)) {
             return false; // Relay (nav §5.1): Back closes the Hub panel first
         }
@@ -1093,6 +1116,13 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                 lp.height = height;
                 fadeView.setLayoutParams(lp);
             }
+            if (relayNavScrim != null) {
+                ViewGroup.MarginLayoutParams sl = (ViewGroup.MarginLayoutParams) relayNavScrim.getLayoutParams();
+                if (sl.height != navigationBarHeight) {
+                    sl.height = navigationBarHeight;
+                    relayNavScrim.setLayoutParams(sl);
+                }
+            }
         }
         {
             int bottomMargin = isUpdateLayoutVisible ? (navigationBarHeight + updateLayoutHeight) : 0;
@@ -1281,6 +1311,11 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         fadeView.setAlpha(alpha);
         fadeView.setTranslationY(isProfile * dp(48));
         fadeView.setVisibility(alpha > 0 ? View.VISIBLE : View.GONE);
+        if (relayNavScrim != null) {
+            relayNavScrim.setAlpha(alpha);
+            relayNavScrim.setTranslationY(isProfile * dp(48));
+            relayNavScrim.setVisibility(alpha > 0 && navigationBarHeight > 0 ? View.VISIBLE : View.GONE);
+        }
     }
 
     private void checkUi_tabsPosition() {
@@ -1477,6 +1512,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         if (fadeView != null) {
             fadeView.invalidate();
         }
+        if (relayNavScrim != null) relayNavScrim.invalidate();
     }
 
     private void blur3_updateColors() {

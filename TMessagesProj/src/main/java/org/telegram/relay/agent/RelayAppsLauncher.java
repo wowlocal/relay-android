@@ -121,16 +121,19 @@ public final class RelayAppsLauncher {
                 if (item.type != GridItem.Type.WIDGET || contains(peeks, item.app, item.widget)) continue;
                 if (opens(apps, item.app, item.widget) && snapshot(apps, item.app, item.widget) != null) peeks.add(new String[]{item.app, item.widget});
             }
-            for (String[] w : peeks) {
-                addPeek(o, fragment, apps, w[0], w[1], from);
-                any = true;
-            }
             // Up to four recent apps (with a page); none yet: the bots' apps, newest first.
             List<AppSummary> withPage = new ArrayList<>();
             for (AppSummary a : apps.sync.apps()) {
                 if (apps.sync.hasPage(a.id)) withPage.add(a);
             }
             List<String> recent = AppsRecents.launcherApps(apps.recents.apps(), withPage, 4);
+            // Everything fits without scrolling (the last rows are never cut): peeks only while they fit.
+            int fixed = recent.size() * APP_ROW_DP + 2 * PLAIN_ROW_DP + 3 * GAP_DP;
+            peeks = fitPeeks(fragment, apps, peeks, fixed);
+            for (String[] w : peeks) {
+                addPeek(o, fragment, apps, w[0], w[1], from);
+                any = true;
+            }
             if (!recent.isEmpty() && any) o.addGap();
             for (String id : recent) {
                 AppSummary a = apps.sync.app(id);
@@ -141,7 +144,7 @@ public final class RelayAppsLauncher {
         }
         if (any) o.addGap();
         if (org.telegram.relay.hub.RelayHub.reachable(fragment.getCurrentAccount())) {
-            o.add(R.drawable.msg_go_down, LocaleController.getString(R.string.RelayLauncherHub), () -> org.telegram.relay.hub.RelayHub.openPanel(fragment, "launcher"));
+            o.add(R.drawable.relay_hub_stack, LocaleController.getString(R.string.RelayLauncherHub), () -> org.telegram.relay.hub.RelayHub.openPanel(fragment, "launcher"));
             noteLast(o, "hub", LocaleController.getString(R.string.RelayLauncherHub), null, null);
         }
         o.add(R.drawable.relay_tab_apps, LocaleController.getString(R.string.RelayLauncherAllApps), () -> showAllApps(fragment));
@@ -149,13 +152,47 @@ public final class RelayAppsLauncher {
         style(o, fragment, FROM_BUTTON.equals(from));
         shown = o;
         shownFrom = from;
+        // The chat list's new-chat button pokes out under the menu's corner (Fable A9): hidden while it is up.
+        final View fab = FROM_BUTTON.equals(from) && fragment instanceof MainTabsActivity && ((MainTabsActivity) fragment).getDialogsActivity() != null
+                ? ((MainTabsActivity) fragment).getDialogsActivity().relayFloatingButton() : null;
+        if (fab != null) fab.animate().alpha(0f).setDuration(120).start();
+        // From the composer: the chat's scroll-to-bottom button stays lit beside the menu (A-N10): hidden while it is up.
+        final View side = fragment instanceof org.telegram.ui.ChatActivity ? ((org.telegram.ui.ChatActivity) fragment).relaySideControls() : null;
+        if (side != null) side.animate().alpha(0f).setDuration(120).start();
         o.setOnDismiss(() -> {
+            if (fab != null) fab.animate().alpha(1f).setDuration(160).start();
+            if (side != null) side.animate().alpha(1f).setDuration(160).start();
             if (shown == o) {
                 shown = null;
                 rows.clear(); // the rows hold the menu's views (and the activity)
             }
         });
         o.show();
+    }
+
+    /** Row heights (dp) for the no-scroll budget: an app row with its subtitle, a plain row, a gap. */
+    private static final int APP_ROW_DP = 56, PLAIN_ROW_DP = 48, GAP_DP = 8;
+
+    /** A peek's frame: the row's width, the snapshot's aspect, 72–160 dp tall (Fable A11: the picture fills it). */
+    static int peekFrameHeightPx(Bitmap pic) {
+        float w = dp(MENU_MIN_WIDTH_DP - 24);
+        float aspect = pic != null && pic.getWidth() > 0 ? pic.getHeight() / (float) pic.getWidth() : 0.5f;
+        return Math.round(Math.max(dp(72), Math.min(dp(160), w * aspect)));
+    }
+
+    /** The peeks that still fit above {@code fixedDp} of other rows on this screen (none rather than a cut menu). */
+    private static List<String[]> fitPeeks(BaseFragment fragment, RelayApps apps, List<String[]> peeks, int fixedDp) {
+        int screen = fragment.getParentActivity() != null ? fragment.getParentActivity().getResources().getConfiguration().screenHeightDp : 640;
+        // The menu sits above its anchor (the bar or the composer): about 150 dp of the screen is not its own.
+        int budget = Math.min(560, screen - 150) - fixedDp;
+        List<String[]> out = new ArrayList<>();
+        for (String[] w : peeks) {
+            int h = Math.round(peekFrameHeightPx(snapshot(apps, w[0], w[1])) / AndroidUtilities.density) + 34;
+            if (h > budget) break;
+            budget -= h;
+            out.add(w);
+        }
+        return out;
     }
 
     /** The bot's menu at the Apps pill (a bot's DM). One app and no widgets: opens it at once. */
@@ -194,9 +231,13 @@ public final class RelayAppsLauncher {
         dismiss();
         rows.clear();
         final ItemOptions o = ItemOptions.makeOptions(chat, anchor);
+        java.util.Collections.sort(withPage, (a, b) -> Long.compare(b.updatedAt, a.updatedAt));
+        // As iOS: at most 5 apps, "All Apps" always the last row; peeks only while the menu fits without scrolling
+        // (Fable A10: the last app was cut through its icon and "All Apps" pushed off).
+        if (withPage.size() > BOT_MENU_APPS) withPage = new ArrayList<>(withPage.subList(0, BOT_MENU_APPS));
+        peeks = fitPeeks(chat, apps, peeks, withPage.size() * APP_ROW_DP + PLAIN_ROW_DP + 2 * GAP_DP);
         for (String[] w : peeks) addPeek(o, chat, apps, w[0], w[1], FROM_PILL);
         if (!peeks.isEmpty() && !withPage.isEmpty()) o.addGap();
-        java.util.Collections.sort(withPage, (a, b) -> Long.compare(b.updatedAt, a.updatedAt));
         for (AppSummary a : withPage) addApp(o, chat, apps, a, FROM_PILL);
         o.addGap();
         o.add(R.drawable.relay_tab_apps, LocaleController.getString(R.string.RelayLauncherAllApps), () -> showAllApps(chat));
@@ -204,7 +245,11 @@ public final class RelayAppsLauncher {
         style(o, chat, false);
         shown = o;
         shownFrom = FROM_PILL;
+        // The chat's scroll-to-bottom button stays lit beside the menu (A-N10): hidden while it is up.
+        final View side = chat.relaySideControls();
+        if (side != null) side.animate().alpha(0f).setDuration(120).start();
         o.setOnDismiss(() -> {
+            if (side != null) side.animate().alpha(1f).setDuration(160).start();
             if (shown == o) {
                 shown = null;
                 rows.clear();
@@ -212,6 +257,9 @@ public final class RelayAppsLauncher {
         });
         o.show();
     }
+
+    /** The bot menu's app rows at most (iOS: 5 apps + All Apps). */
+    static final int BOT_MENU_APPS = 5;
 
     private static final java.util.concurrent.ExecutorService DECODE = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "launcher-peeks");
@@ -224,6 +272,9 @@ public final class RelayAppsLauncher {
      * tab's) that the live host has not in memory are decoded first; then {@code then} builds the menu (main thread).
      */
     private static void preparePeeks(RelayApps apps, Runnable then) {
+        // The pictures of the theme shown now (Fable A-N1): the widget host follows Relay's theme even when the Apps tab
+        // has not refreshed since the theme changed (it reads the snapshots of that theme).
+        if (apps != null) apps.widgets.setTheme(RelayApps.widgetTheme());
         if (apps == null) {
             then.run();
             return;
@@ -252,10 +303,24 @@ public final class RelayAppsLauncher {
     }
 
     private static void style(ItemOptions o, BaseFragment fragment, boolean fromBar) {
+        // The dim comes and goes with the menu, and the open menu does not redraw every frame (Fable final pass: in
+        // light the dim snapped on before the menu showed and the dismiss popped).
+        o.setDimFollowsMenu(true);
         o.translate(0, -dp(4));
         o.setMaxHeight(dp(560));
         o.setGravity(fromBar ? Gravity.RIGHT : Gravity.LEFT);
-        final android.graphics.drawable.ShapeDrawable bg = Theme.createRoundRectDrawable(dp(28), fragment.getThemedColor(Theme.key_windowBackgroundWhite));
+        final android.graphics.drawable.ShapeDrawable bg;
+        if (fromBar) {
+            // The round Apps button (Fable A9): a circle the size of its glass, inside the margins (not a squircle that
+            // runs into the screen edge).
+            bg = new android.graphics.drawable.ShapeDrawable(new android.graphics.drawable.shapes.OvalShape());
+            bg.getPaint().setColor(fragment.getThemedColor(Theme.key_windowBackgroundWhite));
+            int d = dp(org.telegram.ui.DialogsActivity.MAIN_TABS_HEIGHT);
+            bg.setIntrinsicWidth(d);
+            bg.setIntrinsicHeight(d);
+        } else {
+            bg = Theme.createRoundRectDrawable(dp(28), fragment.getThemedColor(Theme.key_windowBackgroundWhite));
+        }
         bg.getPaint().setShadowLayer(dp(6), 0, dp(1), Theme.multAlpha(0xFF000000, 0.15f));
         o.setScrimViewBackground(bg);
     }
@@ -335,10 +400,10 @@ public final class RelayAppsLauncher {
         box.setPadding(dp(12), dp(8), dp(12), dp(4));
         RoundedImage image = new RoundedImage(fragment.getParentActivity(), pic,
                 Theme.multAlpha(fragment.getThemedColor(Theme.key_divider), 0.35f));
-        // As iOS: a rounded frame of about 2:1 (at most 100 dp tall) with the whole snapshot fitted and centred in it
-        // (a tall or narrow widget is never cropped).
+        // The row's width and the snapshot's aspect (72–160 dp tall): the picture fills its rounded frame, no grey bands
+        // (Fable A11); a very tall or wide one is fitted, never cropped.
         box.setMinimumWidth(dp(MENU_MIN_WIDTH_DP));
-        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(MENU_MIN_WIDTH_DP - 24), dp(100));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(MENU_MIN_WIDTH_DP - 24), peekFrameHeightPx(pic));
         ilp.gravity = Gravity.CENTER_HORIZONTAL;
         box.addView(image, ilp);
         TextView label = new TextView(fragment.getParentActivity());
@@ -370,11 +435,15 @@ public final class RelayAppsLauncher {
         return png != null ? peeks.get(peekKey(png)) : null; // decoded off the main thread (preparePeeks)
     }
 
-    /** The widget's snapshot on disk (any size, the current theme), or null. */
+    /**
+     * The widget's snapshot on disk (the current theme), or null. A placed size (M, L) first: the peek is wide, and the
+     * S picture is the drawer's own (pass 4, S6: the light peek showed the drawer's narrow S picture as a small centred
+     * block, the dark one the placed M picture full width).
+     */
     static File snapshotFile(RelayApps apps, String app, String widget) {
         String theme = apps.widgets.theme() != null ? apps.widgets.theme().name() : "light";
         File dir = new File(new File(new File(new File(ApplicationLoader.applicationContext.getFilesDir(), "relay-apps"), RelayApps.safe(apps.userId)), app), "widgets");
-        for (String size : new String[]{"s", "m", "l"}) {
+        for (String size : new String[]{"m", "l", "s"}) {
             File png = new File(dir, widget + "-" + size + "-" + theme + ".png");
             if (png.exists()) return png;
         }

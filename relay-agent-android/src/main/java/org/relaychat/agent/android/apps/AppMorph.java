@@ -41,6 +41,8 @@ import java.util.Map;
 public final class AppMorph {
     public static final long DURATION_MS = 360;
     public static final long READY_GATE_MS = 120;
+    /** The way back when the tile is off screen: scale to 0.85 and fade. */
+    static final long SCALE_AWAY_MS = 220;
     /** DEBUG: slows the morph down (frame captures at ×10). */
     public static volatile float slowFactor = 1f;
     /** The last morph's marks and geometry (DEBUG state). */
@@ -57,11 +59,39 @@ public final class AppMorph {
         public final RectF rect;
         public final Bitmap picture;
         public final float radius;
+        /**
+         * The tile's glyph (an app icon's emoji or symbol), drawn centred at its own size over the stretched picture
+         * while the picture shows (pass 4, S3: a glyph-less plate). Null: none.
+         */
+        public final Bitmap glyph;
+        /**
+         * The tile's own background as it shows on screen (opaque; 0: unknown): the card's plate while the picture
+         * fades, so the plate is never a stock black or white the tile does not have (pass 5, M2).
+         */
+        public final int plate;
+        /**
+         * The picture as the tile shows at rest when that differs (the drawer's bottom fade over it), or null: shown over
+         * {@link #picture} only near the slot (the first and last 20% of a card's flight; pass 8: the fade baked into the
+         * flying picture ended in a dark band and a hard line).
+         */
+        public Bitmap restPicture;
+        /** The tile's background where the drawer's fade covers it (0: none): the card's plate near the slot. */
+        public int restPlate;
 
         public Source(RectF rect, Bitmap picture, float radius) {
+            this(rect, picture, radius, null, 0);
+        }
+
+        public Source(RectF rect, Bitmap picture, float radius, Bitmap glyph) {
+            this(rect, picture, radius, glyph, 0);
+        }
+
+        public Source(RectF rect, Bitmap picture, float radius, Bitmap glyph, int plate) {
             this.rect = rect;
             this.picture = picture;
             this.radius = radius;
+            this.glyph = glyph;
+            this.plate = plate;
         }
     }
 
@@ -86,6 +116,11 @@ public final class AppMorph {
     public Runnable onOpened;
     private final long tappedAt = SystemClock.elapsedRealtime();
     private final Map<String, Long> marks = new LinkedHashMap<String, Long>();
+
+    /** The tile's own background (opaque; 0: unknown): the screen's card starts in it (pass 5). */
+    public int plate() {
+        return source.plate;
+    }
 
     public AppMorph(Source source, Tile tile) {
         this.source = source;
@@ -141,8 +176,14 @@ public final class AppMorph {
     /** A picture that draws its bitmap stretched into a rect of the card (the visible part, at any clip). */
     static final class Picture extends View {
         Bitmap bitmap;
+        Bitmap glyph;
+        /** The card's scale (the glyph keeps its on-screen size: drawn at 1 / scale). */
+        float scale = 1f;
         final RectF rect = new RectF();
         final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+        private final RectF glyphRect = new RectF();
+        private final android.graphics.Rect src = new android.graphics.Rect();
+        private final RectF dst = new RectF();
 
         Picture(Context c) {
             super(c);
@@ -151,7 +192,31 @@ public final class AppMorph {
 
         @Override
         protected void onDraw(Canvas canvas) {
-            if (bitmap != null && !bitmap.isRecycled()) canvas.drawBitmap(bitmap, null, rect, paint);
+            if (bitmap != null && !bitmap.isRecycled() && rect.width() > 0 && rect.height() > 0) {
+                // Uniform scale, fitted to the rect's width from its top (iOS parity): a short picture leaves the card
+                // below it; a tall one is cut at the bottom of the rect, never at the sides.
+                float bw = bitmap.getWidth(), bh = bitmap.getHeight();
+                if (bw <= 16 && bh <= 16) {
+                    // A flat colour plate (an icon's): it fills the card.
+                    canvas.drawBitmap(bitmap, null, rect, paint);
+                    drawGlyph(canvas);
+                    return;
+                }
+                float k = rect.width() / bw;
+                float shown = Math.min(bh, rect.height() / k);
+                src.set(0, 0, (int) bw, Math.max(1, Math.round(shown)));
+                dst.set(rect.left, rect.top, rect.right, rect.top + shown * k);
+                canvas.drawBitmap(bitmap, src, dst, paint);
+            }
+            drawGlyph(canvas);
+        }
+
+        private void drawGlyph(Canvas canvas) {
+            if (glyph != null && !glyph.isRecycled() && scale > 0f) {
+                float gw = glyph.getWidth() / scale, gh = glyph.getHeight() / scale;
+                glyphRect.set(rect.centerX() - gw / 2f, rect.centerY() - gh / 2f, rect.centerX() + gw / 2f, rect.centerY() + gh / 2f);
+                canvas.drawBitmap(glyph, null, glyphRect, paint);
+            }
         }
     }
 
@@ -170,6 +235,30 @@ public final class AppMorph {
 
             /** The list colour (the dim). */
             int dimColor();
+
+            /**
+             * Each frame of the morph (open and way back): the card's visible bottom edge (px, in the stage), so the host
+             * gives the navigation bar's strip the page's colour as the card covers it, and back as it leaves it (pass 6
+             * S4, pass 8 MUST A). {@code closing}: the way back.
+             */
+            default void morphFrame(float cardBottom, boolean closing) {
+            }
+
+            /**
+             * Each frame of the morph: the dim's alpha over the screen below ({@link #dimColor} at that alpha), so the strip
+             * under the navigation bar dims with it until the card covers it (pass 10: the drawer above whitened while the
+             * strip still showed it un-dimmed). Called just before {@link #morphFrame}.
+             */
+            default void morphDim(float alpha) {
+            }
+
+            /**
+             * Each frame of the off-screen way back (no tile: the card scales down and fades out over the screen below):
+             * {@code alpha} how much of the card still shows, so the strip goes back with it (pass 9: it stayed the page's
+             * colour until the end).
+             */
+            default void morphFade(float alpha) {
+            }
         }
 
         public final FrameLayout card;
@@ -249,7 +338,49 @@ public final class AppMorph {
 
         /** The app's background while it is full screen (its own colour under the page). */
         public void setCardBackground(int color) {
+            if (backgroundFade != null) backgroundFade.cancel();
+            cardColor = color;
             card.setBackgroundColor(color);
+        }
+
+        private int cardColor;
+
+        /** The card's colour now (the page's, the tile's or the theme's; mid-fade the blend). */
+        public int cardColor() {
+            return cardColor;
+        }
+
+        static int blend(int a, int b, float f) {
+            float g = 1f - f;
+            return ((int) (((a >>> 24) & 0xFF) * g + ((b >>> 24) & 0xFF) * f) << 24)
+                    | ((int) (((a >> 16) & 0xFF) * g + ((b >> 16) & 0xFF) * f) << 16)
+                    | ((int) (((a >> 8) & 0xFF) * g + ((b >> 8) & 0xFF) * f) << 8)
+                    | (int) ((a & 0xFF) * g + (b & 0xFF) * f);
+        }
+        private android.animation.ValueAnimator backgroundFade;
+
+        /**
+         * The page's colour, learnt while the card grows: faded to over {@code ms} from the colour it has (pass 6,
+         * MUST A: the icon-green plate cut to the cream page in one frame). At once when it is not morphing.
+         */
+        public void changeCardBackground(final int color, long ms) {
+            if (color == cardColor) return;
+            if (!"waiting".equals(state) && !"opening".equals(state)) {
+                setCardBackground(color);
+                return;
+            }
+            if (backgroundFade != null) backgroundFade.cancel();
+            final int from = cardColor;
+            android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(0f, 1f);
+            a.setDuration(ms);
+            a.addUpdateListener(an -> {
+                float f = (float) an.getAnimatedValue();
+                cardColor = blend(from, color, f);
+                card.setBackgroundColor(cardColor);
+            });
+            cardColor = from;
+            backgroundFade = a;
+            a.start();
         }
 
         /** Prepares the open: the card on the tile, the picture over it (before the first frame). */
@@ -258,11 +389,44 @@ public final class AppMorph {
             from = new RectF(m.source.rect);
             fromRadius = m.source.radius;
             picture.bitmap = m.source.picture;
+            picture.glyph = m.source.glyph;
             state = "waiting";
             if (appLoaded) m.mark("first_load"); // a page prewarmed on touch-down that has loaded already
-            m.tile.setHidden(true);
+            // The real tile stays until the card first draws over it (pass 4, S2: the icon went up to 180 ms before
+            // the plate showed, the stage still invisible): see dispatchDraw.
+            hideTileOnDraw = true;
             dim.setAlpha(0f);
             apply(0f);
+            invalidate();
+        }
+
+        private boolean hideTileOnDraw;
+
+        @Override
+        public void setAlpha(float alpha) {
+            super.setAlpha(alpha);
+            // A property change alone does not redraw the stage's own display list: ask for it, so dispatchDraw runs.
+            if (hideTileOnDraw && alpha > 0f) invalidate();
+        }
+
+        @Override
+        protected void dispatchDraw(Canvas canvas) {
+            super.dispatchDraw(canvas);
+            if (hideTileOnDraw && morph != null && getAlpha() > 0f && getWidth() > 0 && from != null) {
+                hideTileOnDraw = false;
+                // In the frame the card first draws on the tile (it covers it exactly; the tile goes from the next).
+                morph.tile.setHidden(true);
+            }
+        }
+
+        /** The display's corner radius (px; 0 without rounded corners): the morph's radius at full screen. */
+        private float screenRadius() {
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                android.view.WindowInsets insets = getRootWindowInsets();
+                android.view.RoundedCorner c = insets != null ? insets.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT) : null;
+                if (c != null) return c.getRadius();
+            }
+            return 0f;
         }
 
         /** The app's page finished its first load (the gate opens; an app that missed it fades in). */
@@ -273,7 +437,6 @@ public final class AppMorph {
             if (!appFadedIn) {
                 appFadedIn = true;
                 content.animate().alpha(1f).setDuration(200).start();
-                picture.animate().alpha(0f).setDuration(200).start();
             }
         }
 
@@ -287,15 +450,11 @@ public final class AppMorph {
                 done.run();
                 return;
             }
-            final long gate = Math.round(READY_GATE_MS * slowFactor);
-            final long t0 = SystemClock.uptimeMillis();
+            // It grows at once (pass 4, S2: the plate sat still on the tile for the ready gate): an app that has not
+            // loaded yet shows the tile's picture as it grows and fades in when it loads (appLoaded).
             Choreographer.getInstance().postFrameCallback(new Choreographer.FrameCallback() {
                 @Override
                 public void doFrame(long frameTimeNanos) {
-                    if (!appLoaded && SystemClock.uptimeMillis() - t0 < gate) {
-                        Choreographer.getInstance().postFrameCallback(this);
-                        return;
-                    }
                     runOpen(done);
                 }
             });
@@ -326,6 +485,7 @@ public final class AppMorph {
                     state = "open";
                     morph.mark("open_done");
                     if (appLoaded) picture.setAlpha(0f);
+                    hideTileOnDraw = false;
                     morph.tile.setHidden(false);
                     card.setClipToOutline(false);
                     probe.end(20);
@@ -351,6 +511,7 @@ public final class AppMorph {
                 from = new RectF(target.rect);
                 fromRadius = target.radius;
                 if (target.picture != null) picture.bitmap = target.picture;
+                picture.glyph = target.glyph;
                 morph.tile.setHidden(true);
                 scalingAway = false;
             } else {
@@ -385,7 +546,10 @@ public final class AppMorph {
         private void animate(final float a, final float b, final Runnable end) {
             final int token = ++driveToken;
             float span = Math.abs(b - a);
-            final long durationNs = Math.max(1, Math.round(DURATION_MS * slowFactor * Math.max(0.15f, span))) * 1_000_000L;
+            // Off screen (no tile to land on: the drawer that opened it is gone) the scale-and-fade is short (pass 4, S7:
+            // the full 360 ms with a linear fade left the app ghosting over the chat list).
+            long ms = scalingAway && "closing".equals(state) ? SCALE_AWAY_MS : DURATION_MS;
+            final long durationNs = Math.max(1, Math.round(ms * slowFactor * Math.max(0.15f, span))) * 1_000_000L;
             final android.view.animation.Interpolator interpolator = span >= 0.99f ? curve() : new android.view.animation.DecelerateInterpolator();
             // The display's highest refresh rate while it moves (docs relay-apps-layout.md), as the card's.
             HighFrameRate.hold(card, durationNs / 1_000_000L + 200);
@@ -422,8 +586,14 @@ public final class AppMorph {
                 card.setScaleY(s);
                 card.setTranslationX(0);
                 card.setTranslationY(0);
-                card.setAlpha(p);
-                dim.setAlpha(p);
+                // The page over the list below is gone fast (pass 7: under 30% within the first third of the way back).
+                float a = Math.max(0f, Math.min(1f, (p - 0.7f) / 0.3f));
+                card.setAlpha(a);
+                dim.setAlpha(a);
+                if (host != null) {
+                    host.morphDim(a);
+                    host.morphFade(a);
+                }
                 clipH = h;
                 radius = endRadius;
                 card.invalidateOutline();
@@ -441,18 +611,23 @@ public final class AppMorph {
             card.setTranslationY(ty * (1f - p));
             float visibleH = from.height() + (h - from.height()) * p;
             clipH = visibleH / s;
-            radius = (fromRadius + (endRadius - fromRadius) * p) / s;
+            if (endRadius <= 0f) endRadius = screenRadius();
+            // The tile's radius into the screen's own corners (S3), in the card's scaled coordinates.
+            radius = (fromRadius + (endRadius - fromRadius) * Math.min(1f, p)) / s;
+            picture.scale = s;
             card.setClipToOutline(p < 1f);
             card.invalidateOutline();
             picture.rect.set(0, 0, w, clipH);
-            if (appFadedIn || "closing".equals(state)) {
-                // The tile's picture cross-fades into the app over the first 35% (on the way back, the last 35%).
-                picture.setAlpha(Math.max(0f, 1f - p / 0.35f));
-            } else {
-                picture.setAlpha(1f);
-            }
+            // The tile's picture cross-fades into the card over the first 35% (on the way back, the last 35%), loaded or
+            // not (pass 6, MUST A: held until the load, it then cut in one frame). An app not loaded yet shows its card's
+            // colour (the page's when known) and fades in when it loads.
+            picture.setAlpha(Math.max(0f, 1f - p / 0.35f));
             picture.invalidate();
             dim.setAlpha(Math.min(1f, p));
+            if (host != null && ("closing".equals(state) || "opening".equals(state) || "waiting".equals(state))) {
+                host.morphDim(Math.min(1f, Math.max(0f, p)));
+                host.morphFrame(ty * (1f - p) + visibleH, "closing".equals(state));
+            }
         }
 
         /** The card's visible rect in window coordinates. */
@@ -490,6 +665,9 @@ public final class AppMorph {
         @Override
         protected void onLayout(boolean changed, int l, int t, int r, int b) {
             super.onLayout(changed, l, t, r, b);
+            // A morph prepared before the first layout (apply needs the size): place the card now, or the page shows full
+            // screen for a frame before the morph starts (Fable A-N2's blank flash).
+            if (changed && morph != null && from != null) apply(progress);
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 // Gesture navigation keeps the edges for Back: the middle 200 dp of the left edge (Android's limit per
                 // edge) is the pan's. Back from the rest of the edge closes the app too, with the same morph.

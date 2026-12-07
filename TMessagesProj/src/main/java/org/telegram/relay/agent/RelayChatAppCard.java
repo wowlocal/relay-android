@@ -167,7 +167,7 @@ public final class RelayChatAppCard implements RelayAppCard.Owner {
     }
 
     @Override
-    public boolean isShown() {
+    public boolean hostShown() {
         ChatActivity c = chat.get();
         return c != null && c.getFragmentView() != null && c.getFragmentView().isAttachedToWindow();
     }

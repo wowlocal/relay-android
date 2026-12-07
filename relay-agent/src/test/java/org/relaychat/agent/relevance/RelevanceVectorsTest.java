@@ -89,6 +89,8 @@ public class RelevanceVectorsTest {
             if (!file.startsWith("vectors/")) continue;
             if (file.equals("vectors/compose-hub.json")) continue; // composition, not the evaluator: RelevanceComposeTest
             if (file.equals("vectors/returns.json")) continue; // "back …": RelevanceBackTest
+            if (file.equals("vectors/apps-drawer.json")) continue; // the Apps drawer's sections and snaps: AppsDrawerTest
+            if (file.equals("vectors/tile-geometry.json")) continue; // the Apps grid's tile sizes and rows: TileGeometryTest
             Map<String, Object> doc = json("/relevance/" + file);
             if (doc.containsKey("specs") && doc.containsKey("vectors")) {
                 Map<String, Object> specs = (Map<String, Object>) doc.get("specs");

@@ -25,6 +25,60 @@ import java.util.Set;
 public final class WidgetPool {
     public static final int MAX_LIVE = 8;
     public static final int LRU_SIZE = 4;
+    /** The most live pages a regular-width (tablet) screen gets: its dashboard shows more widgets at once (iOS). */
+    public static final int MAX_LIVE_REGULAR = 12;
+
+    /**
+     * The live cap: {@link #MAX_LIVE}; on a regular-width screen raised to the visible widgets (at most
+     * {@link #MAX_LIVE_REGULAR}), so a dashboard that shows them all gives each a page (iOS parity, 2026-12-06).
+     */
+    public static int liveCap(boolean regularWidth, int visible) {
+        return regularWidth ? Math.max(MAX_LIVE, Math.min(visible, MAX_LIVE_REGULAR)) : MAX_LIVE;
+    }
+
+    /** How many distinct widget tiles are on screen (the window's leading run). */
+    public static int visibleCount(List<Tile> tiles, float viewTop, float viewBottom) {
+        Set<WidgetKey> seen = new HashSet<WidgetKey>();
+        for (Tile t : tiles) {
+            if (t.bottom > viewTop && t.top < viewBottom) seen.add(t.key);
+        }
+        return seen.size();
+    }
+
+    /**
+     * The window with its visible run reordered: the visible tiles without a current picture (missing, stale, the other
+     * theme) first, then the visible ones that have one, each in its order; the rest (off screen) as they were. So a
+     * tile on screen past the live cap is not the one that never gets a page, hence never a picture (iOS parity: the
+     * same tile lost every time on a full dashboard). Once every visible tile has its picture this is the window.
+     */
+    public static List<WidgetKey> prioritize(List<WidgetKey> window, int visibleCount, Map<WidgetKey, EntryState> entries) {
+        int n = Math.max(0, Math.min(visibleCount, window.size()));
+        List<WidgetKey> first = new ArrayList<WidgetKey>(), then = new ArrayList<WidgetKey>();
+        for (int i = 0; i < n; i++) {
+            WidgetKey k = window.get(i);
+            EntryState e = entries.get(k);
+            if (e != null && e.needsSnapshot) first.add(k);
+            else then.add(k);
+        }
+        List<WidgetKey> out = new ArrayList<WidgetKey>(window.size());
+        out.addAll(first);
+        out.addAll(then);
+        out.addAll(window.subList(n, window.size()));
+        return out;
+    }
+
+    /**
+     * The window's tiles the plan leaves without a page that still need a picture: the host renders these off screen,
+     * one at a time (a full dashboard past the cap, snapshotOnly), so no visible tile keeps its fallback for good.
+     */
+    public static List<WidgetKey> offscreenRenders(List<WidgetKey> window, Map<WidgetKey, EntryState> entries, Plan plan) {
+        List<WidgetKey> out = new ArrayList<WidgetKey>();
+        for (WidgetKey k : window) {
+            EntryState e = entries.get(k);
+            if (e != null && e.needsSnapshot && !e.hasPage && !plan.live.contains(k) && !out.contains(k)) out.add(k);
+        }
+        return out;
+    }
 
     private WidgetPool() {
     }
@@ -118,13 +172,18 @@ public final class WidgetPool {
     }
 
     public static Plan plan(List<WidgetKey> window, Map<WidgetKey, EntryState> entries, Policy policy) {
+        return plan(window, entries, policy, MAX_LIVE);
+    }
+
+    /** {@code maxLive}: the live cap ({@link #liveCap}). */
+    public static Plan plan(List<WidgetKey> window, Map<WidgetKey, EntryState> entries, Policy policy, int maxLive) {
         Plan plan = new Plan();
         Set<WidgetKey> keep = new LinkedHashSet<WidgetKey>();
         for (WidgetKey key : window) {
             EntryState e = entries.get(key);
             if (e == null || keep.contains(key)) continue;
             boolean needsPage = policy != Policy.SNAPSHOT_ONLY || e.interactive || e.needsSnapshot;
-            if (needsPage && keep.size() < MAX_LIVE) {
+            if (needsPage && keep.size() < maxLive) {
                 keep.add(key);
                 plan.live.add(key);
                 if (!e.hasPage) plan.create.add(key);

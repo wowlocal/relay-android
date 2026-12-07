@@ -111,10 +111,37 @@ class Nav:
         self.d.shell("am broadcast -a org.relaychat.DEBUG_OPEN_CHAT -p %s --es channel %s" % (PACKAGE, channel), check=False)
         time.sleep(2.5)
 
+    check = None
+
+    def foreign_window(self):
+        """The focused window when it is not Relay's (a system dialog such as a permission prompt), else None."""
+        out = self.d.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'", check=False)
+        out = out.decode(errors="replace") if isinstance(out, bytes) else out
+        focus = next((l.strip() for l in out.splitlines() if "mCurrentFocus" in l), "")
+        win = focus.split("mCurrentFocus=")[-1]
+        if not focus or win.startswith("null"):
+            return None
+        if relaye2e.PACKAGE in win:
+            return None
+        # Another app's activity window ("u0 com.android.permissioncontroller/…"), a system dialog or an ANR / crash
+        # window is foreign; Relay's own popups ("PopupWindow:…", the launcher, menus) carry no package.
+        system = ("permissioncontroller", "systemui", "Application Not Responding", "Application Error", "android/")
+        if "/" in win or any(x in win for x in system):
+            return focus
+        return None
+
     def shot(self, name, caption, step):
         if not self.shots:
             return
         path = os.path.join(self.shots, "nav-%s.png" % name)
+        # Nothing of the system over the capture (pass 5: a fresh install's "Allow … photos and videos" prompt covered
+        # nav-01..03): a foreign focused window fails the check and the picture is kept aside as evidence.
+        foreign = self.foreign_window()
+        if self.check is not None:
+            self.check.ok("no system window over nav-%s" % name, foreign is None, foreign or "")
+        if foreign:
+            self.d.screenshot(os.path.join(self.shots, "nav-%s-blocked.png" % name))
+            return
         self.d.screenshot(path)
         self.index.append({"file": os.path.basename(path), "caption": caption, "step": step})
 
@@ -123,6 +150,15 @@ class Nav:
         out = out.decode() if isinstance(out, bytes) else out
         w, h = out.strip().splitlines()[-1].split(":")[-1].strip().split("x")
         return int(w), int(h)
+
+
+def server_mentions(client):
+    """The person's mention total as the server counts it for the Activity tab (team channels; DMs and GMs have no
+    team): the _root counter with collapsed reply threads, as the app's MentionTotals."""
+    s, cfg = client.call("GET", "/api/v4/config/client?format=old")
+    crt = str((cfg or {}).get("CollapsedThreads", "disabled")) != "disabled"
+    s, unread = client.call("GET", "/api/v4/users/me/teams/unread")
+    return sum(int(t.get("mention_count_root" if crt else "mention_count", 0)) for t in unread or [])
 
 
 def wait_for(fn, timeout=20.0, every=0.7):
@@ -188,7 +224,10 @@ def main(argv=None):
     ap.add_argument("--channel", default="", help="an ordinary channel both users are in (id; the nav steps need it)")
     ap.add_argument("--bot-dm", default="", help="the bot's DM with the person (id); empty skips step 5")
     ap.add_argument("--hub-bot", default=DEFAULT_HUB_BOT)
-    ap.add_argument("--skip", default="", help="comma list of steps to skip (1-6)")
+    ap.add_argument("--skip", default="", help="comma list of steps to skip (1-7)")
+    ap.add_argument("--seed-apps", dest="seed_apps", type=int, default=0,
+                    help="step 7: push at least this many test apps for --person (as the Hub bot), more if the drawer's own count "
+                         "needs them to reach 17 apps so its search shows; they are deleted again at the end of the step")
     ap.add_argument("--relevance-hub", dest="relevance_hub", action="store_true",
                     help="only relevance P4 on the Hub: catalog scenario 25 with set-now (Tools/relay_nav_relevance_hub.py)")
     a = ap.parse_args(argv)
@@ -202,6 +241,7 @@ def main(argv=None):
     other, other_me = Rest.login(base, a.other, password)
     nav = Nav(a.serial, a.shots)
     check = relaye2e.Check("nav")
+    nav.check = check
     seeded = []
 
     if not a.relevance_hub and not a.channel:
@@ -219,7 +259,7 @@ def main(argv=None):
                 bot2=HubBot(a.hub_bot, base, second, a.person) if second else None)
         if a.shots:
             with open(os.path.join(a.shots, "index.json"), "w") as f:
-                json.dump(nav.index, f, indent=1)
+                json.dump(sorted(nav.index, key=lambda e: e["file"]), f, indent=1)
         print(check.summary())
         return 0 if check.passed else 1
     try:
@@ -238,15 +278,22 @@ def main(argv=None):
 
         # MARK: 2. Activity: seeded thread reply and channel mention.
         if "2" not in skip:
-            before = nav.state().get("activity") or {}
+            # The person's own root post marks the channel viewed on the server, which clears its mention count: a
+            # mention a previous run left there (a deleted post keeps counting until the channel is read) went with it,
+            # so "before" taken ahead of the root saw no rise (pass 5: 17 → 17). The baseline is taken after the root,
+            # once the app's total matches the server's again.
             s, root = person.call("POST", "/api/v4/posts", {"channel_id": a.channel, "message": PROBE + " root " + uuid.uuid4().hex[:6]})
             seeded.append((person, root.get("id")))
             person.call("PUT", "/api/v4/users/%s/teams/%s/threads/%s/following" % (me["id"], "-", root.get("id")), None)
-            time.sleep(1.0)
+            server_before = server_mentions(person)
+            before = wait_for(lambda: (lambda x: x if x.get("mentionsKnown") and x.get("mentions") == server_before else None)(nav.state().get("activity") or {}), 45) \
+                or nav.state().get("activity") or {}
             s, reply = other.call("POST", "/api/v4/posts", {"channel_id": a.channel, "root_id": root.get("id"), "message": PROBE + " reply"})
             seeded.append((other, reply.get("id")))
             s, mention = other.call("POST", "/api/v4/posts", {"channel_id": a.channel, "message": PROBE + " @%s look" % a.person})
             seeded.append((other, mention.get("id")))
+            server_after = server_mentions(person)
+            print("server mentions %s -> %s, app before %s" % (server_before, server_after, before.get("mentions")), flush=True)
             after = wait_for(lambda: (lambda x: x if x.get("mentions", 0) > before.get("mentions", 0) and x.get("unreadThreads", 0) > 0 else None)(nav.state().get("activity") or {}), 50)
             time.sleep(9)  # the heads-up notification of the mention covers the header (and the strip) for a few seconds
             check.ok("a channel mention and a thread reply raise the counts", bool(after), json.dumps({"before": before, "after": after}))
@@ -288,7 +335,15 @@ def main(argv=None):
                 nav.tap(btn)
                 time.sleep(1.5)
             st = nav.state()
-            check.ok("a real tap on the Apps button shows the Apps page", st.get("page") == "apps" and (st.get("appsButton") or {}).get("selected"), str(st.get("page")))
+            if (st.get("appsButton") or {}).get("tapOpensDrawer"):
+                # A phone (docs relay-apps-drawer.md): the tap opens the drawer and does not select the tab.
+                check.ok("a real tap on the Apps button opens the drawer (the tab not selected)", (st.get("drawer") or {}).get("open")
+                         and st.get("page") != "apps" and not (st.get("appsButton") or {}).get("selected"), json.dumps({"page": st.get("page"), "drawer": st.get("drawer")}))
+                nav.back()
+                time.sleep(1.0)
+                check.ok("Back closes the drawer", not (nav.state().get("drawer") or {}).get("open"))
+            else:
+                check.ok("a real tap on the Apps button shows the Apps page", st.get("page") == "apps" and (st.get("appsButton") or {}).get("selected"), str(st.get("page")))
             nav.remote("tab", name="chats")
             time.sleep(0.8)
             if btn:
@@ -336,6 +391,7 @@ def main(argv=None):
                     time.sleep(2.5)
                     st = nav.state()
                     card = ((st.get("composer") or {}).get("card") or {}).get("up")
+            time.sleep(1.0)  # past the card's or the screen's fade (a mid-fade frame otherwise)
             nav.shot("06-pill", "The bot's DM: the Apps pill and what its tap opened (card or full screen)", "pill")
             if card:
                 nav.back()
@@ -423,21 +479,223 @@ def main(argv=None):
                     nav.remote("hub-unmute")
                 panel = wait_for(lambda: (lambda p: p if wid in [t.get("id") for t in p.get("tiles") or []] else None)(nav.hub().get("panel") or {}), 15) or {}
                 check.ok("Unmute (a real tap on the footer) brings the widget back", wid in [t.get("id") for t in panel.get("tiles") or []], json.dumps(panel)[:300])
+                # Move to Top pinned it (the Smart Hub): the pin goes with the widget, nothing is left for the person.
+                nav.remote("hub-person", id=wid, **{"do": "unpin"})
                 r = bot.run("remove", "--slug", slug_a)
                 gone = wait_for(lambda: (lambda h: h if wid not in (h.get("widgets") or []) else None)(nav.state().get("hub") or {}), 15)
                 check.ok("the bot removes its widget: gone from the Hub", bool(gone) and r.get("ok"), json.dumps(r)[:200])
                 nav.back()
                 time.sleep(1.0)
                 check.ok("Back closes the panel", (nav.state().get("hub") or {}).get("panel") == "closed")
+
+        # MARK: 7. The Apps drawer (docs relay-apps-drawer.md; phones).
+        if "7" not in skip:
+            nav.home()
+            nav.remote("tab", name="chats")
+            time.sleep(0.8)
+            st = nav.state()
+            btn = (st.get("appsButton") or {}).get("rect") or {}
+            if not (st.get("appsButton") or {}).get("tapOpensDrawer"):
+                nav.tap(btn)
+                time.sleep(1.5)
+                check.ok("a tablet: the tap opens the Apps tab (no drawer)", nav.state().get("page") == "apps" and not (nav.state().get("drawer") or {}).get("open"))
+            else:
+                run_drawer(nav, check, btn, seed=(a.seed_apps, base, bot_token, a.person))
     finally:
         for client, post_id in seeded:
             if post_id:
                 client.call("DELETE", "/api/v4/posts/" + post_id)
         if a.shots:
             with open(os.path.join(a.shots, "index.json"), "w") as f:
-                json.dump(nav.index, f, indent=1)
+                json.dump(sorted(nav.index, key=lambda e: e["file"]), f, indent=1)
     print(check.summary())
     return 0 if check.passed else 1
+
+
+
+SEARCH_MIN_APPS = 17  # the shared fixture's search_min_apps: search shows with at least this many visible icons
+LAB_PUSH = os.path.expanduser("~/Developer/relay-calls-integration/ios-nav/tools/relay-lab-push.py")
+MOCK_APPS = os.path.expanduser("~/Developer/relay-calls-integration/ios-nav/RelayLab/MockApps")
+
+
+def seed_apps(base, token, person, count, start=0):
+    """Pushes `count` test apps (copies of RelayLab/MockApps that have a page, so each is an icon; slugs drawer-seed-*)
+    for `person`; their ids."""
+    import shutil, tempfile
+    def api(method, path, body=None):
+        req = urllib.request.Request(base.rstrip("/") + path, data=json.dumps(body).encode() if body is not None else None, method=method,
+                                     headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                raw = r.read()
+                return r.status, (json.loads(raw) if raw else {})
+        except urllib.error.HTTPError as e:
+            return e.code, {}
+    s, user = api("GET", "/api/v4/users/username/" + person)
+    # only mock apps with a page: a widget-only app (pulse) is no icon and does not count toward search (the shared rule)
+    sources = [m for m in ("tap-counter", "reading-list", "mac-status") if os.path.isfile(os.path.join(MOCK_APPS, m, "index.html"))]
+    icons = ["🚀", "💶", "🌿", "🫘", "💧", "🔀", "⛅", "🧳", "📦", "💊", "🍳", "📖"]
+    work = tempfile.mkdtemp(prefix="relay-drawer-seed-")
+    folders = []
+    for i in range(count):
+        src = sources[i % len(sources)]
+        folder = os.path.join(work, "drawer-seed-%d" % (start + i + 1))
+        shutil.copytree(os.path.join(MOCK_APPS, src), folder)
+        meta_path = os.path.join(folder, "lab.json")
+        meta = json.load(open(meta_path)) if os.path.exists(meta_path) else {}
+        meta["name"] = "Seed %s %d" % (meta.get("name", src.title()), start + i + 1)
+        meta["icon"] = icons[i % len(icons)]
+        json.dump(meta, open(meta_path, "w"))
+        folders.append(folder)
+    env = dict(os.environ, RELAY_BROWSER_MM_URL=base, RELAY_BROWSER_MM_TOKEN=token)
+    subprocess.run([sys.executable, LAB_PUSH, "--user", user.get("id", ""), *folders], capture_output=True, text=True, env=env, timeout=300)
+    shutil.rmtree(work, ignore_errors=True)
+    s, listed = api("GET", "/plugins/org.relaychat.browser/v1/apps?user_id=" + user.get("id", ""))
+    apps = listed.get("apps") if isinstance(listed, dict) else listed
+    return [x["id"] for x in apps or [] if str(x.get("slug", "")).startswith("drawer-seed-")], api, user.get("id", "")
+
+
+def delete_seeded(api, user_id):
+    s, listed = api("GET", "/plugins/org.relaychat.browser/v1/apps?user_id=" + user_id)
+    apps = listed.get("apps") if isinstance(listed, dict) else listed
+    gone = []
+    for x in apps or []:
+        if str(x.get("slug", "")).startswith("drawer-seed-"):
+            api("DELETE", "/plugins/org.relaychat.browser/v1/apps/" + x["id"])
+            gone.append(x.get("slug"))
+    return gone
+
+
+def run_drawer(nav, check, btn, seed=(0, "", "", "")):
+    """The drawer's cases: tap → half, a real drag → full (no search at ≤ 16 apps), a widget's card over the drawer and
+    back to it, an app by its open mode, Back closes (no half step), the Hub excludes it; with --seed-apps, search
+    shows above 16 apps and filters apps only (the seeded apps are deleted after)."""
+    def drawer(op="drawer-state", **extras):
+        return (nav.remote(op, **extras).get("extra") or {}).get("drawer") or {}
+
+    nav.tap(btn)
+    time.sleep(1.6)
+    d = drawer()
+    first = "full" if d.get("detents", {}).get("half") is None else "half"
+    check.ok("tap: the drawer opens at its first detent", d.get("open") and d.get("detent") == first, json.dumps({k: d.get(k) for k in ("open", "detent", "detents", "hint", "appCount", "widgetCount")}))
+    check.ok("Suggested: up to 8 icons, then up to 2 widgets", 0 < len(d.get("suggested") or []) <= 8 and len(d.get("topWidgets") or []) <= 2, json.dumps({"suggested": d.get("suggested"), "topWidgets": d.get("topWidgets")}))
+    if not d.get("singleDetent"):
+        check.ok("the hint says how much more there is", (d.get("hint") or "").startswith("Pull up for all "), str(d.get("hint")))
+    nav.shot("11-drawer-half", "The Apps drawer at half height: Suggested and the top widgets", "drawer")
+    if d.get("detents", {}).get("full") is not None and first == "half":
+        h = d.get("handle") or {}
+        dist = d["detents"]["half"] - d["detents"]["full"]
+        nav.swipe(h.get("x", 300), h.get("y", 600), max(10, h.get("y", 600) - dist - 30), 450)
+        time.sleep(1.2)
+        d = drawer()
+        want_search = d.get("appCount", 0) >= SEARCH_MIN_APPS
+        check.ok("a real drag up: full height (search only from %d apps)" % SEARCH_MIN_APPS, d.get("detent") == "full" and bool(d.get("searchShown")) == want_search,
+                 json.dumps({k: d.get(k) for k in ("detent", "top", "appCount", "searchShown", "log")})[:600])
+        nav.shot("12-drawer-full", "Full height: All apps, More widgets (no search at %d apps)" % d.get("appCount", 0), "drawer")
+        drawer("drawer-detent", value="half")
+        time.sleep(0.6)
+    # A widget opens its card over the drawer; closing returns to it.
+    d = drawer()
+    wtile = next((t for t in d.get("tiles") or [] if t["kind"] == "widget"), None)
+    if wtile:
+        nav.tap(wtile["rect"])
+        time.sleep(2.5)
+        d = drawer()
+        opened = d.get("card")
+        check.ok("a widget's real tap opens its card over the drawer", opened and d.get("open"), json.dumps({k: d.get(k) for k in ("card", "open", "frozen", "log")})[:600])
+        nav.shot("14-drawer-widget-card", "A widget's card over the drawer", "drawer")
+        if opened:
+            nav.back()
+            time.sleep(1.5)
+            d = drawer()
+            check.ok("Back collapses the card into the drawer (still open)", not d.get("card") and d.get("open") and not d.get("frozen"), json.dumps({k: d.get(k) for k in ("card", "open", "detent")}))
+    # An app opens by its open mode: a card over the drawer, or full screen (the drawer gone).
+    d = drawer()
+    atile = next((t for t in d.get("tiles") or [] if t["kind"] == "app"), None)
+    if atile:
+        nav.tap(atile["rect"])
+        time.sleep(3.0)
+        st = nav.state()
+        d = drawer()
+        card = d.get("card")
+        full = st.get("top") == "RelayAppScreen" and not d.get("open")
+        check.ok("an app's real tap opens it by its open mode (card over the drawer, or full screen)", card or full, json.dumps({"top": st.get("top"), "drawer": {k: d.get(k) for k in ("open", "card", "log")}})[:600])
+        nav.shot("15-drawer-app", "The app from the drawer (card over it, or full screen)", "drawer")
+        nav.back()
+        time.sleep(1.8)
+        if full:
+            check.ok("Back from the app returns to the root screen", nav.state().get("top") == "MainTabsActivity")
+    if seed[0] > 0:
+        drawer_seeded_search(nav, check, btn, drawer, seed)
+    # Back closes the drawer from full height at once (no half step).
+    nav.remote("tab", name="chats")
+    if not (nav.state().get("drawer") or {}).get("open"):
+        nav.tap(btn)
+        time.sleep(1.5)
+    if (drawer().get("detents") or {}).get("full") is not None:
+        drawer("drawer-detent", value="full")
+    nav.back()
+    time.sleep(1.2)
+    check.ok("Back closes the drawer (no half step)", not (nav.state().get("drawer") or {}).get("open"))
+    # The drawer and the Hub exclude each other.
+    nav.tap(btn)
+    time.sleep(1.5)
+    nav.remote("hub-open")
+    time.sleep(1.0)
+    check.ok("opening the Hub closes the drawer", not (nav.state().get("drawer") or {}).get("open"), json.dumps(nav.state().get("drawer")))
+    nav.remote("hub-close")
+    time.sleep(0.6)
+    nav.home()
+
+def drawer_seeded_search(nav, check, btn, drawer, seed):
+    """Seeds apps for the person until at least SEARCH_MIN_APPS icons show (counted from the drawer, not assumed), checks
+    the search field and its filter, deletes them."""
+    minimum, base, token, person = seed
+    nav.remote("drawer-close")
+    time.sleep(0.6)
+    nav.tap(btn)
+    time.sleep(1.6)
+    have = drawer().get("appCount", 0)
+    nav.remote("drawer-close")
+    count = max(minimum, SEARCH_MIN_APPS - have + 2)  # two spare: an app the bot removes meanwhile still leaves 17
+    ids, api, user_id = seed_apps(base, token, person, count)
+    check.ok("seeded %d test apps for %s (%d already)" % (count, person, have), len(ids) >= count, str(len(ids)))
+    try:
+        d = {}
+        topped = False
+        for i in range(20):
+            nav.remote("drawer-close")
+            time.sleep(0.6)
+            nav.tap(btn)
+            time.sleep(1.6)
+            d = drawer()
+            if d.get("appCount", 0) >= SEARCH_MIN_APPS:
+                break
+            if i == 8 and not topped:  # the person's list shrank since it was counted: top up once
+                more = SEARCH_MIN_APPS - d.get("appCount", 0) + 2
+                more_ids, _, _ = seed_apps(base, token, person, more, start=count)
+                ids = list(set(ids) | set(more_ids))
+                topped = True
+            time.sleep(2.0)
+        check.ok("the drawer has at least %d apps" % SEARCH_MIN_APPS, d.get("appCount", 0) >= SEARCH_MIN_APPS, str(d.get("appCount")))
+        if (d.get("detents") or {}).get("full") is not None:
+            h = d.get("handle") or {}
+            dist = d["detents"]["half"] - d["detents"]["full"]
+            nav.swipe(h.get("x", 300), h.get("y", 600), max(10, h.get("y", 600) - dist - 30), 450)
+            time.sleep(1.2)
+            d = drawer()
+        check.ok("from %d apps: full height has the search field" % SEARCH_MIN_APPS, d.get("detent") == "full" and d.get("searchShown"), json.dumps({k: d.get(k) for k in ("detent", "appCount", "searchShown")}))
+        q = "Seed"  # widget-only seeded apps (no page) are not search results (the shared rule): at least one matches
+        d = drawer("drawer-search", q=q)
+        shown = [t for t in d.get("tiles") or []]
+        check.ok("search filters apps only (%r)" % q, len(d.get("allApps") or []) >= 1 and not d.get("moreWidgets") and all(q.lower() in t["name"].lower() for t in shown if t["kind"] != "widget"),
+                 json.dumps({"allApps": len(d.get("allApps") or []), "moreWidgets": d.get("moreWidgets"), "tiles": [t["name"] for t in shown][:8]}))
+        nav.shot("13-drawer-search", "Search above 16 apps: apps only", "drawer")
+        drawer("drawer-search", q="")
+    finally:
+        nav.remote("drawer-close")
+        gone = delete_seeded(api, user_id)
+        check.ok("the seeded apps are deleted", len(gone) >= len(ids), str(gone))
 
 
 if __name__ == "__main__":

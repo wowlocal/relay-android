@@ -202,7 +202,7 @@ public final class AppTileView extends View {
         if (pinned && !iconHidden) {
             // Always Show's pin straddles the icon's top-trailing corner as the badge does (its centre 2 dp inside the
             // corner, a ring in the background colour); just leading of the badge on the same edge when one shows.
-            float cx = badge != null ? rect.left - dp(2) - dp(9) : icon.right - dp(2);
+            float cx = badge != null ? rect.left - dp(4) - dp(10.5f) : icon.right - dp(2); // 4 dp from the badge
             float cy = icon.top + dp(2);
             PinMark.drawOnCorner(canvas, cx + dp(2), cy - dp(2), dp(9), dp(2), pinRing, dp(1.5f));
         }

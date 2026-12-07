@@ -34,6 +34,10 @@ public final class WidgetCellView extends FrameLayout {
         void onTap(WidgetCellView cell);
 
         void onLongPress(WidgetCellView cell);
+
+        /** An interactive widget showing only its picture was touched: its live page is wanted now. */
+        default void onNeedsLive(WidgetCellView cell) {
+        }
     }
 
     public final GridItem item;
@@ -44,6 +48,11 @@ public final class WidgetCellView extends FrameLayout {
     private final float density;
     private float glassW, glassH;
     private boolean interactive;
+    /**
+     * This gesture goes to the page: an interactive widget whose live page shows. One past the live cap shows only its
+     * picture: it is a button then (its tap opens the app) and its touch-down asks for its page (iOS parity).
+     */
+    private boolean pageTouch;
     private Listener listener;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final int slop;
@@ -158,7 +167,8 @@ public final class WidgetCellView extends FrameLayout {
         // Always Show's pin straddles the glass's top-trailing corner as the NEW badge does (its centre 2 dp inside the
         // corner, a ring in the background colour); just leading of the badge on the same edge when that shows.
         int box = PinGlyph.box(density);
-        int cx = badge.getVisibility() == VISIBLE ? bx - dp(2) - dp(9) : left + gw - dp(2);
+        // Spaced from the NEW pill: the ring's edge 4 dp before it.
+        int cx = badge.getVisibility() == VISIBLE ? bx - dp(4) - Math.round(10.5f * density) : left + gw - dp(2);
         int cy = dp(2);
         pin.layout(cx - box / 2, cy - box / 2, cx - box / 2 + box, cy - box / 2 + box);
     }
@@ -201,7 +211,7 @@ public final class WidgetCellView extends FrameLayout {
     }
 
     private void setPressedScale(boolean pressed) {
-        if (interactive) return;
+        if (pageTouch) return;
         tile.animate().scaleX(pressed ? 0.96f : 1f).scaleY(pressed ? 0.96f : 1f).setDuration(pressed ? 80 : 220).start();
     }
 
@@ -214,13 +224,15 @@ public final class WidgetCellView extends FrameLayout {
     @Override
     public boolean onInterceptTouchEvent(MotionEvent ev) {
         // A plain widget's page takes no touches: the cell handles them all.
-        return !interactive || super.onInterceptTouchEvent(ev);
+        return !pageTouch || super.onInterceptTouchEvent(ev);
     }
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                pageTouch = interactive && tile.liveShown();
+                if (interactive && !pageTouch && listener != null) listener.onNeedsLive(this);
                 downX = ev.getX();
                 downY = ev.getY();
                 longPressed = false;
@@ -228,14 +240,14 @@ public final class WidgetCellView extends FrameLayout {
                 main.removeCallbacks(longPress);
                 main.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
                 setPressedScale(true);
-                if (listener != null && !interactive) listener.onTouchDown(this);
+                if (listener != null && !pageTouch) listener.onTouchDown(this);
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (Math.abs(ev.getX() - downX) > slop || Math.abs(ev.getY() - downY) > slop) {
                     main.removeCallbacks(longPress);
                     setPressedScale(false);
                 }
-                if (interactive && !verticalPan && Math.abs(ev.getY() - downY) > slop && Math.abs(ev.getY() - downY) > Math.abs(ev.getX() - downX)) {
+                if (pageTouch && !verticalPan && Math.abs(ev.getY() - downY) > slop && Math.abs(ev.getY() - downY) > Math.abs(ev.getX() - downX)) {
                     // The page's own scrolling is off: a vertical pan scrolls the tab. The web view keeps its parents from
                     // intercepting (measured on the emulator: the tab's scroll view never took the pan), so the cell takes
                     // the gesture itself: the page gets a cancel (no click) and the scroll view is moved and flung here.
@@ -272,10 +284,10 @@ public final class WidgetCellView extends FrameLayout {
                     verticalPan = false;
                     return true;
                 }
-                if (!longPressed && !interactive && Math.abs(ev.getX() - downX) <= slop && Math.abs(ev.getY() - downY) <= slop) {
+                if (!longPressed && !pageTouch && Math.abs(ev.getX() - downX) <= slop && Math.abs(ev.getY() - downY) <= slop) {
                     if (listener != null) listener.onTap(this);
                 }
-                if (longPressed && interactive) {
+                if (longPressed && pageTouch) {
                     // The page must not see the end of a touch and hold as a click.
                     MotionEvent cancel = MotionEvent.obtain(ev);
                     cancel.setAction(MotionEvent.ACTION_CANCEL);
@@ -299,7 +311,7 @@ public final class WidgetCellView extends FrameLayout {
             default:
                 break;
         }
-        if (!interactive) {
+        if (!pageTouch) {
             return true; // the cell consumes the gesture; tap and hold are handled above
         }
         return super.dispatchTouchEvent(ev);

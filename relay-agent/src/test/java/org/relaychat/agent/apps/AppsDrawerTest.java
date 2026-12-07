@@ -1,0 +1,209 @@
+package org.relaychat.agent.apps;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import org.junit.Assume;
+import org.junit.Test;
+
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * The Apps drawer's pure halves (docs relay-apps-drawer.md): sections and search ({@link AppsDrawerModel}), detents and
+ * snapping ({@link AppsDrawerDetents}); the shared fixture {@code relevance/vectors/apps-drawer.json} keeps them equal to
+ * iOS's (skipped until it is synced).
+ */
+public class AppsDrawerTest {
+    private static AppsDrawerModel.Item app(String id, String name) {
+        return new AppsDrawerModel.Item("app:" + id, AppsDrawerModel.Kind.APP, name, null, false, false, null);
+    }
+
+    private static AppsDrawerModel.Item widget(String app, String w, String name, String appName) {
+        return new AppsDrawerModel.Item("widget:" + app + "/" + w, AppsDrawerModel.Kind.WIDGET, name, appName, false, false, null);
+    }
+
+    private static List<String> keys(List<AppsDrawerModel.Item> items) {
+        List<String> out = new ArrayList<String>();
+        for (AppsDrawerModel.Item i : items) out.add(i.key);
+        return out;
+    }
+
+    @Test
+    public void sectionsFollowTheComposedOrder() {
+        List<AppsDrawerModel.Item> items = new ArrayList<AppsDrawerModel.Item>();
+        items.add(new AppsDrawerModel.Item("browser", AppsDrawerModel.Kind.BROWSER, "Browser", null, false, false, null));
+        items.add(widget("coffee", "buy", "Buy beans", "Coffee"));
+        for (int i = 0; i < 10; i++) items.add(app("a" + i, "App " + i));
+        items.add(widget("water", "today", "Water today", "Water"));
+        items.add(widget("budget", "month", "Budget", "Budget"));
+        items.add(new AppsDrawerModel.Item("app:secret", AppsDrawerModel.Kind.APP, "Secret", null, true, false, null));
+        items.add(new AppsDrawerModel.Item("app:later", AppsDrawerModel.Kind.APP, "Later", null, false, true, null));
+        AppsDrawerModel m = AppsDrawerModel.of(items, null);
+        assertEquals("[browser, app:a0, app:a1, app:a2, app:a3, app:a4, app:a5, app:a6]", keys(m.suggested).toString());
+        assertEquals("[widget:coffee/buy, widget:water/today]", keys(m.topWidgets).toString());
+        assertEquals("[app:a7, app:a8, app:a9]", keys(m.allApps).toString());
+        assertEquals("[widget:budget/month]", keys(m.moreWidgets).toString());
+        assertEquals(11, m.appCount);
+        assertEquals(3, m.widgetCount);
+        assertEquals("Pull up for all 11 apps and 3 widgets", m.hint);
+        assertFalse(m.singleDetent);
+        assertEquals("Search 11 apps", m.searchPlaceholder());
+
+        // Search: hidden icons and relevance-hidden apps too; widgets by their own or their app's name.
+        AppsDrawerModel s = AppsDrawerModel.of(items, "  SEC ");
+        assertEquals("[app:secret]", keys(s.allApps).toString());
+        assertTrue(s.suggested.isEmpty() && s.topWidgets.isEmpty());
+        assertNull(s.hint);
+        // Search filters apps only; the field shows with more than 16 visible apps.
+        AppsDrawerModel w = AppsDrawerModel.of(items, "water");
+        assertTrue(w.moreWidgets.isEmpty());
+        assertFalse(m.searchable);
+        List<AppsDrawerModel.Item> many = new ArrayList<AppsDrawerModel.Item>();
+        for (int i = 0; i < 16; i++) many.add(app("m" + i, "M " + i)); // + the Browser, put first: 17
+        assertTrue(AppsDrawerModel.of(many, null).searchable);
+        many.remove(0);
+        assertFalse(AppsDrawerModel.of(many, null).searchable);
+        assertTrue(AppsDrawerModel.of(items, "later").allApps.size() == 1);
+        assertTrue(AppsDrawerModel.of(items, "zzz").empty);
+    }
+
+    @Test
+    public void everythingFitsIsOneDetentWithoutAHint() {
+        List<AppsDrawerModel.Item> items = new ArrayList<AppsDrawerModel.Item>();
+        for (int i = 0; i < 7; i++) items.add(app("a" + i, "App " + i)); // + the Browser, put first: 8
+        items.add(widget("x", "y", "W", "X"));
+        AppsDrawerModel m = AppsDrawerModel.of(items, "");
+        assertTrue(m.singleDetent);
+        assertNull(m.hint);
+        assertTrue(AppsDrawerModel.of(new ArrayList<AppsDrawerModel.Item>(), null).empty);
+    }
+
+    @Test
+    public void detentsSnapAndRubberBand() {
+        AppsDrawerDetents d = new AppsDrawerDetents(800, 40, 30, 380f, false, false);
+        assertEquals(48, d.fullY, 0.01);
+        assertEquals(800 - 410, d.halfY, 0.01);
+        assertEquals(800 - 0.62f * 800, new AppsDrawerDetents(800, 40, 30, 600f, false, false).halfY, 0.01);
+        assertEquals(800 - 0.52f * 800, new AppsDrawerDetents(800, 40, 30, null, false, false).halfY, 0.01);
+        // A slow drag up from half to near full goes full; a fling down from full stops at half, never closed.
+        assertEquals(AppsDrawerDetents.Detent.FULL, d.snap(AppsDrawerDetents.Detent.HALF, 150, -100));
+        assertEquals(AppsDrawerDetents.Detent.HALF, d.snap(AppsDrawerDetents.Detent.FULL, 300, 5000));
+        assertEquals(AppsDrawerDetents.Detent.CLOSED, d.snap(AppsDrawerDetents.Detent.HALF, 420, 1500));
+        assertEquals(AppsDrawerDetents.Detent.HALF, d.snap(AppsDrawerDetents.Detent.HALF, 420, 0));
+        // Rubber band above full; nothing below closed.
+        assertTrue(d.rubber(0) > 0 && d.rubber(0) < 48);
+        assertEquals(800, d.rubber(900), 0.01);
+        // Compact height: full only; everything fits: half only (the band above half).
+        AppsDrawerDetents compact = new AppsDrawerDetents(400, 0, 20, 300f, true, false);
+        assertFalse(compact.has(AppsDrawerDetents.Detent.HALF));
+        assertEquals(AppsDrawerDetents.Detent.FULL, compact.opening());
+        AppsDrawerDetents single = new AppsDrawerDetents(800, 40, 30, 300f, false, true);
+        assertFalse(single.has(AppsDrawerDetents.Detent.FULL));
+        assertTrue(single.rubber(single.halfY - 50) > single.halfY - 50);
+    }
+
+    // MARK: the shared fixture
+
+    private static JsonObject fixture() throws Exception {
+        try (InputStream in = AppsDrawerTest.class.getResourceAsStream("/relevance/vectors/apps-drawer.json")) {
+            Assume.assumeTrue("apps-drawer.json not synced yet (Tools/relay-relevance-sync.sh)", in != null);
+            return JsonParser.parseReader(new InputStreamReader(in, StandardCharsets.UTF_8)).getAsJsonObject();
+        }
+    }
+
+    private static List<String> strings(JsonElement e) {
+        List<String> out = new ArrayList<String>();
+        if (e != null && e.isJsonArray()) for (JsonElement x : e.getAsJsonArray()) out.add(x.getAsString());
+        return out;
+    }
+
+    private static boolean bool(JsonObject o, String k) {
+        return o.has(k) && !o.get(k).isJsonNull() && o.get(k).getAsBoolean();
+    }
+
+    @Test
+    public void fixtureSections() throws Exception {
+        JsonObject f = fixture();
+        if (f.has("search_min_apps")) assertEquals(f.get("search_min_apps").getAsInt(), AppsDrawerModel.SEARCH_MIN_APPS);
+        JsonArray sections = f.getAsJsonArray("sections");
+        assertTrue(sections.size() > 0);
+        for (JsonElement el : sections) {
+            JsonObject c = el.getAsJsonObject();
+            String name = c.get("name").getAsString();
+            List<AppsDrawerModel.Item> items = new ArrayList<AppsDrawerModel.Item>();
+            for (JsonElement ie : c.getAsJsonArray("items")) {
+                JsonObject i = ie.getAsJsonObject();
+                String kind = i.get("kind").getAsString();
+                AppsDrawerModel.Kind k = "widget".equals(kind) ? AppsDrawerModel.Kind.WIDGET : "browser".equals(kind) ? AppsDrawerModel.Kind.BROWSER : AppsDrawerModel.Kind.APP;
+                items.add(new AppsDrawerModel.Item(i.get("key").getAsString(), k, i.has("name") ? i.get("name").getAsString() : "",
+                        i.has("app") && !i.get("app").isJsonNull() ? i.get("app").getAsString() : null, bool(i, "hiddenIcon"), bool(i, "relevanceHidden"), null,
+                        bool(i, "widgetOnly")));
+            }
+            String query = c.has("query") && !c.get("query").isJsonNull() ? c.get("query").getAsString() : null;
+            AppsDrawerModel m = AppsDrawerModel.of(items, query);
+            JsonObject x = c.getAsJsonObject("expect");
+            assertEquals(name + " suggested", strings(x.get("suggested")), keys(m.suggested));
+            assertEquals(name + " topWidgets", strings(x.get("topWidgets")), keys(m.topWidgets));
+            assertEquals(name + " allApps", strings(x.get("allApps")), keys(m.allApps));
+            assertEquals(name + " moreWidgets", strings(x.get("moreWidgets")), keys(m.moreWidgets));
+            assertEquals(name + " appCount", x.get("appCount").getAsInt(), m.appCount);
+            assertEquals(name + " widgetCount", x.get("widgetCount").getAsInt(), m.widgetCount);
+            String hint = x.has("hint") && !x.get("hint").isJsonNull() ? x.get("hint").getAsString() : null;
+            assertEquals(name + " hint", hint, m.hint);
+            assertEquals(name + " singleDetent", bool(x, "singleDetent"), m.singleDetent);
+            assertEquals(name + " empty", bool(x, "empty"), m.empty);
+            // The search field (the owner: more than search_min_apps visible apps), under either spelling.
+            if (x.has("searchable")) assertEquals(name + " searchable", bool(x, "searchable"), m.searchable);
+        }
+    }
+
+    private static Float num(JsonObject o, String k) {
+        return o.has(k) && !o.get(k).isJsonNull() ? o.get(k).getAsFloat() : null;
+    }
+
+    @Test
+    public void fixtureSnaps() throws Exception {
+        JsonArray snaps = fixture().getAsJsonArray("snaps");
+        assertTrue(snaps.size() > 0);
+        for (JsonElement el : snaps) {
+            JsonObject c = el.getAsJsonObject();
+            String name = c.get("name").getAsString();
+            AppsDrawerDetents d = new AppsDrawerDetents(c.get("height").getAsFloat(), c.get("safeTop").getAsFloat(), c.get("safeBottom").getAsFloat(),
+                    num(c, "contentHalf"), bool(c, "compactHeight"), bool(c, "singleDetent"));
+            JsonObject x = c.getAsJsonObject("expect");
+            checkY(name + " full", num(x, "full"), d.fullY);
+            checkY(name + " half", num(x, "half"), d.halfY);
+            checkY(name + " closed", num(x, "closed"), d.closedY);
+            if (c.has("cases")) {
+                for (JsonElement ce : c.getAsJsonArray("cases")) {
+                    JsonObject k = ce.getAsJsonObject();
+                    AppsDrawerDetents.Detent from = AppsDrawerDetents.Detent.valueOf(k.get("from").getAsString().toUpperCase(java.util.Locale.ROOT));
+                    AppsDrawerDetents.Detent got = d.snap(from, k.get("y").getAsFloat(), k.get("velocity").getAsFloat());
+                    assertEquals(name + " " + k, k.get("target").getAsString(), got.name().toLowerCase(java.util.Locale.ROOT));
+                }
+            }
+            if (c.has("rubber")) {
+                for (JsonElement re : c.getAsJsonArray("rubber")) {
+                    JsonObject r = re.getAsJsonObject();
+                    assertEquals(name + " rubber " + r, r.get("expect").getAsFloat(), d.rubber(r.get("y").getAsFloat()), 0.011);
+                }
+            }
+        }
+    }
+
+    private static void checkY(String what, Float want, float got) {
+        if (want == null) assertTrue(what + " absent", Float.isNaN(got));
+        else assertEquals(what, want, got, 0.011);
+    }
+}

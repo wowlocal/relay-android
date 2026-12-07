@@ -387,6 +387,7 @@ public final class RelayHub {
         FrameLayout container = containerFor(host);
         RelayHub hub = host != null ? of(host.getCurrentAccount()) : null;
         if (container == null || hub == null || !hub.store.enabled()) return null;
+        org.telegram.relay.agent.RelayAppsDrawer.closeIn(container, false); // the drawer and the Hub exclude each other
         RelayHubPanel panel = RelayHubPanel.attach(container, host, hub);
         panel.open(true);
         return panel;

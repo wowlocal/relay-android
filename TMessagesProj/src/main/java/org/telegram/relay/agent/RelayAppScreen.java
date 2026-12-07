@@ -136,9 +136,148 @@ public final class RelayAppScreen extends BaseFragment {
         return false;
     }
 
+    /** The page's own background colour (A13): the status and navigation bars match it; 0 until it is known. */
+    private int pageColor;
+    /**
+     * The page colour each app showed last, per theme ("dark:" / "light:" + app id): the next open's card starts in it,
+     * so the morph's plate fades into the page's own colour instead of the theme's black or white (pass 4, S3).
+     */
+    private static final android.util.LruCache<String, Integer> PAGE_COLORS = new android.util.LruCache<>(48);
+
+    private String colorKey() {
+        return (dark ? "dark:" : "light:") + appId;
+    }
+
+    /** The page colour seen last for {@code key}: the memory cache, else the one kept across launches (pass 7). */
+    private static Integer seenColor(String key) {
+        Integer c = PAGE_COLORS.get(key);
+        if (c != null) return c;
+        int stored = org.telegram.messenger.ApplicationLoader.applicationContext.getSharedPreferences("relay_page_colors", android.content.Context.MODE_PRIVATE).getInt(key, 0);
+        if (stored == 0) return null;
+        PAGE_COLORS.put(key, stored);
+        return stored;
+    }
+
+    private static void rememberColor(String key, int color) {
+        PAGE_COLORS.put(key, color);
+        org.telegram.messenger.ApplicationLoader.applicationContext.getSharedPreferences("relay_page_colors", android.content.Context.MODE_PRIVATE).edit().putInt(key, color).apply();
+    }
+
     @Override
     public boolean isLightStatusBar() {
+        if (pageColor != 0) return androidx.core.graphics.ColorUtils.calculateLuminance(pageColor) > 0.5;
         return !dark;
+    }
+
+    @Override
+    public int getNavigationBarColor() {
+        if (navNow != 0) return navNow;
+        return pageColor != 0 ? pageColor : super.getNavigationBarColor();
+    }
+
+    /** The navigation bar strip's colour now (it follows the card during the morph), 0 before any. */
+    private int navNow;
+    /** No page colour known for this app and theme yet (a first open): the card leaves the icon's colour early. */
+    private boolean coldColor;
+    private int belowNav;
+
+    /**
+     * The strip's colour, applied so it shows (pass 8, MUST A: setting it alone left the strip unchanged: the layout
+     * that draws the strip draws it from its cached display list until it is invalidated).
+     */
+    private void applyNav(int color) {
+        if (color == 0 || getParentActivity() == null) return;
+        navNow = color;
+        setNavigationBarColor(color);
+        for (android.view.ViewParent v = stage != null ? stage.getParent() : null; v instanceof View; v = v.getParent()) {
+            ((View) v).invalidate();
+        }
+    }
+
+    /**
+     * The strip's colour before the card covers it: what showed there at the tap. The screen below draws edge to edge (the
+     * drawer's sheet, the tab's content show through the strip), so it is clear (its colour with no alpha) and the page's
+     * colour comes in over it (pass 9: an opaque strip of the below screen's colour snapped in at the tap).
+     */
+    /** The stage's dim colour and its alpha now (the strip under the navigation bar dims with it). */
+    private int stageDimColor;
+    private float stageDim;
+
+    /** The strip's base before the card covers it: clear, or the dim over what shows through at its alpha. */
+    private int stripBase() {
+        int clear = belowNav();
+        if (stageDimColor == 0 || clear == 0) return clear;
+        int a = Math.round(255 * Math.max(0f, Math.min(1f, stageDim)));
+        return a <= 1 ? clear : (stageDimColor & 0x00FFFFFF) | (a << 24);
+    }
+
+    private int belowNav() {
+        if (belowNav == 0) {
+            int c = belowNavigationBarColor();
+            belowNav = c != 0 ? (c & 0x00FFFFFF) | 0x01000000 : 0;
+        }
+        return belowNav;
+    }
+
+    /** The colour the strip takes when the card covers it: the page's, else the card's own. */
+    private int pageNav() {
+        return pageColor != 0 ? pageColor : stage != null ? stage.cardColor() : 0;
+    }
+
+    /**
+     * Reads the page's background (body, else html) and paints the strips under the status and navigation bars with
+     * it, with matching icon colours, so a mint page has no white or grey band above and below it (Fable A13).
+     */
+    private void samplePageColor() {
+        if (page == null || page.isDestroyed() || webContainer == null) return;
+        try {
+            page.webView().evaluateJavascript("(function(){function c(e){if(!e)return '';var v=getComputedStyle(e).backgroundColor;"
+                    + "return (!v||v==='transparent'||/rgba\\(.*,\\s*0\\)$/.test(v))?'':v;}return c(document.body)||c(document.documentElement);})()", value -> {
+                int color = parseCssColor(value);
+                if (color == 0 || color == pageColor || getParentActivity() == null) return;
+                pageColor = color;
+                rememberColor(colorKey(), color);
+                // The card's colour shows under the status bar's padding too (webContainer is transparent): faded to
+                // while it grows (pass 6, MUST A), at once otherwise.
+                if (stage != null) stage.changeCardBackground(color, 120);
+                AndroidUtilities.setLightStatusBar(getParentActivity().getWindow(), isLightStatusBar());
+                // During the morph the frames carry it to the strip; at rest it goes there now.
+                if (stage != null && "open".equals(stage.state())) applyNav(color);
+            });
+        } catch (RuntimeException ignore) {
+        }
+    }
+
+    /**
+     * The bars of the screen under this one, in the frame the close morph ends (pass 5: the nav-bar strip kept the
+     * page's colour for about 130 ms after the app had gone, until the stack restored it).
+     */
+    private int belowNavigationBarColor() {
+        if (getParentLayout() == null) return 0;
+        java.util.List<BaseFragment> stack = getParentLayout().getFragmentStack();
+        int i = stack.indexOf(this);
+        BaseFragment below = i > 0 ? stack.get(i - 1) : null;
+        return below != null ? below.getNavigationBarColor() : 0;
+    }
+
+    private void restoreBarsBelow() {
+        if (getParentActivity() == null || getParentLayout() == null) return;
+        java.util.List<BaseFragment> stack = getParentLayout().getFragmentStack();
+        int i = stack.indexOf(this);
+        BaseFragment below = i > 0 ? stack.get(i - 1) : null;
+        if (below == null) return;
+        pageColor = 0;
+        applyNav(below.getNavigationBarColor());
+        AndroidUtilities.setLightStatusBar(getParentActivity().getWindow(), below.isLightStatusBar());
+    }
+
+    /** "rgb(r, g, b)" / "rgba(r, g, b, a)" (a JSON string) → an opaque colour, 0 when it is none. */
+    static int parseCssColor(String json) {
+        if (json == null) return 0;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([0-9.]+))?\\)").matcher(json);
+        if (!m.find()) return 0;
+        if (m.group(4) != null && Float.parseFloat(m.group(4)) < 0.95f) return 0;
+        return 0xFF000000 | (Integer.parseInt(m.group(1)) << 16) | (Integer.parseInt(m.group(2)) << 8) | Integer.parseInt(m.group(3));
     }
 
     @Override
@@ -148,8 +287,19 @@ public final class RelayAppScreen extends BaseFragment {
         setHasOwnBackground(true);
         // The stage: transparent while it morphs, so the live tab shows under the app; the app is its card.
         stage = new AppMorph.Stage(context);
-        stage.setCardBackground(dark ? 0xFF000000 : 0xFFFFFFFF);
+        Integer seen = seenColor(colorKey());
+        // Known from the start: the card, the strip under the status bar and the navigation bar are the page's colour
+        // from the first frame (pass 7, MUST 1: the icon's green lagged the growth on a cold cache).
+        if (seen != null) pageColor = seen;
+        coldColor = seen == null;
+        // The strip keeps the screen below's colour at the tap (pass 8: it snapped while the drawer still showed).
+        if (morph != null) navNow = belowNav();
+        // The page's colour when known, else the tile's own (pass 5: the dark morph started from a pure black plate and
+        // a black strip under the status bar until the page colour came).
+        int plate = morph != null ? morph.plate() : 0;
+        stage.setCardBackground(seen != null ? seen : plate != 0 ? plate : dark ? 0xFF000000 : 0xFFFFFFFF);
         final int dimColor = Theme.getColor(Theme.key_windowBackgroundWhite);
+        stageDimColor = dimColor;
         stage.setHost(new AppMorph.Stage.Host() {
             @Override
             public android.graphics.Bitmap underlay() {
@@ -164,6 +314,40 @@ public final class RelayAppScreen extends BaseFragment {
             @Override
             public int dimColor() {
                 return dimColor;
+            }
+
+            @Override
+            public void morphDim(float alpha) {
+                stageDim = alpha;
+            }
+
+            @Override
+            public void morphFade(float alpha) {
+                // The off-screen way back: the strip fades with the card (pass 9: it held the page's colour ~185 ms).
+                if (stage == null || getParentActivity() == null) return;
+                // The card still covers the strip as it fades (centred, 0.85–1 of the screen): the page's colour at the
+                // card's alpha over the dim (pass 11: the dim alone snapped in while the app was still opaque).
+                int target = pageNav(), base = stripBase();
+                if (target == 0 || base == 0) return;
+                applyNav(androidx.core.graphics.ColorUtils.blendARGB(base, target, Math.max(0f, Math.min(1f, alpha))));
+            }
+
+            @Override
+            public void morphFrame(float cardBottom, boolean closing) {
+                // The navigation bar's strip takes the page's colour as the card's bottom edge covers it, and gives it
+                // back to the screen below as it leaves (pass 6 S4; pass 8 MUST A: it never changed, nor on the open).
+                if (stage == null || getParentActivity() == null) return;
+                int target = pageNav(), base = stripBase();
+                if (target == 0 || base == 0) return;
+                int nav = Math.max(1, AndroidUtilities.navigationBarHeight);
+                // In window coordinates (pass 11: from the stage's own height the blend began ~24 px early).
+                int[] at = new int[2];
+                stage.getLocationInWindow(at);
+                View root = stage.getRootView();
+                float stripTop = (root != null ? root.getHeight() : stage.getHeight() + at[1]) - nav;
+                float f = Math.max(0f, Math.min(1f, (cardBottom + at[1] - stripTop) / nav));
+                // The dim over what shows through (as above the strip), then the page as the card's edge covers it.
+                applyNav(androidx.core.graphics.ColorUtils.blendARGB(base, target, f));
             }
         });
         FrameLayout root = stage.content;
@@ -198,6 +382,7 @@ public final class RelayAppScreen extends BaseFragment {
                     @Override
                     public void run() {
                         if (stage != null) stage.appLoaded();
+                        samplePageColor(); // at once: the strip under the status bar takes it before the morph lands
                     }
                 });
             }
@@ -243,8 +428,18 @@ public final class RelayAppScreen extends BaseFragment {
             page.load();
         } else if (page.loads() > 0) {
             stage.appLoaded();
+            stage.post(this::samplePageColor);
         }
-        if (morph == null) stage.plain();
+        if (morph == null) {
+            stage.plain();
+        } else {
+            // Nothing of the screen shows before its morph is set up (Fable A-N2: a blank white frame came first). The
+            // transition shows it; a transition that never comes shows it after 600 ms.
+            stage.setAlpha(0f);
+            stage.postDelayed(() -> {
+                if (stage.getAlpha() == 0f) stage.setAlpha(1f);
+            }, 600);
+        }
         apps.screenOpened(this);
         return stage;
     }
@@ -274,12 +469,34 @@ public final class RelayAppScreen extends BaseFragment {
         }
         if (isOpen) {
             stage.prepareOpen(morph);
+            if (belowNav() != 0) applyNav(belowNav()); // the strip follows the card from the screen below's colour
+            if (coldColor && pageColor == 0) {
+                // A first open (pass 8): the card goes from the icon's colour to the theme's plain page colour over the
+                // first 30% of the growth (no icon-coloured slab), then to the page's own when it is sampled.
+                stage.changeCardBackground(Theme.getColor(Theme.key_windowBackgroundWhite), Math.round(AppMorph.DURATION_MS * 0.3f));
+            }
+            // The page colour as early as it can be read (a prewarmed page has loaded): the fade to it ends early.
+            if (page != null && page.loads() > 0) samplePageColor();
+            // Shown once the card is placed on the tile (a stage not laid out yet places it in its first layout).
+            if (stage.getWidth() > 0) {
+                stage.setAlpha(1f);
+            } else {
+                stage.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                    @Override
+                    public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                        if (r - l <= 0) return;
+                        v.removeOnLayoutChangeListener(this);
+                        v.post(() -> v.setAlpha(1f));
+                    }
+                });
+            }
             apps.widgets.setMorphing(true);
             stage.startOpen(new Runnable() {
                 @Override
                 public void run() {
                     apps.widgets.setMorphing(false);
                     callback.run();
+                    applyNav(pageNav()); // landed: the strip is the page's
                     // An expanded card that went full screen: its dim goes now that the app covers the tab.
                     morph.opened();
                     if (closeAfterOpen) {
@@ -307,6 +524,7 @@ public final class RelayAppScreen extends BaseFragment {
                     stage.startClose(new Runnable() {
                         @Override
                         public void run() {
+                            restoreBarsBelow();
                             callback.run();
                             apps.widgets.setMorphing(false);
                         }
@@ -324,6 +542,12 @@ public final class RelayAppScreen extends BaseFragment {
     public void onResume() {
         super.onResume();
         if (page != null && !page.isDestroyed()) page.webView().onResume();
+        // The page's colour once it has drawn (and again a little later: a page that paints after its first load).
+        if (fragmentView != null) {
+            fragmentView.postDelayed(this::samplePageColor, 250);
+            fragmentView.postDelayed(this::samplePageColor, 700);
+            fragmentView.postDelayed(this::samplePageColor, 2500);
+        }
     }
 
     @Override

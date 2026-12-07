@@ -411,7 +411,9 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
 
     /** Rebuilds the grid from the layout (main thread), keeping the views of items that stay. */
     void refresh() {
-        if (grid == null) return;
+        // The tab's view can be gone while the grid is still held (after theme switches): an apps change arriving then
+        // crashed in new WidgetCellView(fragmentView.getContext()) (seen on the device, 2026-12-06).
+        if (grid == null || fragmentView == null) return;
         final RelayApps apps = apps();
         int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourceProvider);
         int secondary = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourceProvider);
@@ -421,7 +423,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         if (apps != null) apps.widgets.setTheme(RelayApps.widgetTheme());
         final LayoutState layout = apps != null ? apps.sync.layout() : null;
         // The shown order: widgets first when the applied revision says so (docs relay-apps-layout.md §2b).
-        List<GridItem> list = benchItems != null ? new ArrayList<GridItem>(benchItems) : layout != null ? layout.displayItems() : new ArrayList<GridItem>();
+        List<GridItem> list = benchItems != null ? new ArrayList<GridItem>(benchItems) : org.relaychat.agent.apps.AppsComposition.base(layout);
         if (!list.contains(GridItem.BROWSER)) list.add(0, GridItem.BROWSER);
         if (apps != null && benchItems == null) list = composeRelevance(apps, layout, list);
         boolean backdropChanged = updateBackdrop(apps, list, bg);
@@ -552,49 +554,18 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
             relevanceFresh = false;
         }
         if (relevancePlan == null) {
-            Map<String, String> bots = new HashMap<String, String>(), names = new HashMap<String, String>();
-            Map<String, List<AppManifest.Widget>> widgets = new HashMap<String, List<AppManifest.Widget>>();
-            for (GridItem it : list) {
-                if (it.app == null || bots.containsKey(it.app)) continue;
-                AppSummary a = apps.sync.app(it.app);
-                bots.put(it.app, a != null && a.botUserId != null ? a.botUserId : it.app);
-                names.put(it.app, a != null ? a.name : it.app);
-                if (layout != null) widgets.put(it.app, layout.widgets(it.app));
-            }
             android.content.res.Configuration config = getParentActivity() != null ? getParentActivity().getResources().getConfiguration()
                     : org.telegram.messenger.ApplicationLoader.applicationContext.getResources().getConfiguration();
             boolean tablet = RelayApps.largestDisplaySmallestWidthDp(config) >= 600;
-            try {
-                relevancePlan = apps.relevance.composeApps(list, bots, names, widgets, tablet);
-            } catch (RuntimeException e) {
-                android.util.Log.w("RelayAppsTab", "relevance compose failed: " + e);
-                relevancePlan = null;
+            relevancePlan = org.relaychat.agent.apps.AppsComposition.plan(apps.relevance, apps.sync, layout, list, tablet);
+            if (relevancePlan == null) {
+                android.util.Log.w("RelayAppsTab", "relevance compose failed");
                 return list;
             }
             relevanceFresh = false;
         }
-        org.relaychat.agent.relevance.RelevanceAccount.AppsTab plan = relevancePlan;
-        Map<String, Integer> rank = new HashMap<String, Integer>();
-        for (int i = 0; i < plan.items.size(); i++) rank.put(org.relaychat.agent.relevance.RelevanceAccount.key(plan.items.get(i)), i);
-        java.util.Set<String> hidden = new java.util.HashSet<String>();
-        for (org.relaychat.agent.relevance.RelevanceCompose.Hidden h : plan.hidden) hidden.add(h.key);
-        List<GridItem> kept = new ArrayList<GridItem>();
-        for (GridItem it : list) if (!hidden.contains(org.relaychat.agent.relevance.RelevanceAccount.key(it))) kept.add(it);
-        List<GridItem> inPlan = new ArrayList<GridItem>();
-        for (GridItem it : kept) if (rank.containsKey(org.relaychat.agent.relevance.RelevanceAccount.key(it))) inPlan.add(it);
-        java.util.Collections.sort(inPlan, (a, b) -> Integer.compare(rank.get(org.relaychat.agent.relevance.RelevanceAccount.key(a)),
-                rank.get(org.relaychat.agent.relevance.RelevanceAccount.key(b))));
-        List<GridItem> out = new ArrayList<GridItem>(inPlan);
-        for (int i = 0; i < kept.size(); i++) {
-            GridItem it = kept.get(i);
-            if (!rank.containsKey(org.relaychat.agent.relevance.RelevanceAccount.key(it))) out.add(Math.min(i, out.size()), it);
-        }
-        for (int i = 0; i < out.size(); i++) {
-            GridItem it = out.get(i);
-            AppManifest.Size size = plan.sizes.get(org.relaychat.agent.relevance.RelevanceAccount.key(it));
-            if (it.type == GridItem.Type.WIDGET && size != null) out.set(i, GridItem.widget(it.app, it.widget, size));
-        }
-        return out;
+        // The shared composition (the Apps drawer shows the same order).
+        return org.relaychat.agent.apps.AppsComposition.apply(relevancePlan, list);
     }
 
     private boolean planRequested;
@@ -603,25 +574,12 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
     private void requestPlan(final RelayApps apps, final LayoutState layout, final List<GridItem> list) {
         if (planRequested) return;
         planRequested = true;
-        final Map<String, String> bots = new HashMap<String, String>(), names = new HashMap<String, String>();
-        final Map<String, List<AppManifest.Widget>> widgets = new HashMap<String, List<AppManifest.Widget>>();
-        for (GridItem it : list) {
-            if (it.app == null || bots.containsKey(it.app)) continue;
-            AppSummary a = apps.sync.app(it.app);
-            bots.put(it.app, a != null && a.botUserId != null ? a.botUserId : it.app);
-            names.put(it.app, a != null ? a.name : it.app);
-            if (layout != null) widgets.put(it.app, layout.widgets(it.app));
-        }
         android.content.res.Configuration config = getParentActivity() != null ? getParentActivity().getResources().getConfiguration()
                 : org.telegram.messenger.ApplicationLoader.applicationContext.getResources().getConfiguration();
         final boolean tablet = RelayApps.largestDisplaySmallestWidthDp(config) >= 600;
         apps.onLane(() -> {
-            org.relaychat.agent.relevance.RelevanceAccount.AppsTab plan = null;
-            try {
-                plan = apps.relevance.composeApps(list, bots, names, widgets, tablet);
-            } catch (RuntimeException e) {
-                android.util.Log.w("RelayAppsTab", "relevance compose failed: " + e);
-            }
+            org.relaychat.agent.relevance.RelevanceAccount.AppsTab plan = org.relaychat.agent.apps.AppsComposition.plan(apps.relevance, apps.sync, layout, list, tablet);
+            if (plan == null) android.util.Log.w("RelayAppsTab", "relevance compose failed");
             final org.relaychat.agent.relevance.RelevanceAccount.AppsTab made = plan;
             AndroidUtilities.runOnUIThread(() -> {
                 planRequested = false;
@@ -867,7 +825,8 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
             if (item.type != GridItem.Type.WIDGET) continue;
             tiles.add(new WidgetPool.Tile(WidgetKey.of(item), g[1] + f.top, g[1] + f.bottom));
         }
-        apps.widgets.setWindow(WidgetPool.window(tiles, top, bottom));
+        // Regular width (the tablet dashboard: more than one block of 4 columns): the live cap rises to what shows.
+        apps.widgets.setWindow(WidgetPool.window(tiles, top, bottom), WidgetPool.visibleCount(tiles, top, bottom), grid.columns() > 4);
     }
 
     private RectF morphRectWindow(int index, int[] gridLoc) {
@@ -878,6 +837,12 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
     // MARK: Opening (the morph)
 
     private final WidgetCellView.Listener cellListener = new WidgetCellView.Listener() {
+        @Override
+        public void onNeedsLive(WidgetCellView cell) {
+            RelayApps apps = apps();
+            if (apps != null) apps.widgets.promote(WidgetKey.of(cell.item));
+        }
+
         @Override
         public void onTouchDown(WidgetCellView cell) {
             RelayApps apps = apps();

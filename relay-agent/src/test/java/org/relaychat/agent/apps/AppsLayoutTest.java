@@ -689,12 +689,13 @@ public class AppsLayoutTest {
     @Test
     public void widgetsFillTheirSlot() {
         GridPacker.Metrics phone = new GridPacker.Metrics(362);
+        // The home screen's proportions (owner 2026-12-06): S square, M 2 S + gutter × S, L 2 S + gap each way.
         assertEquals(171f, phone.glassSize(AppManifest.Size.S)[0], 0.001);
-        assertEquals(210f, phone.glassSize(AppManifest.Size.S)[1], 0.001);
+        assertEquals(171f, phone.glassSize(AppManifest.Size.S)[1], 0.001);
         assertEquals(362f, phone.glassSize(AppManifest.Size.M)[0], 0.001);
-        assertEquals(210f, phone.glassSize(AppManifest.Size.M)[1], 0.001);
+        assertEquals(171f, phone.glassSize(AppManifest.Size.M)[1], 0.001);
         assertEquals(362f, phone.glassSize(AppManifest.Size.L)[0], 0.001);
-        assertEquals(436f, phone.glassSize(AppManifest.Size.L)[1], 0.001);
+        assertEquals(358f, phone.glassSize(AppManifest.Size.L)[1], 0.001);
         // Snapshots of the square tiles are not shown.
         assertNull(WidgetReports.SnapshotMeta.fromJson(Util.parseObject(Util.utf8("{\"rev\": 2, \"version\": \"v1\", \"width\": 1, \"height\": 1}"))));
     }

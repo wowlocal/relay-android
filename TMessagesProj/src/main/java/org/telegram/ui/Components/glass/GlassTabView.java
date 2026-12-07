@@ -176,10 +176,14 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
             canvas.save();
 
             final float gap = dpf2(1.33f);
-            final float cx = viewWidth / 2f + dpf2(11);
             final float cy = dpf2(10);
             final float height = dpf2(16);
             final float width = Math.max(height, counter.getCurrentWidth() + dp(8));
+            // Relay (visual review A18): the counter sits at the glyph's top-right corner: its left edge at the glyph's
+            // centre + ~28% of the 24 dp glyph (7 dp), so a wide one ("@53") overlaps only the glyph's edge, not half of
+            // it; it grows to the right and stays inside the tab.
+            float cx = viewWidth / 2f + dpf2(7) + width / 2f;
+            cx = Math.min(cx, viewWidth - dpf2(2) - gap - width / 2f);
             final float rOuter = dpf2(9.333f);
             final float rInner = dpf2(8f);
             tmpRectF.set(

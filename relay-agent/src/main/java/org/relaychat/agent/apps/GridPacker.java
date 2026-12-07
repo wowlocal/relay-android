@@ -172,16 +172,153 @@ public final class GridPacker {
         }
 
         /**
-         * A widget's glass {width, height}: its whole slot, with no name under it (docs relay-apps-layout.md): S 2 columns
-         * × 2 rows (171 × 210 on a 362 dp grid), M 4 × 2 (362 × 210), L 4 × 4 (362 × 436). The rows stay the icons' rows,
-         * so widgets and icons still pack together ("S + four icons").
+         * The widget unit: an S widget's side (2 columns and their gutter: 171 dp on a 362 dp grid). Widgets have the
+         * home screen's proportions (owner, 2026-12-06: "when we removed widget names we made widgets grow in height"):
+         * S square, M two S and a gutter wide by one S high, L two S and a gap each way.
+         */
+        public float unit() {
+            return spanWidth(2);
+        }
+
+        /**
+         * A widget's glass {width, height} (no name under it, docs relay-apps-layout.md): S unit × unit (171 × 171 on a
+         * 362 dp grid), M 4 columns × unit (362 × 171), L 4 columns × (2 units + a row gap) (362 × 358). The packing's
+         * rows are sized to fit (a {@link Layout}): a row of widgets only is as tall as they are, a row with icons keeps
+         * the icons' name lines.
          */
         public float[] glassSize(AppManifest.Size size) {
-            return new float[]{spanWidth(size.columns), rowsHeight(size.rows)};
+            float u = unit();
+            float h = size.rows >= 4 ? 2 * u + ROW_GAP : u;
+            return new float[]{spanWidth(size.columns), h};
         }
 
         public static float cornerRadius(AppManifest.Size size) {
             return size == AppManifest.Size.S ? 22f : 24f;
+        }
+    }
+
+    /**
+     * The rows' heights for a packing (dp): a row holding an icon is an icon row ({@link Metrics#ICON_ROW_HEIGHT}: the
+     * icon and its name); a widget spanning rows needs its glass's height across them, so a row of widgets only is as
+     * tall as the widgets (no name line to leave room for), and a widget beside icons sits at the top of their taller
+     * rows. Rows are {@link Metrics#ROW_GAP} apart, with one more gap under the last (the grid's own bottom gap).
+     */
+    public static final class Layout {
+        public final Metrics metrics;
+        public final List<Placement> placements;
+        private final boolean[] widget;
+        private final float[] rowTop;
+        private final float[] rowHeight;
+        /** The grid's height in dp (all rows and their gaps, one under the last). */
+        public final float height;
+
+        private Layout(Metrics metrics, List<Placement> placements, boolean[] widget, float[] rowTop, float[] rowHeight, float height) {
+            this.metrics = metrics;
+            this.placements = placements;
+            this.widget = widget;
+            this.rowTop = rowTop;
+            this.rowHeight = rowHeight;
+            this.height = height;
+        }
+
+        /** {@code sizes[i]}: item i's widget size, or null for an icon (an app, the Browser). */
+        public static Layout of(Metrics metrics, List<Placement> placements, AppManifest.Size[] sizes) {
+            int rows = 0;
+            for (Placement p : placements) rows = Math.max(rows, p.row + p.rows);
+            float[] h = new float[rows];
+            boolean[] widget = new boolean[placements.size()];
+            for (int i = 0; i < placements.size(); i++) {
+                Placement p = placements.get(i);
+                widget[i] = i < sizes.length && sizes[i] != null;
+                if (!widget[i]) {
+                    for (int r = p.row; r < p.row + p.rows; r++) h[r] = Math.max(h[r], Metrics.ICON_ROW_HEIGHT);
+                }
+            }
+            // Widgets by their row span (S and M before L), then top to bottom: each gets its glass's height across its
+            // rows, the shortfall shared by its rows that nothing sized yet (else by all of them).
+            Integer[] order = new Integer[placements.size()];
+            for (int i = 0; i < order.length; i++) order[i] = i;
+            final List<Placement> ps = placements;
+            java.util.Arrays.sort(order, new java.util.Comparator<Integer>() {
+                @Override
+                public int compare(Integer a, Integer b) {
+                    Placement pa = ps.get(a), pb = ps.get(b);
+                    if (pa.rows != pb.rows) return pa.rows - pb.rows;
+                    if (pa.row != pb.row) return pa.row - pb.row;
+                    return a - b;
+                }
+            });
+            for (int i : order) {
+                if (!widget[i]) continue;
+                Placement p = placements.get(i);
+                float need = metrics.glassSize(sizes[i])[1];
+                float have = Metrics.ROW_GAP * (p.rows - 1);
+                int empty = 0;
+                for (int r = p.row; r < p.row + p.rows; r++) {
+                    have += h[r];
+                    if (h[r] == 0f) empty++;
+                }
+                if (have >= need) continue;
+                float add = (need - have) / (empty > 0 ? empty : p.rows);
+                for (int r = p.row; r < p.row + p.rows; r++) {
+                    if (empty == 0 || h[r] == 0f) h[r] += add;
+                }
+            }
+            float[] top = new float[rows];
+            float y = 0;
+            for (int r = 0; r < rows; r++) {
+                if (h[r] <= 0f) h[r] = Metrics.ICON_ROW_HEIGHT;
+                top[r] = y;
+                y += h[r] + Metrics.ROW_GAP;
+            }
+            return new Layout(metrics, placements, widget, top, h, y);
+        }
+
+        public static Layout of(Metrics metrics, List<GridItem> items, int front) {
+            List<Placement> placements = pack(items, metrics.columns, front);
+            AppManifest.Size[] sizes = new AppManifest.Size[items.size()];
+            for (int i = 0; i < items.size(); i++) {
+                GridItem it = items.get(i);
+                sizes[i] = it.type == GridItem.Type.WIDGET ? it.size : null;
+            }
+            return of(metrics, placements, sizes);
+        }
+
+        public int rows() {
+            return rowHeight.length;
+        }
+
+        /** The rows and the gaps between them, without the one under the last (the shared fixture's content_height). */
+        public float contentHeight() {
+            return rowHeight.length == 0 ? 0f : height - Metrics.ROW_GAP;
+        }
+
+        public float rowTop(int row) {
+            return rowTop[row];
+        }
+
+        public float rowHeight(int row) {
+            return rowHeight[row];
+        }
+
+        /** Item {@code i}'s slot {x, y, width, height} (its rows and columns), the grid centred in {@code viewWidth}. */
+        public float[] slot(int i, float viewWidth) {
+            Placement p = placements.get(i);
+            float left = (float) Math.floor((viewWidth - metrics.spanWidth(metrics.columns)) / 2.0);
+            float bottom = rowTop[p.row + p.rows - 1] + rowHeight[p.row + p.rows - 1];
+            return new float[]{left + p.column * (metrics.columnWidth + Metrics.GUTTER), rowTop[p.row],
+                    metrics.spanWidth(p.columns), bottom - rowTop[p.row]};
+        }
+
+        /**
+         * What item {@code i} draws: a widget's glass at the top of its slot (its own proportions, never stretched to a
+         * taller slot); an icon's whole slot.
+         */
+        public float[] frame(int i, float viewWidth, AppManifest.Size size) {
+            float[] f = slot(i, viewWidth);
+            if (!widget[i] || size == null) return f;
+            float[] g = metrics.glassSize(size);
+            return new float[]{f[0], f[1], g[0], g[1]};
         }
     }
 }

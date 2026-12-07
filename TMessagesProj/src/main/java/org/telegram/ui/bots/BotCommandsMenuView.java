@@ -217,7 +217,14 @@ public class BotCommandsMenuView extends View implements Theme.Colorable {
                 relayIcon.setBounds(AndroidUtilities.dp(9), (getMeasuredHeight() - s) / 2, AndroidUtilities.dp(9) + s, (getMeasuredHeight() + s) / 2);
                 relayIcon.draw(canvas);
                 if (relayDot) {
-                    paint.setColor(Theme.getColor(Theme.key_chats_unreadCounter));
+                    // Relay (Fable A12, review 2): the unseen dot is the app's unread blue, as every other unseen dot; on the
+                    // blue pill a white ring keeps it apart, icon only the panel's colour does.
+                    // On the blue pill the unread blue would read as a hollow ring (review 3): a white dot in a ring of the
+                    // pill's own blue there; icon only, the unread blue in a ring of the panel's colour.
+                    int ring = drawBackgroundDrawable ? Theme.getColor(Theme.key_chat_messagePanelVoiceBackground) : Theme.getColor(Theme.key_chat_messagePanelBackground);
+                    paint.setColor(ring);
+                    canvas.drawCircle(AndroidUtilities.dp(29), AndroidUtilities.dp(7), AndroidUtilities.dp(5f), paint);
+                    paint.setColor(drawBackgroundDrawable ? 0xFFFFFFFF : Theme.getColor(Theme.key_chats_unreadCounter));
                     canvas.drawCircle(AndroidUtilities.dp(29), AndroidUtilities.dp(7), AndroidUtilities.dp(3.5f), paint);
                     paint.setColor(Theme.getColor(Theme.key_chat_messagePanelVoiceBackground));
                 }

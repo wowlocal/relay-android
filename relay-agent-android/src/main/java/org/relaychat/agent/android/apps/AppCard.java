@@ -79,6 +79,10 @@ public final class AppCard extends FrameLayout {
         void collapsed();
 
         boolean isDark();
+
+        /** The card starts or ends a flight (open, close): the host holds its picture renders meanwhile. */
+        default void animating(boolean on) {
+        }
     }
 
     public static final String WAITING = "waiting", OPENING = "opening", OPEN = "open", CLOSING = "closing", CLOSED = "closed";
@@ -100,6 +104,9 @@ public final class AppCard extends FrameLayout {
     public final FrameLayout content;
     private final View grabber;
     private final ImageView picture;
+    /** The picture as it is at rest in the slot (the drawer's fade over it), over {@link #picture} near the slot only. */
+    private final ImageView restPicture;
+    private int plate, restPlate;
     private ImageView handoff;
     private final GradientDrawable background = new GradientDrawable();
     private final AppMorph.Source source;
@@ -117,6 +124,8 @@ public final class AppCard extends FrameLayout {
     private float radius;
     private boolean pageLoaded;
     private boolean revealOnLoad;
+    /** revealPage's two fades own the picture's and the page's alphas (apply leaves them alone meanwhile). */
+    private boolean revealing;
     private boolean reduced;
     private int driveToken;
     private int keyboard;
@@ -180,12 +189,20 @@ public final class AppCard extends FrameLayout {
         glp.topMargin = Math.round(6 * density);
         card.addView(grabber, glp);
         picture = new ImageView(context);
-        picture.setScaleType(ImageView.ScaleType.FIT_XY);
+        // Uniform scale only (pass 7: FIT_XY with a vertical scale stretched the picture ×1.1–1.2 in flight): fitted to
+        // the card's width, from its top (fillPicture; iOS's rule).
+        picture.setScaleType(ImageView.ScaleType.MATRIX);
         picture.setPivotX(0);
         picture.setPivotY(0);
         picture.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         if (source.picture != null) picture.setImageBitmap(source.picture);
         card.addView(picture, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        restPicture = new ImageView(context);
+        restPicture.setScaleType(ImageView.ScaleType.MATRIX);
+        restPicture.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        restPicture.setAlpha(0f);
+        if (source.restPicture != null) restPicture.setImageBitmap(source.restPicture);
+        card.addView(restPicture, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     // MARK: Opening
@@ -265,10 +282,15 @@ public final class AppCard extends FrameLayout {
         layoutCard(rest);
         tile = local(source.rect);
         tileRadius = source.radius;
-        background.setColor(host.isDark() ? 0xFF000000 : 0xFFFFFFFF);
+        // The tile's own background (pass 5, M2: the dark plate snapped from the tile's slate to black in one frame).
+        background.setColor(source.plate != 0 ? source.plate : host.isDark() ? 0xFF000000 : 0xFFFFFFFF);
+        plate = source.plate;
+        restPlate = source.restPlate;
         reduced = motionReduced(getContext());
         host.setTileHidden(true);
-        content.setAlpha(pageLoaded ? 1f : 0f);
+        // Hidden while the tile's picture shows, even when the page was ready before the open (A-N4/M2): apply
+        // brings it in only once the picture is gone.
+        content.setAlpha(pageLoaded && picture.getVisibility() != VISIBLE ? 1f : 0f);
         if (reduced) {
             apply(1f);
             card.setAlpha(0f);
@@ -314,8 +336,9 @@ public final class AppCard extends FrameLayout {
 
     private void runOpen() {
         state = OPENING;
+        host.animating(true);
         revealOnLoad = !pageLoaded;
-        content.setAlpha(pageLoaded ? 1f : 0f);
+        content.setAlpha(pageLoaded && picture.getVisibility() != VISIBLE ? 1f : 0f);
         probe = Probe.start("open", this);
         mark("open_start");
         if (reduced) {
@@ -337,11 +360,13 @@ public final class AppCard extends FrameLayout {
 
     private void finishOpen() {
         state = OPEN;
+        host.animating(false);
         mark("open_done");
         if (probe != null) probe.end(10);
-        if (!revealOnLoad) {
+        if (!revealOnLoad && !revealing) {
             picture.setVisibility(GONE);
-        } else {
+            if (pageLoaded) content.setAlpha(1f);
+        } else if (revealOnLoad) {
             postDelayed(new Runnable() {
                 @Override
                 public void run() {
@@ -376,7 +401,12 @@ public final class AppCard extends FrameLayout {
         } else {
             apply(1f);
         }
-        if (pageLoaded) content.setAlpha(1f);
+        if (revealing) {
+            // Snapped mid-reveal: the swap ends at once (the picture goes, then the page shows: never both).
+            picture.animate().cancel();
+            content.animate().cancel();
+            revealing = false;
+        }
         finishOpen();
         return true;
     }
@@ -391,11 +421,24 @@ public final class AppCard extends FrameLayout {
 
     private void revealPage() {
         revealOnLoad = false;
-        content.animate().alpha(1f).setDuration(200).start();
-        picture.animate().alpha(0f).setDuration(200).withEndAction(new Runnable() {
+        revealing = true;
+        // The tile's picture goes first, then the page comes (review 3, A-N4): one after the other, never text over text.
+        // The two fades own both alphas (apply, still driving the open, leaves them alone: M2 saw it set the page to 1
+        // while the picture was still fading).
+        content.animate().cancel();
+        content.setAlpha(0f);
+        picture.animate().alpha(0f).setDuration(Math.round(120 * picture.getAlpha())).withEndAction(new Runnable() {
             @Override
             public void run() {
+                if (!revealing) return;
+                picture.setAlpha(0f);
                 if (OPEN.equals(state)) picture.setVisibility(GONE);
+                content.animate().alpha(1f).setDuration(160).withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        revealing = false;
+                    }
+                }).start();
             }
         }).start();
     }
@@ -452,8 +495,15 @@ public final class AppCard extends FrameLayout {
         });
     }
 
+    private float dimScale = 1f;
+
+    /** The dim's strength (1: the tab's). A card over the Apps drawer dims less: the drawer already dims the screen. */
+    public void setDimScale(float scale) {
+        dimScale = scale;
+    }
+
     private float dimMax() {
-        return host.isDark() ? 0.55f : 0.40f;
+        return (host.isDark() ? 0.55f : 0.40f) * dimScale;
     }
 
     /** Reduce motion: the card where it rests, fading with the dim. */
@@ -462,6 +512,7 @@ public final class AppCard extends FrameLayout {
         card.setAlpha(p);
         dim.setAlpha(dimMax() * Math.max(0f, Math.min(1f, p)));
         picture.setAlpha(pageLoaded ? 0f : 1f);
+        if (!revealing) content.setAlpha(pageLoaded ? 1f : 0f); // one or the other, never both
     }
 
     /** Everything at progress {@code p} (0 the tile, 1 at rest; a little over 1 while the spring overshoots). */
@@ -499,14 +550,84 @@ public final class AppCard extends FrameLayout {
         radius = (tileRadius + (dp(CardGeometry.CORNER_RADIUS) - tileRadius) * Math.min(1f, p)) / s;
         card.invalidateOutline();
         // The tile's picture over the visible part (its own aspect at the tile, stretched as the clip grows).
-        picture.setScaleY(Math.min(1f, clipH / rh));
-        if (CLOSING.equals(state)) {
-            picture.setAlpha(Math.max(0f, Math.min(1f, 1f - p / 0.35f)));
+        fillPicture(rw, Math.min(rh, clipH));
+        if (revealing) {
+            // revealPage's fades own the two alphas.
+        } else if (CLOSING.equals(state)) {
+            // A cross-fade with no empty plate (pass 4, S1): the page stays opaque underneath while the tile's picture
+            // (above it, covering the card) fades in over p 0.6 → 0.25; the page goes only under the opaque picture.
+            // Before, the page faded out first and the bare card plate (white, or near-black in dark) showed between.
+            // Pass 5: the page fades out faster than the picture comes in (gone at 60% of the picture's fade), so the two
+            // are never both near full opacity; between them is the tile's own plate, not a stock white or black.
+            // Pass 6: the page goes first (p 0.75 → 0.45), the picture comes in just after it passes ~20% (p 0.55 →
+            // 0.3): a short real cross-fade, both faint where they meet, never doubled text; the plate between them is
+            // the tile's own colour.
+            // Pass 9: a faint overlap only (the page over p 0.75 → 0.45, the picture over 0.55 → 0.25: both about 17%
+            // where they cross): no text over text at strength, and no blank card frame between them.
+            if (picture.getVisibility() == VISIBLE) {
+                picture.setAlpha(Math.max(0f, Math.min(1f, (0.55f - p) / 0.3f)));
+                content.setAlpha(Math.max(0f, Math.min(1f, (p - 0.45f) / 0.3f)));
+            }
         } else if (!revealOnLoad) {
-            picture.setAlpha(Math.max(0f, Math.min(1f, 1f - p / 0.35f)));
+            float pa = Math.max(0f, Math.min(1f, 1f - p / 0.35f));
+            picture.setAlpha(pa);
+            // The open (A-N4, M2): the page shows only once the tile's picture is fully gone, on every path (a page
+            // ready before the open included): one after the other, never text over text.
+            // Pass 6: the page starts once the picture is faint (alpha 0.25, p 0.26) so the two meet faint, with at most
+            // one near-blank frame between them (it was an empty card for 3 frames); never the page under a strong picture.
+            if (OPENING.equals(state) && pageLoaded && picture.getVisibility() == VISIBLE) {
+                content.setAlpha(pa > 0.25f ? 0f : Math.max(0f, Math.min(1f, (p - 0.26f) / 0.2f)));
+            } else if (picture.getVisibility() == VISIBLE && pa > 0f) {
+                content.setAlpha(0f);
+            } else if ((OPENING.equals(state) || OPEN.equals(state)) && pageLoaded) {
+                content.setAlpha(1f);
+            }
         } else {
             picture.setAlpha(1f);
+            content.setAlpha(0f);
         }
+        // Near the slot the card's plate is the faded tile's colour (pass 11: the plain plate showed as a lighter lip
+        // under the rest picture on the way back).
+        if (restPlate != 0 && plate != 0 && !scaleAway) {
+            // On the rest picture's own timing (the last 10%): the plate matches the picture's bottom above it at every
+            // frame (on 0.35 it led the picture and showed as a darker band under the clean one).
+            background.setColor(blendColor(plate, restPlate, Math.max(0f, Math.min(1f, 1f - p / 0.1f))));
+        }
+        // The slot's own look (the drawer's fade) only near the slot: gone over the first 20% of the flight (pass 8).
+        if (restPicture.getDrawable() != null && picture.getVisibility() == VISIBLE) {
+            restPicture.setImageMatrix(pictureMatrix);
+            // Only the last 10% of the way (pass 9: from 20% its hard edge showed as a band for ~140 ms).
+            restPicture.setAlpha(picture.getAlpha() * Math.max(0f, Math.min(1f, 1f - p / 0.1f)));
+        } else {
+            restPicture.setAlpha(0f);
+        }
+        // Never text over text (pass 7): while the picture is above 30%, the page stays at 30% or less.
+        if (!revealing && picture.getVisibility() == VISIBLE && picture.getAlpha() > 0.3f && content.getAlpha() > 0.3f) {
+            content.setAlpha(0.3f);
+        }
+    }
+
+    private final android.graphics.Matrix pictureMatrix = new android.graphics.Matrix();
+
+    private static int blendColor(int a, int b, float f) {
+        float g = 1f - f;
+        return 0xFF000000 | ((int) (((a >> 16) & 0xFF) * g + ((b >> 16) & 0xFF) * f) << 16)
+                | ((int) (((a >> 8) & 0xFF) * g + ((b >> 8) & 0xFF) * f) << 8) | (int) ((a & 0xFF) * g + (b & 0xFF) * f);
+    }
+
+    /**
+     * The picture over the card's visible part ({@code w} × {@code h} of the card's own px): one scale for both axes,
+     * the card's width, from the top (iOS: fit to width, top-aligned; never stretched, never cropped at the sides).
+     */
+    private void fillPicture(float w, float h) {
+        android.graphics.drawable.Drawable d = picture.getDrawable();
+        if (d == null || d.getIntrinsicWidth() <= 0 || d.getIntrinsicHeight() <= 0 || w <= 0 || h <= 0) return;
+        float bw = d.getIntrinsicWidth();
+        // Fit to width, from the top (iOS parity): nothing of the widget is cropped at the sides; on a card taller than
+        // the picture the card's own plate shows below it.
+        float k = w / bw;
+        pictureMatrix.setScale(k, k);
+        picture.setImageMatrix(pictureMatrix);
     }
 
     // MARK: Layout while it is up
@@ -588,7 +709,13 @@ public final class AppCard extends FrameLayout {
         driveToken++;
         closeFrom = Math.max(0f, Math.min(1.05f, from));
         state = CLOSING;
+        host.animating(true);
         revealOnLoad = false;
+        if (revealing) {
+            picture.animate().cancel();
+            content.animate().cancel();
+            revealing = false;
+        }
         mark("close_start");
         hideKeyboard();
         AppMorph.Source target = host.tile(true);
@@ -597,7 +724,12 @@ public final class AppCard extends FrameLayout {
             tileRadius = target.radius;
             scaleAway = false;
             if (target.picture != null) picture.setImageBitmap(target.picture);
+            restPicture.setImageBitmap(target.restPicture);
+            restPlate = target.restPlate;
+            plate = target.plate != 0 ? target.plate : plate;
             picture.setVisibility(target.picture != null || source.picture != null ? VISIBLE : GONE);
+            // It lands on the tile's own background (M2: the landing plate was black where the tile is slate).
+            if (target.plate != 0) background.setColor(target.plate);
         } else {
             scaleAway = true;
         }
@@ -640,8 +772,10 @@ public final class AppCard extends FrameLayout {
                 } else {
                     // The swipe went back: the card stays (and its tile stays hidden: only handOver shows it).
                     state = OPEN;
+                    host.animating(false);
                     picture.setVisibility(GONE);
                     picture.setAlpha(0f);
+                    content.setAlpha(1f);
                     apply(1f);
                     if (probe != null) probe.end(0);
                 }
@@ -652,6 +786,7 @@ public final class AppCard extends FrameLayout {
     /** The end of the way back: the real tile shows and the card goes in the same frame. */
     private void handOver() {
         state = CLOSED;
+        host.animating(false);
         mark("close_done");
         if (probe != null) probe.end(0);
         host.setTileHidden(false);

@@ -97,6 +97,9 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
     private boolean moreExpanded;
     private boolean hiddenExpanded;
     private final TextView smartToggle;
+    /** The "Smart Hub" row (X1, as iOS): the label and a switch; the whole row toggles. */
+    private final FrameLayout smartRow;
+    private final org.telegram.ui.Components.Switch smartSwitch;
     private final TextView moreRow;
     private final TextView hiddenHeader;
     private final LinearLayout hiddenList;
@@ -131,13 +134,23 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         smartToggle = new TextView(context);
         smartToggle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
         smartToggle.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
-        smartToggle.setPadding(dp(20), dp(8), dp(20), dp(8));
-        smartToggle.setVisibility(GONE);
+        smartToggle.setPadding(dp(20), dp(8), dp(72), dp(8));
+        smartToggle.setText("Smart Hub");
         smartToggle.setOnClickListener(v -> toggleSmart());
+        smartRow = new FrameLayout(context);
+        smartRow.setVisibility(GONE);
+        smartRow.addView(smartToggle, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 44));
+        smartSwitch = new org.telegram.ui.Components.Switch(context);
+        smartSwitch.setClickable(false);
+        smartSwitch.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        smartRow.addView(smartSwitch, LayoutHelper.createFrame(37, 20, Gravity.RIGHT | Gravity.CENTER_VERTICAL, 0, 0, 20, 0));
         column.addView(new View(context), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 6));
         scroll = new ScrollView(context);
         scroll.setOverScrollMode(OVER_SCROLL_NEVER);
         scroll.setVerticalScrollBarEnabled(false);
+        // Tiles cut by the panel's height fade out instead of a hard edge above the grabber (A16).
+        scroll.setVerticalFadingEdgeEnabled(true);
+        scroll.setFadingEdgeLength(dp(28));
         grid = new Grid(context);
         LinearLayout scrollColumn = new LinearLayout(context);
         scrollColumn.setOrientation(LinearLayout.VERTICAL);
@@ -172,7 +185,7 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         footer.setVisibility(GONE);
         footer.setOnClickListener(v -> unmuteAll());
         scrollColumn.addView(footer, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-        scrollColumn.addView(smartToggle, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        scrollColumn.addView(smartRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 44));
         scroll.addView(scrollColumn, new ScrollView.LayoutParams(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         column.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
         empty = new TextView(context);
@@ -267,7 +280,7 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         grid.setAvailableWidth(maxW - dp(24));
         int content = grid.measureHeight() + dp(6) + dp(14) + dp(8) + (footer.getVisibility() == VISIBLE ? dp(36) : 0) + (empty.getVisibility() == VISIBLE ? dp(80) : 0)
                 + (moreRow.getVisibility() == VISIBLE ? dp(36) : 0) + (hiddenHeader.getVisibility() == VISIBLE ? dp(36) : 0) + hiddenList.getChildCount() * dp(58)
-                + (smartToggle.getVisibility() == VISIBLE ? dp(40) : 0);
+                + (smartRow.getVisibility() == VISIBLE ? dp(44) : 0);
         int max = (int) ((h - topInset()) * 0.72f);
         panel.measure(MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(Math.max(dp(140), Math.min(max, content)), MeasureSpec.EXACTLY));
         lp.height = panel.getMeasuredHeight();
@@ -466,7 +479,15 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
     }
 
     private void applyColors() {
-        panel.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
+        // Rounded bottom corners (X3, as iOS): the background is drawn by the panel itself, outside dispatchDraw's clip.
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Theme.getColor(Theme.key_windowBackgroundGray));
+        float r = dp(28);
+        bg.setCornerRadii(new float[]{0, 0, 0, 0, r, r, r, r});
+        // A hairline edge in dark, where the panel's grey barely parts from the dimmed screen (A-N12).
+        if (Theme.isCurrentThemeDark()) bg.setStroke(Math.max(1, dp(0.66f)), 0x33FFFFFF);
+        panel.setBackground(bg);
+        smartSwitch.setColors(Theme.key_switchTrack, Theme.key_switchTrackChecked, Theme.key_windowBackgroundWhite, Theme.key_windowBackgroundWhite);
         int accent = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText);
         empty.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
         // Footer rows (as iOS): "N more" and "N hidden for now ›" in the accent (they read as buttons, with
@@ -491,7 +512,7 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
             moreRow.setVisibility(GONE);
             hiddenHeader.setVisibility(GONE);
             hiddenList.removeAllViews();
-            smartToggle.setVisibility(GONE);
+            smartRow.setVisibility(GONE);
             shownEntries.clear();
         }
         List<RelayHubTileView> views = new ArrayList<>();
@@ -617,8 +638,10 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         } else {
             hiddenHeader.setVisibility(GONE);
         }
-        smartToggle.setText(LocaleController.getString(current.smart ? R.string.RelayHubSmartOn : R.string.RelayHubSmartOff));
-        smartToggle.setVisibility(VISIBLE);
+        smartSwitch.setChecked(current.smart, smartRow.getVisibility() == VISIBLE);
+        smartToggle.setContentDescription("Smart Hub, " + (current.smart ? "On" : "Off"));
+        smartRow.setVisibility(VISIBLE);
+        if (menu == null) smartRow.setAlpha(1f);
         return tiles;
     }
 
@@ -667,8 +690,10 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         }
         o.setOnDismiss(() -> {
             if (menu == o) menu = null;
+            menuGone();
         });
         menu = o;
+        menuShown();
         o.show();
     }
 
@@ -807,18 +832,16 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         o.setLongPressSelectionEnabled(false);
         final boolean relevance = hub.relevanceAccount() != null && hub.store.layout().smart();
         final org.relaychat.agent.hub.HubComposer.Entry entry = shownEntries.get(w.id);
-        // The title line (as iOS): "<widget> · <bot>", and why a rule placed the tile (relevance §5.2).
-        String name = (w.title != null && !w.title.isEmpty() ? w.title : w.slug) + " · " + w.botName();
+        // The title line (as iOS): "<the tile's title> · <bot>" (the template's title, A14), and why a rule placed it.
+        org.relaychat.agent.hub.HubTemplate model = org.relaychat.agent.hub.HubTemplate.of(w);
+        String tileTitle = model.title != null && !model.title.isEmpty() ? model.title : (w.title != null && !w.title.isEmpty() ? w.title : w.slug);
+        String name = tileTitle + " · " + w.botName();
         if (relevance && entry != null && entry.reason != null && !entry.reason.isEmpty()) {
             name += "\n" + LocaleController.formatString(R.string.RelayHubShownBecause, entry.reason);
         }
         o.addText(name, 13);
-        // Move to Top: with the Smart Hub, "pin at the top" (one concept: the person's manual order is the pinned list).
-        o.add(R.drawable.msg_go_up, LocaleController.getString(R.string.RelayHubMoveToTop), () -> {
-            if (relevance) personAction(w, "pin", 0);
-            else moveToTop(w.id);
-        });
-        note(o, "move");
+        // The order of both platforms (X5): Always Show, Hide for Now ›, Show Less Like This, Move to Top, Size ›,
+        // Open Chat, Mute <bot>, Remove (only Remove red).
         if (relevance) {
             final boolean pinned = entry != null && entry.pinned();
             o.add(R.drawable.msg_pin, LocaleController.getString(pinned ? R.string.RelayHubStopAlwaysShowing : R.string.RelayHubAlwaysShow),
@@ -827,12 +850,18 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
             o.add(R.drawable.msg_mute_period, LocaleController.getString(R.string.RelayHubHideForNow), () -> AndroidUtilities.runOnUIThread(() -> hideForNowMenu(tile, w), 200));
             chevron(o);
             note(o, "snooze");
-            o.add(R.drawable.msg_handdown, LocaleController.getString(R.string.RelayHubShowLess), () -> personAction(w, "less", 0));
+            o.add(R.drawable.relay_menu_show_less, LocaleController.getString(R.string.RelayHubShowLess), () -> personAction(w, "less", 0));
             note(o, "less");
         }
+        // Move to Top: with the Smart Hub, "pin at the top" (one concept: the person's manual order is the pinned list).
+        o.add(R.drawable.relay_menu_move_top, LocaleController.getString(R.string.RelayHubMoveToTop), () -> {
+            if (relevance) personAction(w, "pin", 0);
+            else moveToTop(w.id);
+        });
+        note(o, "move");
         if (w.allowsSize("s") && w.allowsSize("m")) {
             // Size ▸ Small / Wide (a submenu, as iOS).
-            o.add(R.drawable.msg_expand, LocaleController.getString(R.string.RelayHubSizeMenu), () -> AndroidUtilities.runOnUIThread(() -> sizeMenu(tile, w), 200));
+            o.add(R.drawable.relay_menu_size, LocaleController.getString(R.string.RelayHubSizeMenu), () -> AndroidUtilities.runOnUIThread(() -> sizeMenu(tile, w), 200));
             chevron(o);
             note(o, "size");
         }
@@ -841,15 +870,17 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
             openChat(w.bot);
         });
         note(o, "chat");
+        o.add(R.drawable.msg_mute, LocaleController.formatString(R.string.RelayHubMute, w.botName()), () -> mute(w.bot, true));
+        note(o, "mute");
         o.addGap();
         o.add(R.drawable.msg_delete, LocaleController.getString(R.string.RelayHubRemove), true, () -> remove(w.id));
         note(o, "remove");
-        o.add(R.drawable.msg_mute, LocaleController.formatString(R.string.RelayHubMute, w.botName()), true, () -> mute(w.bot, true));
-        note(o, "mute");
         o.setOnDismiss(() -> {
             if (menu == o) menu = null;
+            menuGone();
         });
         menu = o;
+        menuShown();
         o.show();
     }
 
@@ -876,9 +907,28 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         note(o, "size-m");
         o.setOnDismiss(() -> {
             if (menu == o) menu = null;
+            menuGone();
         });
         menu = o;
+        menuShown();
         o.show();
+    }
+
+    /**
+     * A menu is up: the Smart Hub row goes (nav-09: the menu, narrower than the panel, covered its label and left the
+     * switch poking out at its right). It comes back once no menu follows (a submenu opens 200 ms after its row).
+     */
+    private void menuShown() {
+        smartRow.animate().cancel();
+        smartRow.animate().alpha(0f).setDuration(120).start();
+    }
+
+    private void menuGone() {
+        postDelayed(() -> {
+            if (menu != null) return;
+            smartRow.animate().cancel();
+            smartRow.animate().alpha(1f).setDuration(160).start();
+        }, 320);
     }
 
     private void note(ItemOptions o, String kind) {
@@ -901,8 +951,10 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         note(o, "snooze-week");
         o.setOnDismiss(() -> {
             if (menu == o) menu = null;
+            menuGone();
         });
         menu = o;
+        menuShown();
         o.show();
     }
 
@@ -1000,8 +1052,9 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
             }
             o.add("hiddenRows", rows);
         }
-        if (smartToggle.getVisibility() == VISIBLE) {
-            o.addProperty("smartText", String.valueOf(smartToggle.getText()));
+        if (smartRow.getVisibility() == VISIBLE) {
+            org.relaychat.agent.hub.HubComposer.Plan pl = hub.plan();
+            o.addProperty("smartText", LocaleController.getString(pl != null && pl.smart ? R.string.RelayHubSmartOn : R.string.RelayHubSmartOff));
             o.add("smartRect", rect(smartToggle));
         }
         o.add("frozen", frozen != null ? frozen.toJson() : new JsonObject());
