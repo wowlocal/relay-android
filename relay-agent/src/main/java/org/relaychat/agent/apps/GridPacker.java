@@ -320,6 +320,21 @@ public final class GridPacker {
             return out;
         }
 
+        /**
+         * How many leading {@link #bands()} make the Apps drawer's Top (shared rule, 2026-12-07): whole bands from the
+         * first until they hold at least {@code atLeast} items (at least one band; 0 without items). The rest is More.
+         */
+        public int leadingBands(int atLeast) {
+            List<int[]> bands = bands();
+            int count = 0, items = 0;
+            for (int[] band : bands) {
+                count++;
+                for (Placement p : placements) if (p.row >= band[0] && p.row <= band[1]) items++;
+                if (items >= atLeast) break;
+            }
+            return count;
+        }
+
         /** The height of rows {@code first}..{@code last} and the gaps between them (dp). */
         public float bandHeight(int first, int last) {
             return rowTop[last] + rowHeight[last] - rowTop[first];

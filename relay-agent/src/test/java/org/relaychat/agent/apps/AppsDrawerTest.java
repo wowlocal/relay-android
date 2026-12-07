@@ -70,6 +70,18 @@ public class AppsDrawerTest {
     }
 
     @Test
+    public void topIsWholeBandsUntilTwoWidgets() {
+        // S1 (2026-12-07): all widgets packed once; Top = whole bands from the first until they hold 2 widgets.
+        GridPacker.Layout mss = widgets(AppManifest.Size.M, AppManifest.Size.S, AppManifest.Size.S, AppManifest.Size.L);
+        assertEquals("0-1 2-3 4-7", bands(mss));
+        assertEquals(2, mss.leadingBands(2)); // the M, then both S beside each other (no half row above More)
+        assertEquals(1, widgets(AppManifest.Size.S, AppManifest.Size.S, AppManifest.Size.M).leadingBands(2));
+        assertEquals(2, widgets(AppManifest.Size.M, AppManifest.Size.L).leadingBands(2));
+        assertEquals(1, widgets(AppManifest.Size.L).leadingBands(2));
+        assertEquals(0, widgets().leadingBands(2));
+    }
+
+    @Test
     public void theHalfFollowsTheFirstWidgetRowTo80Percent() {
         float h = 956f;
         // An L in the first widget row: past 62%, as the content (the fixture's phone-tall-content).

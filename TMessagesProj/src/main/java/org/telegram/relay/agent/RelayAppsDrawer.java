@@ -659,7 +659,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         int icons = model.suggested.size();
         int rows = (icons + 3) / 4;
         int h = header + dp(4) + dp(36) + rows * dp(ICON_ROW_DP);
-        List<Band> top = bands(model.topWidgets);
+        List<Band> top = widgetBands(model)[0];
         // Through the band's bottom and the row gap under it (header + the first band's bottom + 16).
         for (int i = 0; i < top.size() && i < bandsAtMost; i++) h += bandRowPx(top.get(i));
         return top.isEmpty() ? h + dp(12) : h;
@@ -689,6 +689,25 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         int w = getWidth() > 0 ? getWidth() : container.getWidth();
         if (w <= 0) w = getResources().getDisplayMetrics().widthPixels;
         return org.relaychat.agent.android.apps.AppsGridView.metricsFor(w, AndroidUtilities.density);
+    }
+
+    /**
+     * All the drawer's widgets packed once, widgets only, in layout order (shared rule, 2026-12-07 S1: Top packed on its
+     * own left an M then an S with an empty half row): {Top (whole bands from the first until they hold at least
+     * {@link AppsDrawerModel#TOP_WIDGETS} widgets), More (the rest)}.
+     */
+    @SuppressWarnings("unchecked")
+    private List<Band>[] widgetBands(AppsDrawerModel m) {
+        List<AppsDrawerModel.Item> all = new ArrayList<>(m.topWidgets);
+        all.addAll(m.moreWidgets);
+        List<Band> bands = bands(all);
+        int top = 0, held = 0;
+        for (Band b : bands) {
+            top++;
+            held += b.items.size();
+            if (held >= AppsDrawerModel.TOP_WIDGETS) break;
+        }
+        return new List[]{new ArrayList<>(bands.subList(0, top)), new ArrayList<>(bands.subList(top, bands.size()))};
     }
 
     private List<Band> bands(List<AppsDrawerModel.Item> widgets) {
@@ -1156,7 +1175,8 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     /** The sheet's frosted gradient, top and bottom (a light variant for the light theme). */
     private int[] sheetColors() {
-        return dark ? new int[]{0xF5303E4E, 0xF8201E34} : new int[]{0xF7F4F6FA, 0xF8E9E8F3};
+        // Opaque (iOS Fable pass S2: the real backdrop ghosted through the sheet by about 1 luma here, 4.5 on iOS).
+        return dark ? new int[]{0xFF303E4E, 0xFF201E34} : new int[]{0xFFF4F6FA, 0xFFE9E8F3};
     }
 
     /** A widget tile's glass over the sheet. */
@@ -1493,8 +1513,15 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         }
     }
 
-    private void addWidgets(List<Row> rows, List<AppsDrawerModel.Item> widgets) {
-        for (Band b : bands(widgets)) rows.add(new Row(Row.WIDGET, null, null, b));
+    private void addWidgets(List<Row> rows, List<Band> bands) {
+        for (Band b : bands) rows.add(new Row(Row.WIDGET, null, null, b));
+    }
+
+    /** The widgets the list shows in Top and in More (debug). */
+    private List<AppsDrawerModel.Item> shownWidgets(boolean top) {
+        List<AppsDrawerModel.Item> out = new ArrayList<>();
+        for (Band b : widgetBands(model)[top ? 0 : 1]) out.addAll(b.items);
+        return out;
     }
 
     private final class Adapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
@@ -1507,14 +1534,15 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                     rows.add(new Row(Row.SECTION, "Suggested", null));
                     for (AppsDrawerModel.Item i : m.suggested) rows.add(new Row(Row.ICON, null, i));
                 }
-                addWidgets(rows, m.topWidgets);
+                List<Band>[] widgets = widgetBands(m);
+                addWidgets(rows, widgets[0]);
                 if (!m.allApps.isEmpty()) {
                     rows.add(new Row(Row.SECTION, "All apps · " + m.appCount, null));
                     for (AppsDrawerModel.Item i : m.allApps) rows.add(new Row(Row.ICON, null, i));
                 }
-                if (!m.moreWidgets.isEmpty()) {
+                if (!widgets[1].isEmpty()) {
                     rows.add(new Row(Row.SECTION, "More widgets", null));
-                    addWidgets(rows, m.moreWidgets);
+                    addWidgets(rows, widgets[1]);
                 }
             } else {
                 if (!m.allApps.isEmpty()) {
@@ -1523,7 +1551,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 }
                 if (!m.moreWidgets.isEmpty()) {
                     rows.add(new Row(Row.SECTION, "Widgets · " + m.moreWidgets.size(), null));
-                    addWidgets(rows, m.moreWidgets);
+                    addWidgets(rows, bands(m.moreWidgets));
                 }
             }
             notifyDataSetChanged();
@@ -2379,6 +2407,9 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         o.addProperty("empty", model.empty);
         o.add("suggested", keys(model.suggested));
         o.add("topWidgets", keys(model.topWidgets));
+        // What the list shows: Top's whole bands (at least 2 widgets), More the rest (the packing, not the model's split).
+        o.add("topWidgetsShown", keys(shownWidgets(true)));
+        o.add("moreWidgetsShown", keys(shownWidgets(false)));
         o.add("allApps", keys(model.allApps));
         o.add("moreWidgets", keys(model.moreWidgets));
         if (detents != null) {
