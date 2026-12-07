@@ -303,6 +303,9 @@ public final class RelayAppsLauncher {
     }
 
     private static void style(ItemOptions o, BaseFragment fragment, boolean fromBar) {
+        // The dim comes and goes with the menu, and the open menu does not redraw every frame (Fable final pass: in
+        // light the dim snapped on before the menu showed and the dismiss popped).
+        o.setDimFollowsMenu(true);
         o.translate(0, -dp(4));
         o.setMaxHeight(dp(560));
         o.setGravity(fromBar ? Gravity.RIGHT : Gravity.LEFT);

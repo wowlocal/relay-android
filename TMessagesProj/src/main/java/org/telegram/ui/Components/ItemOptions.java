@@ -163,6 +163,19 @@ public class ItemOptions {
         return this;
     }
 
+    /** Relay: the dim comes in with the menu (from the popup's first draw) and goes with it; no redraw per frame. */
+    private boolean dimFollowsMenu;
+
+    /**
+     * Relay (Fable final pass: the launcher's dim snapped on before its menu showed, and the open menu redrew every
+     * frame): the dim starts when the popup first draws and runs the menu's own 200 ms, in and out, and the dim is not
+     * invalidated on every pre-draw (its scrim does not move). Opt-in: other menus are unchanged.
+     */
+    public ItemOptions setDimFollowsMenu(boolean follows) {
+        this.dimFollowsMenu = follows;
+        return this;
+    }
+
     public ItemOptions setBlur(boolean blur, boolean blurForMenu) {
         this.blur = blur;
         this.blurForMenu = blurForMenu;
@@ -1413,7 +1426,7 @@ public class ItemOptions {
                 dimViewLocal.invalidate();
                 return true;
             };
-            container.getViewTreeObserver().addOnPreDrawListener(preDrawListener);
+            if (!dimFollowsMenu) container.getViewTreeObserver().addOnPreDrawListener(preDrawListener);
             container.addView(dimView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
             dimView.setProgress(0);
             if (hideScrimUnder) {
@@ -1443,10 +1456,13 @@ public class ItemOptions {
             if (allowMoveScrim) {
                 dimAnimator.setDuration(380);
                 dimAnimator.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
+            } else if (dimFollowsMenu) {
+                dimAnimator.setDuration(200);
+                dimAnimator.setInterpolator(CubicBezierInterpolator.EASE_OUT);
             } else {
                 dimAnimator.setDuration(150);
             }
-            dimAnimator.start();
+            if (!dimFollowsMenu) dimAnimator.start(); // else at the popup's first draw (after showAtLocation)
         }
         if (allowMoveScrim && dimView != null) {
             if (animateToWidth != 0) {
@@ -1617,6 +1633,18 @@ public class ItemOptions {
             (int) (offsetX = (X + this.translateX)),
             (int) (offsetY = (Y + this.translateY))
         );
+        if (dimFollowsMenu && dimAnimator != null && !dimAnimator.isStarted()) {
+            final ValueAnimator pending = dimAnimator;
+            final View popupContent = layout;
+            popupContent.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                @Override
+                public boolean onPreDraw() {
+                    popupContent.getViewTreeObserver().removeOnPreDrawListener(this);
+                    if (pending == dimAnimator && !pending.isStarted()) pending.start();
+                    return true;
+                }
+            });
+        }
 
         if (longPressSelectionEnabled) {
             installHoverReleaseListener();
@@ -1920,6 +1948,9 @@ public class ItemOptions {
         if (allowMoveScrim) {
             dimAnimator.setDuration(380);
             dimAnimator.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
+        } else if (dimFollowsMenu) {
+            dimAnimator.setDuration(200);
+            dimAnimator.setInterpolator(CubicBezierInterpolator.EASE_IN);
         } else {
             dimAnimator.setDuration(150);
         }

@@ -599,7 +599,10 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         // except full's 8 (dp): passed as safeTop + dp(8) - 8.
         // "Everything fits" (the model: ≤ 8 apps, ≤ 2 widgets) keeps one detent only when its content really fits the
         // half's 62% cap; otherwise a full detent stays so nothing is cut off (a short phone, a large font).
-        int contentHalf = contentHalfPx();
+        // The bottom fade's height first: the half detent's content ends above it, so it never washes out the top
+        // widgets' lower part (Fable final pass: ~80 px of the two widgets sat under it at half).
+        int scrimH = Math.max(dp(40), safe[1] * 2 + dp(24)); // the solid half covers the navigation bar
+        int contentHalf = contentHalfPx() + Math.max(0, scrimH - safe[1] - dp(18)) + dp(4);
         boolean single = model.singleDetent && contentHalf + safe[1] <= 0.62f * h;
         detents = new AppsDrawerDetents(h, safe[0] + dp(8) - 8, safe[1], (float) contentHalf, compactHeight, single);
         LayoutParams lp = (LayoutParams) sheet.getLayoutParams();
@@ -610,7 +613,6 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         }
         list.setPadding(dp(10), dp(4), dp(10), safe[1] + dp(16));
         LayoutParams sl = (LayoutParams) bottomScrim.getLayoutParams();
-        int scrimH = Math.max(dp(40), safe[1] * 2 + dp(24)); // the solid half covers the navigation bar
         if (sl.height != scrimH) {
             sl.height = scrimH;
             bottomScrim.setLayoutParams(sl);
