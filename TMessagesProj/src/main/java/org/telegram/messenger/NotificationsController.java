@@ -4637,6 +4637,7 @@ public class NotificationsController extends BaseController implements Notificat
             Intent intent = new Intent(ApplicationLoader.applicationContext, LaunchActivity.class);
             intent.setAction("com.tmessages.openchat" + Math.random() + Integer.MAX_VALUE);
             intent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            intent.putExtra("relay_from_notification", true); // Relay bot topics: opens what it names, not the topic last in
             if (lastMessageObject != null && lastMessageObject.isOauthPush) {
                 intent.putExtra("oauth_url", lastMessageObject.localName);
             }
@@ -5639,6 +5640,7 @@ public class NotificationsController extends BaseController implements Notificat
             if (topicId != 0) {
                 intent.putExtra("topicId", topicId);
             }
+            intent.putExtra("relay_from_notification", true); // Relay bot topics: opens what it names, not the topic last in
             intent.putExtra("currentAccount", currentAccount);
             PendingIntent contentIntent = PendingIntent.getActivity(ApplicationLoader.applicationContext, 0, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
 
