@@ -86,6 +86,18 @@ public final class RelayBridge {
         return RelayConfig.ENABLED;
     }
 
+    /**
+     * The app came back to the foreground after {@code backgroundMs} ({@code ConnectionsManager.setAppPaused}): a socket
+     * that is down reconnects at once, one that looks connected is probed (2026-12-08, {@code ForegroundPolicy}).
+     */
+    public static void onAppForeground(int account, long backgroundMs) {
+        RelayBridge bridge = instances[account];
+        RelayLive live = bridge != null ? bridge.live : null;
+        if (live != null) {
+            live.onForeground(backgroundMs);
+        }
+    }
+
     public static RelayBridge get(int account) {
         RelayBridge bridge = instances[account];
         if (bridge == null) {

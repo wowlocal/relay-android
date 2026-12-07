@@ -414,4 +414,32 @@ public class MattermostWebSocketTest {
         FakeConnection third = transport.next();
         assertEquals("ws://localhost:8065/api/v4/websocket", third.url);
     }
+
+    @Test
+    public void reconnectNowSkipsALongBackoff() throws Exception {
+        // 2026-12-08: the foreground resume (ForegroundPolicy.RECONNECT) must not wait out a minute-long backoff.
+        FakeTransport transport = new FakeTransport();
+        Recorder recorder = new Recorder();
+        MattermostWebSocket.Configuration configuration = new MattermostWebSocket.Configuration();
+        configuration.transport = transport;
+        configuration.backoff = new BackoffPolicy(60_000, 2, 60_000, 0); // every retry waits a minute
+        configuration.random = new Random(1);
+        configuration.pingIntervalMillis = 0;
+        configuration.handshakeTimeoutMillis = 300;
+        configuration.actionTimeoutMillis = 500;
+        MattermostWebSocket socket = new MattermostWebSocket("http://localhost:8065/", "tok", configuration, recorder);
+        sockets.add(socket);
+        socket.connect();
+        FakeConnection first = handshake(transport, recorder);
+        first.serverClose(0);
+        recorder.awaitState(ConnectionState.Kind.WAITING_TO_RECONNECT);
+        assertNull("the backoff holds the next attempt", transport.connections.poll(300, TimeUnit.MILLISECONDS));
+        socket.reconnectNow();
+        FakeConnection third = transport.connections.poll(1, TimeUnit.SECONDS);
+        assertNotNull("reconnectNow connects at once", third);
+        third.serverOpen();
+        third.awaitAction("ping");
+        third.serverSend(HELLO);
+        recorder.awaitState(ConnectionState.Kind.CONNECTED);
+    }
 }

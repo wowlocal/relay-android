@@ -864,6 +864,9 @@ public class ConnectionsManager extends BaseController {
             if (lastPauseTime != 0 && System.currentTimeMillis() - lastPauseTime > 5000) {
                 getContactsController().checkContacts();
             }
+            if (lastPauseTime != 0 && RelayBridge.enabled(currentAccount)) {
+                RelayBridge.onAppForeground(currentAccount, System.currentTimeMillis() - lastPauseTime); // Relay: no waiting out a backoff
+            }
             lastPauseTime = 0;
             if (!RelayBridge.enabled(currentAccount)) {
                 native_resumeNetwork(currentAccount, false);
