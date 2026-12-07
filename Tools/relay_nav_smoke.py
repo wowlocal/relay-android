@@ -764,7 +764,10 @@ def hub_inline_review(nav, check, inline, w, h):
         nav.tap({"cx": int(tabs["x"] + each * 1.5), "cy": cy})
         time.sleep(1.5)
         off = inline()
-        nav.tap({"cx": int(tabs["x"] + each * 0.5), "cy": cy})
+        # The bar moved up with the Hub gone: the first tab where it is now.
+        tabs = (off.get("mode") or {}).get("tabs") or tabs
+        each = tabs["w"] / max(1, tabs["count"])
+        nav.tap({"cx": int(tabs["x"] + each * 0.5), "cy": tabs["y"] + tabs["h"] // 2})
         time.sleep(1.5)
         on = inline()
         check.ok("the Hub only on the main list (not on a folder tab)", not (off.get("mode") or {}).get("on") and (on.get("mode") or {}).get("on"),
