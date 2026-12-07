@@ -45,7 +45,7 @@ public class HiddenTabTest {
     /** What each new page does; set before the call. */
     Setup setup;
     final FileStore.Memory files = new FileStore.Memory();
-    final ActivityLog log = new ActivityLog(files, "relay-apps/acct");
+    final ActivityLog log = new ActivityLog(files, "relay-apps/acct", clock);
     HttpServer server;
 
     interface Setup {
@@ -74,6 +74,8 @@ public class HiddenTabTest {
         RunOutcome runOutcome;
         String loadFails;
         String cookie = "sid=SECRET-SESSION-VALUE; theme=dark";
+        boolean frozen;
+        int textReads, runs;
         String title = "Ёлка — купить";
         int status = 200;
         /** The page prints and logs its cookies (document.cookie, a debug blob). */
@@ -118,7 +120,7 @@ public class HiddenTabTest {
 
         @Override
         public boolean isFrozen() {
-            return false;
+            return frozen;
         }
 
         @Override
@@ -128,6 +130,7 @@ public class HiddenTabTest {
 
         @Override
         public RunOutcome run(String source, JsonArray args, long timeoutMs) {
+            runs++;
             clock.advance(50);
             return runOutcome != null ? runOutcome : RunOutcome.value(runValue);
         }
@@ -166,6 +169,7 @@ public class HiddenTabTest {
 
         @Override
         public String text(int max) {
+            textReads++;
             String t = "Ёлка искусственная 180 см\n1 990 ₽" + (leaks ? "\ncookies: " + cookie : "");
             return t.length() > max ? t.substring(0, max) : t;
         }
@@ -368,6 +372,7 @@ public class HiddenTabTest {
         setup = null;
         NativeHelpers.Answer s = browse("{\"url\":\"https://shop.test/\",\"fn\":\"f\",\"session\":\"isolated\",\"show\":true}");
         assertEquals("needs_person", s.error());
+        assertEquals("opts.show cannot show an isolated session to the person (session: 'shared' can)", Util.str(s.head, "message"));
         assertTrue(shown.isEmpty());
     }
 
@@ -460,10 +465,11 @@ public class HiddenTabTest {
         assertFalse(Challenge.detect(null).present);
         for (String w : new String[]{"Just a moment...", "Checking your browser before accessing", "Verify you are human", "Are you a robot?",
                 "Доступ ограничен", "Подтвердите, что вы не робот", "antibot challenge"}) {
-            Challenge c = Challenge.detect(new Challenge.Signals(200, 40_000, "Title\n" + w, false));
+            Challenge c = Challenge.detect(new Challenge.Signals(200, 500, "Title\n" + w, false));
             assertTrue(w, c.present);
             assertFalse(w, c.captcha);
             assertEquals(Arrays.asList("challenge"), c.blockers());
+            assertFalse("wording counts only on a short page: " + w, Challenge.detect(new Challenge.Signals(200, 40_000, "Title\n" + w, false)).present);
         }
         Challenge cap = Challenge.detect(new Challenge.Signals(200, 40_000, "", true));
         assertTrue(cap.present && cap.captcha);
@@ -651,7 +657,7 @@ public class HiddenTabTest {
         String all = ActivityLog.json(entries).toString();
         assertFalse(all.contains("TOKEN"));
         // Persisted in the app's folder and read back by a new log (a relaunch).
-        assertTrue(files.exists("relay-apps/acct/elka/native-log.json"));
+        assertTrue(files.exists("relay-apps/acct/elka/native/log.json"));
         ActivityLog again = new ActivityLog(files, "relay-apps/acct");
         assertEquals(ActivityLog.json(entries).toString(), ActivityLog.json(again.entries("elka", 50)).toString());
     }
@@ -674,11 +680,11 @@ public class HiddenTabTest {
         assertEquals(50, reloaded.entries("elka", 50).size());
         log.clear("elka");
         assertEquals(0, log.entries("elka", 50).size());
-        assertFalse(files.exists("relay-apps/acct/elka/native-log.json"));
+        assertFalse(files.exists("relay-apps/acct/elka/native/log.json"));
         // An app the device does not have: kept in memory only.
         log.append("ghost", new ActivityLog.Entry(1, "log", "debug", "ok").text("x", "info"));
         assertEquals(1, log.entries("ghost", 5).size());
-        assertFalse(files.exists("relay-apps/acct/ghost/native-log.json"));
+        assertFalse(files.exists("relay-apps/acct/ghost/native/log.json"));
         // Deleted with the app: the folder goes (AppCache.forget), and the memory with forget().
         log.append("elka", new ActivityLog.Entry(2, "log", "app", "ok").text("y", "info"));
         files.delete("relay-apps/acct/elka");
@@ -759,7 +765,7 @@ public class HiddenTabTest {
         NativeHelpers.DebugRun run = helpers.debugBrowse("elka", r, AgentCalls.NEVER);
         JsonObject rep = run.report;
         assertEquals(rep.toString(), "ok", Util.str(rep, "outcome"));
-        assertEquals("https://www.ozon.ru/product/elka-1/?token=QSECRET#loaded", Util.str(rep, "url"));
+        assertEquals("the log's spelling: no query, no fragment", "https://www.ozon.ru/product/elka-1/", Util.str(rep, "url"));
         assertEquals(200, rep.get("status").getAsInt());
         assertEquals("Ёлка — купить", Util.str(rep, "title"));
         assertEquals("[]", rep.get("blockers").toString());
@@ -769,7 +775,7 @@ public class HiddenTabTest {
         assertEquals(1_000, t.get("load_ms").getAsLong());
         assertEquals(400, t.get("settle_ms").getAsLong());
         assertTrue(rep.get("wait_for_matched").getAsBoolean());
-        assertEquals("{\"price\":1990}", rep.get("value").toString());
+        assertEquals("fn's value as JSON text", "{\"price\":1990}", rep.get("value").getAsString());
         assertTrue(Util.str(rep, "text").startsWith("Ёлка искусственная"));
         assertEquals(50, rep.getAsJsonArray("console").size());
         assertEquals("line 59", Util.str(rep.getAsJsonArray("console").get(49).getAsJsonObject(), "text"));
@@ -853,9 +859,150 @@ public class HiddenTabTest {
         assertTrue(Util.str(run.report, "text"), Util.str(run.report, "text").contains("sid=[cookie]; theme=dark"));
         assertEquals("--DEBUG_INFO-- {\"xcid\":\"[cookie]\",\"page\":1}", Util.str(run.report.getAsJsonArray("console").get(0).getAsJsonObject(), "text"));
         assertEquals("sid [cookie]", Util.str(run.report, "title"));
-        assertEquals("sid=[cookie]; theme=dark", Util.str(run.report.getAsJsonObject("value"), "cookie"));
+        assertEquals("{\"cookie\":\"sid=[cookie]; theme=dark\"}", Util.str(run.report, "value"));
         assertEquals("[\"sid\",\"theme\"]", run.report.getAsJsonObject("cookies").getAsJsonObject("after").get("names").toString());
         assertFalse("nor in the app's log", ActivityLog.json(log.entries("elka", 50)).toString().contains("SECRET-SESSION-VALUE"));
+    }
+
+
+    // MARK: Review fixes
+
+    @Test
+    public void anAppUpdateKeepsTheLog() {
+        org.relaychat.agent.apps.AppCache cache = new org.relaychat.agent.apps.AppCache(files, "acct");
+        assertEquals("relay-apps/acct", cache.dir);
+        byte[] v = "{}".getBytes(StandardCharsets.UTF_8);
+        assertTrue(cache.writeVersion("elka", "v1", v, null));
+        log.append("elka", new ActivityLog.Entry(1, "log", "app", "ok").text("before the update", "info"));
+        assertTrue(files.exists("relay-apps/acct/elka/native/log.json"));
+        assertTrue(cache.writeVersion("elka", "v2", v, "v1"));
+        assertTrue(cache.writeVersion("elka", "v3", v, "v2"));
+        assertEquals(Arrays.asList("v2", "v3"), cache.versionsOnDisk("elka"));
+        assertTrue("pruning versions never touches the log", files.exists("relay-apps/acct/elka/native/log.json"));
+        assertEquals("before the update", new ActivityLog(files, "relay-apps/acct", clock).entries("elka", 5).get(0).text);
+    }
+
+    @Test
+    public void noWaitForAChallengeThatClearsThenFnRuns() {
+        setup = new Setup() {
+            @Override
+            public void apply(Page p) {
+                p.challengeFrom = clock.elapsedMs();
+                p.challengeUntil = clock.elapsedMs() + 3_000;
+            }
+        };
+        NativeHelpers.Answer a = browse("{\"url\":\"https://shop.test/p\",\"fn\":\"f\",\"interactive\":false,\"timeout\":20000}");
+        assertTrue(a.json(), a.ok());
+        assertEquals(1, made.get(0).runs);
+        assertEquals(200, a.head.get("status").getAsInt());
+    }
+
+    @Test
+    public void noWaitForAChallengeThatLastsIsNeedsPersonAndFnNeverRuns() {
+        setup = new Setup() {
+            @Override
+            public void apply(Page p) {
+                p.challengeFrom = clock.elapsedMs();
+            }
+        };
+        long t0 = clock.elapsedMs();
+        NativeHelpers.Answer a = browse("{\"url\":\"https://shop.test/p\",\"fn\":\"f\",\"interactive\":false,\"timeout\":20000}");
+        assertEquals("needs_person", a.error());
+        assertEquals(Arrays.asList("challenge"), blockers(a));
+        assertEquals(0, made.get(0).runs);
+        assertTrue(clock.elapsedMs() - t0 < 12_000);
+        // The deadline before 6 s: still needs_person, never fn on a check page.
+        NativeHelpers.Answer b = browse("{\"url\":\"https://shop.test/p\",\"fn\":\"f\",\"interactive\":false,\"timeout\":3000}");
+        assertEquals("needs_person", b.error());
+        assertEquals(Arrays.asList("challenge"), blockers(b));
+        assertTrue(Util.str(b.head, "message"), Util.str(b.head, "message").contains("at the timeout"));
+        assertEquals(0, made.get(1).runs);
+        // interactive: shown once, then fn runs on the real page.
+        NativeHelpers.Answer c = browse("{\"url\":\"https://shop.test/p\",\"fn\":\"f\",\"timeout\":20000}");
+        assertTrue(c.json(), c.ok());
+        assertEquals(Arrays.asList("Complete the check on shop.test so Ёлка can read the page."), shown);
+    }
+
+    @Test
+    public void logMessagesKeepUrlsWithoutQueries() {
+        ActivityLog.Entry e = new ActivityLog.Entry(1, "fetch", "app", "invalid_url")
+                .message("relay.fetch needs an absolute http(s) URL, got \"https://api.test/v1/price?key=K-SECRET#x\" (and http://b.test/p?q=1)");
+        assertEquals("relay.fetch needs an absolute http(s) URL, got \"https://api.test/v1/price\" (and http://b.test/p)", e.message);
+        assertEquals("no url here", ActivityLog.redactUrls("no url here"));
+    }
+
+    @Test
+    public void aSnapshotNeverKeepsOrClosesPages() {
+        assertTrue(browse("{\"url\":\"https://shop.test/a\",\"fn\":\"f\",\"keep\":\"shop\"}").ok());
+        assertEquals(1, helpers.pages());
+        NativeHelpers.Answer s = helpers.browse("elka", d("{\"url\":\"https://shop.test/a\",\"fn\":\"f\",\"keep\":\"shop\"}"), AgentCalls.NEVER, NativeHelpers.ORIGIN_SNAPSHOT);
+        assertTrue(s.json(), s.ok());
+        assertFalse("not the kept page", parsed(s).get("kept").getAsBoolean());
+        assertEquals("a new page, closed after the call", 2, made.size());
+        assertTrue(made.get(1).closed);
+        assertEquals(0, helpers.closePages("elka", null, NativeHelpers.ORIGIN_SNAPSHOT));
+        assertEquals(1, helpers.pages());
+        assertEquals(1, helpers.closePages("elka", null, NativeHelpers.ORIGIN_APP));
+    }
+
+    @Test
+    public void relayLogIsLimitedTo60LinesAMinute() {
+        int dropped = 0;
+        for (int i = 0; i < 75; i++) {
+            NativeHelpers.Answer a = helpers.log("elka", d("{\"text\":\"line " + i + "\"}"), "widget");
+            assertTrue(a.ok());
+            if (a.head.has("dropped")) dropped++;
+        }
+        assertEquals(15, dropped);
+        List<ActivityLog.Entry> now = log.entries("elka", 50);
+        assertEquals("line 59", now.get(now.size() - 1).text);
+        clock.advance(61_000);
+        // Once the minute is over, one line says how many went (read or written next).
+        List<ActivityLog.Entry> later = log.entries("elka", 50);
+        ActivityLog.Entry note = later.get(later.size() - 1);
+        assertEquals("warn", note.level);
+        assertEquals("relay.log: 15 lines dropped (over 60 a minute)", note.text);
+        assertEquals("widget", note.origin);
+        assertTrue(helpers.log("elka", d("{\"text\":\"next minute\"}"), "widget").ok());
+        assertEquals("next minute", log.entries("elka", 1).get(0).text);
+        assertEquals("one note only", 1, countText(log.entries("elka", 50), "lines dropped"));
+    }
+
+    static int countText(List<ActivityLog.Entry> list, String part) {
+        int n = 0;
+        for (ActivityLog.Entry e : list) if (e.text != null && e.text.contains(part)) n++;
+        return n;
+    }
+
+    @Test
+    public void jwtShapedStringsBecomeToken() {
+        String jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdEFGH_ij";
+        assertEquals("Authorization: Bearer [token]", BrowseDebug.scrub("Authorization: Bearer " + jwt, null));
+        assertEquals("eyJshort.x.y", BrowseDebug.scrub("eyJshort.x.y", null));
+        JsonObject head = new JsonObject();
+        head.addProperty("ok", true);
+        head.addProperty("title", "token " + jwt);
+        JsonObject rep = BrowseDebug.report(new NativeHelpers.Answer(head, "\"" + jwt + "\"", null), true, new JsonObject(), null, "t " + jwt,
+                new JsonArray(), null, "UA");
+        assertFalse(rep.toString().contains("eyJhbGci"));
+        assertEquals("\"[token]\"", Util.str(rep, "value"));
+    }
+
+    @Test
+    public void aFrozenPageIsNotReadAfterTheDebugRun() {
+        setup = new Setup() {
+            @Override
+            public void apply(Page p) {
+                p.frozen = true;
+            }
+        };
+        NativeHelpers.DebugRun run = helpers.debugBrowse(null, BrowseDebug.parse(d("{\"url\":\"https://shop.test/\"}")).request, AgentCalls.NEVER);
+        assertEquals("page_frozen", Util.str(run.report, "outcome"));
+        assertEquals(0, made.get(0).textReads);
+        assertNull(run.jpeg);
+        assertEquals("", Util.str(run.report, "text"));
+        assertTrue("the broken page is closed: no pool slot held", made.get(0).closed);
+        assertEquals(0, helpers.pages());
     }
 
     @Test
@@ -864,8 +1011,8 @@ public class HiddenTabTest {
         head.addProperty("ok", true);
         String big = "\"" + repeat('v', 5_000) + "\"";
         JsonObject rep = BrowseDebug.report(new NativeHelpers.Answer(head, big, null), true, new JsonObject(), null, repeat('t', 3_000), null, null, "UA");
-        assertEquals(4_000, Util.str(rep, "value").length());
-        assertTrue(rep.get("value_truncated").getAsBoolean());
+        assertEquals(4_001, Util.str(rep, "value").length());
+        assertTrue(Util.str(rep, "value").endsWith("…"));
         assertEquals(2_000, Util.str(rep, "text").length());
     }
 

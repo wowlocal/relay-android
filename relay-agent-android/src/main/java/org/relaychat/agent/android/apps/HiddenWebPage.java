@@ -492,7 +492,8 @@ public final class HiddenWebPage implements HiddenPage {
                 + "const seen = (e) => { const r = e.getBoundingClientRect(); return r.width >= 40 && r.height >= 40; };\n"
                 + "let captcha = false;\n"
                 + "try { for (const f of document.querySelectorAll('iframe')) { const s = (f.src || '') + ' ' + (f.title || '');\n"
-                + "  if (/recaptcha|hcaptcha|turnstile|challenges\\.cloudflare\\.com|smartcaptcha/i.test(s) && !/size=invisible/i.test(s) && seen(f)) captcha = true; } } catch (e) {}\n"
+                + "  if (/recaptcha|hcaptcha|turnstile|challenges\\.cloudflare\\.com|smartcaptcha/i.test(s) && !/size=invisible/i.test(s) && seen(f)\n"
+                + "      && !(f.closest && f.closest('.grecaptcha-badge'))) captcha = true; } } catch (e) {}\n"
                 + "try { for (const e of document.querySelectorAll('.g-recaptcha, .h-captcha, .cf-turnstile, .smart-captcha, #smart-captcha')) if (seen(e)) captcha = true; } catch (e) {}\n"
                 + "let status = 0; try { const n = performance.getEntriesByType('navigation')[0]; status = (n && n.responseStatus) || 0; } catch (e) {}\n"
                 + "return {status: status, len: t.length, sample: (document.title || '') + '\\n' + t.slice(0, 3000), captcha: captcha};";
@@ -555,7 +556,7 @@ public final class HiddenWebPage implements HiddenPage {
         }, null, 2_000);
     }
 
-    /** The page as laid out (its window-sized frame), at most 1080 px wide, as a JPEG. */
+    /** The page as laid out (its window-sized frame), at most 1080 px wide, as a JPEG; null after 3 s. */
     @Override
     public byte[] screenshotJpeg() {
         return onMain(new Callable<byte[]>() {
@@ -576,7 +577,7 @@ public final class HiddenWebPage implements HiddenPage {
                 b.recycle();
                 return out.toByteArray();
             }
-        }, null, 5_000);
+        }, null, 3_000);
     }
 
     @Override

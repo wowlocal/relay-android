@@ -10,9 +10,9 @@ import java.util.Locale;
  * its bot learn why the page never showed what they waited for, and with {@code interactive: true} the person may
  * complete it themselves.
  *
- * <p>A page is a challenge when its main document answered 403, 429 or 503 with little visible text (under
- * {@link #LITTLE_TEXT} characters), when its title or the start of its text says so ({@link #WORDING}), or when it
- * holds a captcha frame (then also {@code captcha}). JavaScript checks often resolve by themselves, so it only counts
+ * <p>A page is a challenge when it holds a visible captcha frame or widget (then also {@code captcha}), or when it
+ * shows little text (under {@link #LITTLE_TEXT} characters) and its main document answered 403, 429 or 503, or its
+ * title or text says so ({@link #WORDING}). JavaScript checks often resolve by themselves, so it only counts
  * once it has lasted {@link #PERSIST_MS} while the call waits ({@link Watch}), or when it is there as the wait times out.
  */
 public final class Challenge {
@@ -57,12 +57,14 @@ public final class Challenge {
     public static Challenge detect(Signals s) {
         if (s == null) return NONE;
         if (s.captchaFrame) return new Challenge(true, true, "captcha frame");
+        // Only a short page: a long one that mentions "доступ ограничен" is an article, not a check.
+        if (s.textLength >= LITTLE_TEXT) return NONE;
         String sample = s.sample.length() > LITTLE_TEXT + 300 ? s.sample.substring(0, LITTLE_TEXT + 300) : s.sample;
         String lower = sample.toLowerCase(Locale.ROOT);
         for (String w : WORDING) {
             if (lower.contains(w)) return new Challenge(true, false, "wording \"" + w + "\"");
         }
-        if ((s.status == 403 || s.status == 429 || s.status == 503) && s.textLength < LITTLE_TEXT) {
+        if (s.status == 403 || s.status == 429 || s.status == 503) {
             return new Challenge(true, false, "status " + s.status + " with little text");
         }
         return NONE;

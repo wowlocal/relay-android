@@ -35,6 +35,8 @@ public final class NativeHelpers {
     public static final long POLL_MS = 250;
     public static final int SETTLE_QUIET_MS = 350;
     public static final long SETTLE_MAX_MS = 8_000;
+    /** How often a page without waitFor is looked at while it shows a bot check. */
+    public static final long CHALLENGE_POLL_MS = 500;
     /** Where a helper call came from, for the app's activity log. */
     public static final String ORIGIN_APP = "app";
     public static final String ORIGIN_WIDGET = "widget";
@@ -190,10 +192,11 @@ public final class NativeHelpers {
         String level = message != null ? Util.str(message, "level") : null;
         if (level == null || !(level.equals("debug") || level.equals("info") || level.equals("warn") || level.equals("error"))) level = "info";
         String text = message != null ? Util.str(message, "text") : null;
-        activity.append(appId, new ActivityLog.Entry(clock.wallMs(), "log", origin, "ok").text(text != null ? text : "", level));
-        count("log");
+        boolean kept = activity.appendLog(appId, new ActivityLog.Entry(clock.wallMs(), "log", origin, "ok").text(text != null ? text : "", level));
+        count(kept ? "log" : "log.dropped");
         JsonObject o = new JsonObject();
         o.addProperty("ok", true);
+        if (!kept) o.addProperty("dropped", true);
         return new Answer(o, null, null);
     }
 
@@ -213,6 +216,8 @@ public final class NativeHelpers {
             descriptor = descriptor.deepCopy();
             descriptor.addProperty("interactive", false);
             descriptor.addProperty("show", false);
+            // Never a kept page: a snapshot neither reuses nor leaves one.
+            descriptor.remove("keep");
         }
         BrowseRequest.Parsed parsed = BrowseRequest.parse(descriptor);
         Answer answer;
@@ -359,13 +364,16 @@ public final class NativeHelpers {
 
             @Override
             public void after(HiddenPage page, String url) {
-                String at = page.url();
+                // Cookies and console are the store's and Relay's own: read even from a broken page.
+                boolean alive = !page.isCrashed() && !page.isFrozen();
+                String at = alive ? page.url() : null;
                 cookieHeaders[1] = page.cookieHeader(at != null && FetchRequest.isHttpUrl(at) ? at : url);
                 // For the scrub only: what the session sends to the address asked for, too.
                 cookieHeaders[2] = page.cookieHeader(url);
+                console[0] = page.console();
+                if (!alive) return; // a crashed or frozen page is never read (each read is bounded, ~2 s; the picture ~3 s)
                 // More than the report keeps: it is scrubbed before it is cut.
                 text[0] = page.text(BrowseDebug.MAX_TEXT_CHARS + 4_000);
-                console[0] = page.console();
                 ua[0] = page.userAgent();
                 if (screenshot) jpeg[0] = page.screenshotJpeg();
             }
@@ -546,6 +554,28 @@ public final class NativeHelpers {
                 probe(page, watch);
                 // A bot check counts once it has lasted (JavaScript checks often pass by themselves).
                 if (watch.persisted(clock.elapsedMs())) blockers = Challenge.union(blockers, watch.last().blockers());
+            } else if (req.waitFor == null && blockers.isEmpty() && probe(page, watch).present) {
+                // No waitFor: fn never runs on a check page. Wait for it to clear (then fn), or until it has lasted 6 s
+                // (the person's turn), or until the deadline (needs_person even when it has not lasted 6 s yet).
+                trace.phase = "wait";
+                long waitStarted = clock.elapsedMs();
+                Challenge c = watch.last();
+                while (c.present && !watch.persisted(clock.elapsedMs()) && clock.elapsedMs() < deadline[0]) {
+                    sleep(CHALLENGE_POLL_MS);
+                    if (cancel.isCancelled() || page.isCrashed() || page.isFrozen()) break;
+                    page.settle(Math.min(1_000, Math.max(0, deadline[0] - clock.elapsedMs())));
+                    c = probe(page, watch);
+                }
+                trace.waitMs += clock.elapsedMs() - waitStarted;
+                if (cancel.isCancelled() || page.isCrashed() || page.isFrozen()) continue;
+                if (c.present) {
+                    if (!watch.persisted(clock.elapsedMs())) {
+                        return fail(page, req, appId, extra, "needs_person", "the page still shows a bot check on " + host(page.url()) + " (" + c.why
+                                + ") at the timeout, so fn did not run; Relay does not get past bot checks", Challenge.union(page.blockers(), c.blockers()),
+                                null, trace, started);
+                    }
+                    blockers = Challenge.union(page.blockers(), c.blockers());
+                }
             }
             if (page.isFrozen()) {
                 slot.broken = true;
@@ -560,9 +590,11 @@ public final class NativeHelpers {
                 if (req.isolatedSession()) {
                     // The person's browser has the other store: what they would do there never reaches this page.
                     extra.addProperty("person", "not_shown");
-                    return fail(page, req, appId, extra, "needs_person", (blockers.isEmpty() ? "show: true" : "the page needs the person (" + names + ")")
-                            + ", but it runs in an isolated session, which is never shown to the person (their browser has the other store, so what"
-                            + " they did there would not reach this page)" + challengeNote(blockers, watch), blockers, null, trace, started);
+                    return fail(page, req, appId, extra, "needs_person", blockers.isEmpty()
+                            ? "opts.show cannot show an isolated session to the person (session: 'shared' can)"
+                            : "the page needs the person (" + names + "), but it runs in an isolated session, which is never shown to the person"
+                            + " (their browser has the other store, so what they did there would not reach this page)" + challengeNote(blockers, watch),
+                            blockers, null, trace, started);
                 }
                 if (!req.interactive && !showPending) {
                     return fail(page, req, appId, extra, "needs_person", "the page needs the person: " + names + " (interactive: false)"
@@ -746,6 +778,11 @@ public final class NativeHelpers {
     // MARK: Kept pages
 
     /** {@code relay.browse.close(key)}: the app's idle kept pages ({@code key} null: all); how many. */
+    /** {@code relay.browse.close} from {@code origin}: a snapshot closes nothing (it never has kept pages). */
+    public int closePages(String appId, String key, String origin) {
+        return ORIGIN_SNAPSHOT.equals(origin) ? 0 : closePages(appId, key);
+    }
+
     public int closePages(String appId, String key) {
         List<Slot> closing = new ArrayList<Slot>();
         synchronized (this) {

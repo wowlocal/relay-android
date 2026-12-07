@@ -283,7 +283,7 @@ public final class AppNative {
                 pool.execute(new Runnable() {
                     @Override
                     public void run() {
-                        int closed = helpers.closePages(call.appId, Util.str(call.message, "keep"));
+                        int closed = helpers.closePages(call.appId, Util.str(call.message, "keep"), call.origin());
                         JsonObject o = new JsonObject();
                         o.addProperty("ok", true);
                         o.addProperty("closed", closed);

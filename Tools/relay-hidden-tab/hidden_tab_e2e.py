@@ -194,7 +194,7 @@ def main():
     if dbg.get("image_base64"):
         open(os.path.join(SHOTS, "debug-shared.jpg"), "wb").write(base64.b64decode(dbg["image_base64"]))
     check("app_browse_debug shared: ok, matched, value, cookie names", dbg.get("ok") and rep.get("outcome") == "ok" and rep.get("wait_for_matched") is True
-          and rep.get("value") == "1 990 ₽" and "relay_e2e" in rep.get("cookies", {}).get("before", {}).get("names", []) and dbg.get("image_mime") == "image/jpeg",
+          and rep.get("value") == json.dumps("1 990 ₽", ensure_ascii=False) and "relay_e2e" in rep.get("cookies", {}).get("before", {}).get("names", []) and dbg.get("image_mime") == "image/jpeg",
           {k: rep.get(k) for k in ("outcome", "status", "title", "session", "timings", "wait_for_matched", "value", "cookies", "user_agent")})
     check("no cookie value in the report", "dummy-not-secret" not in json.dumps(dbg))
     dbi = bot("app_browse_debug", {"url": SITE + "/challenge", "wait_for": ".price", "session": "isolated", "timeout_ms": 15000}, timeout=60)

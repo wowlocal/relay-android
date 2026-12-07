@@ -117,8 +117,12 @@ public class HiddenTabVerbsTest {
         assertFalse(r.toString().contains("key="));
         JsonObject five = run(plugin, "app_log", "{\"app\":\"Counter\",\"last\":5}");
         assertEquals(5, five.get("count").getAsInt());
-        JsonObject many = run(plugin, "app_log", "{\"app\":\"counter\",\"last\":500,\"clear\":true}");
+        JsonObject many = run(plugin, "app_log", "{\"app\":\"counter\",\"last\":500}");
         assertEquals("at most 50, and there are 30", 30, many.get("count").getAsInt());
+        JsonObject cleared = run(plugin, "app_log", "{\"app\":\"counter\",\"clear\":true}");
+        assertTrue(cleared.get("ok").getAsBoolean());
+        assertEquals(0, cleared.get("count").getAsInt());
+        assertEquals(0, cleared.getAsJsonArray("entries").size());
         JsonObject after = run(plugin, "app_log", "{\"app\":\"counter\"}");
         assertEquals(0, after.get("count").getAsInt());
         assertNull("nothing shown", apps.open);

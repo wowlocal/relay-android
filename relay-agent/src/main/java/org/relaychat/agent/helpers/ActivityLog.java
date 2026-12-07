@@ -22,12 +22,20 @@ import java.util.Map;
  *
  * <p>What an entry may hold is deliberately narrow: a URL keeps its scheme, host, port and path (a query or a fragment
  * can carry a token, so they never go in), and nothing of headers or cookies is ever recorded. Kept in memory per app
- * and written to {@code relay-apps/<account>/<app>/native-log.json}, the app's own folder, so it survives a relaunch and
- * is deleted with the app ({@link AppCache#forget}). Thread-safe.
+ * and written to {@code relay-apps/<account>/<app>/native/log.json}, in the app's own folder but outside its versions'
+ * namespace ({@link AppCache#writeVersion} prunes {@code <app>/*.json}), so it survives a relaunch and app updates and is
+ * deleted with the app ({@link AppCache#forget}). A {@code message} keeps any URL in it as scheme://host/path only.
+ * {@code relay.log} lines are limited to {@link #LOG_LINES_PER_MINUTE} per app per minute; the rest are dropped and
+ * counted in one {@code warn} line once the minute is over. Thread-safe.
  */
 public final class ActivityLog {
     public static final int LIMIT = 50;
-    public static final String FILE = "native-log.json";
+    /** Under the app's folder: {@code <app>/native/log.json} (iOS the same). */
+    public static final String FILE = "native/log.json";
+    public static final int LOG_LINES_PER_MINUTE = 60;
+    public static final long MINUTE_MS = 60_000;
+    private static final java.util.regex.Pattern URL_IN_TEXT = java.util.regex.Pattern.compile("https?://[^\\s\"'<>()\\[\\]{}]+",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
 
     /** One outcome or log line; null fields are left out of its JSON. */
     public static final class Entry {
@@ -82,7 +90,7 @@ public final class ActivityLog {
         }
 
         public Entry message(String message) {
-            this.message = message == null || message.isEmpty() ? null : clip(message, 200);
+            this.message = message == null || message.isEmpty() ? null : clip(redactUrls(message), 200);
             return this;
         }
 
@@ -144,12 +152,69 @@ public final class ActivityLog {
 
     private final FileStore files;
     private final String dir;
+    private final org.relaychat.agent.session.Clock clock;
     private final Map<String, List<Entry>> entries = new HashMap<String, List<Entry>>();
+    /** relay.log's rate per app: the minute's start (wall ms), lines in it, lines dropped, their origin. */
+    private final Map<String, Object[]> rate = new HashMap<String, Object[]>();
 
     /** {@code files} null: in memory only. {@code dir}: the account's apps folder ({@link AppCache#dir}). */
     public ActivityLog(FileStore files, String dir) {
+        this(files, dir, org.relaychat.agent.session.Clock.SYSTEM);
+    }
+
+    public ActivityLog(FileStore files, String dir, org.relaychat.agent.session.Clock clock) {
         this.files = files;
         this.dir = dir;
+        this.clock = clock;
+    }
+
+    /** Every http(s) URL in {@code text} as {@link #redact} keeps it (an invalid_url message, a fetch error). */
+    public static String redactUrls(String text) {
+        if (text == null || text.indexOf("://") < 0) return text;
+        java.util.regex.Matcher m = URL_IN_TEXT.matcher(text);
+        StringBuffer b = new StringBuffer();
+        while (m.find()) m.appendReplacement(b, java.util.regex.Matcher.quoteReplacement(redact(m.group())));
+        m.appendTail(b);
+        return b.toString();
+    }
+
+    /**
+     * A {@code relay.log} line, at most {@link #LOG_LINES_PER_MINUTE} per app per minute: false when it was dropped
+     * (counted; one {@code warn} line says how many once the minute is over).
+     */
+    public boolean appendLog(String app, Entry entry) {
+        if (app == null || app.isEmpty() || entry == null) return false;
+        synchronized (this) {
+            flushDropsLocked(app, entry.at);
+            Object[] r = rate.get(app);
+            if (r == null) {
+                r = new Object[]{entry.at, 0, 0, entry.origin};
+                rate.put(app, r);
+            }
+            if ((Integer) r[1] >= LOG_LINES_PER_MINUTE) {
+                r[2] = (Integer) r[2] + 1;
+                r[3] = entry.origin;
+                return false;
+            }
+            r[1] = (Integer) r[1] + 1;
+        }
+        append(app, entry);
+        return true;
+    }
+
+    /** The minute is over: its window starts again, and the dropped lines are noted in one line. Locked. */
+    private void flushDropsLocked(String app, long now) {
+        Object[] r = rate.get(app);
+        if (r == null || now - (Long) r[0] < MINUTE_MS) return;
+        rate.remove(app);
+        int dropped = (Integer) r[2];
+        if (dropped > 0) {
+            List<Entry> list = load(app);
+            list.add(new Entry(now, "log", (String) r[3], "ok").text("relay.log: " + dropped + " lines dropped (over "
+                    + LOG_LINES_PER_MINUTE + " a minute)", "warn"));
+            while (list.size() > LIMIT) list.remove(0);
+            save(app, new ArrayList<Entry>(list));
+        }
     }
 
     /**
@@ -188,6 +253,7 @@ public final class ActivityLog {
         if (app == null || app.isEmpty() || entry == null) return;
         List<Entry> copy;
         synchronized (this) {
+            flushDropsLocked(app, entry.at);
             List<Entry> list = load(app);
             list.add(entry);
             while (list.size() > LIMIT) list.remove(0);
@@ -198,6 +264,7 @@ public final class ActivityLog {
 
     /** The last {@code last} entries, oldest first. */
     public synchronized List<Entry> entries(String app, int last) {
+        flushDropsLocked(app, clock.wallMs());
         List<Entry> list = load(app);
         int n = Math.max(0, Math.min(last, list.size()));
         return new ArrayList<Entry>(list.subList(list.size() - n, list.size()));
@@ -205,6 +272,7 @@ public final class ActivityLog {
 
     /** The entries made at or after {@code sinceMs} (wall clock) with this origin ({@code null}: any), oldest first. */
     public synchronized List<Entry> since(String app, long sinceMs, String origin) {
+        flushDropsLocked(app, clock.wallMs());
         List<Entry> out = new ArrayList<Entry>();
         for (Entry e : load(app)) {
             if (e.at >= sinceMs && (origin == null || origin.equals(e.origin))) out.add(e);
@@ -223,6 +291,7 @@ public final class ActivityLog {
     /** The app was deleted (its folder with the file goes with {@link AppCache#forget}): forget it in memory too. */
     public synchronized void forget(String app) {
         entries.remove(app);
+        rate.remove(app);
     }
 
     public static JsonArray json(List<Entry> list) {

@@ -4,7 +4,6 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 
 import org.relaychat.agent.apps.Util;
 
@@ -202,7 +201,10 @@ public final class BrowseDebug {
      * {@link #report} with every cookie value in {@code secrets} ({@link #secrets}) replaced by {@code [cookie]} wherever
      * the page itself showed or logged it: the text, each console line, fn's value, the title, the URL, the message and
      * the stack. (A page that prints {@code document.cookie}, or logs a debug blob with a cookie's value, never hands
-     * that value to the bot: the owner's rule, never expose cookie values to bots.)
+     * that value to the bot: the owner's rule, never expose cookie values to bots.) JWT-shaped strings become
+     * {@code [token]} there too (best effort: a token the page shows that is not a cookie). The URL is the log's
+     * ({@link ActivityLog#redact}: scheme://host/path). {@code value} is fn's value as JSON text (a string), scrubbed,
+     * at most {@link #MAX_VALUE_CHARS} characters and then "…".
      */
     public static JsonObject report(NativeHelpers.Answer answer, boolean hadFn, JsonObject timings, Boolean waitForMatched,
                                     String text, JsonArray console, JsonObject cookies, String userAgent, List<String> secrets) {
@@ -212,7 +214,7 @@ public final class BrowseDebug {
         r.addProperty("outcome", ok ? "ok" : orEmpty(Util.str(head, "error")));
         String message = Util.str(head, "message");
         r.addProperty("message", scrub(message != null ? message : ok ? (hadFn ? "the page loaded and fn ran" : "the page loaded") : "", secrets));
-        r.addProperty("url", scrub(orEmpty(Util.str(head, "url")), secrets));
+        r.addProperty("url", scrub(orEmpty(ActivityLog.redact(Util.str(head, "url"))), secrets));
         r.addProperty("status", (int) Util.num(head, "status", 0));
         r.addProperty("title", scrub(orEmpty(Util.str(head, "title")), secrets));
         r.add("blockers", head.has("blockers") && head.get("blockers").isJsonArray() ? head.getAsJsonArray("blockers").deepCopy() : new JsonArray());
@@ -223,16 +225,7 @@ public final class BrowseDebug {
         else r.addProperty("wait_for_matched", waitForMatched);
         if (hadFn && ok && answer.valueJson != null) {
             String value = scrub(answer.valueJson, secrets);
-            if (value.length() <= MAX_VALUE_CHARS) {
-                try {
-                    r.add("value", JsonParser.parseString(value));
-                } catch (RuntimeException e) {
-                    r.addProperty("value", value);
-                }
-            } else {
-                r.addProperty("value", value.substring(0, MAX_VALUE_CHARS));
-                r.addProperty("value_truncated", true);
-            }
+            r.addProperty("value", value.length() <= MAX_VALUE_CHARS ? value : value.substring(0, MAX_VALUE_CHARS) + "…");
         }
         if (head.has("stack")) r.addProperty("stack", Util.prefix(scrub(Util.str(head, "stack"), secrets), 2_000));
         // Scrubbed before it is cut, so a value at the cut is never left half there.
@@ -328,14 +321,23 @@ public final class BrowseDebug {
         return b.toString();
     }
 
-    /** {@code text} with every occurrence of each secret (longest first) replaced by {@link #SCRUBBED}. */
+    public static final String TOKEN = "[token]";
+    /** A JWT's shape: {@code eyJ…}.{@code …}.{@code …} in base64url. */
+    static final Pattern JWT = Pattern.compile("eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{4,}");
+
+    /**
+     * {@code text} with every occurrence of each secret (longest first) replaced by {@link #SCRUBBED}, then JWT-shaped
+     * strings by {@link #TOKEN}.
+     */
     public static String scrub(String text, List<String> secrets) {
-        if (text == null || secrets == null || secrets.isEmpty()) return text;
+        if (text == null) return null;
         String out = text;
-        for (String s : secrets) {
-            if (s.length() >= MIN_SECRET_CHARS && out.contains(s)) out = out.replace(s, SCRUBBED);
+        if (secrets != null) {
+            for (String s : secrets) {
+                if (s.length() >= MIN_SECRET_CHARS && out.contains(s)) out = out.replace(s, SCRUBBED);
+            }
         }
-        return out;
+        return out.contains("eyJ") ? JWT.matcher(out).replaceAll(java.util.regex.Matcher.quoteReplacement(TOKEN)) : out;
     }
 
     private static String orEmpty(String s) {

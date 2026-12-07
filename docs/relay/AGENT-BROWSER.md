@@ -3306,44 +3306,54 @@ and `relay.fetch`'s jar (`AppNative`'s `BrowserCookies` over `CookieManager.getI
 
 **The `challenge` blocker** (`Challenge`): a probe in the hidden page (once a second while waiting) reads the status, the
 amount of visible text, the title and the first 3,000 characters, and visible captcha frames or widgets (reCAPTCHA,
-hCaptcha, Turnstile, SmartCaptcha; an invisible v3 frame does not count). A challenge is 403/429/503 with under 3,000
-characters of text, or the wording ("just a moment", "checking your browser", "verify you are human", "are you a robot",
+hCaptcha, Turnstile, SmartCaptcha; at least 40×40, not `size=invisible`, not inside `.grecaptcha-badge`). A challenge is
+a visible captcha, or a short page (under 3,000 characters of text) that answered 403/429/503 or has the wording ("just a moment", "checking your browser", "verify you are human", "are you a robot",
 "доступ ограничен", "подтвердите, что вы не робот", "antibot"), or a captcha (then also `captcha`). It counts once it
 has lasted 6 s while waiting, or is there when `waitFor` times out: `needs_person` with `challenge` instead of
-`wait_timeout`. With `interactive: true` the person gets it once ("Complete the check on <host> so <app> can read the
+`wait_timeout`. Without `waitFor`, a page that shows a check after it settled is looked at every 500 ms (plus a short
+settle) until it clears (then `fn` runs), lasts 6 s (`needs_person`), or the deadline comes (`needs_person` even before
+6 s): `fn` never runs on a check page. With `interactive: true` the person gets it once ("Complete the check on <host> so <app> can read the
 page."). Relay never tries to get past one.
 
 **`relay.log(...args)`**: one line in the app's activity log (`{level, text}`; strings as they are, the rest JSON, joined
 with spaces, 500 characters); `relay.log.debug/info/warn/error(...)` set the level. Answers `{ok: true}`, also in a
-snapshot. On Android it goes over the bridge (`op: 'log'`; `/__relay/log` is in `AppRouter.NATIVE_PATHS`), as fetch and
+snapshot. At most 60 lines per app per minute: the rest answer `{ok: true, dropped: true}` and, once the minute is
+over, one `warn` line says "relay.log: N lines dropped (over 60 a minute)". On Android it goes over the bridge (`op: 'log'`; `/__relay/log` is in `AppRouter.NATIVE_PATHS`), as fetch and
 browse do (§4.4: no POST bodies in `shouldInterceptRequest`).
 
 **The activity log** (`ActivityLog`, iOS `RelayAppActivityLog`): every `relay.fetch` / `relay.browse` outcome and every
-`relay.log` line, the last 50 per app, in `relay-apps/<account>/<app>/native-log.json` (deleted with the app). An entry:
+`relay.log` line, the last 50 per app, in `relay-apps/<account>/<app>/native/log.json` (iOS the same path; outside the
+versions' `<app>/*.json`, which every app update prunes; deleted with the app). An entry:
 `{at, kind: fetch|browse|log, origin: app|widget|snapshot|debug, url (scheme://host/path), status, code ('ok', the error
 code, or http_<status> for a fetch outside 200–399), ms, blockers?, title? (≤ 80), message? (≤ 200), session?, text?
-(≤ 500), level?}`. Never a cookie, a token, a query string or a header.
+(≤ 500), level?}`. Never a cookie, a token, a query string or a header; a URL inside `message` keeps scheme://host/path.
 
 **Device commands** (claimed at once like the snapshots, `AgentSession.SNAPSHOTS`; the claim's `features` gain
 `app_browse_debug`, `app_log` and `snapshot_browse`, which server plugin 0.16.3 gates them on):
 
-- `app_log {app, last? (20, at most 50), clear?}` → `{app, entries (oldest first), count}`. Only the app's own bot.
+- `app_log {app, last? (20, at most 50), clear?}` → `{app, entries (oldest first), count}`; `clear: true` clears it and
+  answers `entries: [], count: 0`. Only the app's own bot.
 - `app_browse_debug {app?, url, wait_for?, fn?, session? ('shared'), interactive? (false), timeout_ms? (30000,
   1000..120000), screenshot? (true)}` runs a hidden-tab browse now, as the app would (`NativeHelpers.debugBrowse`), and
   answers ok with `report: {outcome, message, url, status, title, blockers, session, timings: {load_ms, settle_ms,
-  wait_ms, run_ms, total_ms}, wait_for_matched, value? (≤ 4000), text (≤ 2000), console (≤ 50, console.* and uncaught
+  wait_ms, run_ms, total_ms}, wait_for_matched, value? (fn's value as JSON text, a string, ≤ 4000 characters then "…"),
+  text (≤ 2000), console (≤ 50, console.* and uncaught
   errors from `onConsoleMessage`), cookies: {host, before: {count, names}, after: {count, names}}, user_agent}` and a JPEG
   of the page. Cookie values the page itself shows or logs (`document.cookie` printed, Ozon's console
   `--DEBUG_INFO-- {"xcid": …}`) never reach the bot: after the run the values of every cookie the page's session would
   send to the requested and the final URL (at least 6 characters, and their percent-decoded spelling, longest first)
   are replaced by `[cookie]` in `text`, each console line, `value`, `title`, `url`, `message` and `stack`, and in the
   run's activity-log entry (`BrowseDebug.secrets` / `scrub`; text is scrubbed before it is cut). Checked on the
-  emulator against the iOS session site's `/leak` (a 32-hex `relay_note` cookie printed and logged): the value
+  JWT-shaped strings (`eyJ….….…`) become `[token]` in the same fields (best effort). The report's `url` (and the
+  result's) is the log's spelling, scheme://host/path. After the run the page is read (text, user agent, picture) only
+  when it neither crashed nor froze, each read bounded (about 2 s; the picture 3 s), so a broken page never holds a
+  slot. Checked on the emulator against the iOS session site's `/leak` (a 32-hex `relay_note` cookie printed and logged): the value
   appears nowhere in the answer, shared or isolated, and `[cookie]` does. `wait_for` is a waitFor function when it starts with `function`, `async`, `(` or `ident =>`, else a CSS
   selector. With `app`: its own bot only, and the run goes into its log (origin `debug`); without: the bot must have an
   app on the device (`not_allowed`).
 - `app_snapshot` / `widget_snapshot` take `browse: true` (`browse_wait_ms`, 25 s, at most 60 s): `relay.browse` runs in
-  the snapshot page (forced `interactive: false`, never shown), the capture waits until the page's helper calls in
+  the snapshot page (forced `interactive: false`, never shown, `keep` ignored; `relay.browse.close` there closes
+  nothing), the capture waits until the page's helper calls in
   flight have finished (and 800 ms passed without a new one) or the wait ends, and the report gets `native` (the
   snapshot's log entries) plus `browse_wait_ms`, `native_calls`, `native_in_flight`. Without it, `relay.browse` still
   answers `snapshot`.

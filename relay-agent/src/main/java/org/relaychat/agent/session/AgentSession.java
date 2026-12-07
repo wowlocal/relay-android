@@ -1073,8 +1073,8 @@ public final class AgentSession implements PluginEvents.Listener {
 
     /**
      * {@code app_log {app, last?, clear?}}: the app's activity log on this device (its relay.fetch / relay.browse
-     * outcomes and relay.log lines, oldest first; {@code last} default 20, at most 50), then cleared when asked. Only the
-     * app's own bot. A lane thread.
+     * outcomes and relay.log lines, oldest first; {@code last} default 20, at most 50); {@code clear: true} clears it and
+     * answers {@code entries: [], count: 0}. Only the app's own bot. A lane thread.
      */
     AgentResult appLogResult(AgentCommand command) {
         String raw = command.string("app");
@@ -1093,10 +1093,17 @@ public final class AgentSession implements PluginEvents.Listener {
         if (refused != null) return refused;
         org.relaychat.agent.helpers.ActivityLog log = a.activityLog();
         if (log == null) return AgentResult.failure("unsupported", "this Relay keeps no activity log for apps");
-        List<org.relaychat.agent.helpers.ActivityLog.Entry> entries = log.entries(appId, last);
-        if (clear != null && clear) log.clear(appId);
-        AgentResult r = AgentResult.ok(entries.size() + " entr" + (entries.size() == 1 ? "y" : "ies") + " of " + appId + "'s activity log on this device"
-                + (clear != null && clear ? " (then cleared)" : ""));
+        List<org.relaychat.agent.helpers.ActivityLog.Entry> entries;
+        AgentResult r;
+        if (clear != null && clear) {
+            // clear: true clears and answers nothing (read first without it to see what is there).
+            log.clear(appId);
+            entries = new ArrayList<org.relaychat.agent.helpers.ActivityLog.Entry>();
+            r = AgentResult.ok("cleared " + appId + "'s activity log on this device");
+        } else {
+            entries = log.entries(appId, last);
+            r = AgentResult.ok(entries.size() + " entr" + (entries.size() == 1 ? "y" : "ies") + " of " + appId + "'s activity log on this device");
+        }
         r.extra.addProperty("app", appId);
         r.extra.add("entries", org.relaychat.agent.helpers.ActivityLog.json(entries));
         r.extra.addProperty("count", entries.size());
@@ -1135,6 +1142,8 @@ public final class AgentSession implements PluginEvents.Listener {
         AgentResult r = AgentResult.ok("ran a hidden-tab browse of " + req.url.replaceAll("[?#].*$", "") + " on this device (" + req.session + " session): " + outcome
                 + (run.report.has("message") && !"ok".equals(outcome) ? " — " + run.report.get("message").getAsString() : ""));
         if (req.app != null) r.extra.addProperty("app", req.app);
+        // The report's address, as the log keeps it (scheme://host/path).
+        if (run.report.has("url")) r.url = run.report.get("url").getAsString();
         r.extra.add("report", run.report);
         if (run.jpeg != null) {
             r.imageJpeg = run.jpeg;
