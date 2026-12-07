@@ -92,11 +92,16 @@ public class AppsDrawerTest {
         assertEquals(0.36f, b.dim(true, 1f, 0f, false), 0.001f);
         assertTrue(b.oneBlur(true));
         assertTrue(b.oneBlur(false));
-        // About 8 dp on the 1/8 picture: 5 at 420 dpi, 6 at 3.0, 8 at 3.5; at least 2.
+        // 6 dp on the 1/8 picture (calibrated to the design call's target renders): 4 at 420 dpi, 5 at 3.0, 6 at 3.5;
+        // the design call's 8 dp formula itself: 5, 6, 8; at least 2.
+        assertEquals(6f, b.half(true).blurDp, 0.001f);
+        assertEquals(4, AppsDrawerBackdrop.stackRadius(6f, 2.625f));
+        assertEquals(5, AppsDrawerBackdrop.stackRadius(6f, 3.0f));
+        assertEquals(6, AppsDrawerBackdrop.stackRadius(6f, 3.5f));
         assertEquals(5, AppsDrawerBackdrop.stackRadius(8f, 2.625f));
         assertEquals(6, AppsDrawerBackdrop.stackRadius(8f, 3.0f));
         assertEquals(8, AppsDrawerBackdrop.stackRadius(8f, 3.5f));
-        assertEquals(2, AppsDrawerBackdrop.stackRadius(8f, 1.0f));
+        assertEquals(2, AppsDrawerBackdrop.stackRadius(6f, 1.0f));
         assertEquals(0, AppsDrawerBackdrop.stackRadius(0f, 2.625f));
         assertEquals(13f, AppsDrawerBackdrop.renderEffectDp(8f), 0.001f);
         // All in by 60% of the way.

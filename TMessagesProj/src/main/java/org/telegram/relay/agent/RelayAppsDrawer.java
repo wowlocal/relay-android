@@ -433,6 +433,8 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             if (closing) return;
             makeDetents();
             hideSiblings(true);
+            // The backdrop's picture first: the window as it is now (the drawer shows nothing yet).
+            takeBackdrop();
             placeSheet(detents.closedY);
             sheet.setVisibility(VISIBLE);
             if (Build.VERSION.SDK_INT >= 28) sheet.setAccessibilityPaneTitle("Apps");
@@ -762,7 +764,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     /** Something blurs the backdrop (a picture, or the live views' RenderEffect): the lighter dim goes with it. */
     private boolean blurs() {
-        return !backdropTaken || backdrop.getDrawable() != null || liveBlur;
+        return backdrop.getDrawable() != null || liveBlur || backdropPending;
     }
 
     /**
@@ -807,36 +809,140 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         lastShown = p;
         lastTowardsFull = towardsFull;
         float a = closing && p <= 0.001f ? 0 : AppsDrawerBackdrop.pictureAlpha(p);
-        AppsDrawerBackdrop.Look half = BACKDROP.half(dark), full = BACKDROP.full(dark);
         if (!backdropTaken && a > 0f) {
+            // Not taken before the sheet showed (a re-take after a size change): the live views blurred instead (a
+            // window copy now would hold the sheet).
             backdropTaken = true;
-            java.util.List<View> covered = new ArrayList<>();
-            for (int i = 0; i < container.getChildCount(); i++) {
-                View v = container.getChildAt(i);
-                if (v != this) covered.add(v);
-            }
-            Bitmap small = smallPicture(covered, container.getWidth(), container.getHeight(), 8, true);
-            if (small != null) {
-                Bitmap other = BACKDROP.oneBlur(dark) ? null : small.copy(Bitmap.Config.ARGB_8888, true);
-                int r = AppsDrawerBackdrop.stackRadius(half.blurDp, AndroidUtilities.density);
-                if (r > 0) org.telegram.messenger.Utilities.stackBlurBitmap(small, r);
-                backdrop.setImageBitmap(small);
-                if (other != null) {
-                    int rf = AppsDrawerBackdrop.stackRadius(full.blurDp, AndroidUtilities.density);
-                    if (rf > 0) org.telegram.messenger.Utilities.stackBlurBitmap(other, rf);
-                    backdropFull.setImageBitmap(other);
-                }
-            } else if (Build.VERSION.SDK_INT >= 31 && half.blurDp > 0f) {
-                // Not drawable in software: the live views blurred at one fixed radius (set once, never per frame).
-                liveBlur = true;
-                float r = dp(AppsDrawerBackdrop.renderEffectDp(half.blurDp));
-                android.graphics.RenderEffect effect = android.graphics.RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP);
-                for (View v : covered) v.setRenderEffect(effect);
-            }
+            liveBlurCovered();
         }
         backdrop.setAlpha(a);
         backdropFull.setAlpha(backdropFull.getDrawable() != null ? a * Math.max(0, Math.min(1, towardsFull)) : 0f);
         blurApplied = dp(AppsDrawerBackdrop.renderEffectDp(BACKDROP.at(dark, towardsFull).blurDp)) * a;
+    }
+
+    /** The backdrop picture's luma standard deviation (0–255; -1 without one): a blank picture shows as ~0 (debug). */
+    private float backdropVariance = -1f;
+    private volatile float frostVariance = -1f;
+    private String backdropSource = "none";
+    /** The window copy is on its way (the lighter dim meanwhile: it lands within a frame or two). */
+    private boolean backdropPending;
+    private static final java.util.concurrent.ExecutorService BACKDROP_WORK = java.util.concurrent.Executors.newSingleThreadExecutor();
+
+    /**
+     * The backdrop picture: the window as it is composited (PixelCopy), taken before the sheet shows, made 1/8 in three
+     * halvings and stack-blurred once off the main thread (Fable, 2026-12-07 MUST: a software draw of the covered
+     * views came out blank, the page colour only: the pager's pages, RecyclerViews and RenderNodes do not draw into a
+     * software canvas). Where PixelCopy is not there or fails: the covered views blurred live (RenderEffect, 12+);
+     * before 12 the stronger dim alone.
+     */
+    private void takeBackdrop() {
+        if (backdropTaken) return;
+        backdropTaken = true;
+        android.app.Activity activity = host.getParentActivity();
+        int w = container.getWidth(), h = container.getHeight();
+        if (Build.VERSION.SDK_INT < 26 || activity == null || activity.getWindow() == null || w <= 0 || h <= 0) {
+            liveBlurCovered();
+            return;
+        }
+        int[] loc = new int[2];
+        container.getLocationInWindow(loc);
+        final Rect src = new Rect(loc[0], loc[1], loc[0] + w, loc[1] + h);
+        final Bitmap shot;
+        try {
+            shot = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        } catch (Throwable t) {
+            liveBlurCovered();
+            return;
+        }
+        final boolean wasDark = dark;
+        backdropPending = true;
+        try {
+            PixelCopy.request(activity.getWindow(), src, shot, result -> {
+                if (result != PixelCopy.SUCCESS || closing) {
+                    backdropPending = false;
+                    shot.recycle();
+                    if (!closing) liveBlurCovered();
+                    return;
+                }
+                BACKDROP_WORK.execute(() -> {
+                    Bitmap small = eighth(shot);
+                    Bitmap other = small != null && !BACKDROP.oneBlur(wasDark) ? small.copy(Bitmap.Config.ARGB_8888, true) : null;
+                    if (small != null) {
+                        int r = AppsDrawerBackdrop.stackRadius(BACKDROP.half(wasDark).blurDp, AndroidUtilities.density);
+                        if (r > 0) org.telegram.messenger.Utilities.stackBlurBitmap(small, r);
+                    }
+                    if (other != null) {
+                        int r = AppsDrawerBackdrop.stackRadius(BACKDROP.full(wasDark).blurDp, AndroidUtilities.density);
+                        if (r > 0) org.telegram.messenger.Utilities.stackBlurBitmap(other, r);
+                    }
+                    final float variance = small != null ? lumaDeviation(small) : -1f;
+                    AndroidUtilities.runOnUIThread(() -> {
+                        backdropPending = false;
+                        if (closing || small == null) {
+                            if (!closing) liveBlurCovered();
+                            return;
+                        }
+                        backdrop.setImageBitmap(small);
+                        if (other != null) backdropFull.setImageBitmap(other);
+                        backdropVariance = variance;
+                        backdropSource = "pixelcopy";
+                        blur(lastShown, lastTowardsFull);
+                    });
+                });
+            }, main);
+        } catch (RuntimeException e) {
+            backdropPending = false;
+            shot.recycle();
+            liveBlurCovered();
+        }
+    }
+
+    /** A picture at 1/8 of {@code full}'s size in three filtered halvings (close to an area average); recycles it. */
+    private static Bitmap eighth(Bitmap full) {
+        try {
+            Bitmap b = full;
+            for (int i = 0; i < 3; i++) {
+                Bitmap next = Bitmap.createScaledBitmap(b, Math.max(1, b.getWidth() / 2), Math.max(1, b.getHeight() / 2), true);
+                if (b != next) b.recycle();
+                b = next;
+            }
+            return b.isMutable() ? b : b.copy(Bitmap.Config.ARGB_8888, true);
+        } catch (Throwable t) {
+            android.util.Log.w(TAG, "backdrop picture: " + t);
+            return null;
+        }
+    }
+
+    /** The luma standard deviation of {@code b} (0–255). */
+    private static float lumaDeviation(Bitmap b) {
+        int w = b.getWidth(), h = b.getHeight();
+        int[] px = new int[w * h];
+        b.getPixels(px, 0, w, 0, 0, w, h);
+        double sum = 0, sq = 0;
+        for (int c : px) {
+            double y = 0.299 * ((c >> 16) & 0xFF) + 0.587 * ((c >> 8) & 0xFF) + 0.114 * (c & 0xFF);
+            sum += y;
+            sq += y * y;
+        }
+        double n = Math.max(1, px.length), mean = sum / n;
+        return (float) Math.sqrt(Math.max(0, sq / n - mean * mean));
+    }
+
+    /** The covered views blurred live at one fixed radius (set once, never per frame), Android 12+. */
+    private void liveBlurCovered() {
+        AppsDrawerBackdrop.Look half = BACKDROP.half(dark);
+        if (Build.VERSION.SDK_INT < 31 || half.blurDp <= 0f || liveBlur) {
+            if (!liveBlur) backdropSource = "none";
+            return;
+        }
+        liveBlur = true;
+        backdropSource = "live";
+        float r = dp(AppsDrawerBackdrop.renderEffectDp(half.blurDp));
+        android.graphics.RenderEffect effect = android.graphics.RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP);
+        for (int i = 0; i < container.getChildCount(); i++) {
+            View v = container.getChildAt(i);
+            if (v != this) v.setRenderEffect(effect);
+        }
     }
 
     private boolean liveBlur;
@@ -907,6 +1013,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             final int token = ++frostToken;
             final float at = sheet.getTranslationY();
             FROST.execute(() -> {
+                frostVariance = lumaDeviation(b); // debug: a blank (page-colour-only) picture shows as ~0
                 org.telegram.messenger.Utilities.stackBlurBitmap(b, 6);
                 main.post(() -> {
                     if (token != frostToken || closing || card == null) {
@@ -2258,6 +2365,9 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         o.addProperty("frozen", frozen);
         o.addProperty("reduceMotion", reduceMotion());
         o.addProperty("blur", Math.round(blurRadius()));
+        o.addProperty("backdropSource", backdropSource);
+        o.addProperty("backdropVariance", Math.round(backdropVariance * 100f) / 100f);
+        o.addProperty("frostVariance", Math.round(frostVariance * 100f) / 100f);
         o.addProperty("hint", model.hint);
         o.addProperty("query", model.query);
         o.addProperty("searchShown", search.getVisibility() == VISIBLE);

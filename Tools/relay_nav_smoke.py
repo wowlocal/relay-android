@@ -587,6 +587,10 @@ def run_drawer(nav, check, btn, seed=(0, "", "", "")):
     time.sleep(1.6)
     d = drawer()
     drawer_sizes(check, d, tab, "half")
+    # The backdrop shows the screen behind it, blurred (Fable 2026-12-07 MUST: a blank picture, the page colour only).
+    check.ok("the backdrop is a picture of the screen behind (window copy, not blank)",
+             d.get("backdropSource") == "pixelcopy" and (d.get("backdropVariance") or 0) > 1.0 or d.get("backdropSource") == "live",
+             json.dumps({k: d.get(k) for k in ("backdropSource", "backdropVariance", "blur")}))
     first = "full" if d.get("detents", {}).get("half") is None else "half"
     check.ok("tap: the drawer opens at its first detent", d.get("open") and d.get("detent") == first, json.dumps({k: d.get(k) for k in ("open", "detent", "detents", "hint", "appCount", "widgetCount")}))
     check.ok("Suggested: up to 8 icons, then up to 2 widgets", 0 < len(d.get("suggested") or []) <= 8 and len(d.get("topWidgets") or []) <= 2, json.dumps({"suggested": d.get("suggested"), "topWidgets": d.get("topWidgets")}))
@@ -616,6 +620,9 @@ def run_drawer(nav, check, btn, seed=(0, "", "", "")):
         opened = d.get("card")
         check.ok("a widget's real tap opens its card over the drawer", opened and d.get("open"), json.dumps({k: d.get(k) for k in ("card", "open", "frozen", "log")})[:600])
         nav.shot("14-drawer-widget-card", "A widget's card over the drawer", "drawer")
+        if opened and (d.get("frostVariance") or -1) >= 0:
+            check.ok("the sheet frosted behind the card is a picture of it (not blank)", d.get("frostVariance", 0) > 1.0,
+                     json.dumps({k: d.get(k) for k in ("frostVariance",)}))
         if opened:
             nav.back()
             time.sleep(1.5)

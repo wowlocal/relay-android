@@ -37,12 +37,15 @@ public final class AppsDrawerBackdrop {
     }
 
     /**
-     * The Fable design call (2026-12-07, the mock): about an 8 dp Gaussian blur, a black dim of 0.30 in dark and 0.22 in
-     * light, no tint; the same at half and at full. 0.36 without a blur (no picture and no RenderEffect).
+     * The Fable design call (2026-12-07, the mock): a black dim of 0.30 in dark and 0.22 in light, no tint; the same at
+     * half and at full. The blur is calibrated to the call's target renders (target-android-{light,dark}.png): fitted on
+     * the unblurred frame they were made from, they are a Gaussian of sigma 16.5 px at 420 dpi (6.3 dp; rmse 1.0 of 255,
+     * both themes); this picture's pipeline (1/8, stack blur, scaled back) is sigma 17.5 px at radius 4 and 20.5 px at
+     * radius 5, so 6 dp (radius 4 at 420 dpi), as iOS's 6 pt. 0.36 without a blur (no picture and no RenderEffect).
      */
     public static final AppsDrawerBackdrop DESIGN = new AppsDrawerBackdrop(
-            new Look(8f, 0.22f, 0.36f), new Look(8f, 0.22f, 0.36f),
-            new Look(8f, 0.30f, 0.36f), new Look(8f, 0.30f, 0.36f));
+            new Look(6f, 0.22f, 0.36f), new Look(6f, 0.22f, 0.36f),
+            new Look(6f, 0.30f, 0.36f), new Look(6f, 0.30f, 0.36f));
 
     /** The blur is all in by this part of the way from closed to the lowest detent. */
     public static final float BLUR_IN = 0.6f;
@@ -53,15 +56,15 @@ public final class AppsDrawerBackdrop {
     }
 
     /**
-     * The stack blur's radius on the 1/8-scale picture for {@code blurDp} at {@code density} (the design call: 8 dp is
-     * {@code max(2, round(2.45 · density − 1))}: 5 at 2.625, 6 at 3, 8 at 3.5); 0 for no blur.
+     * The stack blur's radius on the 1/8-scale picture for {@code blurDp} at {@code density}: the design call's
+     * {@code max(2, round(2.45 · density − 1))} for 8 dp, scaled (6 dp: 4 at 2.625, 5 at 3, 6 at 3.5); 0 for no blur.
      */
     public static int stackRadius(float blurDp, float density) {
         if (blurDp <= 0f) return 0;
         return Math.max(2, Math.round((2.45f * density - 1f) * blurDp / 8f));
     }
 
-    /** The live views' RenderEffect radius (dp) for {@code blurDp} when the picture cannot be drawn: 13 for 8. */
+    /** The live views' RenderEffect radius (dp) for {@code blurDp} when there is no picture: 13 for 8 (9.75 for 6). */
     public static float renderEffectDp(float blurDp) {
         return blurDp * 13f / 8f;
     }
