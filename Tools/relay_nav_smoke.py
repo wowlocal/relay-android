@@ -679,6 +679,7 @@ def run_hub_inline(nav, check, bot, wid, slug_a, slug_b, wait_for):
     time.sleep(1.5)
     st = inline()
     check.ok("a real swipe up starting on a card hides the Hub (the list's scroll, snapped closed)", (st.get("mode") or {}).get("revealed", 1) <= 0.05, json.dumps(st.get("mode")))
+    hub_inline_review(nav, check, inline, w, h)
     nav.remote("hub-person", id=wid, **{"do": "unpin"})
     r = bot.run("remove", "--slug", slug_a)
     gone = wait_for(lambda: (lambda i: i if wid not in [c.get("id") for c in i.get("cardList") or []] else None)(inline()), 15) or inline()
@@ -693,6 +694,59 @@ def run_hub_inline(nav, check, bot, wid, slug_a, slug_b, wait_for):
     else:
         print("  (the Hub keeps %d other widget(s): the empty-Hub checks are skipped)" % len(others))
     nav.home()
+
+
+def hub_inline_review(nav, check, inline, w, h):
+    """The review's cases (2026-12-07): a hold then a drag on a card leaves the list where it is (the menu, no scroll);
+    with search open, a tap where the cards were opens no card; the Hub is only on the main list (not a folder tab)."""
+    st = inline("hub-inline-open")
+    time.sleep(0.8)
+    st = inline()
+    card = (st.get("cardList") or [{}])[0].get("rect")
+    if card:
+        y0 = (st.get("mode") or {}).get("scrollY")
+        nav.d.shell("input motionevent DOWN %d %d" % (card["cx"], card["cy"]), check=False)
+        time.sleep(1.1)  # past the long press
+        for k in range(1, 6):
+            nav.d.shell("input motionevent MOVE %d %d" % (card["cx"], card["cy"] + 60 * k), check=False)
+        nav.d.shell("input motionevent UP %d %d" % (card["cx"], card["cy"] + 300), check=False)
+        time.sleep(0.8)
+        st2 = inline()
+        menu = ui_text_rect(nav, "Remove")
+        check.ok("a hold then a drag on a card: the menu, the list not scrolled", (st2.get("mode") or {}).get("scrollY") == y0 and menu is not None,
+                 json.dumps({"before": y0, "after": st2.get("mode"), "menu": menu}))
+        nav.back()
+        time.sleep(0.8)
+    # Search open: the Hub is not under it (no invisible card takes the tap).
+    search = ui_text_rect(nav, "Search Chats") or ui_text_rect(nav, "Search")
+    if search and card:
+        nav.tap(search)
+        time.sleep(1.5)
+        nav.tap(card)
+        time.sleep(1.5)
+        top = nav.state().get("top")
+        st3 = inline()
+        check.ok("search open: a tap where the cards were opens no card (the Hub is not under the search)",
+                 top == "MainTabsActivity" and not st3.get("shown", False), json.dumps({"top": top, "shown": st3.get("shown")}))
+        nav.back()
+        time.sleep(0.6)
+        nav.back()
+        time.sleep(1.0)
+    # A folder tab: no Hub; back on the main list: the Hub again.
+    tab = ui_text_rect(nav, "Engineering")
+    if tab:
+        nav.tap(tab)
+        time.sleep(1.5)
+        off = inline()
+        allc = ui_text_rect(nav, "All Chats") or ui_text_rect(nav, "All")
+        if allc:
+            nav.tap(allc)
+            time.sleep(1.5)
+        on = inline()
+        check.ok("the Hub only on the main list (not on a folder tab)", not (off.get("mode") or {}).get("on") and (on.get("mode") or {}).get("on"),
+                 json.dumps({"folder": off.get("mode"), "main": on.get("mode")}))
+    else:
+        print("  (no folder tab named Engineering: the folder-tab check is skipped)")
 
 
 def drawer_sizes(check, d, tab, where):

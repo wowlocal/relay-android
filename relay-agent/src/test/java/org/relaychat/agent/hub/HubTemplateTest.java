@@ -44,6 +44,32 @@ public class HubTemplateTest {
         assertEquals("", of(null, null).compactLine());
     }
 
+    @Test
+    public void compactLinesSurviveExtremeNumbers() {
+        // JSON has no NaN or Infinity literals (a lenient parser reads them as strings), but 1e400 reads as an
+        // infinite double: huge, negative-huge and infinite numbers clamp (progress) or are written out (stat), never
+        // an exception.
+        assertEquals("100%", of("progress", "{\"percent\":1e20}").compactLine());
+        assertEquals("0%", of("progress", "{\"percent\":-1e20}").compactLine());
+        assertEquals("100%", of("progress", "{\"percent\":1e400}").compactLine());
+        assertEquals("0%", of("progress", "{\"percent\":-1e400}").compactLine());
+        // NaN (a string here) is no percent: a title-only tile.
+        assertEquals(HubTemplate.Kind.TITLE, of("progress", "{\"percent\":NaN}").kind);
+        assertEquals("", of("progress", "{\"percent\":NaN}").compactLine());
+        assertEquals("Ship · 100%", of("progress", "{\"steps\":[\"Build\",\"Ship\"],\"current\":1e20}").compactLine());
+        assertEquals("Build · 0%", of("progress", "{\"steps\":[\"Build\",\"Ship\"],\"current\":-1e20}").compactLine());
+        assertEquals("Ship · 100%", of("progress", "{\"steps\":[\"Build\",\"Ship\"],\"current\":1e400}").compactLine());
+        assertEquals(-1, of("progress", "{\"steps\":[\"Build\",\"Ship\"],\"current\":NaN}").current);
+        assertEquals("100000000000000000000 L", of("stat", "{\"value\":1e20,\"unit\":\"L\"}").compactLine());
+        assertEquals("-100000000000000000000", of("stat", "{\"value\":-1e20}").compactLine());
+        // An infinite stat value is no value: a title-only tile; an infinite delta is dropped.
+        assertEquals(HubTemplate.Kind.TITLE, of("stat", "{\"value\":1e400}").kind);
+        assertEquals(HubTemplate.Kind.TITLE, of("stat", "{\"value\":-1e400}").kind);
+        HubTemplate t = of("stat", "{\"value\":3,\"delta\":1e400}");
+        assertNull(t.delta);
+        assertNull(t.trend);
+    }
+
     // MARK: stat
 
     @Test

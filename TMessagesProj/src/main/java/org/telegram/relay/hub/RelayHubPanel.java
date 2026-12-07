@@ -988,6 +988,11 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
     public void moveToTop(String id) {
         hub.store.layout().moveToTop(id);
         RelayConfig.log("RelayHub", "move to top " + id);
+        if (hub.relevanceAccount() != null) {
+            // The composed Hub (Smart Hub off too: the manual order is its input): adopt the plan composed after it.
+            requestAdopt();
+            hub.composeSoon("move");
+        }
         rebuild();
         scroll.smoothScrollTo(0, 0);
     }

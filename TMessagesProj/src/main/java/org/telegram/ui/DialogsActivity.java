@@ -1630,7 +1630,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private void updateStoriesViewAlpha(float alpha) {
         final float factorSearch = Utilities.clamp(searchAnimationProgress * 2, 1f, 0f);
         if (relayHubInline != null) {
-            boolean show = relayHubMode && (hasStories || animateToHasStories) && !isInPreviewMode();
+            boolean show = org.relaychat.agent.hub.HubInlineRules.shown(relayHubMode, hasStories, searchIsShowed, searchAnimationProgress, isInPreviewMode());
             if ((relayHubInline.getVisibility() == View.VISIBLE) != show) relayHubInline.setVisibility(show ? View.VISIBLE : View.GONE);
             if (show) {
                 float ty = Math.max(scrollYOffset, -getMaxScrollYOffsetWithoutSearch()) + storiesYOffset + storiesOverscroll / 2f;
@@ -2770,26 +2770,52 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
     /** The stories header's height (dp): the inline Hub's while it is shown, else the stories row's. */
     private int storiesHeightDp() {
-        return relayHubMode && relayHubInline != null ? Math.max(1, relayHubInline.heightDp()) : DialogStoriesCell.HEIGHT_IN_DP;
+        if (relayHubInline != null && (relayHubMode || relayHubExiting)) {
+            // While the Hub leaves (its last card went), the list keeps its height until the hide animation ends.
+            return org.relaychat.agent.hub.HubInlineRules.exitHeightDp(relayHubMode, relayHubExiting, relayHubInline.heightDp(), relayHubLastHeightDp);
+        }
+        return DialogStoriesCell.HEIGHT_IN_DP;
     }
 
-    /** The inline Hub is wanted: Relay's main chat list, not selecting or searching, the Hub has cards. */
+    /**
+     * The inline Hub is wanted: Relay's main chat list (the "All" list, not a folder tab: the selected page's own
+     * dialogs type), not selecting, the Hub has something to show.
+     */
     private boolean relayHubWanted() {
         return org.telegram.relay.RelayConfig.ENABLED && relayHubInline != null && relayHubInline.hasCards() && folderId == 0 && communityId == 0
-                && !onlySelect && initialDialogsType == DIALOGS_TYPE_DEFAULT && !isArchive();
+                && !onlySelect && initialDialogsType == DIALOGS_TYPE_DEFAULT && !isArchive()
+                && viewPages != null && viewPages[0] != null && viewPages[0].dialogsType == DIALOGS_TYPE_DEFAULT;
     }
 
-    /** The Hub's cards changed: in or out of the header, or a new height (the hidden state stays hidden). */
+    /** The Hub leaves (its height kept until the hide animation ends); a change that came while one could not apply. */
+    private boolean relayHubExiting, relayHubPending;
+    private int relayHubLastHeightDp;
+
+    /** A Hub change waited (search, selection or an animation): applied now. */
+    private void relayHubFlushPending() {
+        if (relayHubPending) AndroidUtilities.runOnUIThread(this::relayHubChanged);
+    }
+
+    /** The Hub's cards changed: in or out of the header, or a new height (the content under it stays where it is). */
     private void relayHubChanged() {
+        if (searchIsShowed || storiesVisibilityAnimator != null || (actionBar != null && actionBar.isActionModeShowed())
+                || (rightSlidingDialogContainer != null && rightSlidingDialogContainer.hasFragment())) {
+            // updateStoriesVisibility would return at once: applied when search closes, the selection ends, the animation ends.
+            relayHubPending = true;
+            return;
+        }
+        relayHubPending = false;
         boolean wasOn = relayHubMode && hasStories;
-        // Not fully open (hidden, or a pull in between): it stays hidden at its new height; open: it grows in place.
-        boolean open = wasOn && scrollYOffset > -1;
         int oldPx = relayHubHeightPx;
         updateStoriesVisibility(fragmentView != null && fragmentView.isAttachedToWindow());
+        if (relayHubMode && relayHubInline != null) relayHubLastHeightDp = Math.max(1, relayHubInline.heightDp());
         relayHubHeightPx = relayHubMode ? dp(storiesHeightDp()) : 0;
-        if (wasOn && relayHubMode && hasStories && !open && oldPx != relayHubHeightPx) {
-            scrollAdditionalOffset = -(relayHubHeightPx - oldPx);
-            setScrollY(-getMaxScrollYOffsetWithoutSearch());
+        if (wasOn && relayHubMode && hasStories && oldPx != relayHubHeightPx) {
+            float to = org.relaychat.agent.hub.HubInlineRules.scrollAfterResize(scrollYOffset, oldPx, relayHubHeightPx, getMaxScrollYOffset());
+            if (to != scrollYOffset) {
+                scrollAdditionalOffset = -(relayHubHeightPx - oldPx);
+                setScrollY(to);
+            }
         }
         for (int i = 0; viewPages != null && i < viewPages.length; i++) {
             if (viewPages[i] != null) viewPages[i].listView.requestLayout();
@@ -2816,9 +2842,13 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         return o;
     }
 
-    /** Debug: reveal (true) or hide the inline Hub as a finished pull would. */
+    /** Reveals (true) or hides the inline Hub as a finished pull would; scrolled down, the list goes to its top first. */
     public boolean relayHubReveal(boolean open) {
         if (!relayHubMode || !hasStories || viewPages == null || viewPages[0] == null) return false;
+        if (open && (viewPages[0].layoutManager.findFirstVisibleItemPosition() > (hasHiddenArchive() ? 1 : 0) || -scrollYOffset > getMaxScrollYOffsetWithoutSearch() + 1)) {
+            scrollToTop(true, true); // the stories mechanics: to the top, the header expanded
+            return true;
+        }
         int target = open ? 0 : getMaxScrollYOffsetWithoutSearch();
         int now = (int) -scrollYOffset;
         if (now != target) viewPages[0].scroller.smoothScrollBy(target - now);
@@ -6874,6 +6904,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         for (int a = 0; a < viewPages.length; a++) {
             viewPages[a].listView.stopScroll();
         }
+        if (relayHubInline != null) AndroidUtilities.runOnUIThread(this::relayHubChanged); // the Hub only on the main list
         int a = animated && viewPages.length > 1 ? 1 : 0;
         if (viewPages[a].selectedType < 0 || viewPages[a].selectedType >= getMessagesController().getDialogFilters().size()) {
             return;
@@ -7554,6 +7585,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             searchAnimator = null;
         }
         searchIsShowed = show;
+        if (!show) relayHubFlushPending();
         glassEngine.invalidate();
         if (!show) {
             updateFilterTabs(false, animated);
@@ -9101,6 +9133,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private void hideActionMode(boolean animateCheck) {
         actionBar.hideActionMode();
         selectedDialogs.clear();
+        relayHubFlushPending();
         if (backDrawable != null) {
             backDrawable.setRotation(0, true);
         }
@@ -12585,7 +12618,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
         boolean onlySelfStories = !isArchive() && getStoriesController().hasOnlySelfStories();
         boolean newVisibility;
+        boolean hubWas = relayHubMode;
         relayHubMode = relayHubWanted();
+        if (hubWas && !relayHubMode && hasStories) relayHubExiting = true; // the list keeps the Hub's height until it is gone
         if (relayHubMode) {
             // Relay: the inline Hub in the stories header's place (the stories row stays hidden).
             newVisibility = true;
@@ -12690,6 +12725,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 public void onAnimationEnd(Animator animation) {
                     storiesVisibilityAnimator = null;
                     hasStories = newVisibility;
+                    relayHubExiting = false;
                     if ((!hasStories && !hasOnlySlefStories) || relayHubMode) {
                         dialogStoriesCell.setVisibility(View.GONE);
                     }
@@ -12708,6 +12744,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     if (fragmentView != null) {
                         fragmentView.requestLayout();
                     }
+                    relayHubFlushPending();
                 }
             });
             storiesVisibilityAnimator.setDuration(200);
@@ -12716,6 +12753,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         } else {
             progressToShowStories = newVisibility ? 1f : 0;
             hasStories = newVisibility;
+            relayHubExiting = false;
             dialogStoriesCell.setVisibility((hasStories || hasOnlySlefStories) && !relayHubMode && !isInPreviewMode() ? View.VISIBLE : View.GONE);
             if (!newVisibility) {
                 setScrollY(0);

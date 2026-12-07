@@ -239,8 +239,10 @@ public final class HubTemplate {
             JsonElement d = f.get("delta");
             if (isNumber(d)) {
                 double n = d.getAsDouble();
-                delta = n > 0 ? "+" + format(n) : format(n);
-                derived = n > 0 ? "up" : n < 0 ? "down" : "flat";
+                if (finite(n)) {
+                    delta = n > 0 ? "+" + format(n) : format(n);
+                    derived = n > 0 ? "up" : n < 0 ? "down" : "flat";
+                }
             } else {
                 delta = text(f, "delta");
             }
@@ -276,8 +278,8 @@ public final class HubTemplate {
             }
             int current = -1;
             JsonElement c = f.get("current");
-            if (isNumber(c) && !steps.isEmpty()) {
-                double n = c.getAsDouble();
+            if (isNumber(c) && !steps.isEmpty() && !Double.isNaN(c.getAsDouble())) {
+                double n = c.getAsDouble(); // ±Infinity and huge values clamp to the steps
                 current = (int) Math.max(0, Math.min(steps.size() - 1, Math.floor(n)));
             }
             Double percent = null;
@@ -368,6 +370,10 @@ public final class HubTemplate {
         return BigDecimal.valueOf(n).stripTrailingZeros().toPlainString();
     }
 
+    private static boolean finite(double n) {
+        return !Double.isNaN(n) && !Double.isInfinite(n);
+    }
+
     private static boolean isNumber(JsonElement e) {
         return e != null && e.isJsonPrimitive() && e.getAsJsonPrimitive().isNumber();
     }
@@ -379,7 +385,8 @@ public final class HubTemplate {
         }
         JsonPrimitive p = e.getAsJsonPrimitive();
         if (p.isNumber()) {
-            return format(p.getAsDouble());
+            double n = p.getAsDouble();
+            return finite(n) ? format(n) : null; // NaN and infinities read as absent
         }
         if (p.isString()) {
             String s = p.getAsString().trim();

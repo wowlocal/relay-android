@@ -387,8 +387,9 @@ public final class RelayHub {
      * scrolls to it, owner 2026-12-07); elsewhere the panel over the current root screen. True when shown.
      */
     public static boolean show(BaseFragment host, String source) {
+        // The Chats tab shown (not another tab with the chat list hidden behind it): the inline Hub; else the panel.
         org.telegram.ui.DialogsActivity chats = host instanceof org.telegram.ui.DialogsActivity ? (org.telegram.ui.DialogsActivity) host
-                : host instanceof MainTabsActivity ? ((MainTabsActivity) host).getDialogsActivity() : null;
+                : host instanceof MainTabsActivity && ((MainTabsActivity) host).relayChatsSelected() ? ((MainTabsActivity) host).getDialogsActivity() : null;
         if (chats != null && chats.relayHubReveal(true)) {
             org.telegram.relay.RelayConfig.log(TAG, "inline reveal (" + source + ")");
             return true;

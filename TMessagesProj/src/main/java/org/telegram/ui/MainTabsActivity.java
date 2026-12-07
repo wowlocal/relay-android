@@ -697,6 +697,11 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         }
     }
 
+    /** Relay: the Chats tab is the one shown (the inline Hub is revealed only there). */
+    public boolean relayChatsSelected() {
+        return viewPager != null && viewPager.getCurrentPosition() == POSITION_CHATS;
+    }
+
     private void openFolder(int folderId) {
         if (viewPager.getCurrentPosition() == POSITION_CHATS && dialogsActivity != null) {
             dialogsActivity.scrollToFolder(folderId);

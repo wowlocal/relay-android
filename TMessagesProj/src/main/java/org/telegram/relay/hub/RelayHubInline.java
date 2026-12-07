@@ -282,26 +282,49 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
     // MARK: A drag that starts on the Hub moves the list (as from anywhere else on it)
 
     private final int touchSlop;
-    private float downX, downY, downRawX, downRawY;
+    private float downRawX, downRawY;
+    /** The finger that went down first: only its movement goes to the list (one pointer, never a second's down/up). */
+    private int pointerId = -1;
     private boolean forwarding;
+    /** A card's long press happened in this gesture: its menu is up, the rest of the gesture is not a drag. */
+    private boolean longPressed;
+
+    /** Hidden (alpha 0, search over it) or clipped away: no touch starts here (as the stories row). */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent e) {
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN && (getAlpha() <= 0f || getVisibility() != VISIBLE || e.getY() < clipTop)) return false;
+        return super.dispatchTouchEvent(e);
+    }
+
+    /** Pointer {@code i}'s raw (screen) position (getRawX(i) from API 29; before it, from the first pointer's offset). */
+    private static float[] raw(MotionEvent e, int i) {
+        if (android.os.Build.VERSION.SDK_INT >= 29) return new float[]{e.getRawX(i), e.getRawY(i)};
+        return new float[]{e.getX(i) + (e.getRawX() - e.getX()), e.getY(i) + (e.getRawY() - e.getY())};
+    }
 
     @Override
     public boolean onInterceptTouchEvent(MotionEvent e) {
         switch (e.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                downX = e.getX();
-                downY = e.getY();
-                downRawX = e.getRawX();
-                downRawY = e.getRawY();
+            case MotionEvent.ACTION_DOWN: {
+                pointerId = e.getPointerId(0);
+                float[] r = raw(e, 0);
+                downRawX = r[0];
+                downRawY = r[1];
                 forwarding = false;
+                longPressed = false;
                 break;
+            }
             case MotionEvent.ACTION_MOVE: {
-                float dx = e.getX() - downX, dy = e.getY() - downY;
+                if (longPressed || forwarding) break;
+                int i = e.findPointerIndex(pointerId);
+                if (i < 0) break;
+                float[] r = raw(e, i);
+                float dx = r[0] - downRawX, dy = r[1] - downRawY;
                 if (Math.abs(dy) > touchSlop && Math.abs(dy) > Math.abs(dx) && targetView() != null) {
                     forwarding = true;
                     // The list gets the gesture from its start: a down where the finger went down, then this move.
                     forward(e, MotionEvent.ACTION_DOWN, downRawX, downRawY);
-                    forward(e, MotionEvent.ACTION_MOVE, e.getRawX(), e.getRawY());
+                    forward(e, MotionEvent.ACTION_MOVE, r[0], r[1]);
                     return true;
                 }
                 break;
@@ -313,9 +336,39 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         if (!forwarding) return super.onTouchEvent(e);
-        int action = e.getActionMasked();
-        forward(e, action == MotionEvent.ACTION_DOWN ? MotionEvent.ACTION_MOVE : action, e.getRawX(), e.getRawY());
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) forwarding = false;
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_MOVE: {
+                int i = e.findPointerIndex(pointerId);
+                if (i >= 0) {
+                    float[] r = raw(e, i);
+                    forward(e, MotionEvent.ACTION_MOVE, r[0], r[1]);
+                }
+                break;
+            }
+            case MotionEvent.ACTION_POINTER_UP: {
+                // A second finger lifting changes nothing; the tracked one lifting ends the list's gesture.
+                int i = e.getActionIndex();
+                if (e.getPointerId(i) == pointerId) {
+                    float[] r = raw(e, i);
+                    forward(e, MotionEvent.ACTION_UP, r[0], r[1]);
+                    forwarding = false;
+                }
+                break;
+            }
+            case MotionEvent.ACTION_UP: {
+                int i = Math.max(0, e.findPointerIndex(pointerId));
+                float[] r = raw(e, i);
+                forward(e, MotionEvent.ACTION_UP, r[0], r[1]);
+                forwarding = false;
+                break;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                forward(e, MotionEvent.ACTION_CANCEL, downRawX, downRawY);
+                forwarding = false;
+                break;
+            default:
+                break; // a second finger's down: not the list's
+        }
         return true;
     }
 
@@ -327,6 +380,7 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
         }
     }
 
+    /** One single-pointer event to the list at a screen position. */
     private void forward(MotionEvent e, int action, float rawX, float rawY) {
         View t = targetView();
         if (t == null) return;
@@ -367,6 +421,7 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
             valuePaint.setTypeface(AndroidUtilities.bold());
             setOnClickListener(v -> tapped());
             setOnLongClickListener(v -> {
+                longPressed = true; // the rest of this gesture is not a drag of the list
                 performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                 menu();
                 return true;
@@ -454,6 +509,8 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
             } else {
                 o.add(R.drawable.relay_menu_move_top, LocaleController.getString(R.string.RelayHubMoveToTop), () -> {
                     hub.store.layout().moveToTop(w.id);
+                    RelayConfig.log("RelayHub", "move to top " + w.id);
+                    hub.composeSoon("move"); // the composition reads the person's order (Smart Hub off too)
                     RelayHub.notifyChanged(account);
                 });
             }
