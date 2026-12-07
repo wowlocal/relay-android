@@ -640,8 +640,8 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         }
         smartSwitch.setChecked(current.smart, smartRow.getVisibility() == VISIBLE);
         smartToggle.setContentDescription("Smart Hub, " + (current.smart ? "On" : "Off"));
-        smartRow.setVisibility(VISIBLE);
-        if (menu == null) smartRow.setAlpha(1f);
+        // The Smart Hub switch is in the tile menu now (owner 2026-12-07: not a row in the Hub).
+        smartRow.setVisibility(GONE);
         return tiles;
     }
 
@@ -769,44 +769,52 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
 
     /** A tile's tap: the bot's chat (the default), a post, an app (full screen, after the panel closed), a URL. */
     void openLink(HubWidget w) {
+        RelayConfig.log("RelayHub", "tap " + w.id + " link=" + (w.link != null ? w.link.kind : "chat"));
+        close(true);
+        openWidgetLink(host, hub.account, w, 200);
+    }
+
+    /**
+     * Opens what a Hub widget links to, {@code delayMs} after now (the panel's close first; the inline Hub: 0): an app
+     * full screen, a URL, a post, else the bot's chat.
+     */
+    static void openWidgetLink(final BaseFragment from, final int account, HubWidget w, long delayMs) {
         HubLink link = w.link;
         String kind = link != null ? link.kind : "chat";
-        RelayConfig.log("RelayHub", "tap " + w.id + " link=" + kind);
-        final BaseFragment from = host;
-        final int account = hub.account;
         switch (kind) {
             case "app": {
                 final String app = link.app;
                 final String path = link.path;
-                close(true);
-                AndroidUtilities.runOnUIThread(() -> org.telegram.relay.agent.RelayAppsLauncher.openApp(LaunchActivity.getSafeLastFragment() != null ? LaunchActivity.getSafeLastFragment() : from, app, path), 280);
+                AndroidUtilities.runOnUIThread(() -> org.telegram.relay.agent.RelayAppsLauncher.openApp(LaunchActivity.getSafeLastFragment() != null ? LaunchActivity.getSafeLastFragment() : from, app, path), delayMs > 0 ? delayMs + 80 : 0);
                 return;
             }
             case "url": {
-                close(true);
                 final String url = link.url;
                 AndroidUtilities.runOnUIThread(() -> {
                     if (LaunchActivity.instance != null) org.telegram.messenger.browser.Browser.openUrl(LaunchActivity.instance, url);
-                }, 200);
+                }, delayMs);
                 return;
             }
             case "post": {
-                close(true);
                 final String post = link.post;
                 AndroidUtilities.runOnUIThread(() -> {
                     org.telegram.relay.account.RelaySession s = org.telegram.relay.account.RelaySessionStore.get(account);
                     if (s != null && LaunchActivity.instance != null) org.telegram.relay.ui.RelayLinks.openFromMessage(LaunchActivity.instance, s.serverUrl + "/_redirect/pl/" + post);
-                }, 200);
+                }, delayMs);
                 return;
             }
             default:
-                close(true);
-                openChat(w.bot);
+                openWidgetChat(account, w.bot, delayMs);
         }
     }
 
     private void openChat(String bot) {
-        final long tl = RelayHub.botTlId(hub.account, bot);
+        openWidgetChat(hub.account, bot, 200);
+    }
+
+    /** The bot's chat, {@code delayMs} after now (not again when it is the screen already). */
+    static void openWidgetChat(int account, String bot, long delayMs) {
+        final long tl = RelayHub.botTlId(account, bot);
         if (tl == 0) return;
         AndroidUtilities.runOnUIThread(() -> {
             BaseFragment last = LaunchActivity.getSafeLastFragment();
@@ -815,7 +823,7 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
             Bundle args = new Bundle();
             args.putLong("user_id", tl);
             last.presentFragment(new ChatActivity(args));
-        }, 200);
+        }, delayMs);
     }
 
     // MARK: The tile menu (§5.3)
@@ -872,6 +880,10 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         note(o, "chat");
         o.add(R.drawable.msg_mute, LocaleController.formatString(R.string.RelayHubMute, w.botName()), () -> mute(w.bot, true));
         note(o, "mute");
+        if (hub.relevanceAccount() != null) {
+            o.addChecked(hub.store.layout().smart(), LocaleController.getString(R.string.RelayHubSmart), this::toggleSmart);
+            note(o, "smart");
+        }
         o.addGap();
         o.add(R.drawable.msg_delete, LocaleController.getString(R.string.RelayHubRemove), true, () -> remove(w.id));
         note(o, "remove");

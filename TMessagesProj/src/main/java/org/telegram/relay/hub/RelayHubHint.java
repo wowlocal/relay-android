@@ -59,7 +59,7 @@ public class RelayHubHint extends View implements RelayHub.Listener {
             avatars.add(r);
             drawables.add(new AvatarDrawable());
         }
-        setOnClickListener(v -> RelayHub.openPanel(fragment, "hint"));
+        setOnClickListener(v -> RelayHub.show(fragment, "hint"));
         setVisibility(GONE);
         labelPaint.setTextSize(dp(13));
         labelPaint.setTypeface(org.telegram.messenger.AndroidUtilities.bold());

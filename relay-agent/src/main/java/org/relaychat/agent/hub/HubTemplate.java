@@ -183,6 +183,38 @@ public final class HubTemplate {
                 new ArrayList<String>(), -1, null, false, null, new ArrayList<Row>());
     }
 
+    /**
+     * The one-line value of the Hub's compact card (the chat list's inline Hub, 2026-12-07: "Deploys · 3 green"): a
+     * stat's value and unit (its caption without a unit), a progress's current step and percent, a list's first row
+     * (label · value, "+N" for the rest); "" for a title-only widget.
+     */
+    public String compactLine() {
+        switch (kind) {
+            case STAT: {
+                String v = value != null ? value : "";
+                if (unit != null && !unit.isEmpty()) return (v + " " + unit).trim();
+                if (caption != null && !caption.isEmpty()) return (v + " " + caption).trim();
+                return v;
+            }
+            case PROGRESS: {
+                String step = current >= 0 && current < steps.size() ? steps.get(current) : null;
+                String pct = percent != null ? format(Math.round(percent)) + "%" : null;
+                if (step != null && pct != null) return step + " · " + pct;
+                if (step != null) return step;
+                if (pct != null) return pct;
+                return eta != null ? eta : "";
+            }
+            case LIST: {
+                if (rows.isEmpty()) return "";
+                Row r = rows.get(0);
+                String line = r.value != null && !r.value.isEmpty() ? r.label + " · " + r.value : r.label;
+                return rows.size() > 1 ? line + " +" + (rows.size() - 1) : line;
+            }
+            default:
+                return "";
+        }
+    }
+
     /** The model of a widget's tile. */
     public static HubTemplate of(HubWidget w) {
         String widgetTitle = w.title != null ? w.title : "";

@@ -11864,6 +11864,7 @@
     <string name="RelayHubHiddenForNow">%1$d hidden for now</string>
     <string name="RelayHubSmartOn">Smart Hub: On</string>
     <string name="RelayHubSmartOff">Smart Hub: Off</string>
+    <string name="RelayHubSmart">Smart Hub</string>
     <string name="RelayHubShowNow">Show Now</string>
     <string name="RelayHubAlwaysShow">Always Show</string>
     <string name="RelayHubStopAlwaysShowing">Stop Always Showing</string>

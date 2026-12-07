@@ -29,6 +29,21 @@ public class HubTemplateTest {
         return HubTemplate.of(widget(template, fields));
     }
 
+    // MARK: the inline Hub's compact card
+
+    @Test
+    public void compactLines() {
+        assertEquals("3 green", of("stat", "{\"value\":3,\"unit\":\"green\"}").compactLine());
+        assertEquals("€1240 left", of("stat", "{\"value\":\"€1240\",\"caption\":\"left\"}").compactLine());
+        assertEquals("1.5 L", of("stat", "{\"value\":1.5,\"unit\":\"L\",\"caption\":\"today\"}").compactLine());
+        assertEquals("Review · 50%", of("progress", "{\"steps\":[\"Build\",\"Review\",\"Ship\"],\"current\":1}").compactLine());
+        assertEquals("80%", of("progress", "{\"percent\":80}").compactLine());
+        assertEquals("Staging · green +2", of("list", "{\"rows\":[{\"label\":\"Staging\",\"value\":\"green\"},{\"label\":\"TestFlight\"},"
+                + "{\"label\":\"Prod\"}]}").compactLine());
+        assertEquals("Milk", of("list", "{\"rows\":[{\"label\":\"Milk\"}]}").compactLine());
+        assertEquals("", of(null, null).compactLine());
+    }
+
     // MARK: stat
 
     @Test

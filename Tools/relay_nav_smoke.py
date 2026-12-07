@@ -416,77 +416,7 @@ def main(argv=None):
                 check.ok("the person's Hub has it (hub_changed → pull)", wid in (hub.get("widgets") or []) and hub.get("enabled"), json.dumps(hub)[:300])
                 hint = wait_for(lambda: (lambda h: h if h.get("visible") and h.get("unseen") else None)(nav.state().get("hint") or {}), 10) or (nav.state().get("hint") or {})
                 check.ok("the chat list's hint shows the bot (and the dot)", hint.get("visible") and hint.get("unseen"), json.dumps(hint))
-                w, h = nav.screen()
-                nav.remote("tab", name="chats")
-                time.sleep(0.8)
-                nav.swipe(w // 2, int(h * 0.30), int(h * 0.75), 900)
-                time.sleep(1.5)
-                hs = nav.hub()
-                panel = hs.get("panel") or {}
-                ids = [t.get("id") for t in panel.get("tiles") or []]
-                check.ok("a real pull on the chat list opens the panel with the tile", panel.get("open") and wid in ids, json.dumps(panel)[:400])
-                nav.shot("07-hub", "The Hub after a pull: the stat tile", "hub")
-                rev0 = next((t.get("dataRev") for t in panel.get("tiles") or [] if t.get("id") == wid), 0)
-                r = bot.run("update", "--slug", slug_a, "--fields", json.dumps({"value": 43}))
-                check.ok("the bot updates its data", r.get("ok"), json.dumps(r)[:200])
-                tile = wait_for(lambda: next((t for t in (nav.hub().get("panel") or {}).get("tiles") or [] if t.get("id") == wid and t.get("dataRev", 0) > rev0), None), 15) or {}
-                check.ok("the tile follows the update (inline data)", "43" in tile.get("description", ""), json.dumps(tile)[:300])
-                r = bot.run("post", "--slug", slug_b, "--title", "Deploy", "--template", "progress",
-                            "--fields", json.dumps({"title": "Deploy", "steps": ["Build", "Test", "Ship"], "current": 1, "eta": "5 min"}))
-                wid_b = r.get("id") or (r.get("widget") or {}).get("id") or ""
-                order = wait_for(lambda: (lambda ids: ids if wid_b in ids else None)([t.get("id") for t in (nav.hub().get("panel") or {}).get("tiles") or []]), 15) or []
-                check.ok("a new widget goes on top", order[:1] == [wid_b], str(order))
-                nav.shot("08-hub-new", "The Hub: the new progress widget on top", "hub")
-                hs = nav.hub("hub-move", id=wid)
-                order = [t.get("id") for t in (hs.get("panel") or {}).get("tiles") or []]
-                check.ok("Move to Top", order[:1] == [wid], str(order))
-                hs = nav.hub("hub-size", id=wid, size="m")
-                size = next((t.get("size") for t in (hs.get("panel") or {}).get("tiles") or [] if t.get("id") == wid), "")
-                check.ok("Size ▸ Wide", size == "m", size)
-                tile = next((t for t in (hs.get("panel") or {}).get("tiles") or [] if t.get("id") == wid_b), None)
-                if tile and tile.get("rect"):
-                    nav.hold(tile["rect"])
-                    time.sleep(1.2)
-                menu = (nav.hub().get("panel") or {}).get("menu") or {}
-                kinds = [m.get("kind") for m in menu.get("rows") or []]
-                check.ok("a real touch and hold: the tile menu", menu.get("shown") and {"move", "chat", "remove", "mute"} <= set(kinds), json.dumps(menu)[:300])
-                nav.shot("09-hub-menu", "The tile menu: Move to Top, Open Chat, Remove, Mute", "hub")
-                row = next((m for m in menu.get("rows") or [] if m.get("kind") == "remove" and (m.get("rect") or {}).get("w")), None)
-                if row:
-                    nav.tap(row["rect"])
-                else:
-                    nav.remote("hub-menu-tap", kind="remove")
-                time.sleep(2.0)
-                listed = bot.run("list")
-                slugs = [x.get("slug") for x in listed.get("widgets") or []]
-                check.ok("Remove (a real tap): the bot's list no longer has it", slug_b not in slugs, json.dumps(listed)[:300])
-                nav.remote("hub-menu", id=wid)
-                menu = (nav.hub().get("panel") or {}).get("menu") or {}
-                row = next((m for m in menu.get("rows") or [] if m.get("kind") == "mute" and (m.get("rect") or {}).get("w")), None)
-                if row:
-                    nav.tap(row["rect"])
-                else:
-                    nav.remote("hub-menu-tap", kind="mute")
-                time.sleep(2.0)
-                panel = (nav.hub().get("panel") or {})
-                check.ok("Mute: the bot's widgets go, the footer offers Unmute", panel.get("footer") and wid not in [t.get("id") for t in panel.get("tiles") or []], json.dumps(panel)[:300])
-                listed = bot.run("list")
-                check.ok("the bot sees muted: true", listed.get("muted") is True, json.dumps(listed)[:200])
-                nav.shot("10-hub-muted", "Muted: the footer \"… muted · Unmute\"", "hub")
-                if (panel.get("footerRect") or {}).get("w"):
-                    nav.tap(panel["footerRect"])
-                else:
-                    nav.remote("hub-unmute")
-                panel = wait_for(lambda: (lambda p: p if wid in [t.get("id") for t in p.get("tiles") or []] else None)(nav.hub().get("panel") or {}), 15) or {}
-                check.ok("Unmute (a real tap on the footer) brings the widget back", wid in [t.get("id") for t in panel.get("tiles") or []], json.dumps(panel)[:300])
-                # Move to Top pinned it (the Smart Hub): the pin goes with the widget, nothing is left for the person.
-                nav.remote("hub-person", id=wid, **{"do": "unpin"})
-                r = bot.run("remove", "--slug", slug_a)
-                gone = wait_for(lambda: (lambda h: h if wid not in (h.get("widgets") or []) else None)(nav.state().get("hub") or {}), 15)
-                check.ok("the bot removes its widget: gone from the Hub", bool(gone) and r.get("ok"), json.dumps(r)[:200])
-                nav.back()
-                time.sleep(1.0)
-                check.ok("Back closes the panel", (nav.state().get("hub") or {}).get("panel") == "closed")
+                run_hub_inline(nav, check, bot, wid, slug_a, slug_b, wait_for)
 
         # MARK: 7. The Apps drawer (docs relay-apps-drawer.md; phones).
         if "7" not in skip:
@@ -670,6 +600,88 @@ def run_drawer(nav, check, btn, seed=(0, "", "", "")):
     nav.remote("hub-close")
     time.sleep(0.6)
     nav.home()
+
+def ui_text_rect(nav, text):
+    """The bounds of the first on-screen node with exactly this text (uiautomator), as a rect; None when none."""
+    import re
+    nav.d.shell("uiautomator dump /sdcard/relay-ui.xml", check=False)
+    raw = nav.d.shell("cat /sdcard/relay-ui.xml", check=False)
+    raw = raw.decode(errors="replace") if isinstance(raw, bytes) else raw
+    m = re.search(r'text="%s"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"' % re.escape(text), raw)
+    if not m:
+        return None
+    x1, y1, x2, y2 = map(int, m.groups())
+    return {"x": x1, "y": y1, "w": x2 - x1, "h": y2 - y1, "cx": (x1 + x2) // 2, "cy": (y1 + y2) // 2}
+
+
+def run_hub_inline(nav, check, bot, wid, slug_a, slug_b, wait_for):
+    """The inline Hub (owner 2026-12-07, mock option 6): a real pull on the chat list reveals it above the search field
+    and the tabs, as part of the list's scroll (no panel over the list); compact cards; it snaps open and closed; a
+    card's real hold shows its menu (Remove, Mute…); an empty Hub leaves the stock pull."""
+    def inline(op="hub-inline-state", **kw):
+        return (nav.remote(op, **kw).get("extra") or {}).get("inline") or {}
+    w, h = nav.screen()
+    nav.remote("tab", name="chats")
+    time.sleep(0.8)
+    st = wait_for(lambda: (lambda i: i if (i.get("mode") or {}).get("on") else None)(inline()), 15) or inline()
+    check.ok("the Hub is inline on the chat list (its mode is on, hidden until a pull)", (st.get("mode") or {}).get("on") and (st.get("mode") or {}).get("revealed", 1) <= 0.05,
+             json.dumps({k: st.get(k) for k in ("installed", "mode", "cards", "heightDp")}))
+    nav.shot("07a-hub-hidden", "The chat list with the inline Hub hidden", "hub")
+    nav.swipe(w // 2, int(h * 0.35), int(h * 0.75), 900)
+    time.sleep(1.5)
+    st = inline()
+    ids = [c.get("id") for c in st.get("cardList") or []]
+    check.ok("a real pull reveals the Hub inline (snapped open) with the card", (st.get("mode") or {}).get("revealed", 0) >= 0.95 and wid in ids,
+             json.dumps({k: st.get(k) for k in ("mode", "cards", "cardList")})[:500])
+    check.ok("no panel over the list", (nav.hub().get("panel") or {}).get("open") is not True)
+    nav.shot("07-hub", "The Hub revealed inline: the stat card", "hub")
+    r = bot.run("update", "--slug", slug_a, "--fields", json.dumps({"value": 43}))
+    check.ok("the bot updates its data", r.get("ok"), json.dumps(r)[:200])
+    card = wait_for(lambda: next((c for c in inline().get("cardList") or [] if c.get("id") == wid and "43" in (c.get("line") or "")), None), 15) or {}
+    check.ok("the card follows the update (one line of value)", "43" in card.get("line", ""), json.dumps(card)[:300])
+    r = bot.run("post", "--slug", slug_b, "--title", "Deploy", "--template", "progress",
+                "--fields", json.dumps({"title": "Deploy", "steps": ["Build", "Test", "Ship"], "current": 1, "eta": "5 min"}))
+    wid_b = r.get("id") or (r.get("widget") or {}).get("id") or ""
+    st = wait_for(lambda: (lambda i: i if wid_b in [c.get("id") for c in i.get("cardList") or []] else None)(inline()), 15) or inline()
+    cards = st.get("cardList") or []
+    two = [c for c in cards if c.get("id") in (wid, wid_b)]
+    check.ok("two cards side by side (a two-column grid)", len(two) == 2 and abs(two[0]["rect"]["y"] - two[1]["rect"]["y"]) <= 2 and two[0]["rect"]["x"] != two[1]["rect"]["x"],
+             json.dumps(cards)[:500])
+    nav.shot("08-hub-new", "The inline Hub: two compact cards", "hub")
+    # A real hold on a card: its menu (Remove, Mute <bot>, Open Chat).
+    cb = next((c for c in cards if c.get("id") == wid_b), None)
+    if cb:
+        nav.hold(cb["rect"])
+        time.sleep(1.2)
+    rm = ui_text_rect(nav, "Remove")
+    check.ok("a real touch and hold on a card: its menu with Remove", rm is not None, str(rm))
+    nav.shot("09-hub-menu", "A card's menu: Always Show / Move to Top, Open Chat, Mute, Smart Hub, Remove", "hub")
+    if rm:
+        nav.tap(rm)
+        time.sleep(2.0)
+    listed = bot.run("list")
+    slugs = [x.get("slug") for x in listed.get("widgets") or []]
+    check.ok("Remove (a real tap): the bot's list no longer has it", slug_b not in slugs, json.dumps(listed)[:300])
+    # A real swipe up hides it again (the list's own scroll; it snaps closed).
+    nav.swipe(w // 2, int(h * 0.75), int(h * 0.45), 500)
+    time.sleep(1.5)
+    st = inline()
+    check.ok("a real swipe up hides the Hub (snapped closed)", (st.get("mode") or {}).get("revealed", 1) <= 0.05, json.dumps(st.get("mode")))
+    nav.remote("hub-person", id=wid, **{"do": "unpin"})
+    r = bot.run("remove", "--slug", slug_a)
+    gone = wait_for(lambda: (lambda i: i if wid not in [c.get("id") for c in i.get("cardList") or []] else None)(inline()), 15) or inline()
+    check.ok("the bot removes its widget: its card goes", wid not in [c.get("id") for c in gone.get("cardList") or []] and r.get("ok"), json.dumps(gone.get("cardList"))[:300])
+    others = [x for x in (nav.state().get("hub") or {}).get("widgets") or [] if x != wid]
+    if not others:
+        st = wait_for(lambda: (lambda i: i if not (i.get("mode") or {}).get("on") else None)(inline()), 15) or inline()
+        check.ok("an empty Hub: no inline header (the stock pull)", not (st.get("mode") or {}).get("on"), json.dumps(st.get("mode")))
+        nav.swipe(w // 2, int(h * 0.35), int(h * 0.75), 900)
+        time.sleep(1.2)
+        check.ok("a pull on an empty Hub opens nothing", (nav.hub().get("panel") or {}).get("open") is not True and not (inline().get("mode") or {}).get("on"))
+    else:
+        print("  (the Hub keeps %d other widget(s): the empty-Hub checks are skipped)" % len(others))
+    nav.home()
+
 
 def drawer_sizes(check, d, tab, where):
     """Every widget tile in the drawer is its size's glass, the Apps tab's own for the same widget (±2 px), and its

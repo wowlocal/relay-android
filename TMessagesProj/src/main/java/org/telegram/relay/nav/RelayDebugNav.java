@@ -467,12 +467,45 @@ public final class RelayDebugNav {
                 hub.store.refresh("debug unmute");
                 break;
             }
+            case "hub-inline-state":
+                break;
+            case "hub-inline-open":
+            case "hub-inline-close": {
+                final boolean open = "hub-inline-open".equals(op);
+                ok = main(() -> {
+                    MainTabsActivity tabs = mainTabs();
+                    DialogsActivity d = tabs != null ? tabs.getDialogsActivity() : null;
+                    return d != null && d.relayHubReveal(open);
+                });
+                Thread.sleep(700);
+                break;
+            }
+            case "hub-inline-menu": {
+                // A card's long press (id=): its menu
+                ok = main(() -> {
+                    MainTabsActivity tabs = mainTabs();
+                    DialogsActivity d = tabs != null ? tabs.getDialogsActivity() : null;
+                    org.telegram.relay.hub.RelayHubInline in = d != null ? d.relayHubInline() : null;
+                    return in != null && in.debugLongPress(id);
+                });
+                Thread.sleep(500);
+                break;
+            }
             default:
                 out.addProperty("error", "unknown op " + op);
                 return false;
         }
         Thread.sleep(150);
         extra.add("hub", main(hub::debugState));
+        extra.add("inline", main(() -> {
+            MainTabsActivity tabs = mainTabs();
+            DialogsActivity d = tabs != null ? tabs.getDialogsActivity() : null;
+            org.telegram.relay.hub.RelayHubInline in = d != null ? d.relayHubInline() : null;
+            JsonObject o = in != null ? in.debugState() : new JsonObject();
+            o.addProperty("installed", in != null);
+            if (d != null) o.add("mode", d.relayHubModeForDebug());
+            return o;
+        }));
         extra.add("hint", main(() -> hintState()));
         return ok;
     }

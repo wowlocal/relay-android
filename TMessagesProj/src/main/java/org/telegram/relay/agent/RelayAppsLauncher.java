@@ -144,7 +144,7 @@ public final class RelayAppsLauncher {
         }
         if (any) o.addGap();
         if (org.telegram.relay.hub.RelayHub.reachable(fragment.getCurrentAccount())) {
-            o.add(R.drawable.relay_hub_stack, LocaleController.getString(R.string.RelayLauncherHub), () -> org.telegram.relay.hub.RelayHub.openPanel(fragment, "launcher"));
+            o.add(R.drawable.relay_hub_stack, LocaleController.getString(R.string.RelayLauncherHub), () -> org.telegram.relay.hub.RelayHub.show(fragment, "launcher"));
             noteLast(o, "hub", LocaleController.getString(R.string.RelayLauncherHub), null, null);
         }
         o.add(R.drawable.relay_tab_apps, LocaleController.getString(R.string.RelayLauncherAllApps), () -> showAllApps(fragment));

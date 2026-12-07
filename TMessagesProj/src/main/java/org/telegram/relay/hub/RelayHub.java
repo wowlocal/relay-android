@@ -382,7 +382,21 @@ public final class RelayHub {
         return v instanceof FrameLayout ? (FrameLayout) v : null;
     }
 
-    /** Opens the Hub panel over the current root screen (the launcher's Hub row, the hint's tap, the debug remote). */
+    /**
+     * Shows the Hub (the launcher's Hub row, the hint's tap): on the main chat list, the inline Hub revealed (the list
+     * scrolls to it, owner 2026-12-07); elsewhere the panel over the current root screen. True when shown.
+     */
+    public static boolean show(BaseFragment host, String source) {
+        org.telegram.ui.DialogsActivity chats = host instanceof org.telegram.ui.DialogsActivity ? (org.telegram.ui.DialogsActivity) host
+                : host instanceof MainTabsActivity ? ((MainTabsActivity) host).getDialogsActivity() : null;
+        if (chats != null && chats.relayHubReveal(true)) {
+            org.telegram.relay.RelayConfig.log(TAG, "inline reveal (" + source + ")");
+            return true;
+        }
+        return openPanel(host, source) != null;
+    }
+
+    /** Opens the Hub panel over the current root screen (the debug remote; {@link #show} for the person's ways in). */
     public static RelayHubPanel openPanel(BaseFragment host, String source) {
         FrameLayout container = containerFor(host);
         RelayHub hub = host != null ? of(host.getCurrentAccount()) : null;
