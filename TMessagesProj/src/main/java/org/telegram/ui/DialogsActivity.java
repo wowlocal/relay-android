@@ -1547,6 +1547,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                                     updateCounters(false);
                                     viewPages[0].dialogsAdapter.resume();
                                     viewPages[1].dialogsAdapter.pause();
+                                    relayHubPageChanged(); // Relay: the swiped-to page is current now
                                 }
                                 viewPages[1].setVisibility(View.GONE);
                                 showScrollbars(true);
@@ -1629,6 +1630,16 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
     private void updateStoriesViewAlpha(float alpha) {
         final float factorSearch = Utilities.clamp(searchAnimationProgress * 2, 1f, 0f);
+        if (relayHubInline != null && !relayHubRecheckPosted && !searchIsShowed && storiesVisibilityAnimator == null
+                && relayHubMode != relayHubWanted()) {
+            // A safety net (the page swaps call relayHubPageChanged): the page or the Hub changed by a path that did not
+            // say so; re-decide after this frame. A few field reads when they match.
+            relayHubRecheckPosted = true;
+            AndroidUtilities.runOnUIThread(() -> {
+                relayHubRecheckPosted = false;
+                relayHubChanged();
+            });
+        }
         if (relayHubInline != null) {
             boolean show = org.relaychat.agent.hub.HubInlineRules.shown(relayHubMode, hasStories, searchIsShowed, searchAnimationProgress, isInPreviewMode());
             if ((relayHubInline.getVisibility() == View.VISIBLE) != show) relayHubInline.setVisibility(show ? View.VISIBLE : View.GONE);
@@ -2793,8 +2804,13 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     /** The Hub leaves (its height kept until the hide animation ends); a change that came while one could not apply. */
-    private boolean relayHubExiting, relayHubPending;
+    private boolean relayHubExiting, relayHubPending, relayHubRecheckPosted;
     private int relayHubLastHeightDp;
+
+    /** The current folder page changed (a tab tapped or swiped): the Hub only on the main list. */
+    private void relayHubPageChanged() {
+        if (relayHubInline != null) AndroidUtilities.runOnUIThread(this::relayHubChanged);
+    }
 
     /** A Hub change waited (search, selection or an animation): applied now. */
     private void relayHubFlushPending() {
@@ -3747,6 +3763,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         checkListLoad(viewPages[0]);
                         viewPages[0].dialogsAdapter.resume();
                         viewPages[1].dialogsAdapter.pause();
+                        relayHubPageChanged(); // Relay: the tapped tab's page is current now
                     }
                 }
 
