@@ -13,8 +13,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
-X5="/Volumes/X5/relay-android"
-[[ -d "$X5" ]] && export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$X5/gradle-home}"
+RB="$HOME/relay-builds/relay-android"   # the old X5 disk is retired
+[[ -d "$RB/gradle-home" ]] && export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$RB/gradle-home}"
 BUILD_ROOT="${RELAY_BUILD_ROOT:-$(sed -n 's/^relay\.buildRoot=//p' "$ROOT/local.properties" 2>/dev/null | tail -1 | tr -d '[:space:]')}"
 JVM_ONLY=0
 [[ "${1:-}" == "--jvm" ]] && JVM_ONLY=1
