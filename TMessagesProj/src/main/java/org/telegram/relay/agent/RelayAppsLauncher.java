@@ -159,7 +159,9 @@ public final class RelayAppsLauncher {
         // From the composer: the chat's scroll-to-bottom button stays lit beside the menu (A-N10): hidden while it is up.
         final View side = fragment instanceof org.telegram.ui.ChatActivity ? ((org.telegram.ui.ChatActivity) fragment).relaySideControls() : null;
         if (side != null) side.animate().alpha(0f).setDuration(120).start();
+        final Runnable release = holdRenders(apps, o);
         o.setOnDismiss(() -> {
+            release.run();
             if (fab != null) fab.animate().alpha(1f).setDuration(160).start();
             if (side != null) side.animate().alpha(1f).setDuration(160).start();
             if (shown == o) {
@@ -168,6 +170,7 @@ public final class RelayAppsLauncher {
             }
         });
         o.show();
+        if (!o.isShown()) release.run();
     }
 
     /** Row heights (dp) for the no-scroll budget: an app row with its subtitle, a plain row, a gap. */
@@ -248,7 +251,9 @@ public final class RelayAppsLauncher {
         // The chat's scroll-to-bottom button stays lit beside the menu (A-N10): hidden while it is up.
         final View side = chat.relaySideControls();
         if (side != null) side.animate().alpha(0f).setDuration(120).start();
+        final Runnable release = holdRenders(apps, o);
         o.setOnDismiss(() -> {
+            release.run();
             if (side != null) side.animate().alpha(1f).setDuration(160).start();
             if (shown == o) {
                 shown = null;
@@ -256,6 +261,7 @@ public final class RelayAppsLauncher {
             }
         });
         o.show();
+        if (!o.isShown()) release.run();
     }
 
     /** The bot menu's app rows at most (iOS: 5 apps + All Apps). */
@@ -300,6 +306,23 @@ public final class RelayAppsLauncher {
             for (File f : files) decodePeek(f);
             AndroidUtilities.runOnUIThread(then);
         });
+    }
+
+    /**
+     * No widget picture renders while the menu opens, is up and closes (Fable, light: a picture refresh drew a page on the
+     * main thread as the menu opened, and the dim jumped on in two frames): as a card, the drawer and a morph, renders
+     * resume 300 ms after it is dismissed. The returned release runs once.
+     */
+    private static Runnable holdRenders(final RelayApps apps, ItemOptions o) {
+        if (apps == null) return () -> {};
+        final String source = "launcher@" + System.identityHashCode(o);
+        apps.widgets.holdRenders(source, true);
+        final boolean[] released = {false};
+        return () -> {
+            if (released[0]) return;
+            released[0] = true;
+            apps.widgets.holdRenders(source, false);
+        };
     }
 
     private static void style(ItemOptions o, BaseFragment fragment, boolean fromBar) {
