@@ -26,15 +26,11 @@ import org.relaychat.agent.hub.HubLayout;
 import org.relaychat.agent.hub.HubTemplate;
 import org.relaychat.agent.hub.HubWidget;
 import org.telegram.messenger.AndroidUtilities;
-import org.telegram.messenger.ImageReceiver;
 import org.telegram.messenger.LocaleController;
-import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
 import org.telegram.relay.RelayConfig;
-import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
-import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.ItemOptions;
 
 import java.util.ArrayList;
@@ -43,9 +39,11 @@ import java.util.List;
 /**
  * The Hub inline in the chat list (owner 2026-12-07, the chosen mock, option 6 "Pull-down hub"): a header above the
  * search field and the folder tabs, revealed by pulling the list down and part of the list's own scroll (the chat
- * list's stories header mechanics: it tracks the finger 1:1 and snaps open or closed), never an overlay. Compact
- * two-column cards (the bot's avatar, the widget's title, one line of value: {@link HubTemplate#compactLine()}), rows
- * only as tall as they need; an odd last card spans the width. Long press: Always Show / Move to Top, Open Chat,
+ * list's stories header mechanics: it tracks the finger 1:1 and snaps open or closed), never an overlay. Compact cards
+ * (an optional visual, the widget's title, one line of value: {@link HubTemplate#compactLine()}), two per row; a card
+ * whose headline does not fit half a row takes the row (option B, {@link org.relaychat.agent.hub.HubCardFit}); half
+ * cards pair in order, a full card that comes while a half card waits goes after that pair, and a half card with no
+ * half card after it takes its row alone ({@link org.relaychat.agent.hub.HubCardGrid}). Long press: Always Show / Move to Top, Open Chat,
  * Mute, Smart Hub, Remove. Empty: no cards, and the host keeps the stock pull ({@link #hasCards()}). Main thread.
  */
 @SuppressLint("ViewConstructor")
@@ -107,14 +105,37 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
     /** The header's height in dp (0 when empty): the host's stories height while the Hub is inline. */
     public int heightDp() {
         if (!hasCards()) return 0;
-        int rows = rows();
+        int rows = org.relaychat.agent.hub.HubCardGrid.rowCount(spans(gridWidth()));
         int h = TOP_DP + (rows > 0 ? rows * CARD_DP + (rows - 1) * GAP_DP : 0) + BOTTOM_DP;
         if (footer.getVisibility() == VISIBLE) h += FOOTER_DP - (rows > 0 ? BOTTOM_DP / 2 : 0);
         return h;
     }
 
+    /** The grid's width in px: the view's (last measured) width, else the screen's, less the sides. */
+    private int gridWidth() {
+        int w = measuredWidth > 0 ? measuredWidth : AndroidUtilities.displaySize.x;
+        return Math.max(0, w - dp(SIDE_DP) * 2);
+    }
+
+    private int measuredWidth;
+
+    /** Each card's span in a grid {@code gridPx} wide (the fit runs on dp: px / density). */
+    private List<String> spans(int gridPx) {
+        double gridDp = gridPx / AndroidUtilities.density;
+        List<String> out = new ArrayList<>();
+        for (Card c : cards) out.add(c.spanFor(gridDp));
+        return out;
+    }
+
+    /** The cards' frames in px (and each card told whether it has the row). */
+    private int[][] frames(int gridPx) {
+        int[][] f = org.relaychat.agent.hub.HubCardGrid.frames(spans(gridPx), gridPx, dp(CARD_DP), dp(GAP_DP));
+        for (int i = 0; i < f.length; i++) cards.get(i).painter.span = f[i][2] >= gridPx - 1 ? org.relaychat.agent.hub.HubCardGrid.FULL : org.relaychat.agent.hub.HubCardGrid.HALF;
+        return f;
+    }
+
     private int rows() {
-        return (cards.size() + 1) / 2;
+        return org.relaychat.agent.hub.HubCardGrid.rowCount(spans(gridWidth()));
     }
 
     /** The part under the action bar (px from the top) is not drawn: the header scrolls up behind it. */
@@ -281,19 +302,27 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         int width = MeasureSpec.getSize(widthMeasureSpec);
+        boolean widthChanged = width > 0 && width != measuredWidth;
+        if (width > 0) measuredWidth = width;
         int inner = width - dp(SIDE_DP) * 2;
-        int[][] f = org.relaychat.agent.hub.HubCardGrid.frames(cards.size(), inner, dp(CARD_DP), dp(GAP_DP));
+        int[][] f = frames(inner);
         for (int i = 0; i < cards.size(); i++) {
             cards.get(i).measure(MeasureSpec.makeMeasureSpec(f[i][2], MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(f[i][3], MeasureSpec.EXACTLY));
         }
         footer.measure(MeasureSpec.makeMeasureSpec(inner, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(FOOTER_DP), MeasureSpec.EXACTLY));
-        setMeasuredDimension(width, dp(heightDp()));
+        int h = heightDp();
+        setMeasuredDimension(width, dp(h));
+        if (widthChanged && h != lastHeightDp) {
+            // The spans follow the width (a rotation, the first real measure): the host's inset follows the height.
+            lastHeightDp = h;
+            if (onChanged != null) post(onChanged);
+        }
     }
 
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         int inner = getWidth() - dp(SIDE_DP) * 2;
-        int[][] f = org.relaychat.agent.hub.HubCardGrid.frames(cards.size(), inner, dp(CARD_DP), dp(GAP_DP));
+        int[][] f = frames(inner);
         for (int i = 0; i < cards.size(); i++) {
             int x = dp(SIDE_DP) + f[i][0], y = dp(TOP_DP) + f[i][1];
             Card c = cards.get(i);
@@ -431,8 +460,8 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
 
     /** One widget: the Hub's one card ({@link RelayHubCardPainter}). */
     final class Card extends View {
-        private final ImageReceiver avatar = new ImageReceiver(this);
-        private final RelayHubCardPainter painter = new RelayHubCardPainter();
+        final RelayHubCardPainter painter = new RelayHubCardPainter();
+        private String fitSpan = org.relaychat.agent.hub.HubCardGrid.HALF;
         HubWidget widget;
         String title = "", line = "";
 
@@ -449,28 +478,21 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
 
         void bind(HubWidget w) {
             widget = w;
-            painter.bind(account, w, avatar);
+            painter.bind(w);
             title = painter.title;
             line = painter.line;
             setContentDescription(painter.description(w));
             invalidate();
         }
 
-        @Override
-        protected void onAttachedToWindow() {
-            super.onAttachedToWindow();
-            avatar.onAttachedToWindow();
-        }
-
-        @Override
-        protected void onDetachedFromWindow() {
-            super.onDetachedFromWindow();
-            avatar.onDetachedFromWindow();
+        String spanFor(double gridDp) {
+            fitSpan = painter.span(gridDp);
+            return fitSpan;
         }
 
         @Override
         protected void onDraw(@NonNull Canvas canvas) {
-            painter.draw(canvas, avatar, getWidth(), getHeight());
+            painter.draw(canvas, getWidth(), getHeight());
         }
 
         private void tapped() {
@@ -514,7 +536,8 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
         HubComposer.Entry entry = null;
         HubComposer.Plan plan = smart ? hub.plan() : null;
         if (plan != null) for (HubComposer.Entry e : plan.tiles) if (e.widget.id.equals(w.id)) entry = e;
-        String name = title + " · " + w.botName();
+        // The card names no bot (owner 2026-12-07): its menu does.
+        String name = title + "\nfrom " + w.botName();
         if (entry != null && entry.reason != null && !entry.reason.isEmpty()) {
             name += "\n" + LocaleController.formatString(R.string.RelayHubShownBecause, entry.reason);
         }
@@ -631,6 +654,7 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
         o.addProperty("cards", cards.size());
         o.addProperty("expanded", expanded);
         o.addProperty("heightDp", heightDp());
+        o.addProperty("gridDp", gridWidth() / AndroidUtilities.density);
         o.addProperty("shown", getVisibility() == VISIBLE && isAttachedToWindow());
         o.addProperty("clipTop", clipTop);
         o.addProperty("footer", footer.getVisibility() == VISIBLE ? footer.getText().toString() : "");
@@ -656,6 +680,10 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
             j.addProperty("id", c.widget.id);
             j.addProperty("title", c.title);
             j.addProperty("line", c.line);
+            j.addProperty("span", c.fitSpan);
+            j.addProperty("layout", c.painter.span);
+            j.addProperty("visual", c.painter.visualKind());
+            j.addProperty("widthDp", Math.round(c.getWidth() / AndroidUtilities.density));
             int[] cl = new int[2];
             c.getLocationOnScreen(cl);
             JsonObject r = new JsonObject();

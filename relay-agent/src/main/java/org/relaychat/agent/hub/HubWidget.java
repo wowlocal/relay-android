@@ -15,7 +15,7 @@ import java.util.List;
  * A Hub widget as the person's {@code GET v1/hub} lists it ({@code hubView} in {@code server/hub.go}; docs
  * relay-nav-activity-hub.md §5.2): {@code {id: "<bot>.<slug>", bot, bot_username?, bot_display_name?, channel_id,
  * slug, title, size, sizes, link, data, data_rev, html_rev, created_at, updated_at, template?, fields?, stale_after?,
- * expires_at?, relevance?, muted?}}. The list never carries html. Immutable: {@link #withData} and {@link #withMuted}
+ * expires_at?, relevance?, muted?, visual?}}. The list never carries html. Immutable: {@link #withData} and {@link #withMuted}
  * make the copies an event needs. {@link #toJson} writes the same shape, so a saved list parses like the server's.
  */
 public final class HubWidget {
@@ -56,11 +56,16 @@ public final class HubWidget {
     public final JsonElement relevance;
     /** The person muted the widget's bot (the list still carries the widget, flagged). */
     public final boolean muted;
+    /**
+     * The card's optional visual ({@code {icon}} or {@code {chart}}, plugin 0.16.4 {@code hub_visual}; {@link
+     * HubCardVisual}), or null. Do not change it.
+     */
+    public final JsonObject visual;
 
     private HubWidget(String id, String bot, String botUsername, String botDisplayName, String channelId, String slug,
                       String title, String size, String template, List<String> sizes, HubLink link, JsonObject fields,
                       JsonElement data, int dataRev, int htmlRev, int staleAfter, long expiresAt, long createdAt,
-                      long updatedAt, JsonElement relevance, boolean muted) {
+                      long updatedAt, JsonElement relevance, boolean muted, JsonObject visual) {
         this.id = id;
         this.bot = bot;
         this.botUsername = botUsername;
@@ -82,6 +87,7 @@ public final class HubWidget {
         this.updatedAt = updatedAt;
         this.relevance = relevance;
         this.muted = muted;
+        this.visual = visual;
     }
 
     /** One widget of the list; null when it has no id, bot or slug. Values of the wrong type read as absent. */
@@ -118,6 +124,8 @@ public final class HubWidget {
         JsonElement data = d != null ? d.deepCopy() : JsonNull.INSTANCE;
         JsonElement r = o.get("relevance");
         JsonElement relevance = r != null && !r.isJsonNull() ? r.deepCopy() : null;
+        JsonElement vis = o.get("visual");
+        JsonObject visual = vis != null && vis.isJsonObject() ? vis.getAsJsonObject().deepCopy() : null;
         String channel = Util.str(o, "channel_id");
         String title = Util.str(o, "title");
         return new HubWidget(id, bot, nonEmpty(Util.str(o, "bot_username")), nonEmpty(Util.str(o, "bot_display_name")),
@@ -125,7 +133,7 @@ public final class HubWidget {
                 Collections.unmodifiableList(sizes), HubLink.fromJson(o.get("link")), fields, data,
                 (int) Util.num(o, "data_rev", 0), (int) Util.num(o, "html_rev", 0),
                 (int) Math.max(0, Util.num(o, "stale_after", 0)), Math.max(0, Util.num(o, "expires_at", 0)),
-                Util.num(o, "created_at", 0), Util.num(o, "updated_at", 0), relevance, Util.bool(o, "muted", false));
+                Util.num(o, "created_at", 0), Util.num(o, "updated_at", 0), relevance, Util.bool(o, "muted", false), visual);
     }
 
     /** {@code {widgets: [...]}}'s array; entries that are not widgets are left out. */
@@ -166,6 +174,7 @@ public final class HubWidget {
         if (expiresAt > 0) o.addProperty("expires_at", expiresAt);
         if (relevance != null) o.add("relevance", relevance.deepCopy());
         if (muted) o.addProperty("muted", true);
+        if (visual != null) o.add("visual", visual.deepCopy());
         return o;
     }
 
@@ -186,7 +195,7 @@ public final class HubWidget {
     public HubWidget withData(JsonElement data, JsonObject fields, int dataRev, int htmlRev, long updatedAt) {
         return new HubWidget(id, bot, botUsername, botDisplayName, channelId, slug, title, size, template, sizes, link,
                 fields != null ? fields.deepCopy() : this.fields, data != null ? data.deepCopy() : JsonNull.INSTANCE,
-                dataRev, htmlRev, staleAfter, expiresAt, createdAt, updatedAt, relevance, muted);
+                dataRev, htmlRev, staleAfter, expiresAt, createdAt, updatedAt, relevance, muted, visual);
     }
 
     public HubWidget withMuted(boolean muted) {
@@ -194,7 +203,7 @@ public final class HubWidget {
             return this;
         }
         return new HubWidget(id, bot, botUsername, botDisplayName, channelId, slug, title, size, template, sizes, link,
-                fields, data, dataRev, htmlRev, staleAfter, expiresAt, createdAt, updatedAt, relevance, muted);
+                fields, data, dataRev, htmlRev, staleAfter, expiresAt, createdAt, updatedAt, relevance, muted, visual);
     }
 
     /** The bot allows the tile at this size ({@link #sizes} has it). */

@@ -30,6 +30,12 @@ The person is signed in on the device. Steps (each prints PASS/FAIL; screenshots
      --live-widget widget:<app>/<widget> (the drawer-cart fixture, iOS tools/relay-drawer-widget-fixtures): the
      interactive widget's live drawer page, a real tap on its button starts a relay.agent.task (cancelled at once), the
      same on the Apps tab, and drags that start on the page still move and close the sheet.
+  --hub-visual (only this): the Hub card redesign (option B + visual, 2026-12-07; plugin 0.16.4 `hub_visual`): the bot
+     posts a long Russian list card (full row), short cards (2-up), an icon 📦, a ring on a progress, a spark on a stat
+     and one without a visual; the inline band's and the panel's spans and visuals match the shared rule
+     (relay-agent/src/test/resources/hub/compact-lines.json), the rows keep the order (never a lone half tile), the
+     long-press menu's header says "from <bot>"; light and dark screenshots of the band, the panel, the menu.
+     The cards are posted short first, then the long one, then one more short: the long card follows the open pair.
 Seeded posts start with "[relay-nav smoke]" and are deleted at the end; the bot's widgets are removed.
 """
 import argparse
@@ -237,6 +243,8 @@ def main(argv=None):
                          "drawer-cart fixture's dns-cart): a real tap on its button in the drawer and on the Apps tab starts "
                          "a task (cancelled at once), and the drawer's drags still work when they start on its page")
     ap.add_argument("--only-live", dest="only_live", default="", help="'drawer': step 7 runs only the --live-widget part")
+    ap.add_argument("--hub-visual", dest="hub_visual", action="store_true",
+                    help="only the Hub card redesign: spans (option B) and visuals in the inline band and the panel")
     ap.add_argument("--relevance-hub", dest="relevance_hub", action="store_true",
                     help="only relevance P4 on the Hub: catalog scenario 25 with set-now (Tools/relay_nav_relevance_hub.py)")
     a = ap.parse_args(argv)
@@ -253,6 +261,16 @@ def main(argv=None):
     nav.check = check
     seeded = []
 
+    if a.hub_visual:
+        nav.home()
+        try:
+            run_hub_visual(nav, check, Rest(base, bot_token), a.person, a.hub_bot)
+        finally:
+            if a.shots:
+                with open(os.path.join(a.shots, "index.json"), "w") as f:
+                    json.dump(sorted(nav.index, key=lambda e: e["file"]), f, indent=1)
+        print(check.summary())
+        return 0 if check.passed else 1
     if not a.relevance_hub and not a.channel:
         ap.error("--channel is required (the nav steps)")
     if a.relevance_hub:
@@ -976,6 +994,254 @@ def _hub_panel_compact(nav, check, extra):
     nav.back()
     time.sleep(1.0)
     nav.remote("tab", name="chats")
+
+
+# MARK: The Hub card redesign (option B + visual)
+
+VECTORS = os.path.join(HERE, "..", "relay-agent", "src", "test", "resources", "hub", "compact-lines.json")
+
+
+class CardRule:
+    """The shared rule (iOS infra/relay-browser/hub/card_vectors.py), from the vectors' width table."""
+
+    ZERO = [(0x0300, 0x036F), (0x200B, 0x200F), (0x2060, 0x2064), (0xFE00, 0xFE0F), (0x1F3FB, 0x1F3FF), (0xE0000, 0xE007F)]
+    EMOJI = [(0x1F000, 0x1FAFF), (0x2600, 0x27BF), (0x2B00, 0x2BFF)]
+
+    def __init__(self):
+        w = json.load(open(VECTORS, encoding="utf-8"))["widths"]
+        self.map = {ord(c): e for c, e in zip(w["chars"], w["em"])}
+
+    def units(self, text):
+        total = 0
+        for ch in text:
+            cp = ord(ch)
+            v = self.map.get(cp)
+            if v is None:
+                v = 0 if any(a <= cp <= b for a, b in self.ZERO) else 1400 if any(a <= cp <= b for a, b in self.EMOJI) else 1000
+            total += v
+        return total
+
+    def span(self, text, grid, visual):
+        import math
+        half_text = math.floor((grid - 8) / 2) - 24 - (40 if visual else 0)
+        return "half" if self.units(text) * 15 <= half_text * 1000 else "full"
+
+    @staticmethod
+    def rows(spans):
+        """card_vectors.py rows(): half cards pair in order; a full card goes after the pair open when it comes; a half
+        card with no half card after it takes the row alone (before the deferred full cards)."""
+        out, pending, deferred = [], None, []
+        for i, span in enumerate(spans):
+            if span == "full":
+                if pending is None:
+                    out.append([i])
+                else:
+                    deferred.append(i)
+            elif pending is None:
+                pending = i
+            else:
+                out.append([pending, i])
+                out.extend([f] for f in deferred)
+                pending, deferred = None, []
+        if pending is not None:
+            out.append([pending])
+        out.extend([f] for f in deferred)
+        return out
+
+
+def hub_widget(rest, method, path, body=None):
+    s, out = rest.call(method, "/plugins/org.relaychat.browser" + path, body)
+    return s, out
+
+
+def template_html(hub_bot, template):
+    """The template's widget html, from the Hermes plugin next to --hub-bot (the server requires it on a post)."""
+    plugin = os.path.join(os.path.dirname(os.path.abspath(hub_bot)), "hermes-relay-browser")
+    if plugin not in sys.path:
+        sys.path.insert(0, plugin)
+    from relay_browser import hub  # noqa: E402
+    return hub.render_template(template)
+
+
+def run_hub_visual(nav, check, rest, person_name, hub_bot=DEFAULT_HUB_BOT):
+    """The Hub card redesign on the device: spans (a long headline takes the row, short cards 2-up, order kept), the
+    agent's visual (icon, ring, spark; none: no slot), the attribution in the long-press menu, light and dark."""
+    rule = CardRule()
+    s, cfg = rest.call("GET", "/plugins/org.relaychat.browser/v2/config")
+    check.ok("the server has hub_visual (plugin 0.16.4)", "hub_visual" in (cfg or {}).get("features", []), str((cfg or {}).get("features")))
+    s, me = rest.call("GET", "/api/v4/users/me")
+    s, person = rest.call("GET", "/api/v4/users/username/" + person_name)
+    s, dm = rest.call("POST", "/api/v4/channels/direct", [me["id"], person["id"]])
+    bot_name = me.get("first_name") or me.get("username")
+    who = {"user_id": person["id"], "channel_id": dm["id"]}
+    q = "user_id=%s&channel_id=%s" % (person["id"], dm["id"])
+    # Leftovers of an earlier run (a bot has at most 6 widgets in a person's Hub).
+    s, listed = rest.call("GET", "/plugins/org.relaychat.browser/v1/hub?" + q)
+    for x in (listed or {}).get("widgets") or []:
+        if str(x.get("slug", "")).startswith(("nav-wv-", "nav-a-", "nav-b-", "nav-pc-")):
+            rest.call("DELETE", "/plugins/org.relaychat.browser/v1/hub/widgets/%s?%s" % (x["slug"], q))
+    tag = uuid.uuid4().hex[:4]
+    # Posted in this order; the Hub shows the newest first: plain, long, spark, ring, box (half, full, half, half,
+    # half): the long card goes after the pair plain + spark.
+    specs = [
+        ("box", "stat", {"title": "Посылки", "value": 3, "tone": "info"}, {"icon": "📦"}, "icon"),
+        ("ring", "progress", {"title": "Сборка", "steps": ["Сборка", "Тесты", "Выкладка"], "current": 1, "tone": "ok"}, {"chart": "ring"}, "ring"),
+        ("spark", "stat", {"title": "Задержка", "value": 128, "unit": "мс", "spark": [140, 135, 131, 128], "tone": "warn"}, {"chart": "spark"}, "spark"),
+        ("long", "list", {"title": "Посылка DHL 8083", "rows": [{"label": "Посылка прибыла в пункт выдачи"}]}, None, ""),
+        ("plain", "stat", {"title": "Battery", "value": 87, "unit": "%"}, None, ""),
+    ]
+    ids, want_visual, slugs, by_name = [], {}, [], {}
+    for name, template, fields, visual, kind in specs:
+        slug = "nav-wv-%s-%s" % (tag, name)
+        body = dict(who, slug=slug, title=fields["title"], template=template, fields=fields, expires_in=3600,
+                    html=template_html(hub_bot, template))
+        if visual:
+            body["visual"] = visual
+        s, out = rest.call("POST", "/plugins/org.relaychat.browser/v1/hub/widgets", body)
+        check.ok("the bot posts %s (%s%s)" % (slug, template, ", visual " + json.dumps(visual, ensure_ascii=False) if visual else ""), s == 200, json.dumps(out, ensure_ascii=False)[:300])
+        wid = (out or {}).get("id") or (me["id"] + "." + slug)
+        ids.append(wid)
+        by_name[name] = wid
+        slugs.append(slug)
+        want_visual[wid] = kind
+
+    def inline(op="hub-inline-state", **kw):
+        return (nav.remote(op, **kw).get("extra") or {}).get("inline") or {}
+
+    def cards_ok(st):
+        got = {c.get("id"): c for c in st.get("cardList") or []}
+        return st if all(i in got and got[i].get("visual", "") == want_visual[i] for i in ids) else None
+
+    try:
+        nav.remote("tab", name="chats")
+        st = wait_for(lambda: cards_ok(inline()), 40, 1.0) or inline()
+        check.ok("the inline band has the five cards with their visuals", bool(cards_ok(st)),
+                 json.dumps([(c.get("id"), c.get("visual")) for c in st.get("cardList") or []]))
+        inline("hub-inline-open")
+        time.sleep(1.2)
+
+        def check_band(st, where):
+            cards = st.get("cardList") or []
+            grid = st.get("gridDp") or 0
+            dens = nav_density(nav)
+            bad = []
+            spans = []
+            for c in cards:
+                headline = c.get("line") or c.get("title") or ""
+                want = rule.span(headline, grid, bool(c.get("visual")))
+                spans.append(c.get("span"))
+                if c.get("span") != want:
+                    bad.append({"id": c["id"], "headline": headline, "span": c.get("span"), "want": want})
+            bad += rows_bad(cards, spans, grid * dens)
+            check.ok("%s: spans follow the shared rule at grid %.1f dp; rows as card_vectors.py rows() (a full card after the open pair)" % (where, grid),
+                     not bad and cards, json.dumps(bad or [(c.get("title"), c.get("line"), c.get("span"), c.get("widthDp")) for c in cards], ensure_ascii=False)[:900])
+            mine = {c["id"]: c for c in cards if c["id"] in ids}
+            longc = mine.get(by_name["long"]) or {}
+            check.ok("%s: the long Russian value takes the whole row (one line, full width)" % where,
+                     longc.get("span") == "full" and longc.get("layout") == "full", json.dumps(longc, ensure_ascii=False)[:300])
+            short = [mine.get(i) or {} for i in ids if i != by_name["long"]]
+            check.ok("%s: the short cards are half cards" % where, all(c.get("span") == "half" for c in short),
+                     json.dumps([(c.get("line"), c.get("span"), c.get("widthDp")) for c in short], ensure_ascii=False))
+            return cards
+
+        st = inline()
+        check_band(st, "inline band")
+        nav.shot("30-hub-visual-light", "Inline Hub (light): the long value takes the row, short cards 2-up, icon / ring / spark visuals", "hub-visual")
+        # The long-press menu: "<title>\nfrom <bot>".
+        box = next((c for c in st.get("cardList") or [] if c.get("id") == by_name["box"]), None)
+        if box:
+            nav.hold(box["rect"])
+            time.sleep(1.4)
+        header = ui_text_contains(nav, "from " + bot_name)
+        check.ok("the long-press menu's header names the bot (\"from %s\")" % bot_name, header is not None, str(header))
+        rm = ui_text_rect(nav, "Remove")
+        check.ok("the menu keeps its rows (Remove, Mute)", rm is not None and ui_text_contains(nav, "Mute") is not None)
+        nav.shot("31-hub-visual-menu", "A card's long-press menu: the title and \"from %s\"" % bot_name, "hub-visual")
+        if rm is not None:
+            nav.back()  # closes the menu (with no menu, Back would leave the app)
+            time.sleep(0.8)
+        # Dark theme.
+        nav.d.shell("am broadcast -a org.relaychat.DEBUG_TABS -p %s --es op theme --es dark 1" % PACKAGE, check=False)
+        time.sleep(3.0)
+        inline("hub-inline-open")
+        time.sleep(1.2)
+        check_band(inline(), "inline band (dark)")
+        nav.shot("32-hub-visual-dark", "Inline Hub (dark)", "hub-visual")
+        # The panel (the Apps tab): the same rule against the panel's grid.
+        nav.remote("tab", name="apps")
+        time.sleep(1.5)
+        nav.remote("hub-open")
+        time.sleep(1.5)
+        panel = nav.hub().get("panel") or {}
+        tiles = panel.get("tiles") or []
+        dens = nav_density(nav)
+        mine = {t["id"]: t for t in tiles if t["id"] in ids}
+        grid_dp = max((t["rect"]["w"] for t in tiles), default=0) / dens
+        bad = [(t.get("cardLine"), t.get("span"), t.get("visual")) for i, t in mine.items()
+               if t.get("visual", "") != want_visual[i] or t.get("span") != rule.span(t.get("cardLine") or t.get("cardTitle") or "", grid_dp, bool(t.get("visual")))]
+        check.ok("panel: spans and visuals follow the shared rule (grid ~%.0f dp)" % grid_dp, panel.get("open") and len(mine) == len(ids) and not bad,
+                 json.dumps(bad or [(t.get("cardLine"), t.get("span"), t.get("layout"), t.get("visual"), t.get("widthDp")) for t in tiles], ensure_ascii=False)[:900])
+        pbad = rows_bad(tiles, [t.get("span") for t in tiles], grid_dp * dens)
+        check.ok("panel: rows as card_vectors.py rows() (a full card after the open pair)", tiles and not pbad,
+                 json.dumps(pbad or [(t.get("cardLine"), t.get("span"), t["rect"]["x"], t["rect"]["y"]) for t in tiles], ensure_ascii=False)[:900])
+        check.ok("panel: the long Russian value spans the row", (mine.get(by_name["long"]) or {}).get("span") == "full" and (mine.get(by_name["long"]) or {}).get("layout") == "full",
+                 json.dumps(mine.get(by_name["long"]), ensure_ascii=False)[:300])
+        nav.shot("33-hub-visual-panel-dark", "The Hub panel on the Apps tab (dark)", "hub-visual")
+        nav.d.shell("am broadcast -a org.relaychat.DEBUG_TABS -p %s --es op theme --es dark 0" % PACKAGE, check=False)
+        time.sleep(3.0)
+        # Opened again in the light theme (the panel keeps the colours it was opened with).
+        nav.remote("hub-close")
+        time.sleep(1.0)
+        nav.remote("hub-open")
+        time.sleep(1.5)
+        nav.shot("34-hub-visual-panel-light", "The Hub panel on the Apps tab (light)", "hub-visual")
+        nav.remote("hub-close")
+        time.sleep(0.8)
+        nav.remote("tab", name="chats")
+    finally:
+        nav.d.shell("am broadcast -a org.relaychat.DEBUG_TABS -p %s --es op theme --es dark 0" % PACKAGE, check=False)
+        for slug in slugs:
+            rest.call("DELETE", "/plugins/org.relaychat.browser/v1/hub/widgets/%s?%s" % (slug, q))
+
+
+def rows_bad(cards, spans, grid_px):
+    """The cards' rects against the rule's rows: a row alone spans the grid, a pair splits it (left then right), a
+    row's cards share their y and the rows go down in the rule's order. The problems found ([] when none)."""
+    bad, y_prev = [], None
+    for row in CardRule.rows(spans):
+        ys = set()
+        for k, i in enumerate(row):
+            c = cards[i]
+            w, a = c["rect"]["w"], len(row) == 1
+            ys.add(c["rect"]["y"])
+            if (a and w < grid_px - 4) or (not a and not (0.4 * grid_px < w < 0.55 * grid_px)) or (a != (c.get("layout") == "full")):
+                bad.append({"id": c["id"], "alone": a, "w": w, "gridPx": round(grid_px), "layout": c.get("layout")})
+            if not a and k == 1 and c["rect"]["x"] <= cards[row[0]]["rect"]["x"]:
+                bad.append({"pair": row, "x": [cards[j]["rect"]["x"] for j in row]})
+        if len(ys) != 1 or (y_prev is not None and min(ys) <= y_prev):
+            bad.append({"row": row, "ys": sorted(ys), "after": y_prev})
+        y_prev = min(ys)
+    return bad
+
+
+def nav_density(nav):
+    out = nav.d.shell("wm density", check=False)
+    out = out.decode() if isinstance(out, bytes) else out
+    return int(out.strip().splitlines()[-1].split(":")[-1].strip()) / 160.0
+
+
+def ui_text_contains(nav, text):
+    """The bounds of the first on-screen node whose text contains this (uiautomator); None when none."""
+    import re
+    import html as htmllib
+    nav.d.shell("uiautomator dump /sdcard/relay-ui.xml", check=False)
+    raw = nav.d.shell("cat /sdcard/relay-ui.xml", check=False)
+    raw = raw.decode(errors="replace") if isinstance(raw, bytes) else raw
+    for m in re.finditer(r'text="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', raw):
+        if text in htmllib.unescape(m.group(1)):
+            x1, y1, x2, y2 = map(int, m.groups()[1:])
+            return {"text": htmllib.unescape(m.group(1)), "x": x1, "y": y1, "w": x2 - x1, "h": y2 - y1, "cx": (x1 + x2) // 2, "cy": (y1 + y2) // 2}
+    return None
 
 
 def hub_inline_more(nav, check, inline):

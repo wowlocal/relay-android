@@ -1016,6 +1016,10 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
             j.addProperty("description", String.valueOf(t.getContentDescription()));
             j.addProperty("cardTitle", t.cardTitle());
             j.addProperty("cardLine", t.cardLine());
+            j.addProperty("span", t.span());
+            j.addProperty("layout", t.layoutSpan());
+            j.addProperty("visual", t.visualKind());
+            j.addProperty("widthDp", Math.round(t.getWidth() / AndroidUtilities.density));
             org.relaychat.agent.hub.HubComposer.Entry e = shownEntries.get(t.widget().id);
             if (e != null) {
                 j.addProperty("section", e.section);
@@ -1152,12 +1156,25 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
             requestLayout();
         }
 
-        /** The compact cards' frames (two columns of one height, an odd last card the row; every size alike). */
+        /**
+         * The compact cards' frames (option B, 2026-12-07, as the inline band): a card whose headline does not fit half
+         * the grid ({@link org.relaychat.agent.hub.HubCardFit}, the grid's width in dp) takes the row; half cards pair in
+         * order, a full card after the pair that is open when it comes ({@link org.relaychat.agent.hub.HubCardGrid}).
+         * Every size alike.
+         */
         private int layoutFrames(int width) {
             frames.clear();
+            double gridDp = width / AndroidUtilities.density;
+            List<String> spans = new ArrayList<>();
+            for (RelayHubTileView t : tiles) spans.add(t.spanFor(gridDp));
             int card = dp(RelayHubCardPainter.CARD_DP), gap = dp(RelayHubCardPainter.GAP_DP);
-            for (int[] f : org.relaychat.agent.hub.HubCardGrid.frames(tiles.size(), width, card, gap)) frames.add(f);
-            return org.relaychat.agent.hub.HubCardGrid.height(tiles.size(), card, gap);
+            int[][] f = org.relaychat.agent.hub.HubCardGrid.frames(spans, width, card, gap);
+            for (int i = 0; i < f.length; i++) {
+                frames.add(f[i]);
+                // What the card was laid out as: a lone half card spans the row, and draws as a full one.
+                tiles.get(i).setSpan(f[i][2] >= width - 1 ? org.relaychat.agent.hub.HubCardGrid.FULL : org.relaychat.agent.hub.HubCardGrid.HALF);
+            }
+            return org.relaychat.agent.hub.HubCardGrid.height(spans, card, gap);
         }
 
         int measureHeight() {

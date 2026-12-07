@@ -15,13 +15,13 @@ import org.relaychat.agent.hub.HubLayout;
 import org.relaychat.agent.hub.HubTemplate;
 import org.relaychat.agent.hub.HubWidget;
 import org.telegram.messenger.AndroidUtilities;
-import org.telegram.messenger.ImageReceiver;
 import org.telegram.ui.ActionBar.Theme;
 
 /**
  * One Hub tile in the panel (docs relay-nav-activity-hub.md §5.2): the Hub's one compact card ({@link
- * RelayHubCardPainter}, as in the chat list's inline band, 2026-12-07): the bot's avatar, the title, one line of value
- * from the template's fields; two columns of one height (the panel's grid). Stale (older than {@code stale_after})
+ * RelayHubCardPainter}, as in the chat list's inline band, 2026-12-07): an optional visual, the title, one line of
+ * value from the template's fields; cards of one height, two per row unless the headline needs the row (the panel's
+ * grid). Stale (older than {@code stale_after})
  * dims. A tap opens the link; a touch and hold opens the card menu. Read-only: nothing inside is interactive.
  */
 @SuppressLint("ViewConstructor")
@@ -39,7 +39,6 @@ public class RelayHubTileView extends View {
     private HubLayout.Tile tile;
     private HubTemplate model;
     private Listener listener;
-    private final ImageReceiver avatar = new ImageReceiver(this);
     private final RelayHubCardPainter painter = new RelayHubCardPainter();
     private float pressed;
     private boolean down;
@@ -62,6 +61,7 @@ public class RelayHubTileView extends View {
         super(context);
         this.account = account;
         setClickable(true);
+        painter.onGray = true; // the panel's grey background
     }
 
     private boolean pinned;
@@ -91,7 +91,7 @@ public class RelayHubTileView extends View {
     public void bind(HubLayout.Tile tile) {
         this.tile = tile;
         this.model = HubTemplate.of(tile.widget);
-        painter.bind(account, tile.widget, avatar);
+        painter.bind(tile.widget);
         setContentDescription(painter.description(tile.widget) + (tile.stale ? ", not updated recently" : ""));
         setAlpha(tile.stale ? 0.55f : 1f);
         invalidate();
@@ -106,6 +106,41 @@ public class RelayHubTileView extends View {
         return painter.line;
     }
 
+    /** The card's headline (its value line, else its title): what decides its span. */
+    String headline() {
+        return painter.headline();
+    }
+
+    private String fitSpan = org.relaychat.agent.hub.HubCardGrid.HALF;
+
+    /** The span in a grid {@code gridDp} wide ({@link org.relaychat.agent.hub.HubCardGrid#HALF} or FULL). */
+    String spanFor(double gridDp) {
+        fitSpan = painter.span(gridDp);
+        return fitSpan;
+    }
+
+    /** The span the fit decided (debug): "full" when the headline does not fit half a row. */
+    public String span() {
+        return fitSpan;
+    }
+
+    /** The width the grid laid the card out with: "full" for a row alone (a lone half card included). */
+    public String layoutSpan() {
+        return painter.span;
+    }
+
+    void setSpan(String span) {
+        if (!span.equals(painter.span)) {
+            painter.span = span;
+            invalidate();
+        }
+    }
+
+    /** "icon", "spark", "bars", "ring", or "" (no visual). */
+    public String visualKind() {
+        return painter.visualKind();
+    }
+
     public HubLayout.Tile tile() {
         return tile;
     }
@@ -115,15 +150,8 @@ public class RelayHubTileView extends View {
     }
 
     @Override
-    protected void onAttachedToWindow() {
-        super.onAttachedToWindow();
-        avatar.onAttachedToWindow();
-    }
-
-    @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
-        avatar.onDetachedFromWindow();
         AndroidUtilities.cancelRunOnUIThread(longPress);
         down = false;
     }
@@ -177,7 +205,7 @@ public class RelayHubTileView extends View {
         float scale = 1f - 0.03f * pressed;
         canvas.save();
         canvas.scale(scale, scale, getWidth() / 2f, getHeight() / 2f);
-        painter.draw(canvas, avatar, getWidth(), getHeight());
+        painter.draw(canvas, getWidth(), getHeight());
         if (pinned) {
             org.relaychat.agent.android.apps.PinMark.drawOnCorner(canvas, getWidth(), 0, dp(9), dp(2),
                     Theme.getColor(Theme.key_windowBackgroundGray), dp(1.5f));
