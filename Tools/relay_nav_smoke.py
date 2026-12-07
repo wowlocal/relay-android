@@ -593,7 +593,12 @@ def run_drawer(nav, check, btn, seed=(0, "", "", "")):
              json.dumps({k: d.get(k) for k in ("backdropSource", "backdropVariance", "blur")}))
     first = "full" if d.get("detents", {}).get("half") is None else "half"
     check.ok("tap: the drawer opens at its first detent", d.get("open") and d.get("detent") == first, json.dumps({k: d.get(k) for k in ("open", "detent", "detents", "hint", "appCount", "widgetCount")}))
-    check.ok("Suggested: up to 8 icons, then up to 2 widgets", 0 < len(d.get("suggested") or []) <= 8 and len(d.get("topWidgets") or []) <= 2, json.dumps({"suggested": d.get("suggested"), "topWidgets": d.get("topWidgets")}))
+    # Top is whole bands of the widget-only packing until they hold at least 2 widgets (2026-12-07 S1): an M then two
+    # S beside each other is 3.
+    check.ok("Suggested: up to 8 icons, then Top's whole widget bands (at least 2 widgets when there are)",
+             0 < len(d.get("suggested") or []) <= 8 and len(d.get("topWidgets") or []) >= min(2, d.get("widgetCount", 0))
+             and d.get("topWidgets") == d.get("topWidgetsShown"),
+             json.dumps({"suggested": d.get("suggested"), "topWidgets": d.get("topWidgets"), "topWidgetsShown": d.get("topWidgetsShown")}))
     if not d.get("singleDetent"):
         check.ok("the hint says how much more there is", (d.get("hint") or "").startswith("Pull up for all "), str(d.get("hint")))
     nav.shot("11-drawer-half", "The Apps drawer at half height: Suggested and the top widgets", "drawer")
