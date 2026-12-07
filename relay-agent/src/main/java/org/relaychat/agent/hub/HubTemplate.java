@@ -192,7 +192,7 @@ public final class HubTemplate {
         switch (kind) {
             case STAT: {
                 String v = value != null ? value : "";
-                if (unit != null && !unit.isEmpty()) return (v + " " + unit).trim();
+                if (unit != null && !unit.isEmpty()) return (v + (tightUnit(unit) ? "" : " ") + unit).trim();
                 if (caption != null && !caption.isEmpty()) return (v + " " + caption).trim();
                 return v;
             }
@@ -215,9 +215,17 @@ public final class HubTemplate {
         }
     }
 
+    /** A unit written against its number ("42%", "21°", "18°C"); any other takes a space ("128 мс"). */
+    static boolean tightUnit(String unit) {
+        String u = unit.trim();
+        // "°С" with a Cyrillic С (U+0421) too: a symbol unit as written in Russian.
+        return u.equals("%") || u.equals("‰") || u.equals("°") || u.equals("°C") || u.equals("°F") || u.equals("°\u0421");
+    }
+
     /** The model of a widget's tile. */
     public static HubTemplate of(HubWidget w) {
-        String widgetTitle = w.title != null ? w.title : "";
+        // The title: fields.title, else the widget's title, else its slug (any template, an unknown one included).
+        String widgetTitle = w.title != null && !w.title.trim().isEmpty() ? w.title.trim() : (w.slug != null ? w.slug : "");
         JsonObject f = w.fields;
         if (f == null && w.data != null && w.data.isJsonObject()) {
             // The server mirrors fields into data (Hermes's publicData): read it when fields are absent.
@@ -291,11 +299,12 @@ public final class HubTemplate {
             } else if (steps.size() > 1 && current >= 0) {
                 percent = current * 100.0 / (steps.size() - 1);
             }
-            if (steps.isEmpty() && percent == null) {
+            String eta = text(f, "eta");
+            if (steps.isEmpty() && percent == null && eta == null) {
                 return title(title, tone);
             }
             return new HubTemplate(Kind.PROGRESS, title, tone, null, null, text(f, "caption"), null, null,
-                    new double[0], steps, current, percent, given, text(f, "eta"), new ArrayList<Row>());
+                    new double[0], steps, current, percent, given, eta, new ArrayList<Row>());
         }
         if (w.template.equals("list")) {
             List<Row> rows = new ArrayList<Row>();
@@ -390,15 +399,16 @@ public final class HubTemplate {
         }
         if (p.isString()) {
             String s = p.getAsString().trim();
-            return s.isEmpty() ? null : p.getAsString();
+            return s.isEmpty() ? null : s;
         }
         return null;
     }
 
     /** A non-empty (after trimming) string field; null otherwise. */
+    /** A non-empty string field, trimmed; null otherwise. */
     private static String text(JsonObject o, String key) {
         String s = Util.str(o, key);
-        return s != null && !s.trim().isEmpty() ? s : null;
+        return s != null && !s.trim().isEmpty() ? s.trim() : null;
     }
 
     private static String join(String a, String b) {

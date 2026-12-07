@@ -680,6 +680,7 @@ def run_hub_inline(nav, check, bot, wid, slug_a, slug_b, wait_for):
     st = inline()
     check.ok("a real swipe up starting on a card hides the Hub (the list's scroll, snapped closed)", (st.get("mode") or {}).get("revealed", 1) <= 0.05, json.dumps(st.get("mode")))
     hub_inline_review(nav, check, inline, w, h)
+    hub_panel_compact(nav, check, bot)
     nav.remote("hub-person", id=wid, **{"do": "unpin"})
     r = bot.run("remove", "--slug", slug_a)
     gone = wait_for(lambda: (lambda i: i if wid not in [c.get("id") for c in i.get("cardList") or []] else None)(inline()), 15) or inline()
@@ -694,6 +695,74 @@ def run_hub_inline(nav, check, bot, wid, slug_a, slug_b, wait_for):
     else:
         print("  (the Hub keeps %d other widget(s): the empty-Hub checks are skipped)" % len(others))
     nav.home()
+
+
+def hub_panel_compact(nav, check, bot=None):
+    """The Hub panel (the Apps tab's pull, the launcher's row off the chat list) draws the same compact cards as the
+    inline band (2026-12-07, one presentation): two columns, 56 dp rows, an odd last card the row, a one-line value.
+    With the bot, two more stat widgets (nav-pc-*) make a pair row and an odd last card; they are removed after."""
+    import uuid
+    extra = []
+    if bot is not None:
+        tag = uuid.uuid4().hex[:4]
+        for i, (title, value, unit) in enumerate((("Battery", 87, "%"), ("Steps", 6400, "steps"))):
+            sl = "nav-pc-%s-%d" % (tag, i)
+            r = bot.run("post", "--slug", sl, "--title", title, "--template", "stat",
+                        "--fields", json.dumps({"title": title, "value": value, "unit": unit}))
+            if r.get("ok"):
+                extra.append(sl)
+        time.sleep(2.0)
+    try:
+        _hub_panel_compact(nav, check, len(extra))
+    finally:
+        for sl in extra:
+            bot.run("remove", "--slug", sl)
+
+
+def _hub_panel_compact(nav, check, extra):
+    nav.home()
+    nav.remote("tab", name="apps")
+    time.sleep(1.5)
+    w, h = nav.screen()
+    nav.swipe(w // 2, int(h * 0.30), int(h * 0.70), 900)  # the Apps tab's own pull
+    time.sleep(1.5)
+    panel = nav.hub().get("panel") or {}
+    if not panel.get("open"):
+        nav.remote("hub-open")  # (the pull needs the grid at its top: the debug open, over the Apps tab)
+        time.sleep(1.0)
+        panel = nav.hub().get("panel") or {}
+    tiles = panel.get("tiles") or []
+    if extra:
+        for _ in range(10):
+            if len(tiles) >= 1 + extra:
+                break
+            time.sleep(1.0)
+            panel = nav.hub().get("panel") or {}
+            tiles = panel.get("tiles") or []
+    density = 2.625 if w == 1080 else max(1.0, w / 411.0)
+    card = round(56 * density)
+    rows = {}
+    for t in tiles:
+        rows.setdefault(round(t["rect"]["y"] / 10), []).append(t)
+    # A row of two splits the grid's width; a lone card (an odd last one) takes all of it.
+    full = max((t["rect"]["w"] for t in tiles), default=0)
+    lone_ok = full > 0.7 * w and all(
+        (len(r) == 2 and all(t["rect"]["w"] < 0.55 * full for t in r)) or (len(r) == 1 and r[0]["rect"]["w"] >= full - 4)
+        for r in rows.values())
+    order = sorted(rows)
+    lone_ok = lone_ok and all(len(rows[k]) == 2 for k in order[:-1])  # only the last row may hold one card
+    check.ok("the Hub panel on the Apps tab draws the compact cards (56 dp, two columns, an odd last card the row)",
+             panel.get("open") and tiles and all(abs(t["rect"]["h"] - card) <= 4 for t in tiles) and lone_ok
+             and all(len(r) <= 2 for r in rows.values()) and (not extra or len(tiles) >= 1 + extra),
+             json.dumps([(t.get("cardTitle"), t.get("cardLine"), t["rect"]) for t in tiles])[:500])
+    if extra:
+        lines = {t.get("cardTitle"): t.get("cardLine") for t in tiles}
+        check.ok("the panel's cards carry the compact line (87%, 6400 steps)",
+                 lines.get("Battery") == "87%" and lines.get("Steps") == "6400 steps", json.dumps(lines))
+    nav.shot("09b-hub-panel-compact", "The Hub panel on the Apps tab: the compact cards", "hub")
+    nav.back()
+    time.sleep(1.0)
+    nav.remote("tab", name="chats")
 
 
 def hub_inline_more(nav, check, inline):

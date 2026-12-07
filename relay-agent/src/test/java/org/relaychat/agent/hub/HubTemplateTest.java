@@ -45,6 +45,39 @@ public class HubTemplateTest {
     }
 
     @Test
+    public void compactLineParityRules() {
+        // (b) A progress with only an eta shows the eta.
+        HubTemplate eta = of("progress", "{\"eta\":\"5 min\"}");
+        assertEquals(HubTemplate.Kind.PROGRESS, eta.kind);
+        assertEquals("5 min", eta.compactLine());
+        // (e) No space before %, ‰, °, °C, °F; one before any other unit.
+        assertEquals("42%", of("stat", "{\"value\":42,\"unit\":\"%\"}").compactLine());
+        assertEquals("3‰", of("stat", "{\"value\":3,\"unit\":\"‰\"}").compactLine());
+        assertEquals("21°", of("stat", "{\"value\":21,\"unit\":\"°\"}").compactLine());
+        assertEquals("18°C", of("stat", "{\"value\":18,\"unit\":\"°C\"}").compactLine());
+        assertEquals("64°F", of("stat", "{\"value\":64,\"unit\":\"°F\"}").compactLine());
+        assertEquals("18°\u0421", of("stat", "{\"value\":18,\"unit\":\"°\u0421\"}").compactLine()); // a Cyrillic С
+        assertEquals("128 мс", of("stat", "{\"value\":128,\"unit\":\"мс\"}").compactLine());
+        // (f) Integers in full, other numbers without trailing zeros, never an exponent.
+        assertEquals("1200 ms", of("stat", "{\"value\":1200.0,\"unit\":\"ms\"}").compactLine());
+        assertEquals("2.5 L", of("stat", "{\"value\":2.50,\"unit\":\"L\"}").compactLine());
+        assertEquals("0.000001", of("stat", "{\"value\":1e-6}").compactLine());
+        // (g) Values and labels trimmed.
+        assertEquals("3 green", of("stat", "{\"value\":\"  3 \",\"unit\":\" green \"}").compactLine());
+        assertEquals("Staging · ok", of("list", "{\"rows\":[{\"label\":\"  Staging \",\"value\":\" ok \"}]}").compactLine());
+        // (d) Bad rows skipped, at most 4, +N from the valid ones.
+        assertEquals("A +3", of("list", "{\"rows\":[{\"label\":\" \"},{\"label\":\"A\"},7,{\"label\":\"B\"},{\"label\":\"C\"},{\"label\":\"D\"},{\"label\":\"E\"}]}").compactLine());
+        // (c) An out-of-range current clamps to a step; (a) steps without a percent derive it.
+        assertEquals("Ship · 100%", of("progress", "{\"steps\":[\"Build\",\"Test\",\"Ship\"],\"current\":9}").compactLine());
+        // (h) An unknown template: fields.title, else the widget's title, else the slug.
+        assertEquals("Lights", of("chart", "{\"title\":\"Lights\"}").title);
+        assertEquals("Widget title", of("chart", "{}").title);
+        JsonObject v = FakeHubPlugin.view("bot", "lamp", "  ", 1);
+        v.addProperty("template", "chart");
+        assertEquals("lamp", HubTemplate.of(HubWidget.fromJson(v)).title);
+    }
+
+    @Test
     public void compactLinesSurviveExtremeNumbers() {
         // JSON has no NaN or Infinity literals (a lenient parser reads them as strings), but 1e400 reads as an
         // infinite double: huge, negative-huge and infinite numbers clamp (progress) or are written out (stat), never
@@ -208,7 +241,9 @@ public class HubTemplateTest {
 
     @Test
     public void progressWithNothingToDrawIsTitleOnly() {
-        assertEquals(HubTemplate.Kind.TITLE, of("progress", "{\"eta\":\"soon\"}").kind);
+        // An eta alone is something to show (the compact card's line, parity 2026-12-07 b): a progress.
+        assertEquals(HubTemplate.Kind.PROGRESS, of("progress", "{\"eta\":\"soon\"}").kind);
+        assertEquals(HubTemplate.Kind.TITLE, of("progress", "{}").kind);
         assertEquals(HubTemplate.Kind.TITLE, of("progress", "{\"steps\":[],\"percent\":\"50\"}").kind);
     }
 
