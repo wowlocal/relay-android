@@ -451,6 +451,75 @@ public final class WidgetHost {
         if (scrolling) count("tornDownWhileScrolling");
     }
 
+    // MARK: Pages of another surface (the Apps drawer)
+
+    /** What a {@link #createPage} page tells the surface that shows it. Main thread. */
+    public interface PageListener {
+        /** The page is ready (again after a reload or a renderer replacement). */
+        void onReady();
+
+        /** The widget asked to open its app at {@code path} (only for a widget that opens its app). */
+        void onOpen(String path);
+
+        /** The renderer went away: the page shows again in {@code replacement} (put where the old one was). */
+        void onReplaced(WebView replacement);
+    }
+
+    /**
+     * A live widget page that is not the tab's (the Apps drawer's interactive widgets, 2026-12-07): the same kind of
+     * page as a tile's ({@link AppWebPage#createWidget} at {@code size}, the current {@link #theme}, the tab's native
+     * handler, so relay.agent.task and relay.fetch behave as on the tab), never pooled, windowed or snapshotted here.
+     * Its "used" counts as using the widget (as the tab's); its "open" goes to {@code listener} only when the widget
+     * opens its app. The caller adds the web view, calls {@link AppWebPage#load} and {@link AppWebPage#destroy}s it.
+     * Null when the app's version is not on the device. Main thread.
+     */
+    public AppWebPage createPage(final WidgetKey key, final AppManifest.Widget spec, final PageListener listener) {
+        AppRouter.Source source = env.source(key.app);
+        if (source == null || source.headSnapshot(key.app) == null) return null;
+        AppWebPage page = AppWebPage.createWidget(env.context(), key.app, env.account(), source, spec, key.size, theme, new AppWebPage.Host() {
+            @Override
+            public void openExternal(String url) {
+                // As a tile's: a link opens the app instead (it decides what to show); not one that opens nothing.
+                if (spec.opens) listener.onOpen(spec.open);
+            }
+
+            @Override
+            public void onLoad(AppWebPage.LoadReport report) {
+            }
+
+            @Override
+            public void onWebViewReplaced(WebView replacement) {
+                note(key + " (other surface): renderer gone");
+                listener.onReplaced(replacement);
+            }
+        }, new AppWebPage.WidgetListener() {
+            @Override
+            public void onReady(WidgetReports.Ready ready) {
+                listener.onReady();
+            }
+
+            @Override
+            public void onOpen(String path) {
+                if (!spec.opens) {
+                    note(key + " (other surface): open " + path + " ignored (the widget does not open its app)");
+                    return;
+                }
+                listener.onOpen(path);
+            }
+
+            @Override
+            public void onUsed() {
+                env.used(key.app);
+                Engagement g = engagement;
+                if (g != null) g.used(key.app, key.widget, "action");
+            }
+        });
+        page.setNativeHandler(env.nativeHandler());
+        count("otherPages");
+        note(key + ": page created for another surface");
+        return page;
+    }
+
     // MARK: Tiles
 
     /** A tile shows the widget: its snapshot at once, the live page when it is ready. */

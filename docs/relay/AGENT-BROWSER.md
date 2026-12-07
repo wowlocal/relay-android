@@ -3244,13 +3244,27 @@ Plan and Fable's decisions: iOS `docs/relay-apps-drawer.md`; the owner's mock `~
   the launcher; tablets open the tab. A RecyclerView (span 4, widgets span 2); the sheet's own pan: at half any drag
   moves the sheet (the list is locked), at full the list scrolls and a downward drag from its top (or a scroll that
   reaches the top in the same gesture) moves the sheet; fling momentum never moves it.
-- **Widgets are pictures:** `WidgetHost.diskPicture` reads the tab's saved snapshot (S when the spec allows S, else the
+- **Widgets are pictures (and live pages for interactive ones, below):** `WidgetHost.diskPicture` reads the tab's saved snapshot (S when the spec allows S, else the
   placed size scaled to fill) without a grid; missing or stale (head or data etag) ones are refreshed one at a time
   after the sheet settles (`WidgetHost.refreshPicture`, a fresh page in the back holder, same files).
+- **Live interactive widgets (2026-12-07, the owner: a widget's button did nothing in the drawer but worked on the Apps
+  tab, because a picture tap never reaches the page):** once the sheet has settled open (never during the opening
+  animation), the first 4 interactive, web-rendered widgets in drawer order (`AppsDrawerModel.liveWidgets`,
+  `MAX_LIVE_WIDGETS`) get a live page of the drawer's own (`WidgetHost.createPage`: the tab's widget page kind, its
+  native handler, the current widget theme, the tile's size; never one of the tab's pooled pages). The tile shows its
+  picture until the page is ready, then the page over its glass. Taps on a live tile go to the page (the tile opens no
+  card itself): `relay.agent.task` sees the real tap (`navigator.userActivation`), its confirmation dialog and
+  `api.open(id)` present over the drawer (a push closes it as usual). The page's "open" (a tap outside its controls, a
+  link, `relay.widget.open`) does what a picture tap does (the card when the widget opens its app; nothing for
+  `opens: false`); "used" counts as on the tab. Until ready, a tap is a picture tap. The sheet's drags still win: the
+  tile swallows the web view's `requestDisallowInterceptTouchEvent`, so the sheet (half) and the list (full) intercept a
+  drag that starts on the page, which gets a cancel. All live pages go when the drawer closes or is removed. Debug:
+  `drawer-state` tiles carry `live`, `liveReady`, `liveShown`, plus `livePages` and `density`;
+  `DEBUG_NAV drawer-widget-js id=widget:<app>/<widget> code=` runs an async body in the drawer's page.
 - **Taps:** an icon opens by its open mode: a card over the drawer (`RelayAppCard` with the drawer as its owner; the
   drawer frozen; a lighter dim, `AppCard.setDimScale`; Back or the card's close returns to the drawer) or full screen
-  with the morph from the tile (the drawer removed at `onOpened`; a card's ⤢ too). A widget opens its card. The
-  Browser closes the drawer and opens.
+  with the morph from the tile (the drawer removed at `onOpened`; a card's ⤢ too). A widget's picture opens its card
+  (a live interactive one's taps go to its page). The Browser closes the drawer and opens.
 - **Back** (MainTabsActivity, before the Hub): the card, then the drawer closed (no half step); the predictive probe
   reports without closing. A screen pushed over the root that the drawer did not start closes it; the drawer and the
   Hub close each other.

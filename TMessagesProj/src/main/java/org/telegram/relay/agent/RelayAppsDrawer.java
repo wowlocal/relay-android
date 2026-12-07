@@ -50,6 +50,7 @@ import com.google.gson.JsonObject;
 
 import org.relaychat.agent.android.apps.AppMorph;
 import org.relaychat.agent.android.apps.AppTileView;
+import org.relaychat.agent.android.apps.AppWebPage;
 import org.relaychat.agent.android.apps.WidgetHost;
 import org.relaychat.agent.apps.AppManifest;
 import org.relaychat.agent.apps.AppSummary;
@@ -74,6 +75,7 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -85,11 +87,13 @@ import java.util.concurrent.Executors;
  * {@code RelayAppsDrawerView}): a tap on the round Apps button (phones) opens a sheet over the root screen, covering the
  * tab bar, at half height with the Apps tab's first 8 icons and first 2 widgets ("Suggested"), and grows to full height
  * with search, "All apps" and "More widgets". One fresh composition at open ({@link AppsComposition}, the tab's), frozen
- * while open. Widgets are pictures only (the tab's saved snapshots, refreshed one at a time after the sheet settles); an
- * icon opens by its open mode (a card over the drawer, or full screen with the morph, the drawer removed when the app
- * covers it), a widget opens its card over the drawer. Back: the card, then the drawer (closed, no half step), then the
- * Hub. Detents and sections are the shared pure halves ({@link AppsDrawerDetents}, {@link AppsDrawerModel}). Main
- * thread.
+ * while open. Widgets show pictures (the tab's saved snapshots, refreshed one at a time after the sheet settles); the
+ * first {@link AppsDrawerModel#MAX_LIVE_WIDGETS} interactive ones in drawer order also get a live page of the drawer's
+ * own once the sheet has settled (never the tab's pooled pages), shown over the tile's glass when ready: their taps go
+ * to the page (a button works as on the Apps tab), the page's "open" opens the card. An icon opens by its open mode (a
+ * card over the drawer, or full screen with the morph, the drawer removed when the app covers it), a widget's picture
+ * opens its card over the drawer. Back: the card, then the drawer (closed, no half step), then the Hub. Detents and
+ * sections are the shared pure halves ({@link AppsDrawerDetents}, {@link AppsDrawerModel}). Main thread.
  */
 @SuppressLint("ViewConstructor")
 public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.Owner {
@@ -144,6 +148,9 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     private GridItem morphHidden;
     private final int closeActionId = View.generateViewId();
     private final List<String> log = new ArrayList<>();
+    /** The drawer's own live pages of interactive widgets (by item key, in drawer order), and where they wait off a tile. */
+    private final Map<String, Live> live = new LinkedHashMap<>();
+    private final FrameLayout liveHolder;
 
     // MARK: Open / close
 
@@ -254,6 +261,14 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         Context context = getContext();
         dark = Theme.isCurrentThemeDark();
         setClipChildren(false);
+        // Live widget pages not on a tile (their tile scrolled off) wait here, laid out at their size, nearly transparent
+        // (WidgetHost's holder): a page off the window would not run as one on screen.
+        liveHolder = new FrameLayout(context);
+        liveHolder.setAlpha(0.01f);
+        liveHolder.setClickable(false);
+        liveHolder.setFocusable(false);
+        liveHolder.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        addView(liveHolder, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         // The blurred backdrop (pass 6, MUST B): one picture of what the drawer covers, blurred once and faded with the
         // sheet's progress (a blur radius changed per frame re-blurred the whole screen every frame).
         backdrop = new android.widget.ImageView(context);
@@ -519,6 +534,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         if (animator != null) animator.cancel();
         closing = true;
         note("removed: " + why);
+        releaseLive();
         clearBlur();
         releasePictures();
         hideSiblings(false);
@@ -592,6 +608,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         // it, nor its card; it leaves the container so nothing finds a dead drawer there later.
         if (animator != null) animator.cancel();
         closing = true;
+        releaseLive();
         clearBlur();
         releasePictures();
         hideSiblings(false);
@@ -1158,7 +1175,10 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             list.scrollToPosition(0);
         }
         updateAccessibility();
-        if (d != AppsDrawerDetents.Detent.CLOSED) startRefresh();
+        if (d != AppsDrawerDetents.Detent.CLOSED) {
+            startRefresh();
+            startLive();
+        }
         note("detent " + d.name().toLowerCase(java.util.Locale.ROOT));
     }
 
@@ -1798,7 +1818,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         }
     }
 
-    private final class WidgetView extends View {
+    private final class WidgetView extends FrameLayout {
         private final Paint glass = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -1809,9 +1829,20 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         /** Its size in this device's layout (the tile is that size's glass, as on the Apps tab). */
         AppManifest.Size size = AppManifest.Size.S;
         boolean hidden;
+        /** The drawer's live page this tile shows (its web view a child of this view), or null. */
+        Live liveIn;
 
         WidgetView(Context c) {
             super(c);
+            setWillNotDraw(false);
+            // The live page is clipped to the tile's rounded glass.
+            setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius());
+                }
+            });
+            setClipToOutline(true);
             glass.setColor(glassColor());
             stroke.setStyle(Paint.Style.STROKE);
             stroke.setStrokeWidth(dp(1));
@@ -1828,7 +1859,77 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             size = s != null ? s : AppManifest.Size.S;
             hidden = i.tag.equals(morphHidden);
             setContentDescription(i.name + ", " + (i.app != null ? i.app : "") + " widget");
+            Live now = live.get(i.key);
+            if (liveIn != null && liveIn != now && liveIn.page != null && liveIn.page.webView().getParent() == this) toLiveHolder(liveIn);
+            liveIn = null;
+            if (now != null) adoptLive(now);
+            invalidateOutline();
+            liveChanged();
+        }
+
+        /** The live page's web view moves into this tile (hidden until the page is ready). */
+        void adoptLive(Live l) {
+            if (l.page == null || l.page.isDestroyed()) return;
+            android.webkit.WebView w = l.page.webView();
+            if (w.getParent() != this) {
+                if (w.getParent() instanceof ViewGroup) ((ViewGroup) w.getParent()).removeView(w);
+                addView(w, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            liveIn = l;
+            liveChanged();
+        }
+
+        /** The live page shows here: ready, its web view in this tile. */
+        boolean liveShown() {
+            return liveIn != null && liveIn.ready && liveIn.page != null && !liveIn.page.isDestroyed() && liveIn.page.webView().getParent() == this;
+        }
+
+        /** The page's readiness or place changed: the picture or the page. */
+        void liveChanged() {
+            if (liveIn != null && liveIn.page != null && liveIn.page.webView().getParent() == this) {
+                liveIn.page.webView().setAlpha(liveShown() ? 1f : 0f);
+            } else {
+                liveIn = null;
+            }
+            // A live interactive widget's controls are reachable; a picture is one button.
+            setImportantForAccessibility(liveShown() ? IMPORTANT_FOR_ACCESSIBILITY_AUTO : IMPORTANT_FOR_ACCESSIBILITY_YES);
             invalidate();
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            // Reattached without a rebind (the list's cache) while the page waited elsewhere: it comes back.
+            post(() -> {
+                if (item == null || closing) return;
+                Live l = live.get(item.key);
+                if (l != null && l.page != null && l.page.webView().getParent() != this) adoptLive(l);
+            });
+        }
+
+        /**
+         * Until the live page is ready (and while a card is up or the drawer closes) the tile takes the touch itself: a
+         * tap is a picture tap. Once it shows, touches go to the page.
+         */
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            return !liveShown() || frozen || closing;
+        }
+
+        /**
+         * The web view asks its parents not to intercept; the sheet (drag at half, down from the top at full) and the
+         * list (scroll at full) must still take a drag that starts on the page, which then gets a cancel (no click).
+         */
+        @Override
+        public void requestDisallowInterceptTouchEvent(boolean disallow) {
+        }
+
+        @Override
+        protected void dispatchDraw(@NonNull Canvas canvas) {
+            if (hidden) return;
+            super.dispatchDraw(canvas);
+            float r = radius();
+            if (liveShown() && r > 0f) drawStroke(canvas, tileRect(), r);
         }
 
         /** The tile: the whole view (sized to its glass by its band). */
@@ -1857,6 +1958,18 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             // its own rounded corners, scaled up in a card with a smaller radius, left the card's plate showing in the
             // corners (pass 4, S4: black wedges in dark).
             drawTile(c, t, 0f);
+            if (liveShown()) {
+                // The live page as it is now (the card flies from what the tile shows).
+                try {
+                    android.webkit.WebView w = liveIn.page.webView();
+                    int save = c.save();
+                    c.translate(-w.getScrollX(), -w.getScrollY());
+                    w.draw(c);
+                    c.restoreToCount(save);
+                } catch (RuntimeException e) {
+                    android.util.Log.w(TAG, "live picture: " + e);
+                }
+            }
             glass.setColor(glassWas);
             hidden = h;
             return b;
@@ -1867,9 +1980,13 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         }
 
         private void drawTile(Canvas canvas, RectF t, float radius) {
-            Bitmap pic = item != null ? pictures.get(item.key) : null;
+            boolean showsLive = liveShown();
+            Bitmap pic = item != null && !showsLive ? pictures.get(item.key) : null;
             canvas.drawRoundRect(t, radius, radius, glass);
-            if (pic != null) {
+            if (showsLive) {
+                // The live page draws over the glass (its stroke after it, dispatchDraw).
+                return;
+            } else if (pic != null) {
                 clip.reset();
                 clip.addRoundRect(t, radius, radius, Path.Direction.CW);
                 canvas.save();
@@ -1884,7 +2001,14 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 canvas.drawText(glyph, t.centerX(), t.centerY() - (fm.ascent + fm.descent) / 2f, emojiPaint);
                 canvas.drawText(TextUtils.ellipsize(item.name, namePaint, t.width() - dp(24), TextUtils.TruncateAt.END).toString(), t.left + dp(12), t.top + dp(22), namePaint);
             }
-            if (radius > 0f) canvas.drawRoundRect(t, radius, radius, stroke);
+            if (radius > 0f) drawStroke(canvas, t, radius);
+        }
+
+        /** The glass's hairline, inside the tile (the tile clips to its rounded outline). */
+        private void drawStroke(Canvas canvas, RectF t, float radius) {
+            float in = stroke.getStrokeWidth() / 2f;
+            RectF r = new RectF(t.left + in, t.top + in, t.right - in, t.bottom - in);
+            canvas.drawRoundRect(r, Math.max(0f, radius - in), Math.max(0f, radius - in), stroke);
         }
 
         @Override
@@ -2029,6 +2153,142 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 refreshNext();
             });
         });
+    }
+
+    // MARK: Live widget pages (interactive widgets: their controls work in the drawer as on the Apps tab)
+
+    /** One of the drawer's own live widget pages. */
+    private static final class Live {
+        final String key;
+        final GridItem item;
+        final AppManifest.Widget spec;
+        final int width, height;
+        AppWebPage page;
+        boolean ready;
+
+        Live(String key, GridItem item, AppManifest.Widget spec, int width, int height) {
+            this.key = key;
+            this.item = item;
+            this.spec = spec;
+            this.width = width;
+            this.height = height;
+        }
+    }
+
+    /**
+     * After the sheet settles (never during the opening animation): the first {@link AppsDrawerModel#MAX_LIVE_WIDGETS}
+     * interactive, web-rendered widgets in drawer order get a live page of the drawer's own ({@link WidgetHost#createPage},
+     * not the tab's pooled pages) at the tile's size and the current widget theme. The tile shows its picture until the
+     * page is ready. Idempotent.
+     */
+    private void startLive() {
+        if (closing || closingRequested || frozen || detents == null) return;
+        AppsDrawerModel base = AppsDrawerModel.of(items, null);
+        List<AppsDrawerModel.Item> order = new ArrayList<>();
+        Map<String, float[]> frames = new HashMap<>();
+        List<Band> all = new ArrayList<>(bands(base.topWidgets));
+        all.addAll(bands(base.moreWidgets));
+        for (Band b : all) {
+            for (int i = 0; i < b.items.size(); i++) {
+                order.add(b.items.get(i));
+                frames.put(b.items.get(i).key, b.frames.get(i));
+            }
+        }
+        LayoutState layout = apps.sync.layout();
+        Set<String> capable = new HashSet<>();
+        for (AppsDrawerModel.Item i : order) {
+            GridItem g = (GridItem) i.tag;
+            AppManifest.Widget spec = layout != null ? layout.widget(g.app, g.widget) : null;
+            if (spec != null && spec.interactive && spec.entry != null && !spec.entry.isEmpty() && apps.sync.app(g.app) != null) capable.add(i.key);
+        }
+        List<String> want = AppsDrawerModel.liveWidgets(order, capable);
+        for (AppsDrawerModel.Item i : order) {
+            if (!want.contains(i.key) || live.containsKey(i.key)) continue;
+            GridItem g = (GridItem) i.tag;
+            AppManifest.Widget spec = layout.widget(g.app, g.widget);
+            float[] f = frames.get(i.key);
+            int w = Math.round(f[2] * AndroidUtilities.density), h = Math.round(f[3] * AndroidUtilities.density);
+            final Live l = new Live(i.key, g, spec, w, h);
+            AppWebPage page = apps.widgets.createPage(new WidgetKey(g.app, g.widget, g.size), spec, new WidgetHost.PageListener() {
+                @Override
+                public void onReady() {
+                    liveReady(l);
+                }
+
+                @Override
+                public void onOpen(String path) {
+                    liveOpen(l, path);
+                }
+
+                @Override
+                public void onReplaced(android.webkit.WebView replacement) {
+                    // The page put the new web view where the old one was; it shows the picture until ready again.
+                    l.ready = false;
+                    WidgetView v = widgetViewOf(l.key);
+                    if (v != null) v.liveChanged();
+                }
+            });
+            if (page == null) continue;
+            l.page = page;
+            live.put(l.key, l);
+            WidgetView v = widgetViewOf(l.key);
+            if (v != null) v.adoptLive(l);
+            else toLiveHolder(l);
+            page.load();
+            note("live " + l.key);
+        }
+    }
+
+    private void toLiveHolder(Live l) {
+        android.webkit.WebView w = l.page != null ? l.page.webView() : null;
+        if (w == null || w.getParent() == liveHolder) return;
+        if (w.getParent() instanceof ViewGroup) ((ViewGroup) w.getParent()).removeView(w);
+        w.setAlpha(1f);
+        liveHolder.addView(w, new FrameLayout.LayoutParams(l.width, l.height));
+    }
+
+    private void liveReady(Live l) {
+        if (closing || live.get(l.key) != l) return;
+        if (!l.ready) note("live ready " + l.key);
+        l.ready = true;
+        WidgetView v = widgetViewOf(l.key);
+        if (v != null) v.liveChanged();
+    }
+
+    /**
+     * The live page's "open" (a tap outside its controls, a link, relay.widget.open; only for a widget that opens its
+     * app): what a picture tap does in the drawer, the widget's card.
+     */
+    private void liveOpen(Live l, String path) {
+        if (closing || frozen || detents == null || live.get(l.key) != l) return;
+        note("live open " + l.key + " " + path);
+        if (apps.sync.app(l.item.app) == null || !apps.sync.hasPage(l.item.app)) return;
+        AndroidUtilities.hideKeyboard(search);
+        openCard(l.item, path != null && !path.isEmpty() ? path : l.spec.open);
+    }
+
+    /** All live pages go (the drawer closes or is removed). */
+    private void releaseLive() {
+        if (live.isEmpty()) return;
+        for (Live l : live.values()) {
+            if (l.page != null) l.page.destroy();
+        }
+        live.clear();
+        liveHolder.removeAllViews();
+        for (View v : tileViews()) if (v instanceof WidgetView) ((WidgetView) v).liveChanged();
+    }
+
+    private WidgetView widgetViewOf(String key) {
+        for (View v : tileViews()) {
+            if (v instanceof WidgetView && ((WidgetView) v).item != null && key.equals(((WidgetView) v).item.key)) return (WidgetView) v;
+        }
+        return null;
+    }
+
+    /** The web view of the drawer's live page of {@code key} (debug: drawer-widget-js), or null. */
+    public android.webkit.WebView liveWebView(String key) {
+        Live l = live.get(key);
+        return l != null && l.page != null && !l.page.isDestroyed() ? l.page.webView() : null;
     }
 
     // MARK: Taps
@@ -2425,6 +2685,16 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             t.addProperty("kind", it.kind.name().toLowerCase(java.util.Locale.ROOT));
             t.addProperty("name", it.name);
             if (v instanceof WidgetView) {
+                Live lv = live.get(it.key);
+                t.addProperty("live", lv != null);
+                t.addProperty("liveReady", lv != null && lv.ready);
+                t.addProperty("liveShown", ((WidgetView) v).liveShown());
+                LayoutState ls = apps.sync.layout();
+                AppManifest.Widget spec = ls != null ? ls.widget(((GridItem) it.tag).app, ((GridItem) it.tag).widget) : null;
+                if (spec != null) {
+                    t.addProperty("interactive", spec.interactive);
+                    t.addProperty("opens", spec.opens && apps.sync.hasPage(((GridItem) it.tag).app));
+                }
                 t.addProperty("picture", pictures.containsKey(it.key));
                 t.addProperty("size", ((WidgetView) v).size.wire);
                 Bitmap pic = pictures.get(it.key);
@@ -2451,6 +2721,17 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             tiles.add(t);
         }
         o.add("tiles", tiles);
+        JsonArray lp = new JsonArray();
+        for (Live lv : live.values()) {
+            JsonObject x = new JsonObject();
+            x.addProperty("key", lv.key);
+            x.addProperty("ready", lv.ready);
+            android.webkit.WebView w = lv.page != null ? lv.page.webView() : null;
+            x.addProperty("where", w == null || w.getParent() == null ? "nothing" : w.getParent() == liveHolder ? "holder" : w.getParent() instanceof WidgetView ? "tile" : "elsewhere");
+            lp.add(x);
+        }
+        o.add("livePages", lp);
+        o.addProperty("density", AndroidUtilities.density);
         int[] s = new int[2];
         sheet.getLocationOnScreen(s);
         JsonObject handle = new JsonObject();

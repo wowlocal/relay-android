@@ -29,6 +29,11 @@ public final class AppsDrawerModel {
     /** Search shows at full with at least this many visible icons (the owner; the fixture's search_min_apps; the Browser
      * counts, hidden and relevance-hidden ones do not). */
     public static final int SEARCH_MIN_APPS = 17;
+    /**
+     * At most this many interactive widgets get a live page of the drawer's own (2026-12-07: a widget's button did
+     * nothing in the drawer, which showed pictures only); the rest stay pictures.
+     */
+    public static final int MAX_LIVE_WIDGETS = 4;
 
     public enum Kind { APP, WIDGET, BROWSER }
 
@@ -187,6 +192,23 @@ public final class AppsDrawerModel {
                 }
             }
             if (held >= TOP_WIDGETS) break;
+        }
+        return out;
+    }
+
+    /**
+     * The widgets that get a live page in the drawer (iOS {@code RelayAppsDrawerModel.liveWidgets}): the first
+     * {@link #MAX_LIVE_WIDGETS} of {@code widgets} (drawer order: the top bands, then More) whose key is in
+     * {@code liveCapable} (interactive and rendered by a web page; a picture tap cannot reach their controls). Keys in
+     * order, each once.
+     */
+    public static List<String> liveWidgets(List<Item> widgets, java.util.Set<String> liveCapable) {
+        List<String> out = new ArrayList<String>();
+        if (widgets == null || liveCapable == null) return out;
+        for (Item it : widgets) {
+            if (out.size() >= MAX_LIVE_WIDGETS) break;
+            if (it == null || it.kind != Kind.WIDGET || !liveCapable.contains(it.key) || out.contains(it.key)) continue;
+            out.add(it.key);
         }
         return out;
     }

@@ -52,6 +52,27 @@ public class AppsDrawerTest {
     }
 
     @Test
+    public void liveWidgetsAreTheFirstFourInteractiveOnesInDrawerOrder() {
+        // 2026-12-07: an interactive widget's button did nothing in the drawer (pictures only). The first 4 interactive,
+        // web-rendered widgets in drawer order get live pages; plain ones, icons and repeats never do.
+        List<AppsDrawerModel.Item> order = new ArrayList<AppsDrawerModel.Item>();
+        java.util.Set<String> interactive = new java.util.HashSet<String>();
+        order.add(app("x", "X"));
+        for (int i = 0; i < 7; i++) {
+            AppsDrawerModel.Item w = widget("a" + i, "w", "W" + i, "A" + i);
+            order.add(w);
+            if (i != 1) interactive.add(w.key); // a1 is a plain widget
+        }
+        order.add(widget("a0", "w", "W0 again", "A0"));
+        interactive.add("app:x"); // an icon is never live, even if asked
+        assertEquals(java.util.Arrays.asList("widget:a0/w", "widget:a2/w", "widget:a3/w", "widget:a4/w"),
+                AppsDrawerModel.liveWidgets(order, interactive));
+        assertEquals(4, AppsDrawerModel.MAX_LIVE_WIDGETS);
+        assertTrue(AppsDrawerModel.liveWidgets(order, new java.util.HashSet<String>()).isEmpty());
+        assertTrue(AppsDrawerModel.liveWidgets(null, interactive).isEmpty());
+    }
+
+    @Test
     public void widgetsPackAtTheirOwnSizesInBandsAsOnTheTab() {
         // Owner 2026-12-07: a wide M (DHL) shows full width in the drawer, as on the Apps tab; an S beside an S.
         GridPacker.Layout l = widgets(AppManifest.Size.M, AppManifest.Size.S, AppManifest.Size.S, AppManifest.Size.L, AppManifest.Size.S);

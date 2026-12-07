@@ -250,12 +250,36 @@ public final class RelayDebugNav {
     /**
      * The Apps drawer (docs relay-apps-drawer.md): drawer-open (as the Apps button's tap on a phone), drawer-close,
      * drawer-state, drawer-detent value=half|full|closed, drawer-search q=, drawer-tap id= (browser, app:<id>,
-     * widget:<app>/<widget>). The answer carries {@code drawer}: the drawer's state ({@code open: false} without one).
+     * widget:<app>/<widget>), drawer-widget-js id=widget:<app>/<widget> code= [timeout=ms] (an async function body run in
+     * the drawer's own live page of that widget; {@code value} is what it returns, iOS parity). The answer carries
+     * {@code drawer}: the drawer's state ({@code open: false} without one).
      */
     private static boolean drawer(String op, final Intent intent, JsonObject extra, JsonObject out) throws Exception {
         final String value = intent.getStringExtra("value");
         final String q = intent.getStringExtra("q");
         final String id = intent.getStringExtra("id");
+        if ("drawer-widget-js".equals(op)) {
+            final String code = intent.getStringExtra("code");
+            if (id == null || code == null) {
+                out.addProperty("error", "id=widget:<app>/<widget> and code= are required");
+                return false;
+            }
+            android.webkit.WebView w = main(() -> {
+                org.telegram.relay.agent.RelayAppsDrawer d = org.telegram.relay.agent.RelayAppsDrawer.current();
+                return d != null ? d.liveWebView(id) : null;
+            });
+            if (w == null) {
+                out.addProperty("error", "no live drawer page for " + id);
+                return false;
+            }
+            long timeout = intent.getStringExtra("timeout") != null ? Long.parseLong(intent.getStringExtra("timeout")) : 10_000;
+            com.google.gson.JsonElement r = org.relaychat.agent.android.page.ScriptRuntime.of(w).evalAsync(code, timeout);
+            extra.add("result", r);
+            boolean ok = r.isJsonObject() && r.getAsJsonObject().has("ok") && r.getAsJsonObject().get("ok").getAsBoolean();
+            if (ok && r.getAsJsonObject().has("value")) extra.add("value", r.getAsJsonObject().get("value"));
+            if (!ok) out.addProperty("error", r.toString());
+            return ok;
+        }
         boolean ok = main(() -> {
             MainTabsActivity tabs = mainTabs();
             org.telegram.relay.agent.RelayAppsDrawer d = org.telegram.relay.agent.RelayAppsDrawer.current();

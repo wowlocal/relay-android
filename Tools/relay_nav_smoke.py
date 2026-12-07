@@ -26,6 +26,10 @@ The person is signed in on the device. Steps (each prints PASS/FAIL; screenshots
      `progress` widget goes on top (new on top); Move to Top (debug) puts the first one back on top; Size Wide; the tile
      menu by a real touch and hold, Remove by a real tap (the bot's list no longer has it); Mute from the menu (footer
      "… muted · Unmute"), Unmute by a real tap on the footer; the bot removes the rest; Back closes the panel.
+  7. The Apps drawer (phones): half, a real drag to full, a widget's card, an app by its open mode, Back, the Hub; with
+     --live-widget widget:<app>/<widget> (the drawer-cart fixture, iOS tools/relay-drawer-widget-fixtures): the
+     interactive widget's live drawer page, a real tap on its button starts a relay.agent.task (cancelled at once), the
+     same on the Apps tab, and drags that start on the page still move and close the sheet.
 Seeded posts start with "[relay-nav smoke]" and are deleted at the end; the bot's widgets are removed.
 """
 import argparse
@@ -228,6 +232,11 @@ def main(argv=None):
     ap.add_argument("--seed-apps", dest="seed_apps", type=int, default=0,
                     help="step 7: push at least this many test apps for --person (as the Hub bot), more if the drawer's own count "
                          "needs them to reach 17 apps so its search shows; they are deleted again at the end of the step")
+    ap.add_argument("--live-widget", dest="live_widget", default="",
+                    help="step 7: an interactive widget whose button starts a relay.agent.task (widget:<app>/<widget>; the "
+                         "drawer-cart fixture's dns-cart): a real tap on its button in the drawer and on the Apps tab starts "
+                         "a task (cancelled at once), and the drawer's drags still work when they start on its page")
+    ap.add_argument("--only-live", dest="only_live", default="", help="'drawer': step 7 runs only the --live-widget part")
     ap.add_argument("--relevance-hub", dest="relevance_hub", action="store_true",
                     help="only relevance P4 on the Hub: catalog scenario 25 with set-now (Tools/relay_nav_relevance_hub.py)")
     a = ap.parse_args(argv)
@@ -430,7 +439,10 @@ def main(argv=None):
                 time.sleep(1.5)
                 check.ok("a tablet: the tap opens the Apps tab (no drawer)", nav.state().get("page") == "apps" and not (nav.state().get("drawer") or {}).get("open"))
             else:
-                run_drawer(nav, check, btn, seed=(a.seed_apps, base, bot_token, a.person))
+                if "drawer" not in a.only_live:
+                    run_drawer(nav, check, btn, seed=(a.seed_apps, base, bot_token, a.person))
+                if a.live_widget:
+                    run_drawer_live_widget(nav, check, btn, person, a.live_widget)
     finally:
         for client, post_id in seeded:
             if post_id:
@@ -441,6 +453,143 @@ def main(argv=None):
     print(check.summary())
     return 0 if check.passed else 1
 
+
+
+LIVE_BUTTON_JS = ("const b = document.getElementById('start'); const r = b.getBoundingClientRect();"
+                  " return {x: r.x, y: r.y, w: r.width, h: r.height, disabled: b.disabled, text: b.textContent,"
+                  " status: (document.getElementById('status') || {}).textContent || ''};")
+TASK_ENDED = ("done", "failed", "cancelled")
+
+
+def app_tasks(person, app):
+    s, out = person.call("GET", "/plugins/org.relaychat.browser/v2/app-tasks?app_id=" + app)
+    return (out or {}).get("tasks") or [] if s == 200 else []
+
+
+def cancel_open_tasks(person, app):
+    """The bot (a live dev Hermes bot) must not work on a smoke's task: every open one is cancelled at once."""
+    n = 0
+    for t in app_tasks(person, app):
+        if t.get("state") not in TASK_ENDED:
+            person.call("POST", "/plugins/org.relaychat.browser/v2/app-tasks/%s/cancel" % t["id"])
+            n += 1
+    return n
+
+
+def tap_starts_task(nav, check, person, app, point, where, status_of):
+    """A real tap at `point` starts one new task of `app` (the server lists it, or the widget's status moves off its
+    idle text); it is cancelled at once."""
+    cancel_open_tasks(person, app)
+    before = set(t["id"] for t in app_tasks(person, app))
+    status0 = status_of()
+    nav.d.shell("input tap %d %d" % (point[0], point[1]), check=False)
+    new = wait_for(lambda: [t for t in app_tasks(person, app) if t["id"] not in before], 15, 0.5) or []
+    status1 = status_of()
+    cancelled = cancel_open_tasks(person, app)
+    check.ok("%s: a real tap on the widget's button starts a task (relay.agent.task)" % where, bool(new),
+             json.dumps({"new": [{k: t.get(k) for k in ("id", "state", "title")} for t in new], "status": [status0, status1],
+                         "cancelled": cancelled})[:600])
+    return bool(new)
+
+
+def run_drawer_live_widget(nav, check, btn, person, key):
+    """The drawer's live interactive widget (2026-12-07: its button did nothing in the drawer, pictures only): once the
+    sheet settles the widget gets a live page of the drawer's own; a real tap on its button starts a relay.agent.task
+    (cancelled at once), as on the Apps tab; a drag that starts on the page still moves the sheet, swipe down closes."""
+    app, widget = key[len("widget:"):].split("/", 1)
+
+    def drawer(op="drawer-state", **extras):
+        return (nav.remote(op, **extras).get("extra") or {}).get("drawer") or {}
+
+    def tile_of(d):
+        return next((t for t in d.get("tiles") or [] if t.get("key") == key), None)
+
+    def page_js(code):
+        return (nav.remote("drawer-widget-js", id=key, code=code).get("extra") or {}).get("value")
+
+    nav.home()
+    nav.remote("tab", name="chats")
+    time.sleep(0.8)
+    nav.tap(btn)
+    time.sleep(1.2)
+    d = wait_for(lambda: (lambda x: x if (tile_of(x) or {}).get("liveShown") else None)(drawer()), 20, 0.7) or drawer()
+    t = tile_of(d) or {}
+    check.ok("drawer: the interactive widget gets a live page once the sheet settles (live, ready, shown)",
+             t.get("live") and t.get("liveReady") and t.get("liveShown"), json.dumps({"tile": t, "livePages": d.get("livePages")})[:600])
+    check.ok("drawer: at most 4 live widget pages", len(d.get("livePages") or []) <= 4, json.dumps(d.get("livePages")))
+    print("  live drawer pages: %s" % [x.get("key") for x in d.get("livePages") or []], flush=True)
+    if not t.get("liveShown"):
+        return
+    b = page_js(LIVE_BUTTON_JS) or {}
+    dens = d.get("density") or 1
+    r = t["rect"]
+    pt = (int(r["x"] + (b.get("x", 0) + b.get("w", 0) / 2) * dens), int(r["y"] + (b.get("y", 0) + b.get("h", 0) / 2) * dens))
+    w, h = nav.screen()
+    if pt[1] > h - 250 and (d.get("detents") or {}).get("full") is not None:
+        drawer("drawer-detent", value="full")
+        time.sleep(1.0)
+        d = drawer()
+        r = (tile_of(d) or {}).get("rect") or r
+        pt = (int(r["x"] + (b["x"] + b["w"] / 2) * dens), int(r["y"] + (b["y"] + b["h"] / 2) * dens))
+    check.ok("drawer: the button's rect is on screen (%d, %d)" % pt, 0 < pt[1] < h - 150 and not b.get("disabled"), json.dumps(b))
+    nav.shot("21-drawer-live-widget", "The drawer's live interactive widget (Drawer Cart) before the tap", "drawer-live")
+    tap_starts_task(nav, check, person, app, pt, "drawer", lambda: (page_js(LIVE_BUTTON_JS) or {}).get("status"))
+    time.sleep(1.0)
+    d = drawer()
+    nav.shot("22-drawer-live-tapped", "After a real tap on its button in the drawer (task started, then cancelled)", "drawer-live")
+    check.ok("drawer: the tap stayed in the page (no card, the drawer still open)", d.get("open") and not d.get("card"),
+             json.dumps({k: d.get(k) for k in ("open", "card", "detent", "log")})[:600])
+    # The drawer's gestures still win over the page: a drag that starts on the widget moves the sheet.
+    if d.get("detent") != "half" and (d.get("detents") or {}).get("half") is not None:
+        drawer("drawer-detent", value="half")
+        time.sleep(1.0)
+        d = drawer()
+    t = tile_of(d) or {}
+    if d.get("detent") == "half" and t and (d.get("detents") or {}).get("full") is not None:
+        before = set(x["id"] for x in app_tasks(person, app))
+        y0 = min(t["rect"]["y"] + 40, h - 300)
+        dist = d["detents"]["half"] - d["detents"]["full"]
+        nav.swipe(t["rect"]["cx"], y0, max(10, y0 - dist - 30), 450)
+        time.sleep(1.3)
+        d = drawer()
+        check.ok("drawer: a real drag up that starts on the live widget takes the sheet to full", d.get("detent") == "full",
+                 json.dumps({k: d.get(k) for k in ("detent", "top", "log")})[:600])
+        t = tile_of(d) or t
+        y0 = t["rect"]["y"] + 40
+        nav.swipe(t["rect"]["cx"], y0, min(h - 20, y0 + int(h * 0.6)), 300)
+        time.sleep(1.5)
+        d = drawer()
+        check.ok("drawer: a real swipe down that starts on the live widget lowers or closes the sheet",
+                 not d.get("open") or d.get("detent") in ("half", "closed"), json.dumps({k: d.get(k) for k in ("open", "detent", "log")})[:600])
+        check.ok("drawer: the drags started no task", not [x for x in app_tasks(person, app) if x["id"] not in before])
+        cancel_open_tasks(person, app)
+        if d.get("open"):
+            y0 = (tile_of(d) or t)["rect"]["y"] + 40
+            nav.swipe(t["rect"]["cx"], y0, h - 20, 250)
+            time.sleep(1.5)
+            check.ok("drawer: a swipe down from half closes it", not (nav.state().get("drawer") or {}).get("open"))
+    if (nav.state().get("drawer") or {}).get("open"):
+        nav.back()
+        time.sleep(1.2)
+    # A closed drawer leaves no live pages behind (the next open makes its own).
+    check.ok("drawer: closed (its live pages go with it)", not (nav.state().get("drawer") or {}).get("open"))
+    # The same button on the Apps tab.
+    nav.remote("tab", name="apps")
+    time.sleep(2.5)
+    tiles = ((nav.remote_action("org.relaychat.DEBUG_APPS", "state").get("extra") or {}).get("widgets") or {}).get("tiles") or []
+    frame = next((x.get("frame") for x in tiles if x.get("item", "").startswith(key + ":")), None)
+
+    def tab_js():
+        return (nav.remote_action("org.relaychat.DEBUG_APPS", "widget-js", app=app, widget=widget, code=LIVE_BUTTON_JS).get("extra") or {}).get("value") or {}
+    b = wait_for(lambda: (lambda v: v if v.get("w") else None)(tab_js()), 15, 0.7) or {}
+    if frame and b.get("w"):
+        tp = (int(frame[0] + (b["x"] + b["w"] / 2) * dens), int(frame[1] + (b["y"] + b["h"] / 2) * dens))
+        nav.shot("23-tab-live-widget", "The same widget on the Apps tab", "drawer-live")
+        tap_starts_task(nav, check, person, app, tp, "Apps tab", lambda: tab_js().get("status"))
+    else:
+        check.ok("Apps tab: the widget's tile and live page", False, json.dumps({"frame": frame, "button": b}))
+    nav.remote("tab", name="chats")
+    time.sleep(0.8)
 
 
 SEARCH_MIN_APPS = 17  # the shared fixture's search_min_apps: search shows with at least this many visible icons
@@ -547,9 +696,15 @@ def run_drawer(nav, check, btn, seed=(0, "", "", "")):
         time.sleep(0.6)
     # A widget opens its card over the drawer; closing returns to it.
     d = drawer()
-    wtile = next((t for t in d.get("tiles") or [] if t["kind"] == "widget"), None)
+    # A picture's tap opens the card; a live interactive widget's taps go to its page, whose tap outside its controls
+    # (its top-left corner here) opens the card: a widget that opens its app, a picture first.
+    widgets = [t for t in d.get("tiles") or [] if t["kind"] == "widget" and t.get("opens", True)]
+    wtile = next((t for t in widgets if not t.get("liveShown")), None) or next(iter(widgets), None)
     if wtile:
-        nav.tap(wtile["rect"])
+        pt = dict(wtile["rect"])
+        if wtile.get("liveShown"):
+            pt = {"cx": pt["x"] + int(14 * (d.get("density") or 1)), "cy": pt["y"] + int(10 * (d.get("density") or 1))}
+        nav.tap(pt)
         time.sleep(2.5)
         d = drawer()
         opened = d.get("card")
