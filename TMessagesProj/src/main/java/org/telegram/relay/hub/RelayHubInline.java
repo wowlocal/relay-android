@@ -52,7 +52,7 @@ import java.util.List;
 public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
     /** At most this many cards (four rows); the rest stays in the panel's list. */
     public static final int MAX_CARDS = 8;
-    private static final int CARD_DP = 56, GAP_DP = 8, SIDE_DP = 12, TOP_DP = 6, BOTTOM_DP = 10;
+    private static final int CARD_DP = RelayHubCardPainter.CARD_DP, GAP_DP = RelayHubCardPainter.GAP_DP, SIDE_DP = 12, TOP_DP = 6, BOTTOM_DP = 10;
 
     private static final int FOOTER_DP = 30;
 
@@ -282,10 +282,9 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         int width = MeasureSpec.getSize(widthMeasureSpec);
         int inner = width - dp(SIDE_DP) * 2;
-        int half = (inner - dp(GAP_DP)) / 2;
+        int[][] f = org.relaychat.agent.hub.HubCardGrid.frames(cards.size(), inner, dp(CARD_DP), dp(GAP_DP));
         for (int i = 0; i < cards.size(); i++) {
-            boolean full = i == cards.size() - 1 && cards.size() % 2 == 1;
-            cards.get(i).measure(MeasureSpec.makeMeasureSpec(full ? inner : half, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(CARD_DP), MeasureSpec.EXACTLY));
+            cards.get(i).measure(MeasureSpec.makeMeasureSpec(f[i][2], MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(f[i][3], MeasureSpec.EXACTLY));
         }
         footer.measure(MeasureSpec.makeMeasureSpec(inner, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(FOOTER_DP), MeasureSpec.EXACTLY));
         setMeasuredDimension(width, dp(heightDp()));
@@ -294,11 +293,9 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         int inner = getWidth() - dp(SIDE_DP) * 2;
-        int half = (inner - dp(GAP_DP)) / 2;
+        int[][] f = org.relaychat.agent.hub.HubCardGrid.frames(cards.size(), inner, dp(CARD_DP), dp(GAP_DP));
         for (int i = 0; i < cards.size(); i++) {
-            int row = i / 2, col = i % 2;
-            int x = dp(SIDE_DP) + col * (half + dp(GAP_DP));
-            int y = dp(TOP_DP) + row * (dp(CARD_DP) + dp(GAP_DP));
+            int x = dp(SIDE_DP) + f[i][0], y = dp(TOP_DP) + f[i][1];
             Card c = cards.get(i);
             c.layout(x, y, x + c.getMeasuredWidth(), y + c.getMeasuredHeight());
         }
@@ -432,23 +429,15 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
 
     // MARK: A card
 
-    /** One widget: the bot's avatar, the title, one line of value. */
+    /** One widget: the Hub's one card ({@link RelayHubCardPainter}). */
     final class Card extends View {
         private final ImageReceiver avatar = new ImageReceiver(this);
-        private final AvatarDrawable avatarDrawable = new AvatarDrawable();
-        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final TextPaint titlePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        private final TextPaint valuePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF rect = new RectF();
+        private final RelayHubCardPainter painter = new RelayHubCardPainter();
         HubWidget widget;
         String title = "", line = "";
 
         Card(Context c) {
             super(c);
-            avatar.setRoundRadius(dp(9));
-            titlePaint.setTextSize(dp(12));
-            valuePaint.setTextSize(dp(15));
-            valuePaint.setTypeface(AndroidUtilities.bold());
             setOnClickListener(v -> tapped());
             setOnLongClickListener(v -> {
                 longPressed = true; // the rest of this gesture is not a drag of the list
@@ -460,19 +449,10 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
 
         void bind(HubWidget w) {
             widget = w;
-            HubTemplate t = HubTemplate.of(w);
-            title = t.title != null && !t.title.isEmpty() ? t.title : (w.title != null && !w.title.isEmpty() ? w.title : w.slug);
-            line = t.compactLine();
-            long tl = RelayHub.botTlId(account, w.bot);
-            TLRPC.User user = tl != 0 ? MessagesController.getInstance(account).getUser(tl) : null;
-            if (user != null) {
-                avatarDrawable.setInfo(account, user);
-                avatar.setForUserOrChat(user, avatarDrawable);
-            } else {
-                avatarDrawable.setInfo(0, w.botName(), null);
-                avatar.setImageBitmap(avatarDrawable);
-            }
-            setContentDescription(title + (line.isEmpty() ? "" : ", " + line) + ", " + w.botName());
+            painter.bind(account, w, avatar);
+            title = painter.title;
+            line = painter.line;
+            setContentDescription(painter.description(w));
             invalidate();
         }
 
@@ -490,28 +470,7 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
 
         @Override
         protected void onDraw(@NonNull Canvas canvas) {
-            fill.setColor(Theme.getColor(Theme.isCurrentThemeDark() ? Theme.key_windowBackgroundWhite : Theme.key_windowBackgroundGray));
-            if (Theme.isCurrentThemeDark()) fill.setColor(androidx.core.graphics.ColorUtils.blendARGB(fill.getColor(), 0xFFFFFFFF, 0.08f));
-            rect.set(0, 0, getWidth(), getHeight());
-            canvas.drawRoundRect(rect, dp(14), dp(14), fill);
-            int size = dp(32), pad = dp(12);
-            int top = (getHeight() - size) / 2;
-            avatar.setImageCoords(pad, top, size, size);
-            avatar.draw(canvas);
-            float x = pad + size + dp(10);
-            float avail = getWidth() - x - pad;
-            titlePaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
-            valuePaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
-            boolean twoLines = !line.isEmpty();
-            CharSequence t = TextUtils.ellipsize(title, twoLines ? titlePaint : valuePaint, avail, TextUtils.TruncateAt.END);
-            if (twoLines) {
-                CharSequence v = TextUtils.ellipsize(line, valuePaint, avail, TextUtils.TruncateAt.END);
-                canvas.drawText(t, 0, t.length(), x, getHeight() / 2f - dp(3), titlePaint);
-                canvas.drawText(v, 0, v.length(), x, getHeight() / 2f + dp(14), valuePaint);
-            } else {
-                Paint.FontMetrics fm = valuePaint.getFontMetrics();
-                canvas.drawText(t, 0, t.length(), x, getHeight() / 2f - (fm.ascent + fm.descent) / 2f, valuePaint);
-            }
+            painter.draw(canvas, avatar, getWidth(), getHeight());
         }
 
         private void tapped() {
@@ -520,52 +479,138 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
             RelayHubPanel.openWidgetLink(host, account, widget, 0);
         }
 
-        /** Always Show (Smart Hub) / Move to Top, Open Chat, Mute <bot>, Smart Hub ✓, Remove. */
         private void menu() {
-            final HubWidget w = widget;
-            final RelayHub hub = RelayHub.of(account);
-            if (w == null || hub == null || host.getParentActivity() == null) return;
-            ItemOptions o = ItemOptions.makeOptions(host, this);
-            o.setLongPressSelectionEnabled(false);
-            o.addText(title + " · " + w.botName(), 13);
-            final boolean smart = hub.relevanceAccount() != null && hub.store.layout().smart();
-            if (smart) {
-                HubComposer.Plan plan = hub.plan();
-                boolean pinned = false;
-                if (plan != null) for (HubComposer.Entry e : plan.tiles) if (e.widget.id.equals(w.id)) pinned = e.pinned();
-                final boolean was = pinned;
-                o.add(R.drawable.msg_pin, LocaleController.getString(was ? R.string.RelayHubStopAlwaysShowing : R.string.RelayHubAlwaysShow),
-                        () -> hub.personChoice(w, was ? "unpin" : "pin", 0));
-            } else {
-                o.add(R.drawable.relay_menu_move_top, LocaleController.getString(R.string.RelayHubMoveToTop), () -> {
-                    hub.store.layout().moveToTop(w.id);
-                    RelayConfig.log("RelayHub", "move to top " + w.id);
-                    hub.composeSoon("move"); // the composition reads the person's order (Smart Hub off too)
-                    RelayHub.notifyChanged(account);
-                });
-            }
-            o.add(R.drawable.msg_discussion, LocaleController.formatString(R.string.RelayHubOpenChat, w.botName()),
-                    () -> RelayHubPanel.openWidgetChat(account, w.bot, 0));
-            o.add(R.drawable.msg_mute, LocaleController.formatString(R.string.RelayHubMute, w.botName()), () -> {
-                RelayConfig.log("RelayHub", "mute " + w.bot);
-                hub.onLane(() -> hub.store.mute(w.bot, true));
-            });
-            if (hub.relevanceAccount() != null) {
-                // The Smart Hub switch (owner 2026-12-07: out of the Hub itself, into its menu).
-                final boolean on = hub.store.layout().smart();
-                o.addChecked(on, LocaleController.getString(R.string.RelayHubSmart), () -> {
-                    hub.store.layout().setSmart(!on);
-                    RelayConfig.log("RelayHub", "smart " + !on);
-                    hub.composeSoon("smart");
-                });
-            }
-            o.addGap();
-            o.add(R.drawable.msg_delete, LocaleController.getString(R.string.RelayHubRemove), true, () -> {
-                RelayConfig.log("RelayHub", "remove " + w.id);
-                hub.onLane(() -> hub.store.remove(w.id));
-            });
-            o.show();
+            if (widget != null) cardMenu(host, account, this, widget, title, null, null, null);
         }
+    }
+
+    /** The panel's bookkeeping of a card menu (the menu shown, its rows by kind, for close/detach and the debug remote). */
+    interface MenuHost {
+        /** A menu (or a submenu) begins: its rows follow. */
+        void start(ItemOptions o);
+
+        void row(ItemOptions o, String kind);
+
+        /** It is about to show. */
+        void opened(ItemOptions o);
+    }
+
+    /**
+     * The card menu, the same for the inline band and the panel (one presentation): the title (and, with the Smart
+     * Hub, why it is shown), Always Show (Smart Hub) / Move to Top, Open Chat, Hide for Now ▸ and Show Less (Smart
+     * Hub), Mute <bot>, Smart Hub ✓, Remove. {@code beforeChange}: run before an action that changes the Hub (the panel
+     * adopts the next composition), or null; {@code beforeLeave}: run before Open Chat leaves the screen (the panel
+     * closes first), or null; {@code menuHost}: the panel's bookkeeping, or null.
+     */
+    static void cardMenu(final BaseFragment host, final int account, final View anchor, final HubWidget w, String title, final Runnable beforeChange,
+                         final Runnable beforeLeave, final MenuHost menuHost) {
+        final RelayHub hub = RelayHub.of(account);
+        final Runnable before = beforeChange != null ? beforeChange : () -> { };
+        if (w == null || hub == null || host == null || host.getParentActivity() == null) return;
+        ItemOptions o = ItemOptions.makeOptions(host, anchor);
+        o.setLongPressSelectionEnabled(false);
+        if (menuHost != null) menuHost.start(o);
+        final boolean smart = hub.relevanceAccount() != null && hub.store.layout().smart();
+        HubComposer.Entry entry = null;
+        HubComposer.Plan plan = smart ? hub.plan() : null;
+        if (plan != null) for (HubComposer.Entry e : plan.tiles) if (e.widget.id.equals(w.id)) entry = e;
+        String name = title + " · " + w.botName();
+        if (entry != null && entry.reason != null && !entry.reason.isEmpty()) {
+            name += "\n" + LocaleController.formatString(R.string.RelayHubShownBecause, entry.reason);
+        }
+        o.addText(name, 13);
+        if (smart) {
+            final boolean was = entry != null && entry.pinned();
+            o.add(R.drawable.msg_pin, LocaleController.getString(was ? R.string.RelayHubStopAlwaysShowing : R.string.RelayHubAlwaysShow),
+                    () -> {
+                        before.run();
+                        hub.personChoice(w, was ? "unpin" : "pin", 0);
+                    });
+            row(menuHost, o, was ? "unpin" : "pin");
+        } else {
+            o.add(R.drawable.relay_menu_move_top, LocaleController.getString(R.string.RelayHubMoveToTop), () -> {
+                before.run();
+                hub.store.layout().moveToTop(w.id);
+                RelayConfig.log("RelayHub", "move to top " + w.id);
+                hub.composeSoon("move"); // the composition reads the person's order (Smart Hub off too)
+                RelayHub.notifyChanged(account);
+            });
+            row(menuHost, o, "move");
+        }
+        o.add(R.drawable.msg_discussion, LocaleController.formatString(R.string.RelayHubOpenChat, w.botName()), () -> {
+            if (beforeLeave != null) beforeLeave.run();
+            RelayHubPanel.openWidgetChat(account, w.bot, beforeLeave != null ? 200 : 0);
+        });
+        row(menuHost, o, "chat");
+        if (smart) {
+            // The person's relevance controls (relevance design §5.2): a snooze, and the negative signal.
+            o.add(R.drawable.msg_mute_period, LocaleController.getString(R.string.RelayHubHideForNow),
+                    () -> AndroidUtilities.runOnUIThread(() -> hideForNowMenu(host, account, anchor, w, before, menuHost), 200));
+            View chevron = o.getLastView();
+            if (chevron instanceof org.telegram.ui.ActionBar.ActionBarMenuSubItem) {
+                ((org.telegram.ui.ActionBar.ActionBarMenuSubItem) chevron).setRightIcon(R.drawable.msg_arrowright);
+            }
+            row(menuHost, o, "snooze");
+            o.add(R.drawable.relay_menu_show_less, LocaleController.getString(R.string.RelayHubShowLess), () -> {
+                before.run();
+                hub.personChoice(w, "less", 0);
+            });
+            row(menuHost, o, "less");
+        }
+        o.add(R.drawable.msg_mute, LocaleController.formatString(R.string.RelayHubMute, w.botName()), () -> {
+            RelayConfig.log("RelayHub", "mute " + w.bot);
+            hub.onLane(() -> hub.store.mute(w.bot, true));
+        });
+        row(menuHost, o, "mute");
+        if (hub.relevanceAccount() != null) {
+            // The Smart Hub switch (owner 2026-12-07: out of the Hub itself, into its menu).
+            final boolean on = hub.store.layout().smart();
+            o.addChecked(on, LocaleController.getString(R.string.RelayHubSmart), () -> {
+                before.run();
+                hub.store.layout().setSmart(!on);
+                RelayConfig.log("RelayHub", "smart " + !on);
+                hub.composeSoon("smart");
+            });
+            row(menuHost, o, "smart");
+        }
+        o.addGap();
+        o.add(R.drawable.msg_delete, LocaleController.getString(R.string.RelayHubRemove), true, () -> {
+            RelayConfig.log("RelayHub", "remove " + w.id);
+            hub.onLane(() -> hub.store.remove(w.id));
+        });
+        row(menuHost, o, "remove");
+        if (menuHost != null) menuHost.opened(o);
+        o.show();
+    }
+
+    private static void row(MenuHost menuHost, ItemOptions o, String kind) {
+        if (menuHost != null) menuHost.row(o, kind);
+    }
+
+    /** Hide for Now ▸ 1 Hour / Until Tomorrow / A Week (a snooze, synced; relevance §5.2). */
+    private static void hideForNowMenu(BaseFragment host, int account, View anchor, final HubWidget w, final Runnable before, MenuHost menuHost) {
+        final RelayHub hub = RelayHub.of(account);
+        if (hub == null || host.getParentActivity() == null || !anchor.isAttachedToWindow()) return;
+        ItemOptions o = ItemOptions.makeOptions(host, anchor);
+        o.setLongPressSelectionEnabled(false);
+        if (menuHost != null) menuHost.start(o);
+        o.add(LocaleController.getString(R.string.RelayHubHideHour), () -> {
+            before.run();
+            hub.personChoice(w, "snooze", 3_600_000L);
+        });
+        row(menuHost, o, "snooze-hour");
+        o.add(LocaleController.getString(R.string.RelayHubHideTomorrow), () -> {
+            before.run();
+            hub.personChoice(w, "snooze-tomorrow", 0);
+        });
+        row(menuHost, o, "snooze-tomorrow");
+        o.add(LocaleController.getString(R.string.RelayHubHideWeek), () -> {
+            before.run();
+            hub.personChoice(w, "snooze", 7L * 86_400_000L);
+        });
+        row(menuHost, o, "snooze-week");
+        if (menuHost != null) menuHost.opened(o);
+        o.show();
     }
 
     // MARK: Debug

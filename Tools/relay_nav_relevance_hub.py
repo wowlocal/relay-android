@@ -87,7 +87,9 @@ def run(nav, bot, check, shots, bot2=None):
     def post(k):
         size, sizes = SIZES[k]
         args = ["post", "--slug", slug[k], "--title", k.capitalize(), "--html", html, "--data", json.dumps(data[k]),
-                "--size", size, "--sizes", sizes]
+                "--size", size, "--sizes", sizes,
+                # The checkpoints are on the next Wednesday, up to a week ahead: outlive the default 24 h expiry.
+                "--expires-in", "8d"]
         if k in SPECS:
             args += ["--relevance", json.dumps(SPECS[k])]
         r = owner(k).run(*args)
@@ -170,8 +172,8 @@ def run(nav, bot, check, shots, bot2=None):
         # 07:00
         plan = compose(at(7, 0) + 5_000)
         t = names(plan.get("tiles") or [])
-        check.ok("07:00: Notes pinned first, the commute at medium size (the first whole row)", t[0] == "notes:s" and first_wide(t) == "commute:m"
-                 and holes(t) == 0 and plan["tiles"][0]["section"] == "pinned", str(t))
+        check.ok("07:00: Notes pinned first, the commute at medium size (the first whole row)", t[:1] == ["notes:s"] and first_wide(t) == "commute:m"
+                 and holes(t) == 0 and plan["tiles"][0]["section"] == "pinned", str(t) if t else json.dumps(plan)[:400])
         h = hidden(plan, "meeting")
         check.ok("07:00: the meeting is hidden with its reason", h is not None and h.get("reason") == "No meeting within half an hour", json.dumps(h))
         check.ok("07:00: the water is hidden until 09:00", (hidden(plan, "water") or {}).get("reason") == "Back at 09:00", json.dumps(hidden(plan, "water")))

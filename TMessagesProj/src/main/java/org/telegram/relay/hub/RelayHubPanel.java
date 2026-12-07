@@ -54,7 +54,8 @@ import java.util.Map;
  * The Hub panel (docs relay-nav-activity-hub.md §5.1, §5.3): drops from under the navigation bar over the current root
  * screen (the main tabs' content, or a chat) with a dim behind; follows the finger during a pull ({@link RelayHubPull},
  * rubber band past its height) and opens (snap) or springs back; closed by a tap on the dim, a swipe up, or Back. The
- * tiles ({@link RelayHubTileView}) in the person's per-device order and sizes ({@link HubLayout}): {@code s} two per
+ * tiles ({@link RelayHubTileView}, the Hub's compact cards, two columns as in the chat list's inline band) in the
+ * person's per-device order ({@link HubLayout}; formerly sizes: {@code s} two per
  * row, {@code m} the full width, 96 dp high. Tile menu: Move to Top, Size ▸ Small / Wide (when the bot allows both),
  * Open Chat with the bot, Remove (server: every device), Mute the bot (server). Footer: "N muted · Unmute". Links: the
  * bot's chat, a post, an app (full screen, after the panel closed), a URL. Opening marks the Hub seen (the hint's dot).
@@ -836,73 +837,40 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
 
     // MARK: The tile menu (§5.3)
 
+    /**
+     * The card menu: the same compact one as the chat list's inline band (2026-12-07, one presentation; {@link
+     * RelayHubInline#cardMenu}); a change adopts the next composition while the panel is open.
+     */
     void showMenu(RelayHubTileView tile) {
         final HubWidget w = tile.widget();
         if (w == null || host == null || host.getParentActivity() == null) return;
-        menuRows.clear();
-        menuTitles.clear();
         menuWidget = w;
-        final ItemOptions o = ItemOptions.makeOptions(this, host.getResourceProvider(), tile);
-        // The menu is tall (up to 10 rows) and can open over the finger that held the tile: with the stock
-        // hold-and-slide selection, lifting that finger without moving ran the row under it (Open Chat, Remove…).
-        o.setLongPressSelectionEnabled(false);
-        final boolean relevance = hub.relevanceAccount() != null && hub.store.layout().smart();
-        final org.relaychat.agent.hub.HubComposer.Entry entry = shownEntries.get(w.id);
-        // The title line (as iOS): "<the tile's title> · <bot>" (the template's title, A14), and why a rule placed it.
-        org.relaychat.agent.hub.HubTemplate model = org.relaychat.agent.hub.HubTemplate.of(w);
-        String tileTitle = model.title != null && !model.title.isEmpty() ? model.title : (w.title != null && !w.title.isEmpty() ? w.title : w.slug);
-        String name = tileTitle + " · " + w.botName();
-        if (relevance && entry != null && entry.reason != null && !entry.reason.isEmpty()) {
-            name += "\n" + LocaleController.formatString(R.string.RelayHubShownBecause, entry.reason);
-        }
-        o.addText(name, 13);
-        // The order of both platforms (X5): Always Show, Hide for Now ›, Show Less Like This, Move to Top, Size ›,
-        // Open Chat, Mute <bot>, Remove (only Remove red).
-        if (relevance) {
-            final boolean pinned = entry != null && entry.pinned();
-            o.add(R.drawable.msg_pin, LocaleController.getString(pinned ? R.string.RelayHubStopAlwaysShowing : R.string.RelayHubAlwaysShow),
-                    () -> personAction(w, pinned ? "unpin" : "pin", 0));
-            note(o, pinned ? "unpin" : "pin");
-            o.add(R.drawable.msg_mute_period, LocaleController.getString(R.string.RelayHubHideForNow), () -> AndroidUtilities.runOnUIThread(() -> hideForNowMenu(tile, w), 200));
-            chevron(o);
-            note(o, "snooze");
-            o.add(R.drawable.relay_menu_show_less, LocaleController.getString(R.string.RelayHubShowLess), () -> personAction(w, "less", 0));
-            note(o, "less");
-        }
-        // Move to Top: with the Smart Hub, "pin at the top" (one concept: the person's manual order is the pinned list).
-        o.add(R.drawable.relay_menu_move_top, LocaleController.getString(R.string.RelayHubMoveToTop), () -> {
-            if (relevance) personAction(w, "pin", 0);
-            else moveToTop(w.id);
-        });
-        note(o, "move");
-        if (w.allowsSize("s") && w.allowsSize("m")) {
-            // Size ▸ Small / Wide (a submenu, as iOS).
-            o.add(R.drawable.relay_menu_size, LocaleController.getString(R.string.RelayHubSizeMenu), () -> AndroidUtilities.runOnUIThread(() -> sizeMenu(tile, w), 200));
-            chevron(o);
-            note(o, "size");
-        }
-        o.add(R.drawable.msg_discussion, LocaleController.formatString(R.string.RelayHubOpenChat, w.botName()), () -> {
-            close(true);
-            openChat(w.bot);
-        });
-        note(o, "chat");
-        o.add(R.drawable.msg_mute, LocaleController.formatString(R.string.RelayHubMute, w.botName()), () -> mute(w.bot, true));
-        note(o, "mute");
-        if (hub.relevanceAccount() != null) {
-            o.addChecked(hub.store.layout().smart(), LocaleController.getString(R.string.RelayHubSmart), this::toggleSmart);
-            note(o, "smart");
-        }
-        o.addGap();
-        o.add(R.drawable.msg_delete, LocaleController.getString(R.string.RelayHubRemove), true, () -> remove(w.id));
-        note(o, "remove");
-        o.setOnDismiss(() -> {
-            if (menu == o) menu = null;
-            menuGone();
-        });
-        menu = o;
-        menuShown();
-        o.show();
+        RelayHubInline.cardMenu(host, hub.account, tile, w, tile.cardTitle(), this::requestAdopt, () -> close(true), menuBookkeeping);
     }
+
+    /** The panel's side of a card menu: the menu shown (close and detach dismiss it), its rows by kind (debug remote). */
+    private final RelayHubInline.MenuHost menuBookkeeping = new RelayHubInline.MenuHost() {
+        @Override
+        public void start(ItemOptions o) {
+            menuRows.clear();
+            menuTitles.clear();
+        }
+
+        @Override
+        public void row(ItemOptions o, String kind) {
+            note(o, kind);
+        }
+
+        @Override
+        public void opened(final ItemOptions o) {
+            o.setOnDismiss(() -> {
+                if (menu == o) menu = null;
+                menuGone();
+            });
+            menu = o;
+            menuShown();
+        }
+    };
 
     /** A real chevron at the row's end (a submenu follows). */
     private static void chevron(ItemOptions o) {
@@ -1046,6 +1014,8 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
             j.addProperty("title", t.widget().title);
             j.addProperty("dataRev", t.widget().dataRev);
             j.addProperty("description", String.valueOf(t.getContentDescription()));
+            j.addProperty("cardTitle", t.cardTitle());
+            j.addProperty("cardLine", t.cardLine());
             org.relaychat.agent.hub.HubComposer.Entry e = shownEntries.get(t.widget().id);
             if (e != null) {
                 j.addProperty("section", e.section);
@@ -1182,36 +1152,12 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
             requestLayout();
         }
 
+        /** The compact cards' frames (two columns of one height, an odd last card the row; every size alike). */
         private int layoutFrames(int width) {
             frames.clear();
-            int gap = dp(10);
-            int h = dp(RelayHubTileView.HEIGHT_DP);
-            int half = (width - gap) / 2;
-            int x = 0, y = 0;
-            boolean rowOpen = false;
-            for (RelayHubTileView t : tiles) {
-                boolean wide = "m".equals(t.tile().size);
-                if (wide) {
-                    if (rowOpen) {
-                        y += h + gap;
-                        rowOpen = false;
-                    }
-                    frames.add(new int[]{0, y, width, h});
-                    y += h + gap;
-                    x = 0;
-                } else if (!rowOpen) {
-                    frames.add(new int[]{0, y, half, h});
-                    rowOpen = true;
-                    x = half + gap;
-                } else {
-                    frames.add(new int[]{x, y, width - x, h});
-                    rowOpen = false;
-                    y += h + gap;
-                    x = 0;
-                }
-            }
-            if (rowOpen) y += h + gap;
-            return Math.max(0, y - (tiles.isEmpty() ? 0 : gap));
+            int card = dp(RelayHubCardPainter.CARD_DP), gap = dp(RelayHubCardPainter.GAP_DP);
+            for (int[] f : org.relaychat.agent.hub.HubCardGrid.frames(tiles.size(), width, card, gap)) frames.add(f);
+            return org.relaychat.agent.hub.HubCardGrid.height(tiles.size(), card, gap);
         }
 
         int measureHeight() {
