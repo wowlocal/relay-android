@@ -3253,9 +3253,12 @@ Plan and Fable's decisions: iOS `docs/relay-apps-drawer.md`; the owner's mock `~
   and even ones already refreshed in this opening (`AppsDrawerModel.widgetKeysOf`), and a newer picture taken elsewhere
   replaces the one shown (only one of the current head and data, `SnapshotMeta.current`). The host hands out its
   in-memory picture (`WidgetHost.snapshot`, the launcher's peeks) only while it shows the current head and data, else
-  the newest file is read; an off-screen picture (`refreshPicture`) replaces an entry's older in-memory one; and on a
-  new head or data each of the app's entries that is not on screen gets a picture off screen
-  (`queueAppPictures`), so the peeks and the tab have the new one within seconds. Smoke:
+  the newest file is read; an off-screen picture (`refreshPicture`, labelled with the version its page loaded and the
+  data etag from before the render) replaces an entry's older in-memory one; and on a new head or data the app's
+  widgets a surface shows or asked for (the tab's window, the launcher's peeks via `requestPicture`; the drawer
+  refreshes its own) whose page is not on screen get a picture off screen (`queueAppPictures`, `HeadPictures`:
+  debounced 1.5 s, at most one round per app every 10 s, the 60 s failure cooldown kept), so the peeks and the tab
+  have the new one within seconds. Smoke:
   `Tools/relay_demo_fixes_smoke.py` step `tiles` (pixels of the Apps tab, the drawer during a push, the peek).
 - **Live interactive widgets (2026-12-07, the owner: a widget's button did nothing in the drawer but worked on the Apps
   tab, because a picture tap never reaches the page):** at every settle (never during the opening animation), as iOS,

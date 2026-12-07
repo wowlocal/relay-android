@@ -32,6 +32,7 @@ import org.relaychat.agent.apps.AppRouter;
 import org.relaychat.agent.apps.AppSummary;
 import org.relaychat.agent.apps.Util;
 import org.relaychat.agent.apps.WidgetKey;
+import org.relaychat.agent.apps.HeadPictures;
 import org.relaychat.agent.apps.WidgetPool;
 import org.relaychat.agent.apps.WidgetReports;
 
@@ -796,17 +797,54 @@ public final class WidgetHost {
         queueOffscreen(keys, false, 0);
     }
 
+    /** Pending per-app rounds of {@link #queueAppPictures}, and when each app's last round ran (elapsed ms). */
+    private final Map<String, Runnable> appPictureWork = new java.util.HashMap<String, Runnable>();
+    private final Map<String, Long> appPictureAt = new java.util.HashMap<String, Long>();
+    /** Keys a surface asked a current picture of ({@link #requestPicture}: the launcher's peeks), the latest few. */
+    private final java.util.LinkedHashSet<WidgetKey> askedPictures = new java.util.LinkedHashSet<WidgetKey>();
+
     /**
      * A new head or new data of {@code app} (2026-12-08: the launcher's peeks and the drawer showed the old head's
-     * picture until relaunch): each of its entries that is not on screen in its tile (whose page cannot take its
-     * picture) gets one off screen, so every surface that shows pictures has the new one within seconds.
+     * picture until relaunch): the app's widgets that a surface shows or asked for (the tab's window, the launcher's
+     * peeks; the drawer refreshes its own while open) and whose page is not on screen get a picture off screen
+     * ({@link HeadPictures}: debounced, at most one round per app every 10 s, the failure cooldown kept).
      */
-    private void queueAppPictures(String app) {
-        List<WidgetKey> keys = new ArrayList<WidgetKey>();
-        for (Entry e : entries.values()) {
-            if (e.key.app.equals(app) && !isOnScreen(e)) keys.add(e.key);
+    private void queueAppPictures(final String app) {
+        Runnable pending = appPictureWork.remove(app);
+        if (pending != null) main.removeCallbacks(pending);
+        Long last = appPictureAt.get(app);
+        long delay = HeadPictures.delayMs(SystemClock.elapsedRealtime(), last != null ? last : 0);
+        Runnable work = new Runnable() {
+            @Override
+            public void run() {
+                appPictureWork.remove(app);
+                appPictureAt.put(app, SystemClock.elapsedRealtime());
+                java.util.Set<WidgetKey> onScreen = new java.util.HashSet<WidgetKey>();
+                for (Entry e : entries.values()) if (isOnScreen(e)) onScreen.add(e.key);
+                List<WidgetKey> keys = HeadPictures.keys(app, window, askedPictures, onScreen);
+                if (!keys.isEmpty()) queueOffscreen(keys, true, 0);
+            }
+        };
+        appPictureWork.put(app, work);
+        main.postDelayed(work, delay);
+    }
+
+    /**
+     * A surface shows {@code key}'s picture and wants it current (the launcher's peeks as they are built): rendered off
+     * screen when its entry's picture is not of the head and data (now, or once renders are no longer held), and kept
+     * among the keys a new head or data renders again. Main thread.
+     */
+    public void requestPicture(WidgetKey key) {
+        Entry e = key != null ? entries.get(key) : null;
+        if (e == null) return;
+        askedPictures.remove(key);
+        askedPictures.add(key);
+        while (askedPictures.size() > 8) {
+            java.util.Iterator<WidgetKey> it = askedPictures.iterator();
+            it.next();
+            it.remove();
         }
-        if (!keys.isEmpty()) queueOffscreen(keys, true, 0);
+        if (!isOnScreen(e) && !snapshotCurrent(e)) queueOffscreen(java.util.Collections.singletonList(key), true, 0);
     }
 
     /** {@code forHead}: an entry off screen whose picture is not of the current head and data; else the window's. */
@@ -814,7 +852,7 @@ public final class WidgetHost {
         for (final WidgetKey key : keys) {
             final Entry e = entries.get(key);
             Long failed = offscreenFailed.get(key);
-            if (!forHead && failed != null && SystemClock.elapsedRealtime() - failed < 60_000) continue;
+            if (failed != null && SystemClock.elapsedRealtime() - failed < 60_000) continue;
             if (e == null || !offscreenQueued.add(key)) continue;
             final AppManifest.Widget spec = e.spec;
             final String themeName = theme.name();
@@ -862,13 +900,13 @@ public final class WidgetHost {
                             offscreenQueued.remove(key);
                             if (tried && !ok) offscreenFailed.put(key, SystemClock.elapsedRealtime());
                             if (ok) offscreenFailed.remove(key);
-                            if (later[0] && attempt < 10) {
+                            if (later[0] && attempt < HeadPictures.MAX_HELD_RETRIES) {
                                 main.postDelayed(new Runnable() {
                                     @Override
                                     public void run() {
                                         queueOffscreen(java.util.Collections.singletonList(key), true, attempt + 1);
                                     }
-                                }, 1500);
+                                }, HeadPictures.HELD_RETRY_MS);
                             }
                             Entry cur = entries.get(key);
                             if (!ok || cur == null || !theme.name().equals(themeName)) return;
@@ -1138,15 +1176,21 @@ public final class WidgetHost {
      */
     public Bitmap refreshPicture(String app, AppManifest.Widget spec, AppManifest.Size size, long timeoutMs) {
         WidgetTheme t = theme;
+        // The data it shows is at most as new as the data here when the render starts (a push during the render
+        // leaves it stale, so it is made again, never marked current).
+        AppSummary before = summary(app);
+        String etagBefore = before != null && before.dataEtag != null ? before.dataEtag : "";
         Shot shot = snapshotWidget(app, spec, size, t, timeoutMs);
         if (shot == null || shot.image == null) return null;
         // Only a page that got ready (not the timeout's picture, not a blank one) replaces the saved picture: a
         // half-loaded page ("Loading …") would stay on the tiles and in the launcher's peeks until the next refresh.
         if (shot.report != null && ("timeout".equals(Util.str(shot.report, "ready")) || Util.bool(shot.report, "blank", false))) return null;
-        AppSummary summary = summary(app);
+        // Labelled with the version the page loaded (writeSnapshot's rule), not the head when the render ends: a push
+        // during the render must not mark the old picture current.
+        String version = shot.version != null ? shot.version : (before != null ? before.headVersion() : "");
         int[] px = env.glassSize(size);
-        WidgetReports.SnapshotMeta meta = new WidgetReports.SnapshotMeta(summary != null ? summary.headVersion() : "",
-                summary != null ? summary.dataEtag : "", px[0], px[1], System.currentTimeMillis(), WidgetReports.SnapshotMeta.REVISION, true, density());
+        WidgetReports.SnapshotMeta meta = new WidgetReports.SnapshotMeta(version, etagBefore, px[0], px[1], System.currentTimeMillis(),
+                WidgetReports.SnapshotMeta.REVISION, true, density());
         final WidgetKey key = new WidgetKey(app, spec.id, size);
         writeFiles(key, t.name(), shot.image, meta);
         final Bitmap image = shot.image;
@@ -1929,12 +1973,19 @@ public final class WidgetHost {
         public final Bitmap image;
         public final int widthDp, heightDp;
         public final JsonObject report;
+        /** The app version the page that drew it loaded (a widget's shot), or null. */
+        public final String version;
 
         Shot(Bitmap image, int widthDp, int heightDp, JsonObject report) {
+            this(image, widthDp, heightDp, report, null);
+        }
+
+        Shot(Bitmap image, int widthDp, int heightDp, JsonObject report, String version) {
             this.image = image;
             this.widthDp = widthDp;
             this.heightDp = heightDp;
             this.report = report;
+            this.version = version;
         }
     }
 
@@ -2115,6 +2166,7 @@ public final class WidgetHost {
         }
         Bitmap image = null;
         AppWebPage.LoadReport load = null;
+        final String[] pinned = {null};
         try {
             load = page.waitForLoad(null, timeoutMs);
             long end = started + timeoutMs;
@@ -2132,6 +2184,7 @@ public final class WidgetHost {
             image = onMain(new Callable<Bitmap>() {
                 @Override
                 public Bitmap call() {
+                    pinned[0] = page.pinnedVersion();
                     return draw(page.webView(), px[0], px[1]);
                 }
             }, null, 5_000);
@@ -2161,7 +2214,7 @@ public final class WidgetHost {
         if (image != null && looksBlank(image)) report.addProperty("blank", true);
         report.addProperty("total_ms", SystemClock.elapsedRealtime() - started);
         note("snapshot " + app + "/" + spec.id + "@" + size.wire + " " + (theme.dark ? "dark" : "light") + ": " + (r != null ? r.how : "timeout"));
-        return new Shot(image, Math.round(px[0] / density), Math.round(px[1] / density), report);
+        return new Shot(image, Math.round(px[0] / density), Math.round(px[1] / density), report, pinned[0]);
     }
 
     /** The app's page for a bot: a fresh page (never the person's open app) at the back holder's size. Not on main. */

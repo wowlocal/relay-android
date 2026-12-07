@@ -295,6 +295,9 @@ public final class RelayAppsLauncher {
             if (!opens(apps, w[0], w[1])) continue;
             WidgetKey key = apps.widgets.find(w[0], w[1], null);
             if (key != null && apps.widgets.snapshot(key) != null) continue;
+            // Not of the app's head or data (2026-12-08): a current one is rendered off screen (once the menu no longer
+            // holds renders) and the key stays among those a new head renders again; the newest file shows meanwhile.
+            if (key != null) apps.widgets.requestPicture(key);
             File f = snapshotFile(apps, w[0], w[1]);
             if (f != null && peeks.get(peekKey(f)) == null) files.add(f);
         }
