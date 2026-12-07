@@ -263,15 +263,17 @@ final class RelayLive implements WebSocketListener {
 
     /**
      * The app is in the foreground again after {@code backgroundMs} (2026-12-08, iOS: "Connecting…" for minutes after
-     * returning from Settings while a reconnect backoff ran out): a socket that is down reconnects now with the backoff
-     * reset; one that looks connected after a while away answers a ping within 5 s or is reconnected. Main thread.
+     * returning from Settings while a reconnect backoff ran out): a socket that is down or waiting out a backoff
+     * reconnects now with the backoff reset; one mid-handshake is left alone; one that looks connected after a while
+     * away answers a ping within 5 s (on its own thread) or is reconnected. Main thread.
      */
     void onForeground(long backgroundMs) {
         final MattermostWebSocket s;
         synchronized (this) {
             s = socket;
         }
-        ForegroundPolicy.Action action = ForegroundPolicy.onForeground(started && s != null, networkAvailable, connected, backgroundMs);
+        ConnectionState state = s != null ? s.getState() : null;
+        ForegroundPolicy.Action action = ForegroundPolicy.onForeground(started, networkAvailable, state != null ? state.kind : null, backgroundMs);
         if (s == null) {
             return;
         }
@@ -283,7 +285,8 @@ final class RelayLive implements WebSocketListener {
                 s.reconnectNow();
                 break;
             case PROBE:
-                Utilities.globalQueue.postRunnable(() -> {
+                // Its own short-lived thread: the ping blocks up to 5 s (never a shared queue).
+                new Thread(() -> {
                     long t0 = android.os.SystemClock.elapsedRealtime();
                     try {
                         s.sendAction("ping", new com.google.gson.JsonObject(), ForegroundPolicy.PROBE_TIMEOUT_MS);
@@ -299,9 +302,12 @@ final class RelayLive implements WebSocketListener {
                         setConnectionState(ConnectionsManager.ConnectionStateConnecting);
                         s.reconnectNow();
                     }
-                });
+                }, "relay-foreground-probe").start();
                 break;
             default:
+                if (state != null && state.kind == ConnectionState.Kind.CONNECTING) {
+                    RelayConfig.log(TAG, "live: foreground after " + backgroundMs + " ms, handshake in progress: left alone");
+                }
                 break;
         }
     }
