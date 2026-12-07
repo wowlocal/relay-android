@@ -10,8 +10,11 @@ import android.graphics.RectF;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 
@@ -51,10 +54,17 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
     public static final int MAX_CARDS = 8;
     private static final int CARD_DP = 56, GAP_DP = 8, SIDE_DP = 12, TOP_DP = 6, BOTTOM_DP = 10;
 
+    private static final int FOOTER_DP = 30;
+
     private final BaseFragment host;
     private final int account;
     private final List<Card> cards = new ArrayList<>();
+    /** "N more · N hidden for now · N bots muted · Unmute": only when one applies; its tap offers them. */
+    private final TextView footer;
+    private int moreCount, hiddenCount;
+    private final List<String> mutedBots = new ArrayList<>();
     private Runnable onChanged;
+    private java.util.concurrent.Callable<View> dragTarget;
     private int clipTop;
     private int lastHeightDp = -1;
 
@@ -66,6 +76,20 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
         setClipChildren(true);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
         setContentDescription(LocaleController.getString(R.string.RelayHubTitle));
+        footer = new TextView(context);
+        footer.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13);
+        footer.setGravity(android.view.Gravity.CENTER);
+        footer.setSingleLine(true);
+        footer.setEllipsize(TextUtils.TruncateAt.END);
+        footer.setOnClickListener(v -> footerMenu());
+        footer.setVisibility(GONE);
+        addView(footer);
+        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+    }
+
+    /** Where a vertical drag that starts on the Hub goes: the chat list (it moves and snaps as from anywhere else). */
+    public void setDragTarget(java.util.concurrent.Callable<View> target) {
+        dragTarget = target;
     }
 
     /** Called when the cards (and so the height) change. */
@@ -73,15 +97,18 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
         onChanged = r;
     }
 
+    /** Something to show: cards, or the footer (more, hidden for now, muted bots: the way back to them). */
     public boolean hasCards() {
-        return !cards.isEmpty();
+        return !cards.isEmpty() || footer.getVisibility() == VISIBLE;
     }
 
-    /** The header's height in dp (0 without cards): the host's stories height while the Hub is inline. */
+    /** The header's height in dp (0 when empty): the host's stories height while the Hub is inline. */
     public int heightDp() {
-        if (cards.isEmpty()) return 0;
+        if (!hasCards()) return 0;
         int rows = rows();
-        return TOP_DP + rows * CARD_DP + (rows - 1) * GAP_DP + BOTTOM_DP;
+        int h = TOP_DP + (rows > 0 ? rows * CARD_DP + (rows - 1) * GAP_DP : 0) + BOTTOM_DP;
+        if (footer.getVisibility() == VISIBLE) h += FOOTER_DP - (rows > 0 ? BOTTOM_DP / 2 : 0);
+        return h;
     }
 
     private int rows() {
@@ -118,6 +145,9 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
     /** The visible widgets, in the Hub's order: the composition's tiles (relevance), else the person's layout. */
     private List<HubWidget> widgets() {
         List<HubWidget> out = new ArrayList<>();
+        moreCount = 0;
+        hiddenCount = 0;
+        mutedBots.clear();
         RelayHub hub = RelayHub.of(account);
         if (hub == null || !hub.store.enabled()) return out;
         long now = System.currentTimeMillis();
@@ -127,10 +157,64 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
                 HubWidget w = hub.store.widget(e.widget.id);
                 if (w != null && !w.muted && !w.expired(now)) out.add(w);
             }
+            for (HubComposer.Entry e : plan.more) {
+                HubWidget w = hub.store.widget(e.widget.id);
+                if (w != null && !w.muted && !w.expired(now)) moreCount++;
+            }
+            if (plan.smart) hiddenCount = plan.hidden.size();
         } else {
             for (HubLayout.Tile t : hub.store.tiles(now)) out.add(t.widget);
         }
-        return out.size() > MAX_CARDS ? new ArrayList<>(out.subList(0, MAX_CARDS)) : out;
+        mutedBots.addAll(hub.store.mutedBots());
+        if (out.size() > MAX_CARDS) {
+            moreCount += out.size() - MAX_CARDS;
+            out = new ArrayList<>(out.subList(0, MAX_CARDS));
+        }
+        return out;
+    }
+
+    /** "N more · N hidden for now · N bots muted · Unmute" (the actionable parts in the accent); hidden when none. */
+    private void updateFooter() {
+        android.text.SpannableStringBuilder t = new android.text.SpannableStringBuilder();
+        int accent = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText);
+        if (moreCount > 0) span(t, LocaleController.formatString(R.string.RelayHubMore, moreCount), accent);
+        if (hiddenCount > 0) span(t, LocaleController.formatString(R.string.RelayHubHiddenForNow, hiddenCount), accent);
+        if (!mutedBots.isEmpty()) {
+            span(t, mutedBots.size() == 1 ? LocaleController.getString(R.string.RelayHubOneBotMuted)
+                    : LocaleController.formatString(R.string.RelayHubBotsMuted, mutedBots.size()), 0);
+            span(t, LocaleController.getString(R.string.RelayHubUnmute), accent);
+        }
+        footer.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+        footer.setText(t);
+        footer.setVisibility(t.length() > 0 ? VISIBLE : GONE);
+        footer.setContentDescription(t);
+    }
+
+    private static void span(android.text.SpannableStringBuilder t, String part, int color) {
+        if (t.length() > 0) t.append(" · ");
+        int at = t.length();
+        t.append(part);
+        if (color != 0) t.setSpan(new android.text.style.ForegroundColorSpan(color), at, t.length(), android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    /** The footer's tap: Show All (the panel's full list), Show Hidden for Now (the panel), Unmute <bot>. */
+    private void footerMenu() {
+        final RelayHub hub = RelayHub.of(account);
+        if (hub == null || host.getParentActivity() == null) return;
+        ItemOptions o = ItemOptions.makeOptions(host, footer);
+        o.setLongPressSelectionEnabled(false);
+        if (moreCount > 0) o.add(R.drawable.relay_hub_stack, LocaleController.formatString(R.string.RelayHubMore, moreCount), () -> RelayHub.openPanel(host, "inline-more"));
+        if (hiddenCount > 0) o.add(R.drawable.msg_mute_period, LocaleController.formatString(R.string.RelayHubHiddenForNow, hiddenCount), () -> RelayHub.openPanel(host, "inline-hidden"));
+        for (final String bot : new ArrayList<>(mutedBots)) {
+            o.add(R.drawable.msg_unmute, LocaleController.getString(R.string.RelayHubUnmute) + " " + RelayHubPanel.botDisplayName(account, bot), () -> {
+                RelayConfig.log("RelayHub", "unmute " + bot);
+                hub.onLane(() -> {
+                    hub.store.mute(bot, false);
+                    hub.refreshSoon("unmute");
+                });
+            });
+        }
+        o.show();
     }
 
     /** The cards from the Hub now; the host hears when the height changes. */
@@ -143,6 +227,7 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
             addView(c);
         }
         for (int i = 0; i < list.size(); i++) cards.get(i).bind(list.get(i));
+        updateFooter();
         requestLayout();
         invalidate();
         int h = heightDp();
@@ -172,6 +257,7 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
             boolean full = i == cards.size() - 1 && cards.size() % 2 == 1;
             cards.get(i).measure(MeasureSpec.makeMeasureSpec(full ? inner : half, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(CARD_DP), MeasureSpec.EXACTLY));
         }
+        footer.measure(MeasureSpec.makeMeasureSpec(inner, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(FOOTER_DP), MeasureSpec.EXACTLY));
         setMeasuredDimension(width, dp(heightDp()));
     }
 
@@ -186,6 +272,69 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
             Card c = cards.get(i);
             c.layout(x, y, x + c.getMeasuredWidth(), y + c.getMeasuredHeight());
         }
+        if (footer.getVisibility() == VISIBLE) {
+            int rows = rows();
+            int y = dp(TOP_DP) + (rows > 0 ? rows * dp(CARD_DP) + (rows - 1) * dp(GAP_DP) + dp(BOTTOM_DP) / 2 : 0);
+            footer.layout(dp(SIDE_DP), y, dp(SIDE_DP) + footer.getMeasuredWidth(), y + footer.getMeasuredHeight());
+        }
+    }
+
+    // MARK: A drag that starts on the Hub moves the list (as from anywhere else on it)
+
+    private final int touchSlop;
+    private float downX, downY, downRawX, downRawY;
+    private boolean forwarding;
+
+    @Override
+    public boolean onInterceptTouchEvent(MotionEvent e) {
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downX = e.getX();
+                downY = e.getY();
+                downRawX = e.getRawX();
+                downRawY = e.getRawY();
+                forwarding = false;
+                break;
+            case MotionEvent.ACTION_MOVE: {
+                float dx = e.getX() - downX, dy = e.getY() - downY;
+                if (Math.abs(dy) > touchSlop && Math.abs(dy) > Math.abs(dx) && targetView() != null) {
+                    forwarding = true;
+                    // The list gets the gesture from its start: a down where the finger went down, then this move.
+                    forward(e, MotionEvent.ACTION_DOWN, downRawX, downRawY);
+                    forward(e, MotionEvent.ACTION_MOVE, e.getRawX(), e.getRawY());
+                    return true;
+                }
+                break;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent e) {
+        if (!forwarding) return super.onTouchEvent(e);
+        int action = e.getActionMasked();
+        forward(e, action == MotionEvent.ACTION_DOWN ? MotionEvent.ACTION_MOVE : action, e.getRawX(), e.getRawY());
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) forwarding = false;
+        return true;
+    }
+
+    private View targetView() {
+        try {
+            return dragTarget != null ? dragTarget.call() : null;
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    private void forward(MotionEvent e, int action, float rawX, float rawY) {
+        View t = targetView();
+        if (t == null) return;
+        int[] loc = new int[2];
+        t.getLocationOnScreen(loc);
+        MotionEvent m = MotionEvent.obtain(e.getDownTime(), e.getEventTime(), action, rawX - loc[0], rawY - loc[1], e.getMetaState());
+        t.dispatchTouchEvent(m);
+        m.recycle();
     }
 
     @Override
@@ -351,6 +500,19 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
         o.addProperty("heightDp", heightDp());
         o.addProperty("shown", getVisibility() == VISIBLE && isAttachedToWindow());
         o.addProperty("clipTop", clipTop);
+        o.addProperty("footer", footer.getVisibility() == VISIBLE ? footer.getText().toString() : "");
+        if (footer.getVisibility() == VISIBLE) {
+            int[] fl = new int[2];
+            footer.getLocationOnScreen(fl);
+            JsonObject fr = new JsonObject();
+            fr.addProperty("x", fl[0]);
+            fr.addProperty("y", fl[1]);
+            fr.addProperty("w", footer.getWidth());
+            fr.addProperty("h", footer.getHeight());
+            fr.addProperty("cx", fl[0] + footer.getWidth() / 2);
+            fr.addProperty("cy", fl[1] + footer.getHeight() / 2);
+            o.add("footerRect", fr);
+        }
         int[] loc = new int[2];
         getLocationOnScreen(loc);
         o.addProperty("y", loc[1]);

@@ -644,9 +644,13 @@ def run_hub_inline(nav, check, bot, wid, slug_a, slug_b, wait_for):
     wid_b = r.get("id") or (r.get("widget") or {}).get("id") or ""
     st = wait_for(lambda: (lambda i: i if wid_b in [c.get("id") for c in i.get("cardList") or []] else None)(inline()), 15) or inline()
     cards = st.get("cardList") or []
-    two = [c for c in cards if c.get("id") in (wid, wid_b)]
-    check.ok("two cards side by side (a two-column grid)", len(two) == 2 and abs(two[0]["rect"]["y"] - two[1]["rect"]["y"]) <= 2 and two[0]["rect"]["x"] != two[1]["rect"]["x"],
-             json.dumps(cards)[:500])
+    rows = {}
+    for c in cards:
+        rows.setdefault(round(c["rect"]["y"] / 10), []).append(c["rect"]["x"])
+    paired = any(len(set(xs)) == 2 for xs in rows.values())
+    lone = [c for c in cards if len(rows[round(c["rect"]["y"] / 10)]) == 1]
+    check.ok("compact cards in two columns (a lone last card spans the width)", wid_b in [c.get("id") for c in cards] and paired
+             and all(c["rect"]["w"] > 0.8 * w for c in lone), json.dumps(cards)[:500])
     nav.shot("08-hub-new", "The inline Hub: two compact cards", "hub")
     # A real hold on a card: its menu (Remove, Mute <bot>, Open Chat).
     cb = next((c for c in cards if c.get("id") == wid_b), None)
@@ -662,11 +666,19 @@ def run_hub_inline(nav, check, bot, wid, slug_a, slug_b, wait_for):
     listed = bot.run("list")
     slugs = [x.get("slug") for x in listed.get("widgets") or []]
     check.ok("Remove (a real tap): the bot's list no longer has it", slug_b not in slugs, json.dumps(listed)[:300])
-    # A real swipe up hides it again (the list's own scroll; it snaps closed).
-    nav.swipe(w // 2, int(h * 0.75), int(h * 0.45), 500)
+    # A real swipe up that starts ON a card: the list moves and the Hub snaps closed (a drag from the Hub is the list's).
+    st = inline()
+    if (st.get("mode") or {}).get("revealed", 0) < 0.95:
+        nav.remote("hub-inline-open")
+        st = inline()
+    card0 = (st.get("cardList") or [{}])[0].get("rect")
+    if card0:
+        nav.swipe(card0["cx"], card0["cy"], max(10, card0["cy"] - int(h * 0.25)), 500)
+    else:
+        nav.swipe(w // 2, int(h * 0.75), int(h * 0.45), 500)
     time.sleep(1.5)
     st = inline()
-    check.ok("a real swipe up hides the Hub (snapped closed)", (st.get("mode") or {}).get("revealed", 1) <= 0.05, json.dumps(st.get("mode")))
+    check.ok("a real swipe up starting on a card hides the Hub (the list's scroll, snapped closed)", (st.get("mode") or {}).get("revealed", 1) <= 0.05, json.dumps(st.get("mode")))
     nav.remote("hub-person", id=wid, **{"do": "unpin"})
     r = bot.run("remove", "--slug", slug_a)
     gone = wait_for(lambda: (lambda i: i if wid not in [c.get("id") for c in i.get("cardList") or []] else None)(inline()), 15) or inline()

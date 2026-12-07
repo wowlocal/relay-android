@@ -1677,6 +1677,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
             actionBar.setTranslationY(0);
         }
+        if (relayHubMode) containersAlpha = 1f; // Relay: the inline Hub draws no title of its own (the stories row does)
         containersAlpha *= (1f - factorSearch);
         if (containersAlpha != 1f) {
             actionBar.getTitlesContainer().setPivotY(AndroidUtilities.statusBarHeight);
@@ -2764,6 +2765,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private org.telegram.relay.hub.RelayHubInline relayHubInline;
     private boolean relayHubMode;
     private boolean relayHubRevealed;
+    /** The inline Hub's height (px) the list was last laid out for (a change keeps the hidden Hub hidden). */
+    private int relayHubHeightPx;
 
     /** The stories header's height (dp): the inline Hub's while it is shown, else the stories row's. */
     private int storiesHeightDp() {
@@ -2778,9 +2781,16 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
     /** The Hub's cards changed: in or out of the header, or a new height (the hidden state stays hidden). */
     private void relayHubChanged() {
-        boolean hidden = hasStories && relayHubMode && -scrollYOffset >= getMaxScrollYOffsetWithoutSearch() - 1;
+        boolean wasOn = relayHubMode && hasStories;
+        // Not fully open (hidden, or a pull in between): it stays hidden at its new height; open: it grows in place.
+        boolean open = wasOn && scrollYOffset > -1;
+        int oldPx = relayHubHeightPx;
         updateStoriesVisibility(fragmentView != null && fragmentView.isAttachedToWindow());
-        if (relayHubMode && hasStories && hidden) setScrollY(-getMaxScrollYOffsetWithoutSearch());
+        relayHubHeightPx = relayHubMode ? dp(storiesHeightDp()) : 0;
+        if (wasOn && relayHubMode && hasStories && !open && oldPx != relayHubHeightPx) {
+            scrollAdditionalOffset = -(relayHubHeightPx - oldPx);
+            setScrollY(-getMaxScrollYOffsetWithoutSearch());
+        }
         for (int i = 0; viewPages != null && i < viewPages.length; i++) {
             if (viewPages[i] != null) viewPages[i].listView.requestLayout();
         }
@@ -5644,6 +5654,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             relayHubInline = new org.telegram.relay.hub.RelayHubInline(context, this);
             relayHubInline.setVisibility(View.GONE);
             relayHubInline.setOnChanged(this::relayHubChanged);
+            relayHubInline.setDragTarget(() -> viewPages != null && viewPages[0] != null ? viewPages[0].listView : null);
             int at = contentView.indexOfChild(actionBar);
             contentView.addView(relayHubInline, at >= 0 ? at : contentView.getChildCount(), LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }

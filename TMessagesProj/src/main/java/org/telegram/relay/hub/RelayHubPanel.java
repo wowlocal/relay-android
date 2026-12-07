@@ -732,11 +732,19 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
     }
 
     private String botName(String bot) {
-        for (HubWidget w : hub.store.widgets()) {
-            if (w.bot.equals(bot)) return w.botName();
+        return botDisplayName(hub.account, bot);
+    }
+
+    /** A bot's name for the Hub's rows (its widgets' bot name, else its cached username). */
+    static String botDisplayName(int account, String bot) {
+        RelayHub hub = RelayHub.of(account);
+        if (hub != null) {
+            for (HubWidget w : hub.store.widgets()) {
+                if (w.bot.equals(bot)) return w.botName();
+            }
         }
         try {
-            org.telegram.relay.account.RelayAccount a = org.telegram.relay.account.RelayAccount.get(hub.account);
+            org.telegram.relay.account.RelayAccount a = org.telegram.relay.account.RelayAccount.get(account);
             org.telegram.relay.mattermost.model.User u = a != null ? a.cachedUser(bot) : null;
             if (u != null) return u.username;
         } catch (Throwable ignore) {
