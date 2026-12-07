@@ -31,6 +31,23 @@ public class WidgetsTest {
     }
 
     @Test
+    public void aPictureMetaReadBackAtAFractionalDensityIsCurrent() {
+        // A density of 2.625 (420 dpi) was read back as 2.0: every saved picture was stale at every drawer open.
+        WidgetReports.SnapshotMeta written = new WidgetReports.SnapshotMeta("v1", "etag", 459, 459, 1L, WidgetReports.SnapshotMeta.REVISION, true, 2.625f);
+        WidgetReports.SnapshotMeta read = WidgetReports.SnapshotMeta.fromJson(JsonParser.parseString(written.toJson().toString()).getAsJsonObject());
+        assertEquals(2.625f, read.density, 0f);
+        assertFalse(read.densityDiffers(2.625f));
+        assertFalse(read.staleFor("v1", "etag"));
+        assertFalse(read.sizeDiffers(459, 459));
+        assertTrue(read.densityDiffers(2.0f));
+        assertTrue(read.densityDiffers(3.5f));
+        // Not recorded (an older picture): stale.
+        JsonObject old = written.toJson();
+        old.remove("density");
+        assertTrue(WidgetReports.SnapshotMeta.fromJson(old).densityDiffers(2.625f));
+    }
+
+    @Test
     public void keysPrintAndParseAsIos() {
         WidgetKey key = new WidgetKey("water", "today", AppManifest.Size.M);
         assertEquals("water/today:m", key.toString());

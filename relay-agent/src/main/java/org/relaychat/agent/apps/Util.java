@@ -94,6 +94,18 @@ public final class Util {
         return fallback;
     }
 
+    /** A number with its fraction ({@link #num} truncates: a density of 2.625 read back as 2). */
+    public static double real(JsonObject o, String key, double fallback) {
+        JsonElement e = o != null ? o.get(key) : null;
+        if (e != null && e.isJsonPrimitive() && e.getAsJsonPrimitive().isNumber()) {
+            try {
+                return e.getAsDouble();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return fallback;
+    }
+
     public static boolean bool(JsonObject o, String key, boolean fallback) {
         JsonElement e = o != null ? o.get(key) : null;
         return e != null && e.isJsonPrimitive() && e.getAsJsonPrimitive().isBoolean() ? e.getAsBoolean() : fallback;

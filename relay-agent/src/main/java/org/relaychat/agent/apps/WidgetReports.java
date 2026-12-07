@@ -251,7 +251,9 @@ public final class WidgetReports {
         public static SnapshotMeta fromJson(JsonObject o) {
             if (o == null || (int) Util.num(o, "rev", 0) != REVISION) return null;
             return new SnapshotMeta(Util.str(o, "version"), Util.str(o, "dataEtag"), (int) Util.num(o, "width", 0), (int) Util.num(o, "height", 0),
-                    (long) Util.num(o, "takenAt", 0), REVISION, Util.bool(o, "settled", true), (float) Util.num(o, "density", 0));
+                    (long) Util.num(o, "takenAt", 0), REVISION, Util.bool(o, "settled", true),
+                    // Not num(): it truncates, and every picture at a fractional density (2.625) read back stale.
+                    (float) Util.real(o, "density", 0));
         }
 
         /**
