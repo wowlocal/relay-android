@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 
 import org.telegram.relay.account.RelayAccount;
 import org.telegram.relay.mattermost.Json;
+import org.telegram.relay.mattermost.forward.ForwardCopy;
 import org.telegram.relay.mattermost.model.Post;
 import org.telegram.relay.mattermost.model.PostEmbed;
 import org.telegram.tgnet.TLObject;
@@ -72,6 +73,35 @@ final class RelayForwards {
         }
         Post forwarded = forwardedPost(post);
         return forwarded != null ? forwarded : post;
+    }
+
+    /**
+     * The "Forwarded from" header of a forward the server copied ({@code props.relay_forward}, docs/relay-forward-copy.md
+     * in the iOS repo): the original's author and date (the post's own without one). Nothing for other posts.
+     */
+    static void setCopiedHeader(TLRPC.Message m, Post post, RelayAccount account, Collection<String> usersOut) {
+        if (post == null || post.props == null) {
+            return;
+        }
+        ForwardCopy.Marker marker = ForwardCopy.Marker.parse(post.props.get(ForwardCopy.MARKER_KEY));
+        if (marker == null) {
+            return;
+        }
+        TLRPC.TL_messageFwdHeader header = new TLRPC.TL_messageFwdHeader();
+        if (marker.fromOverride) {
+            // A webhook's or bot's override name: the author shown, not the account that posted.
+            header.from_name = marker.displayName();
+            header.flags |= TLObject.FLAG_5;
+        } else {
+            TLRPC.TL_peerUser from = new TLRPC.TL_peerUser();
+            from.user_id = account.userTlId(marker.fromUserId);
+            header.from_id = from;
+            header.flags |= TLObject.FLAG_0;
+            usersOut.add(marker.fromUserId);
+        }
+        header.date = (int) ((marker.originalCreateAt > 0 ? marker.originalCreateAt : post.createAt) / 1000);
+        m.fwd_from = header;
+        m.flags |= TLObject.FLAG_2;
     }
 
     /** Telegram's forward header: the forwarded post's author and date. */

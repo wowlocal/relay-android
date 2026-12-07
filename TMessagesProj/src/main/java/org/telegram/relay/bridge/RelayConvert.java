@@ -173,6 +173,10 @@ final class RelayConvert {
         Post forwarded = RelayForwards.forwardedPost(post);
         if (forwarded != null) {
             RelayForwards.setHeader(m, forwarded, account, usersOut);
+        } else {
+            // A forward the server copied (props.relay_forward): the post's own text and files under the original's
+            // "Forwarded from" header.
+            RelayForwards.setCopiedHeader(m, post, account, usersOut);
         }
         if (part == layout.textPart) {
             FormattedText text = formatWithAttachments(forwarded != null ? forwarded : post);

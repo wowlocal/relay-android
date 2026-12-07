@@ -13,6 +13,7 @@ import org.telegram.relay.account.RelayDatabase;
 import org.telegram.relay.mattermost.FileDownload;
 import org.telegram.relay.mattermost.FileUpload;
 import org.telegram.relay.mattermost.MattermostException;
+import org.telegram.relay.mattermost.forward.ForwardCopy;
 import org.telegram.relay.mattermost.ids.MessageIdEntry;
 import org.telegram.relay.mattermost.ids.PostOrderKey;
 import org.telegram.relay.mattermost.model.Channel;
@@ -949,8 +950,10 @@ final class RelayWrite {
 
     /**
      * Forward as Mattermost does (web app {@code forwardPost}): a new post whose text is the forwarded
-     * post's permalink (the server adds a preview). "Hide sender name" ({@code drop_author}) copies the
-     * text and files instead.
+     * post's permalink (the server adds a preview), where everyone in the target can open it. A post of a
+     * private channel, DM or GM into another chat goes as a copy marked with its author whose files the
+     * server copies ({@link RelayForwardCopies}), or, on a server without that, as a copy made here.
+     * "Hide sender name" ({@code drop_author}) copies the text and files.
      */
     TLObject forwardMessages(TLRPC.TL_messages_forwardMessages r) {
         long taggedFrom = RelayHooks.taggedDialog(r);
@@ -982,14 +985,42 @@ final class RelayWrite {
                 }
                 Post source = unit.layout.post;
                 Post post;
-                if (r.drop_author) {
+                // How a forward with its sender's name goes (docs/relay-forward-copy.md in the iOS repo): Mattermost's
+                // permalink where everyone can open it; a private channel's, DM's or GM's post into another chat as the
+                // server's copy (its files copied on the server, props.relay_forward naming the author), else as a
+                // copy made here (a permalink there is a link nobody can open).
+                // A retry of this job: a post already created for this message is answered again (createPost's
+                // sent: key) without copying anything first.
+                boolean alreadySent = randomId != 0 && account.db().kv("sent:" + randomId) != null;
+                ForwardCopy.Route route = r.drop_author ? ForwardCopy.Route.COPY : ForwardCopy.choose(from.type, from.id, to.id, true);
+                if (route == ForwardCopy.Route.SERVER_COPY && !alreadySent && !RelayForwardCopies.available(account)) {
+                    route = ForwardCopy.Route.COPY;
+                }
+                ForwardCopy.Copy serverCopy = null;
+                List<String> sourceFiles = new ArrayList<>();
+                for (FileInfo file : unit.layout.files) {
+                    sourceFiles.add(file.id);
+                }
+                if (route == ForwardCopy.Route.SERVER_COPY && !alreadySent) {
+                    serverCopy = RelayForwardCopies.copy(account, source.id, to.id, sourceFiles, job.attempt);
+                }
+                if (alreadySent) {
+                    post = createPost(to.id, "", root, null, null, randomId);
+                } else if (route == ForwardCopy.Route.PERMALINK) {
+                    post = createPost(to.id, permalink(from, source), root, null, null, randomId);
+                } else if (serverCopy != null) {
+                    List<String> copies = serverCopy.copiesOf(sourceFiles);
+                    if (copies == null) {
+                        throw MattermostException.decoding("v2/forward: copies missing for " + source.id, null);
+                    }
+                    post = createPost(to.id, ForwardCopy.quietChannelMentions(serverCopy.message), root, copies, serverCopy.postProps(), randomId);
+                } else {
                     List<String> fileIds = new ArrayList<>();
                     for (FileInfo file : unit.layout.files) {
                         fileIds.add(copyFile(to.id, file.id, job).id);
                     }
-                    post = createPost(to.id, source.message, root, fileIds, null, randomId);
-                } else {
-                    post = createPost(to.id, permalink(from, source), root, null, null, randomId);
+                    String message = r.drop_author ? source.message : ForwardCopy.quietChannelMentions(RelayForwards.content(source).message);
+                    post = createPost(to.id, message, root, fileIds, null, randomId);
                 }
                 TLRPC.TL_updates one = sent(to, post, new long[]{randomId});
                 res.updates.addAll(one.updates);
