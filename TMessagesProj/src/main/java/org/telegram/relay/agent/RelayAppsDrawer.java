@@ -1177,7 +1177,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         updateAccessibility();
         if (d != AppsDrawerDetents.Detent.CLOSED) {
             startRefresh();
-            startLive();
+            syncLive();
         }
         note("detent " + d.name().toLowerCase(java.util.Locale.ROOT));
     }
@@ -1913,7 +1913,14 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
          */
         @Override
         public boolean onInterceptTouchEvent(MotionEvent ev) {
-            return !liveShown() || frozen || closing;
+            boolean shown = liveShown();
+            // A touch on an interactive widget showing only its picture asks for its page (the tab's promotion).
+            // (Posted: the selection may move web views between tiles, never in the middle of this dispatch.)
+            if (!shown && ev.getActionMasked() == MotionEvent.ACTION_DOWN && item != null) {
+                final AppsDrawerModel.Item touched = item;
+                post(() -> promoteLive(touched));
+            }
+            return !shown || frozen || closing;
         }
 
         /**
@@ -2176,18 +2183,26 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     }
 
     /**
-     * After the sheet settles (never during the opening animation): the first {@link AppsDrawerModel#MAX_LIVE_WIDGETS}
-     * interactive, web-rendered widgets in drawer order get a live page of the drawer's own ({@link WidgetHost#createPage},
-     * not the tab's pooled pages) at the tile's size and the current widget theme. The tile shows its picture until the
-     * page is ready. Idempotent.
+     * The interactive widgets the person touched while they showed only their picture (most recent first): they go
+     * first in the selection (the Apps tab's promotion), so the next tap reaches them.
      */
-    private void startLive() {
-        if (closing || closingRequested || frozen || detents == null) return;
+    private final List<String> promotedLive = new ArrayList<>();
+
+    /**
+     * After every settle (never during the opening animation), as iOS: the widgets shown at the detent (the top widgets
+     * at half; the top and More widgets at full) pick up to {@link AppsDrawerModel#MAX_LIVE_WIDGETS} live pages of the
+     * drawer's own ({@link AppsDrawerModel#liveWidgets}: interactive, web-rendered, the touched ones first;
+     * {@link WidgetHost#createPage}, never the tab's pooled pages) at the tile's size and the current widget theme.
+     * Pages no longer picked go (back at half, the More ones). The tile shows its picture until its page is ready.
+     */
+    private void syncLive() {
+        if (closing || closingRequested || frozen || detents == null || detent == AppsDrawerDetents.Detent.CLOSED) return;
         AppsDrawerModel base = AppsDrawerModel.of(items, null);
+        boolean withMore = detent == AppsDrawerDetents.Detent.FULL || !detents.has(AppsDrawerDetents.Detent.HALF);
         List<AppsDrawerModel.Item> order = new ArrayList<>();
         Map<String, float[]> frames = new HashMap<>();
         List<Band> all = new ArrayList<>(bands(base.topWidgets));
-        all.addAll(bands(base.moreWidgets));
+        if (withMore) all.addAll(bands(base.moreWidgets));
         for (Band b : all) {
             for (int i = 0; i < b.items.size(); i++) {
                 order.add(b.items.get(i));
@@ -2197,13 +2212,24 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         LayoutState layout = apps.sync.layout();
         Set<String> capable = new HashSet<>();
         for (AppsDrawerModel.Item i : order) {
-            GridItem g = (GridItem) i.tag;
-            AppManifest.Widget spec = layout != null ? layout.widget(g.app, g.widget) : null;
-            if (spec != null && spec.interactive && spec.entry != null && !spec.entry.isEmpty() && apps.sync.app(g.app) != null) capable.add(i.key);
+            if (liveCapable(i, layout)) capable.add(i.key);
         }
-        List<String> want = AppsDrawerModel.liveWidgets(order, capable);
-        for (AppsDrawerModel.Item i : order) {
-            if (!want.contains(i.key) || live.containsKey(i.key)) continue;
+        List<String> want = AppsDrawerModel.liveWidgets(order, capable, promotedLive);
+        // Pages no longer picked go first (the cap holds while new ones are made).
+        for (java.util.Iterator<Map.Entry<String, Live>> it = live.entrySet().iterator(); it.hasNext(); ) {
+            Live l = it.next().getValue();
+            if (want.contains(l.key)) continue;
+            it.remove();
+            if (l.page != null) l.page.destroy();
+            WidgetView v = widgetViewOf(l.key);
+            if (v != null) v.liveChanged();
+            note("live dropped " + l.key);
+        }
+        for (String key : want) {
+            if (live.containsKey(key)) continue;
+            AppsDrawerModel.Item i = null;
+            for (AppsDrawerModel.Item x : order) if (x.key.equals(key)) i = x;
+            if (i == null) continue;
             GridItem g = (GridItem) i.tag;
             AppManifest.Widget spec = layout.widget(g.app, g.widget);
             float[] f = frames.get(i.key);
@@ -2223,9 +2249,13 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 @Override
                 public void onReplaced(android.webkit.WebView replacement) {
                     // The page put the new web view where the old one was; it shows the picture until ready again.
-                    l.ready = false;
-                    WidgetView v = widgetViewOf(l.key);
-                    if (v != null) v.liveChanged();
+                    liveNotReady(l);
+                }
+
+                @Override
+                public void onReloading() {
+                    // A new head or data it had read: the picture until it is ready again.
+                    liveNotReady(l);
                 }
             });
             if (page == null) continue;
@@ -2237,6 +2267,36 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             page.load();
             note("live " + l.key);
         }
+    }
+
+    /** Interactive and rendered by a web page (a picture tap cannot reach its controls). */
+    private boolean liveCapable(AppsDrawerModel.Item i, LayoutState layout) {
+        if (i == null || i.kind != AppsDrawerModel.Kind.WIDGET || !(i.tag instanceof GridItem)) return false;
+        GridItem g = (GridItem) i.tag;
+        AppManifest.Widget spec = layout != null ? layout.widget(g.app, g.widget) : null;
+        return spec != null && spec.interactive && spec.entry != null && !spec.entry.isEmpty() && apps.sync.app(g.app) != null;
+    }
+
+    /**
+     * An interactive widget showing only its picture was touched (past the cap, or its page not ready): it goes first
+     * in the selection and gets its page now; this touch stays a picture tap, the next one reaches the widget.
+     */
+    private void promoteLive(AppsDrawerModel.Item i) {
+        if (i == null || closing || frozen || !liveCapable(i, apps.sync.layout())) return;
+        Live l = live.get(i.key);
+        if (l != null && l.ready) return;
+        promotedLive.remove(i.key);
+        promotedLive.add(0, i.key);
+        while (promotedLive.size() > AppsDrawerModel.MAX_LIVE_WIDGETS) promotedLive.remove(promotedLive.size() - 1);
+        note("live promoted " + i.key);
+        syncLive();
+    }
+
+    private void liveNotReady(Live l) {
+        if (live.get(l.key) != l) return;
+        l.ready = false;
+        WidgetView v = widgetViewOf(l.key);
+        if (v != null) v.liveChanged();
     }
 
     private void toLiveHolder(Live l) {
@@ -2731,6 +2791,9 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             lp.add(x);
         }
         o.add("livePages", lp);
+        JsonArray pr = new JsonArray();
+        for (String k : promotedLive) pr.add(k);
+        o.add("livePromoted", pr);
         o.addProperty("density", AndroidUtilities.density);
         int[] s = new int[2];
         sheet.getLocationOnScreen(s);

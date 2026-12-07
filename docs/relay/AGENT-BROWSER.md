@@ -3248,10 +3248,14 @@ Plan and Fable's decisions: iOS `docs/relay-apps-drawer.md`; the owner's mock `~
   placed size scaled to fill) without a grid; missing or stale (head or data etag) ones are refreshed one at a time
   after the sheet settles (`WidgetHost.refreshPicture`, a fresh page in the back holder, same files).
 - **Live interactive widgets (2026-12-07, the owner: a widget's button did nothing in the drawer but worked on the Apps
-  tab, because a picture tap never reaches the page):** once the sheet has settled open (never during the opening
-  animation), the first 4 interactive, web-rendered widgets in drawer order (`AppsDrawerModel.liveWidgets`,
-  `MAX_LIVE_WIDGETS`) get a live page of the drawer's own (`WidgetHost.createPage`: the tab's widget page kind, its
-  native handler, the current widget theme, the tile's size; never one of the tab's pooled pages). The tile shows its
+  tab, because a picture tap never reaches the page):** at every settle (never during the opening animation), as iOS,
+  the widgets shown at the detent (the top widgets at half; top and More at full) pick up to 4 interactive,
+  web-rendered widgets in drawer order (`AppsDrawerModel.liveWidgets`, `MAX_LIVE_WIDGETS`) for a live page of the
+  drawer's own (`WidgetHost.createPage`: the tab's widget page kind, its native handler, the current widget theme, the
+  tile's size; never one of the tab's pooled pages); pages no longer picked go (back at half, the More ones). A touch
+  on an interactive widget showing only its picture (past the cap, or not ready) promotes it, as the tab does: it goes
+  first, the rule's last pick goes, and the touch stays a picture tap. `WidgetHost` keeps these pages too: a bot's data
+  push reaches them (`relay:data`, or a reload for a page that read the data) and a new head reloads them. The tile shows its
   picture until the page is ready, then the page over its glass. Taps on a live tile go to the page (the tile opens no
   card itself): `relay.agent.task` sees the real tap (`navigator.userActivation`), its confirmation dialog and
   `api.open(id)` present over the drawer (a push closes it as usual). The page's "open" (a tap outside its controls, a
@@ -3259,7 +3263,8 @@ Plan and Fable's decisions: iOS `docs/relay-apps-drawer.md`; the owner's mock `~
   `opens: false`); "used" counts as on the tab. Until ready, a tap is a picture tap. The sheet's drags still win: the
   tile swallows the web view's `requestDisallowInterceptTouchEvent`, so the sheet (half) and the list (full) intercept a
   drag that starts on the page, which gets a cancel. All live pages go when the drawer closes or is removed. Debug:
-  `drawer-state` tiles carry `live`, `liveReady`, `liveShown`, plus `livePages` and `density`;
+  `drawer-state` tiles carry `live`, `liveReady`, `liveShown`, `interactive`, `opens`, plus `livePages`,
+  `livePromoted` and `density`;
   `DEBUG_NAV drawer-widget-js id=widget:<app>/<widget> code=` runs an async body in the drawer's page.
 - **Taps:** an icon opens by its open mode: a card over the drawer (`RelayAppCard` with the drawer as its owner; the
   drawer frozen; a lighter dim, `AppCard.setDimScale`; Back or the card's close returns to the drawer) or full screen

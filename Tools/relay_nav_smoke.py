@@ -442,7 +442,7 @@ def main(argv=None):
                 if "drawer" not in a.only_live:
                     run_drawer(nav, check, btn, seed=(a.seed_apps, base, bot_token, a.person))
                 if a.live_widget:
-                    run_drawer_live_widget(nav, check, btn, person, a.live_widget)
+                    run_drawer_live_widget(nav, check, btn, person, a.live_widget, bot=Rest(base, bot_token) if bot_token else None)
     finally:
         for client, post_id in seeded:
             if post_id:
@@ -492,7 +492,7 @@ def tap_starts_task(nav, check, person, app, point, where, status_of):
     return bool(new)
 
 
-def run_drawer_live_widget(nav, check, btn, person, key):
+def run_drawer_live_widget(nav, check, btn, person, key, bot=None):
     """The drawer's live interactive widget (2026-12-07: its button did nothing in the drawer, pictures only): once the
     sheet settles the widget gets a live page of the drawer's own; a real tap on its button starts a relay.agent.task
     (cancelled at once), as on the Apps tab; a drag that starts on the page still moves the sheet, swipe down closes."""
@@ -501,8 +501,8 @@ def run_drawer_live_widget(nav, check, btn, person, key):
     def drawer(op="drawer-state", **extras):
         return (nav.remote(op, **extras).get("extra") or {}).get("drawer") or {}
 
-    def tile_of(d):
-        return next((t for t in d.get("tiles") or [] if t.get("key") == key), None)
+    def tile_of(d, k=None):
+        return next((t for t in d.get("tiles") or [] if t.get("key") == (k or key)), None)
 
     def page_js(code):
         return (nav.remote("drawer-widget-js", id=key, code=code).get("extra") or {}).get("value")
@@ -520,6 +520,20 @@ def run_drawer_live_widget(nav, check, btn, person, key):
     print("  live drawer pages: %s" % [x.get("key") for x in d.get("livePages") or []], flush=True)
     if not t.get("liveShown"):
         return
+    live_keys = lambda x: [p.get("key") for p in x.get("livePages") or []]
+    if d.get("detent") == "half":
+        check.ok("drawer at half: live pages only for the top widgets (iOS's rule)", set(live_keys(d)) <= set(d.get("topWidgetsShown") or []),
+                 json.dumps({"live": live_keys(d), "top": d.get("topWidgetsShown")}))
+    # A bot's data push reaches the drawer's page (relay:data, or a reload for a page that read the data).
+    if bot is not None:
+        page_js("window.__drawerData = 0; relay.onData(() => { window.__drawerData++; }); return true")
+        bs, _ = bot.call("PUT", "/plugins/org.relaychat.browser/v1/apps/%s/data/drawer_smoke_probe" % app, {"at": int(time.time())})
+        got = wait_for(lambda: (lambda v: v if v not in (0, None) else None)(page_js("return window.__drawerData === undefined ? 'reloaded' : window.__drawerData")), 20, 1.0)
+        check.ok("drawer: a bot's data push reaches the drawer's live page (relay:data or a reload)", got not in (0, None),
+                 json.dumps({"put": bs, "seen": got}))
+        bot.call("DELETE", "/plugins/org.relaychat.browser/v1/apps/%s/data/drawer_smoke_probe" % app)
+        d = wait_for(lambda: (lambda x: x if (tile_of(x) or {}).get("liveShown") else None)(drawer()), 15, 0.7) or drawer()
+        t = tile_of(d) or t
     b = page_js(LIVE_BUTTON_JS) or {}
     dens = d.get("density") or 1
     r = t["rect"]
@@ -539,6 +553,43 @@ def run_drawer_live_widget(nav, check, btn, person, key):
     nav.shot("22-drawer-live-tapped", "After a real tap on its button in the drawer (task started, then cancelled)", "drawer-live")
     check.ok("drawer: the tap stayed in the page (no card, the drawer still open)", d.get("open") and not d.get("card"),
              json.dumps({k: d.get(k) for k in ("open", "card", "detent", "log")})[:600])
+    # At full the More widgets are candidates too; a touched interactive picture past the cap is promoted (gets its page,
+    # the rule's last pick goes); back at half the More pages go.
+    if (d.get("detents") or {}).get("full") is not None and (d.get("detents") or {}).get("half") is not None:
+        drawer("drawer-detent", value="full")
+        time.sleep(1.5)
+        d = drawer()
+        shown_all = set((d.get("topWidgetsShown") or []) + (d.get("moreWidgetsShown") or []))
+        check.ok("drawer at full: at most 4 live pages, among the shown widgets", len(live_keys(d)) <= 4 and set(live_keys(d)) <= shown_all,
+                 json.dumps({"live": live_keys(d)}))
+        def pictures(x):
+            out = [t for t in x.get("tiles") or [] if t.get("kind") == "widget" and t.get("interactive") and not t.get("live")
+                   and t["rect"]["y"] > 300 and t["rect"]["cy"] < h - 300]
+            return sorted(out, key=lambda t: t.get("opens", True))  # one that opens nothing first (no card)
+        pic = pictures(d)
+        if not pic and len(live_keys(d)) >= 4:
+            nav.swipe(w // 2, h - 400, 900, 600)  # the More widgets past the cap into view
+            time.sleep(1.5)
+            d = drawer()
+            pic = pictures(d)
+        if pic and len(live_keys(d)) >= 4:
+            p0 = pic[0]
+            nav.tap(p0["rect"])
+            time.sleep(1.5)
+            if drawer().get("card"):
+                nav.back()
+                time.sleep(1.5)
+            d = wait_for(lambda: (lambda x: x if (tile_of(x, p0["key"]) or {}).get("liveShown") else None)(drawer()), 15, 0.7) or drawer()
+            check.ok("drawer: a tap on an interactive picture past the cap promotes it (its page now, still at most 4)",
+                     p0["key"] in live_keys(d) and len(live_keys(d)) <= 4 and (d.get("livePromoted") or [None])[0] == p0["key"],
+                     json.dumps({"tapped": p0["key"], "live": live_keys(d), "promoted": d.get("livePromoted")}))
+        else:
+            print("  (no interactive picture past the cap on screen at full: the promotion check is skipped)", flush=True)
+        drawer("drawer-detent", value="half")
+        time.sleep(1.5)
+        d = drawer()
+        check.ok("drawer back at half: the More widgets' pages go (live pages only for the top widgets)",
+                 set(live_keys(d)) <= set(d.get("topWidgetsShown") or []), json.dumps({"live": live_keys(d), "top": d.get("topWidgetsShown")}))
     # The drawer's gestures still win over the page: a drag that starts on the widget moves the sheet.
     if d.get("detent") != "half" and (d.get("detents") or {}).get("half") is not None:
         drawer("drawer-detent", value="half")
@@ -698,7 +749,14 @@ def run_drawer(nav, check, btn, seed=(0, "", "", "")):
     d = drawer()
     # A picture's tap opens the card; a live interactive widget's taps go to its page, whose tap outside its controls
     # (its top-left corner here) opens the card: a widget that opens its app, a picture first.
-    widgets = [t for t in d.get("tiles") or [] if t["kind"] == "widget" and t.get("opens", True)]
+    sh = nav.screen()[1]
+    openers = lambda x: [t for t in x.get("tiles") or [] if t["kind"] == "widget" and t.get("opens", True) and 300 < t["rect"]["cy"] < sh - 300]
+    widgets = openers(d)
+    if not widgets and (d.get("detents") or {}).get("full") is not None:
+        d = drawer("drawer-detent", value="full")
+        time.sleep(1.5)
+        d = drawer()
+        widgets = openers(d)
     wtile = next((t for t in widgets if not t.get("liveShown")), None) or next(iter(widgets), None)
     if wtile:
         pt = dict(wtile["rect"])

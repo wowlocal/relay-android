@@ -198,16 +198,36 @@ public final class AppsDrawerModel {
 
     /**
      * The widgets that get a live page in the drawer (iOS {@code RelayAppsDrawerModel.liveWidgets}): the first
-     * {@link #MAX_LIVE_WIDGETS} of {@code widgets} (drawer order: the top bands, then More) whose key is in
-     * {@code liveCapable} (interactive and rendered by a web page; a picture tap cannot reach their controls). Keys in
-     * order, each once.
+     * {@link #MAX_LIVE_WIDGETS} of {@code widgets} (the widgets shown at the detent, in drawer order: the top bands at
+     * half, then More at full) whose key is in {@code liveCapable} (interactive and rendered by a web page; a picture tap
+     * cannot reach their controls). Keys in order, each once.
      */
     public static List<String> liveWidgets(List<Item> widgets, java.util.Set<String> liveCapable) {
+        return liveWidgets(widgets, liveCapable, null);
+    }
+
+    /**
+     * {@link #liveWidgets(List, java.util.Set)} with {@code promoted} first (most recent first): interactive widgets the
+     * person touched while they showed only their picture (past the cap, or not ready yet), as the Apps tab promotes
+     * them. A promoted key counts only while it is among {@code widgets} and live-capable; at the cap the last of the
+     * rule's own picks goes.
+     */
+    public static List<String> liveWidgets(List<Item> widgets, java.util.Set<String> liveCapable, List<String> promoted) {
         List<String> out = new ArrayList<String>();
         if (widgets == null || liveCapable == null) return out;
+        java.util.Set<String> shown = new java.util.HashSet<String>();
+        for (Item it : widgets) {
+            if (it != null && it.kind == Kind.WIDGET && liveCapable.contains(it.key)) shown.add(it.key);
+        }
+        if (promoted != null) {
+            for (String key : promoted) {
+                if (out.size() >= MAX_LIVE_WIDGETS) break;
+                if (key != null && shown.contains(key) && !out.contains(key)) out.add(key);
+            }
+        }
         for (Item it : widgets) {
             if (out.size() >= MAX_LIVE_WIDGETS) break;
-            if (it == null || it.kind != Kind.WIDGET || !liveCapable.contains(it.key) || out.contains(it.key)) continue;
+            if (it == null || !shown.contains(it.key) || out.contains(it.key)) continue;
             out.add(it.key);
         }
         return out;

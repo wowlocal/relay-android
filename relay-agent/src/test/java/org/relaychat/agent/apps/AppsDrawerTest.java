@@ -70,6 +70,13 @@ public class AppsDrawerTest {
         assertEquals(4, AppsDrawerModel.MAX_LIVE_WIDGETS);
         assertTrue(AppsDrawerModel.liveWidgets(order, new java.util.HashSet<String>()).isEmpty());
         assertTrue(AppsDrawerModel.liveWidgets(null, interactive).isEmpty());
+        // A touched widget past the cap goes first, the rule's last pick goes; a promoted key that is not shown at this
+        // detent (or not live-capable) counts for nothing.
+        assertEquals(java.util.Arrays.asList("widget:a6/w", "widget:a0/w", "widget:a2/w", "widget:a3/w"),
+                AppsDrawerModel.liveWidgets(order, interactive, java.util.Arrays.asList("widget:a6/w", "widget:gone/w", "widget:a1/w")));
+        // At half only the top widgets are candidates: a promoted More widget waits for full.
+        assertEquals(java.util.Arrays.asList("widget:a0/w", "widget:a2/w"),
+                AppsDrawerModel.liveWidgets(order.subList(0, 4), interactive, java.util.Arrays.asList("widget:a6/w")));
     }
 
     @Test

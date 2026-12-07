@@ -463,6 +463,42 @@ public final class WidgetHost {
 
         /** The renderer went away: the page shows again in {@code replacement} (put where the old one was). */
         void onReplaced(WebView replacement);
+
+        /** The page reloads (a new head, or data it had read): it is not ready until the next {@link #onReady}. */
+        default void onReloading() {
+        }
+    }
+
+    /** A page {@link #createPage} made: it gets the app's data pushes and new heads as a tile's does. */
+    private static final class OtherPage {
+        final WidgetKey key;
+        final AppWebPage page;
+        final PageListener listener;
+        boolean ready;
+        Runnable reloadWork;
+
+        OtherPage(WidgetKey key, AppWebPage page, PageListener listener) {
+            this.key = key;
+            this.page = page;
+            this.listener = listener;
+        }
+    }
+
+    /** The pages of other surfaces (the drawer's), until destroyed (pruned as they are walked). */
+    private final List<OtherPage> otherPages = new ArrayList<>();
+
+    private List<OtherPage> otherPagesOf(String app) {
+        List<OtherPage> out = new ArrayList<>();
+        for (java.util.Iterator<OtherPage> it = otherPages.iterator(); it.hasNext(); ) {
+            OtherPage o = it.next();
+            if (o.page.isDestroyed()) {
+                if (o.reloadWork != null) main.removeCallbacks(o.reloadWork);
+                it.remove();
+            } else if (o.key.app.equals(app)) {
+                out.add(o);
+            }
+        }
+        return out;
     }
 
     /**
@@ -476,6 +512,7 @@ public final class WidgetHost {
     public AppWebPage createPage(final WidgetKey key, final AppManifest.Widget spec, final PageListener listener) {
         AppRouter.Source source = env.source(key.app);
         if (source == null || source.headSnapshot(key.app) == null) return null;
+        final OtherPage[] tracked = new OtherPage[1];
         AppWebPage page = AppWebPage.createWidget(env.context(), key.app, env.account(), source, spec, key.size, theme, new AppWebPage.Host() {
             @Override
             public void openExternal(String url) {
@@ -490,11 +527,13 @@ public final class WidgetHost {
             @Override
             public void onWebViewReplaced(WebView replacement) {
                 note(key + " (other surface): renderer gone");
+                if (tracked[0] != null) tracked[0].ready = false;
                 listener.onReplaced(replacement);
             }
         }, new AppWebPage.WidgetListener() {
             @Override
             public void onReady(WidgetReports.Ready ready) {
+                if (tracked[0] != null) tracked[0].ready = true;
                 listener.onReady();
             }
 
@@ -515,6 +554,8 @@ public final class WidgetHost {
             }
         });
         page.setNativeHandler(env.nativeHandler());
+        tracked[0] = new OtherPage(key, page, listener);
+        otherPages.add(tracked[0]);
         count("otherPages");
         note(key + ": page created for another surface");
         return page;
@@ -1070,6 +1111,24 @@ public final class WidgetHost {
 
     /** A new head of the app: its widgets reload behind their snapshots (120 ms debounce, as the app screen). */
     public void headDidChange(String app) {
+        for (final OtherPage o : otherPagesOf(app)) {
+            String head = o.page.headVersion();
+            if (head == null || head.equals(o.page.pinnedVersion())) continue;
+            if (o.reloadWork != null) main.removeCallbacks(o.reloadWork);
+            o.reloadWork = new Runnable() {
+                @Override
+                public void run() {
+                    o.reloadWork = null;
+                    if (o.page.isDestroyed()) return;
+                    o.ready = false;
+                    count("otherReloads");
+                    note(o.key + " (other surface): new head, reload");
+                    o.listener.onReloading();
+                    o.page.reloadToHead();
+                }
+            };
+            main.postDelayed(o.reloadWork, 120);
+        }
         for (Entry e : entries.values()) {
             if (!e.key.app.equals(app)) continue;
             if (e.page != null) {
@@ -1084,6 +1143,22 @@ public final class WidgetHost {
 
     /** New data: a page that listens gets {@code relay:data}, one that read it reloads, one that never did is left alone. */
     public void dataDidChange(String app) {
+        for (final OtherPage o : otherPagesOf(app)) {
+            // As a tile's page: one that listens gets relay:data, one that read the data reloads. A page not ready yet
+            // reads the new data as it loads.
+            if (!o.ready) continue;
+            o.page.deliverDataToWidget(new ValueCallback<String>() {
+                @Override
+                public void onReceiveValue(String outcome) {
+                    count("otherData." + outcome);
+                    note(o.key + " (other surface): data → " + outcome);
+                    if ("reload".equals(outcome) && !o.page.isDestroyed()) {
+                        o.ready = false;
+                        o.listener.onReloading();
+                    }
+                }
+            });
+        }
         for (final Entry e : entries.values()) {
             if (!e.key.app.equals(app)) continue;
             if (e.page != null && e.ready != null) {
