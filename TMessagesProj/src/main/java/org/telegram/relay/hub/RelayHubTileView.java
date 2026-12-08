@@ -91,7 +91,8 @@ public class RelayHubTileView extends View {
     public void bind(HubLayout.Tile tile) {
         this.tile = tile;
         this.model = HubTemplate.of(tile.widget);
-        painter.bind(tile.widget);
+        RelayHub hub = RelayHub.of(account);
+        painter.bind(tile.widget, hub != null && tile.widget.live != null ? hub.store.liveState(tile.widget.id) : null);
         setContentDescription(painter.description(tile.widget) + (tile.stale ? ", not updated recently" : ""));
         setAlpha(tile.stale ? 0.55f : 1f);
         invalidate();
@@ -100,6 +101,11 @@ public class RelayHubTileView extends View {
     /** The card's title and value line (debug, tests). */
     public String cardTitle() {
         return painter.title;
+    }
+
+    /** A live card's title-row stamp as drawn ("14:05", "⚠ sign in"), or null (debug). */
+    public String cardStamp() {
+        return painter.stamp(System.currentTimeMillis());
     }
 
     public String cardLine() {
@@ -113,9 +119,25 @@ public class RelayHubTileView extends View {
 
     private String fitSpan = org.relaychat.agent.hub.HubCardGrid.HALF;
 
-    /** The span in a grid {@code gridDp} wide ({@link org.relaychat.agent.hub.HubCardGrid#HALF} or FULL). */
+    /** The span frozen while the panel is open (a new value never moves a card under the finger), and its grid's width. */
+    private String frozenSpan, frozenId;
+    private double frozenGridDp = -1;
+
+    /**
+     * The span in a grid {@code gridDp} wide ({@link org.relaychat.agent.hub.HubCardGrid#HALF} or FULL): the fit's, kept
+     * for this tile's widget while the panel is open (relay-hub-live.md §6: a live value that would change it takes
+     * effect at the next open). A new width (a rotation) fits again.
+     */
     String spanFor(double gridDp) {
+        String id = tile != null ? tile.widget.id : null;
+        if (frozenSpan != null && frozenGridDp == gridDp && id != null && id.equals(frozenId)) {
+            fitSpan = frozenSpan;
+            return fitSpan;
+        }
         fitSpan = painter.span(gridDp);
+        frozenSpan = fitSpan;
+        frozenGridDp = gridDp;
+        frozenId = id;
         return fitSpan;
     }
 
@@ -205,8 +227,10 @@ public class RelayHubTileView extends View {
         float scale = 1f - 0.03f * pressed;
         canvas.save();
         canvas.scale(scale, scale, getWidth() / 2f, getHeight() / 2f);
+        // With a stamp, the pin sits in the title row before it (relay-hub-live.md §6); else on the corner.
+        painter.pinInRow = pinned && painter.hasStamp();
         painter.draw(canvas, getWidth(), getHeight());
-        if (pinned) {
+        if (pinned && !painter.pinInRow) {
             org.relaychat.agent.android.apps.PinMark.drawOnCorner(canvas, getWidth(), 0, dp(9), dp(2),
                     Theme.getColor(Theme.key_windowBackgroundGray), dp(1.5f));
         }

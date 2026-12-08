@@ -119,11 +119,26 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
 
     private int measuredWidth;
 
-    /** Each card's span in a grid {@code gridPx} wide (the fit runs on dp: px / density). */
+    /**
+     * Each card's span in a grid {@code gridPx} wide (the fit runs on dp: px / density); while the band is revealed a
+     * card keeps the span it had (no card jumps under the finger when a live value comes), unless the width changed.
+     */
     private List<String> spans(int gridPx) {
         double gridDp = gridPx / AndroidUtilities.density;
+        if (gridDp != frozenGridDp) {
+            frozenSpans.clear();
+            frozenGridDp = gridDp;
+        }
         List<String> out = new ArrayList<>();
-        for (Card c : cards) out.add(c.spanFor(gridDp));
+        for (Card c : cards) {
+            String fit = c.spanFor(gridDp);
+            if (revealedNow && c.widget != null) {
+                String kept = frozenSpans.get(c.widget.id);
+                if (kept == null) frozenSpans.put(c.widget.id, fit);
+                else fit = c.fitSpan = kept;
+            }
+            out.add(fit);
+        }
         return out;
     }
 
@@ -288,8 +303,14 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
         }
     }
 
-    /** The Hub was revealed (the hint's dot goes, as the panel's open). */
+    /** The cards' spans while the band is revealed (by widget id; relay-hub-live.md §6), for {@link #frozenGridDp}. */
+    private final java.util.Map<String, String> frozenSpans = new java.util.HashMap<>();
+    private double frozenGridDp = -1;
+    private boolean revealedNow;
+
+    /** The Hub was revealed (the hint's dot goes, as the panel's open); its live cards that are due run once it settles. */
     public void revealed() {
+        revealedNow = true;
         RelayHub hub = RelayHub.of(account);
         if (hub == null || cards.isEmpty()) return;
         if (hub.store.rev() > hub.store.seenRev()) {
@@ -297,6 +318,21 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
             RelayHub.notifyChanged(account);
         }
         hub.refreshSoon("inline");
+        hub.live.revealed("inline");
+    }
+
+    /** The band is scrolled away: the spans are free again (a live value that changes one takes effect at the next reveal). */
+    public void concealed() {
+        if (!revealedNow && frozenSpans.isEmpty()) return;
+        revealedNow = false;
+        boolean had = !frozenSpans.isEmpty();
+        frozenSpans.clear();
+        if (had) rebuild();
+    }
+
+    /** Spans are frozen now (the host calls {@link #concealed} when the band is away). */
+    public boolean spansFrozen() {
+        return revealedNow || !frozenSpans.isEmpty();
     }
 
     @Override
@@ -478,7 +514,8 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
 
         void bind(HubWidget w) {
             widget = w;
-            painter.bind(w);
+            RelayHub hub = RelayHub.of(account);
+            painter.bind(w, hub != null && w.live != null ? hub.store.liveState(w.id) : null);
             title = painter.title;
             line = painter.line;
             setContentDescription(painter.description(w));
@@ -497,6 +534,13 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
 
         private void tapped() {
             if (widget == null) return;
+            RelayHub hub = RelayHub.of(account);
+            if (hub != null && widget.live != null && hub.live.needsPerson(widget.id)) {
+                // A needs-you card: the person's run (Relay shows the page with its bar; the card updates after Done).
+                RelayConfig.log("RelayHub", "inline tap " + widget.id + ": the person's run");
+                hub.live.personRun(widget);
+                return;
+            }
             RelayConfig.log("RelayHub", "inline tap " + widget.id);
             RelayHubPanel.openWidgetLink(host, account, widget, 0);
         }
@@ -638,6 +682,17 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
 
     // MARK: Debug
 
+    /** A card's tap (debug remote): its link, or a needs-you card's person's run; false when no card has the id. */
+    public boolean debugTap(String id) {
+        for (Card c : cards) {
+            if (c.widget != null && c.widget.id.equals(id)) {
+                c.performClick();
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** A card's long press (debug remote); false when no card has the id. */
     public boolean debugLongPress(String id) {
         for (Card c : cards) {
@@ -653,6 +708,7 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
         JsonObject o = new JsonObject();
         o.addProperty("cards", cards.size());
         o.addProperty("expanded", expanded);
+        o.addProperty("spansFrozen", spansFrozen());
         o.addProperty("heightDp", heightDp());
         o.addProperty("gridDp", gridWidth() / AndroidUtilities.density);
         o.addProperty("shown", getVisibility() == VISIBLE && isAttachedToWindow());
@@ -683,6 +739,9 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
             j.addProperty("span", c.fitSpan);
             j.addProperty("layout", c.painter.span);
             j.addProperty("visual", c.painter.visualKind());
+            String stamp = c.painter.stamp(System.currentTimeMillis());
+            if (stamp != null) j.addProperty("stamp", stamp);
+            if (c.painter.needs != null) j.addProperty("needs", c.painter.needs);
             j.addProperty("widthDp", Math.round(c.getWidth() / AndroidUtilities.density));
             int[] cl = new int[2];
             c.getLocationOnScreen(cl);

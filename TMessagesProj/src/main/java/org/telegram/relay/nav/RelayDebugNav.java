@@ -54,7 +54,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *   <li>{@code hub-open}, {@code hub-close}, {@code hub-state}, {@code hub-refresh}, {@code hub-pull px= [release=1]},
  *       {@code hub-move id=}, {@code hub-size id= size=s|m|default}, {@code hub-remove id=}, {@code hub-mute bot=},
  *       {@code hub-unmute [bot=]}, {@code hub-menu id=} (the tile menu) and {@code hub-menu-tap kind=}, {@code hub-tap id=}
- *       (the tile's link).</li>
+ *       (the tile's link), {@code hub-live [do=state|run|tap|reveal] [id=] [person=1] [wait=<s>]} (live cards: each one's
+ *       local state, due verdicts, the run queue and history; a forced run; a card's tap; a reveal's runs).</li>
  * </ul>
  * Answers as DEBUG_AGENT: {@code files/relay-agent-<rid>.json} ({@code {ok, op, rid, error?, extra}}), logcat
  * {@code DEBUG_NAV <op> ok rid=}.
@@ -493,6 +494,51 @@ public final class RelayDebugNav {
             }
             case "hub-inline-state":
                 break;
+            case "hub-live": {
+                // Live cards (relay-hub-live.md): do=state (default) | run id= [person=1] [wait=<s>] | tap id= | reveal.
+                String what = intent.getStringExtra("do") != null ? intent.getStringExtra("do") : "state";
+                switch (what) {
+                    case "state":
+                        break;
+                    case "run":
+                        if (id == null || hub.store.liveState(id) == null) {
+                            out.addProperty("error", "hub-live do=run id=<a live card's id>");
+                            ok = false;
+                            break;
+                        }
+                        hub.live.debugRun(id, "1".equals(intent.getStringExtra("person")));
+                        break;
+                    case "tap":
+                        ok = main(() -> {
+                            MainTabsActivity tabs = mainTabs();
+                            DialogsActivity d = tabs != null ? tabs.getDialogsActivity() : null;
+                            org.telegram.relay.hub.RelayHubInline in = d != null ? d.relayHubInline() : null;
+                            RelayHubPanel p = RelayHub.shownPanel(account);
+                            if (p != null && p.debugTap(id)) return true;
+                            return in != null && in.debugTap(id);
+                        });
+                        break;
+                    case "reveal":
+                        main(() -> {
+                            hub.live.revealed("debug");
+                            return true;
+                        });
+                        break;
+                    default:
+                        out.addProperty("error", "hub-live do=state|run|tap|reveal");
+                        ok = false;
+                }
+                // wait=<s>: until no run is queued or running (a reveal's runs start after it settles).
+                long waitMs = intent.getStringExtra("wait") != null ? Long.parseLong(intent.getStringExtra("wait")) * 1000L : 0;
+                if (waitMs > 0) {
+                    Thread.sleep(org.telegram.relay.hub.RelayHubLive.REVEAL_SETTLE_MS + 300);
+                    long end = System.currentTimeMillis() + waitMs;
+                    while (hub.live.busy() && System.currentTimeMillis() < end) Thread.sleep(200);
+                    Thread.sleep(300); // the outcome's lane work
+                }
+                extra.add("live", hub.live.debugState());
+                break;
+            }
             case "hub-inline-open":
             case "hub-inline-close": {
                 final boolean open = "hub-inline-open".equals(op);

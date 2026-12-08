@@ -151,6 +151,7 @@ public final class RelayAgentCoordinator {
         this.hub = new org.telegram.relay.hub.RelayHub(account, relayAccount.session.userId, transport, clock); // nav §5
         this.hub.setRelevance(apps.relevance.hubProvider); // relevance: the Hub's WidgetRelevance (design P3/P4)
         this.hub.setRelevanceAccount(apps.relevance); // relevance P4: the composed Hub (pins, slots, scenes)
+        this.hub.live.setRunner(apps.hubLiveRunner()); // live Hub cards: their widgets' runs (relay-hub-live.md)
         this.cloud = new RelayCloudHandoff(this, transport, accountKv); // cloud hand-off: routes, sync, commit, Bring back
     }
 

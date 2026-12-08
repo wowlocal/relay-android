@@ -99,6 +99,18 @@ public final class AppWebPage {
         void onUsed();
     }
 
+    /**
+     * A widget's {@code relay.widget.card(fields, {at})} and {@code relay.widget.needsPerson({blocker, url})} (docs
+     * relay-hub-live.md §2): a card run collects them, a tile on screen forwards card() to the Hub. A page without one (a
+     * plain snapshot) drops them. Main thread.
+     */
+    public interface CardListener {
+        /** {@code fields}: the card's template fields; {@code at}: the value's own time (ms), or null; {@code calledAt}: now. */
+        void onCard(JsonObject fields, Long at, long calledAt);
+
+        void onNeedsPerson(String blocker, String url);
+    }
+
     /** What the screen hosting the page does for it. */
     public interface Host {
         /** An http(s) link the app opened: Relay's browser shows it. */
@@ -138,6 +150,8 @@ public final class AppWebPage {
         private volatile String origin;
         /** Runs once the call is answered (a snapshot counts its helper calls in flight). */
         private final java.util.concurrent.atomic.AtomicReference<Runnable> onAnswered = new java.util.concurrent.atomic.AtomicReference<Runnable>();
+        /** Sees the answer's head before it goes to the page (a card run reads each helper's code, blockers and URL). */
+        private volatile AnswerObserver answerObserver;
 
         NativeCall(AppWebPage page, String op, JsonObject message, byte[] body, int rid, long generation) {
             this.page = page;
@@ -158,6 +172,16 @@ public final class AppWebPage {
 
         public void setOrigin(String origin) {
             this.origin = origin;
+        }
+
+        /** What a card run reads of a helper's answer: its head ({@code ok}, {@code error}, {@code blockers}, {@code url} …). */
+        public interface AnswerObserver {
+            void answered(NativeCall call, JsonObject head);
+        }
+
+        /** {@code o} sees the answer's head (once, on the answering thread), before {@link #onAnswered}. */
+        public void setAnswerObserver(AnswerObserver o) {
+            answerObserver = o;
         }
 
         /** {@code r} runs once when the call is answered (at once if it already was). */
@@ -205,6 +229,14 @@ public final class AppWebPage {
         /** The answer: {@code head} (JSON), a browse value spliced in as {@code value} (JSON text), and a body. Any thread. */
         public void answer(JsonObject head, String valueJson, byte[] body) {
             if (!answered.compareAndSet(false, true)) return;
+            AnswerObserver o = answerObserver;
+            if (o != null) {
+                try {
+                    o.answered(this, head);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "answer observer " + op, e);
+                }
+            }
             page.reply(this, head, valueJson, body);
             runAnswered();
         }
@@ -637,6 +669,13 @@ public final class AppWebPage {
 
     public void setWidgetListener(WidgetListener listener) {
         widgetListener = listener;
+    }
+
+    private volatile CardListener cardListener;
+
+    /** Where the widget's card() / needsPerson() go; null (the default, a plain snapshot): dropped. */
+    public void setCardListener(CardListener listener) {
+        cardListener = listener;
     }
 
     /** Asks the widget script ({@code __relayWidgetAsk}); the answer (a JSON string's value, or null) on the main thread. */
@@ -1106,6 +1145,20 @@ public final class AppWebPage {
             case "widget-used":
                 if (l != null) l.onUsed();
                 break;
+            case "widget-card": {
+                CardListener c = cardListener;
+                com.google.gson.JsonElement f = m.get("fields");
+                if (c == null || f == null || !f.isJsonObject()) return;
+                com.google.gson.JsonElement a = m.get("at");
+                Long at = a != null && a.isJsonPrimitive() && a.getAsJsonPrimitive().isNumber() ? Long.valueOf((long) a.getAsDouble()) : null;
+                c.onCard(f.getAsJsonObject(), at, System.currentTimeMillis());
+                break;
+            }
+            case "widget-needs-person": {
+                CardListener c = cardListener;
+                if (c != null) c.onNeedsPerson(Util.str(m, "blocker"), Util.str(m, "url"));
+                break;
+            }
             case "widget-answer": {
                 android.webkit.ValueCallback<String> cb;
                 synchronized (lock) {

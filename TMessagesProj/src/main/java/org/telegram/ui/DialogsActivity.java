@@ -1657,6 +1657,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         && viewPages[0].listView.getScrollState() == RecyclerView.SCROLL_STATE_IDLE) {
                     AndroidUtilities.runOnUIThread(() -> { if (relayHubInline != null) relayHubInline.collapse(); });
                 }
+                // Closed again: the cards' spans, frozen while revealed (live values), are free again (not during the draw).
+                if (hidden > 0.98f && relayHubInline.spansFrozen()) {
+                    AndroidUtilities.runOnUIThread(() -> { if (relayHubInline != null) relayHubInline.concealed(); });
+                }
             }
         }
         dialogStoriesCell.setAlpha((1f - progressToActionMode) * alpha * progressToDialogStoriesCell * (1f - factorSearch));
