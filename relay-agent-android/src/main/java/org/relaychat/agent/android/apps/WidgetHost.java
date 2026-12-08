@@ -2432,6 +2432,27 @@ public final class WidgetHost {
                         }
                     });
                 }
+                if (call.op.startsWith("background.")) {
+                    // relay.background.status / eval on an open tab (relay-background-tabs.md §4; origin card: the rest
+                    // is refused by BackgroundTabs.refusedFor). Counted as a helper in flight, as on iOS, so the run
+                    // does not end under it; an eval in a background check ends with the run.
+                    if (!person && call.op.equals("background.eval") && call.message != null && call.message.has("request")
+                            && call.message.get("request").isJsonObject()) {
+                        JsonObject request = call.message.getAsJsonObject("request");
+                        long requested = (long) Util.num(request, "timeout", org.relaychat.agent.helpers.BrowseRequest.DEFAULT_TIMEOUT_MS);
+                        long left = deadline.get() - SystemClock.elapsedRealtime() - 1_500;
+                        request.addProperty("timeout", Math.max(org.relaychat.agent.helpers.BrowseRequest.MIN_TIMEOUT_MS, Math.min(requested, left)));
+                    }
+                    calls.inFlight.incrementAndGet();
+                    calls.lastDone = SystemClock.elapsedRealtime();
+                    call.onAnswered(new Runnable() {
+                        @Override
+                        public void run() {
+                            calls.lastDone = SystemClock.elapsedRealtime();
+                            calls.inFlight.decrementAndGet();
+                        }
+                    });
+                }
                 if (call.op.equals("relevance")) {
                     JsonObject request = call.message != null && call.message.has("request") && call.message.get("request").isJsonObject()
                             ? call.message.getAsJsonObject("request") : new JsonObject();

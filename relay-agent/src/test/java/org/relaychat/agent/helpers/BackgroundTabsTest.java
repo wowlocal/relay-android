@@ -466,7 +466,9 @@ public class BackgroundTabsTest {
         assertEquals("snapshot", tabs.media(ME, APP, "snapshot", d("{\"name\":\"player\",\"action\":\"pause\"}")).error());
         assertEquals("snapshot", tabs.close(ME, APP, "snapshot", d("{}")).error());
         assertTrue(tabs.status(ME, APP, "snapshot", d("{\"name\":\"player\"}")).ok());
-        // A card run (a future origin): status and eval, never open, media or close (the same code as iOS).
+        // A card run (live Hub cards' origin, NativeHelpers.ORIGIN_CARD): status and eval, never open, media or close
+        // (the same rule as iOS).
+        assertEquals("card", NativeHelpers.ORIGIN_CARD);
         assertEquals("snapshot", open(APP, "card", "{\"name\":\"x\",\"url\":\"https://x.test/\"}").error());
         assertEquals("snapshot", tabs.media(ME, APP, "card", d("{\"name\":\"player\",\"action\":\"pause\"}")).error());
         assertEquals("snapshot", tabs.close(ME, APP, "card", d("{}")).error());

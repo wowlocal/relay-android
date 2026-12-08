@@ -21,7 +21,7 @@ import java.util.List;
  */
 public final class HubWidget {
     /**
-     * A live card's source (docs relay-hub-live.md §1, plugin 0.16.5 {@code hub_live}): an Apps widget of the same bot
+     * A live card's source (docs relay-hub-live.md §1, plugin 0.16.6 {@code hub_live}): an Apps widget of the same bot
      * that the phone runs offscreen, which calls {@code relay.widget.card(fields)}.
      */
     public static final class Live {
