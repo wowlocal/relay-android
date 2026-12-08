@@ -651,6 +651,13 @@ public final class BackgroundTabs {
             if (title != null) tab.title = title;
             if (outcome.valueJson != null && STATE_NEEDS_PERSON.equals(tab.state)) tab.state = mediaState(tab);
         }
+        if (outcome.frozen && !page.isCrashed() && !closesOnFrozenEval(origin)) {
+            // A live Hub card's run, its timeout cut to what is left of the run: the person's tab stays; the app's own
+            // next eval decides (iOS: RelayAppBackgroundTabs.closesOnFrozenEval).
+            NativeHelpers.Answer f = failure("timeout", "fn did not finish within the card run; the background tab stays open", null);
+            log(owner, appId, origin, "eval", name, f, tab);
+            return f;
+        }
         if (outcome.frozen || page.isCrashed() || "page_crashed".equals(outcome.error)) {
             close(tab, REASON_CRASHED, ORIGIN_RELAY);
             NativeHelpers.Answer f = failure(outcome.frozen ? "page_frozen" : "page_crashed", outcome.frozen
@@ -1230,6 +1237,14 @@ public final class BackgroundTabs {
      * {@code snapshot}: only {@code status}; another non-app origin (a live card run, debug): {@code status} and
      * {@code eval} ({@code evalAllowed}); null when the origin may make the call.
      */
+    /**
+     * Whether an eval that got no answer closes the tab as crashed: not from a live Hub card's run (origin {@code card}),
+     * whose timeout is cut to the run's budget.
+     */
+    static boolean closesOnFrozenEval(String origin) {
+        return !NativeHelpers.ORIGIN_CARD.equals(origin);
+    }
+
     static NativeHelpers.Answer refusedFor(String call, String origin, boolean evalAllowed) {
         if (NativeHelpers.ORIGIN_APP.equals(origin) || NativeHelpers.ORIGIN_WIDGET.equals(origin) || origin == null) return null;
         if (NativeHelpers.ORIGIN_SNAPSHOT.equals(origin)) {

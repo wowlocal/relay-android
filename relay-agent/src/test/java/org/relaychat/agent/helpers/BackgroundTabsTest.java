@@ -469,6 +469,10 @@ public class BackgroundTabsTest {
         // A card run (live Hub cards' origin, NativeHelpers.ORIGIN_CARD): status and eval, never open, media or close
         // (the same rule as iOS).
         assertEquals("card", NativeHelpers.ORIGIN_CARD);
+        // An eval a card run gave up on never closes the person's tab; the app's own one still does.
+        assertFalse(BackgroundTabs.closesOnFrozenEval(NativeHelpers.ORIGIN_CARD));
+        assertTrue(BackgroundTabs.closesOnFrozenEval(NativeHelpers.ORIGIN_APP));
+        assertTrue(BackgroundTabs.closesOnFrozenEval(NativeHelpers.ORIGIN_WIDGET));
         assertEquals("snapshot", open(APP, "card", "{\"name\":\"x\",\"url\":\"https://x.test/\"}").error());
         assertEquals("snapshot", tabs.media(ME, APP, "card", d("{\"name\":\"player\",\"action\":\"pause\"}")).error());
         assertEquals("snapshot", tabs.close(ME, APP, "card", d("{}")).error());
