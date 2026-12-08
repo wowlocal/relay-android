@@ -52,11 +52,15 @@ public class RelayBackgroundTabsService extends Service {
     static final String ACTION_NEXT = "org.relaychat.bgtabs.NEXT";
     static final String ACTION_PREVIOUS = "org.relaychat.bgtabs.PREVIOUS";
     static final String ACTION_STOP = "org.relaychat.bgtabs.STOP";
+    /** The Stop button Android 13+ builds from the session's playback state (its custom action). */
+    static final String CUSTOM_STOP = "relay.stop";
 
     static volatile boolean running;
     /** The foreground types now ("mediaPlayback|specialUse"), for the debug state. */
     static volatile String types = "";
     private static volatile RelayBackgroundTabsService instance;
+    /** startForeground was called (a started service must call it before it stops, or Android ends the app). */
+    private boolean foregrounded;
     private MediaSessionCompat session;
     /** The shown tab (the playing one, else the first audio one, else the first keepalive one). */
     private BackgroundTabs.View shown;
@@ -117,6 +121,11 @@ public class RelayBackgroundTabsService extends Service {
             @Override
             public void onStop() {
                 stopShown();
+            }
+
+            @Override
+            public void onCustomAction(String action, android.os.Bundle extras) {
+                if (CUSTOM_STOP.equals(action)) stopShown();
             }
         });
     }
@@ -193,6 +202,7 @@ public class RelayBackgroundTabsService extends Service {
             } else {
                 startForeground(ID, n);
             }
+            foregrounded = true;
             types = (audio ? "mediaPlayback" : "") + (audio && keepalive ? "|" : "") + (keepalive ? "specialUse" : "");
             return true;
         } catch (Throwable e) {
@@ -228,10 +238,13 @@ public class RelayBackgroundTabsService extends Service {
             String title = v.media != null ? Util.str(v.media, "title") : null;
             String artist = v.media != null ? Util.str(v.media, "artist") : null;
             String album = v.media != null ? Util.str(v.media, "album") : null;
-            mirror(v, title, artist, album);
+            boolean next = canDo(v, "next");
+            boolean previous = canDo(v, "previous");
+            mirror(v, title, artist, album, next, previous);
+            int[] compact = previous && next ? new int[]{0, 1, 2} : previous || next ? new int[]{0, 1} : new int[]{0};
             Notification.MediaStyle style = new Notification.MediaStyle()
                     .setMediaSession((android.media.session.MediaSession.Token) session.getSessionToken().getToken())
-                    .setShowActionsInCompactView(0, 1, 2);
+                    .setShowActionsInCompactView(compact);
             Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
             b.setSmallIcon(R.drawable.player)
                     .setContentTitle(title != null && !title.isEmpty() ? title : v.label)
@@ -243,14 +256,20 @@ public class RelayBackgroundTabsService extends Service {
                     .setCategory(Notification.CATEGORY_TRANSPORT)
                     .setVisibility(Notification.VISIBILITY_PUBLIC)
                     .setStyle(style)
-                    .addAction(new Notification.Action.Builder(R.drawable.ic_action_previous, "Previous", action(ACTION_PREVIOUS, 2)).build())
-                    .addAction(new Notification.Action.Builder(v.playing ? R.drawable.ic_action_pause : R.drawable.ic_action_play,
-                            v.playing ? "Pause" : "Play", action(ACTION_TOGGLE, 3)).build())
-                    .addAction(new Notification.Action.Builder(R.drawable.ic_action_next, "Next", action(ACTION_NEXT, 4)).build())
-                    .addAction(new Notification.Action.Builder(R.drawable.msg_cancel, "Stop", stop).build());
+                    .setDeleteIntent(action(ACTION_STOP, 5));
+            if (previous) b.addAction(new Notification.Action.Builder(R.drawable.ic_action_previous, "Previous", action(ACTION_PREVIOUS, 2)).build());
+            b.addAction(new Notification.Action.Builder(v.playing ? R.drawable.ic_action_pause : R.drawable.ic_action_play,
+                    v.playing ? "Pause" : "Play", action(ACTION_TOGGLE, 3)).build());
+            if (next) b.addAction(new Notification.Action.Builder(R.drawable.ic_action_next, "Next", action(ACTION_NEXT, 4)).build());
+            b.addAction(new Notification.Action.Builder(R.drawable.msg_cancel, "Stop", stop).build());
             Bitmap art = artworkFor(v);
             if (art != null) b.setLargeIcon(art);
             return b.build();
+        }
+        // No audio tab shown: the media session goes quiet (no stale player in the system's controls).
+        try {
+            if (session.isActive()) session.setActive(false);
+        } catch (Throwable ignore) {
         }
         String label = v != null ? v.label : "a page";
         androidx.core.app.NotificationCompat.Builder b = new androidx.core.app.NotificationCompat.Builder(this, CHANNEL)
@@ -266,7 +285,14 @@ public class RelayBackgroundTabsService extends Service {
     }
 
     /** The session mirrors the tab's media (no audio focus: the WebView has it). */
-    private void mirror(BackgroundTabs.View v, String title, String artist, String album) {
+    /** The page registered a Media Session handler for it ({@code media.actions}). */
+    private static boolean canDo(BackgroundTabs.View v, String action) {
+        if (v.media == null || !v.media.has("actions") || !v.media.get("actions").isJsonArray()) return false;
+        for (com.google.gson.JsonElement e : v.media.getAsJsonArray("actions")) if (action.equals(e.getAsString())) return true;
+        return false;
+    }
+
+    private void mirror(BackgroundTabs.View v, String title, String artist, String album, boolean next, boolean previous) {
         try {
             MediaMetadataCompat.Builder m = new MediaMetadataCompat.Builder()
                     .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title != null && !title.isEmpty() ? title : v.label)
@@ -279,10 +305,16 @@ public class RelayBackgroundTabsService extends Service {
             session.setMetadata(m.build());
             long position = v.media != null ? Math.round(Util.real(v.media, "position", 0) * 1000) : 0;
             long actions = PlaybackStateCompat.ACTION_PLAY | PlaybackStateCompat.ACTION_PAUSE | PlaybackStateCompat.ACTION_PLAY_PAUSE
-                    | PlaybackStateCompat.ACTION_STOP | PlaybackStateCompat.ACTION_SKIP_TO_NEXT | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS;
+                    | PlaybackStateCompat.ACTION_STOP;
+            if (next) actions |= PlaybackStateCompat.ACTION_SKIP_TO_NEXT;
+            if (previous) actions |= PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS;
+            // Android 13+ draws the media controls from this state, not from the notification's actions: Stop is a
+            // custom action there.
             session.setPlaybackState(new PlaybackStateCompat.Builder()
                     .setState(v.playing ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED, position, v.playing ? 1f : 0f)
-                    .setActions(actions).build());
+                    .setActions(actions)
+                    .addCustomAction(new PlaybackStateCompat.CustomAction.Builder(CUSTOM_STOP, "Stop", R.drawable.msg_cancel).build())
+                    .build());
             session.setActive(true);
         } catch (Throwable e) {
             Log.w(TAG, "media session", e);
@@ -353,6 +385,19 @@ public class RelayBackgroundTabsService extends Service {
     }
 
     void stopNow() {
+        if (!foregrounded) {
+            // Started but not in the foreground yet: Android requires startForeground before the stop.
+            try {
+                Notification n = notification(null, 0);
+                if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                else startForeground(ID, n);
+                foregrounded = true;
+            } catch (Throwable ignore) {
+            }
+        }
+        if (instance == this) instance = null;
+        running = false;
+        types = "";
         try {
             if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE);
             else stopForeground(true);

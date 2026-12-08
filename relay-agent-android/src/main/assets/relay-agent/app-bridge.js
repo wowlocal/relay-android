@@ -243,8 +243,8 @@
   relay.browse.close = async (key) => strip(await request('browse.close', {keep: key == null ? null : String(key)}));
   // relay.background (docs relay-background-tabs.md; iOS RelayAppPage.bridgeScript): a hidden tab the app owns, by name,
   // that outlives its screens, with declared capabilities (relay.json "background": ["audio", "keepalive"]).
-  const backgroundRequest = async (op, payload) => {
-    const out = strip(await request('background.' + op, {request: payload}));
+  const backgroundRequest = async (op, payload, signal) => {
+    const out = strip(await request('background.' + op, {request: payload}, null, signal));
     if (!out.ok) {
       const e = helperError(Error, 'relay.background.' + op, out);
       e.name = 'RelayBackgroundError';
@@ -255,34 +255,33 @@
   };
   const tabName = (name) => String(name == null ? '' : name);
   relay.background = {
+    // → the whole answer, as iOS: {ok, created, url, title, status, ms, tab, value?}.
     open: async (name, url, opts) => {
       opts = opts || {};
       const ua = navigator.userActivation;
       const desc = {name: tabName(name), url: url == null ? null : String(url instanceof URL ? url.href : url), args: opts.args || [],
         world: opts.world === 'isolated' ? 'isolated' : 'page', timeout: opts.timeout, interactive: opts.interactive !== false,
-        reload: !!opts.reload, tapped: ua ? !!(ua.isActive || ua.hasBeenActive) : true};
-      // Absent: a reattach keeps the open tab's capabilities (a new tab has none); capabilities only grow.
+        reload: !!opts.reload, show: !!opts.show, personTimeout: opts.personTimeout, tapped: ua ? !!(ua.isActive || ua.hasBeenActive) : true};
+      // Absent: none asked for (a reattach keeps the open tab's: capabilities only grow).
       desc.capabilities = Array.isArray(opts.capabilities) ? opts.capabilities.map(String) : (opts.capabilities == null ? [] : opts.capabilities);
       if (opts.fn != null) desc.fn = fnSource(opts.fn, 'fn');
       if (opts.label != null) desc.label = String(opts.label);
-      if (opts.session !== undefined) desc.session = opts.session;
+      if (opts.session != null) desc.session = opts.session;
       if (opts.waitFor != null) desc.waitFor = typeof opts.waitFor === 'string' ? {selector: opts.waitFor} : {fn: fnSource(opts.waitFor, 'waitFor')};
-      const out = await backgroundRequest('open', desc);
-      const r = {ok: true, tab: out.tab};
-      if (out.value !== undefined) r.value = out.value;
-      return r;
+      return backgroundRequest('open', desc, opts.signal);
     },
+    // → fn's value ({detail: true}: the whole answer).
     eval: async (name, fn, opts) => {
       opts = opts || {};
       const out = await backgroundRequest('eval', {name: tabName(name), fn: fnSource(fn, 'fn'), args: opts.args || [],
-        world: opts.world === 'isolated' ? 'isolated' : 'page', timeout: opts.timeout});
-      return out.value;
+        world: opts.world === 'isolated' ? 'isolated' : 'page', timeout: opts.timeout}, opts.signal);
+      return opts.detail ? out : out.value;
     },
+    // → the tab's Status.
     media: async (name, action, value) => {
       const p = {name: tabName(name), action: String(action)};
       if (value !== undefined && value !== null) p.value = Number(value);
-      const out = await backgroundRequest('media', p);
-      return {ok: true, tab: out.tab};
+      return (await backgroundRequest('media', p)).tab;
     },
     status: async (name) => {
       const out = await backgroundRequest('status', name == null ? {} : {name: tabName(name)});

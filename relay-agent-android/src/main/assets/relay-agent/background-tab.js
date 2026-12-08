@@ -33,15 +33,29 @@
   if (!AUDIO) {
     // A tab without `audio` never makes sound (iOS: the same refusal). Media elements already need a gesture here
     // (setMediaPlaybackRequiresUserGesture), and Android's evaluateJavascript is never one; Web Audio and speech do
-    // not ask for one, so they are refused at document start, every frame.
+    // not ask for one, so they are refused at document start, every frame. A same-origin about:blank or srcdoc frame
+    // gets no document-start script in the WebView, so its window is silenced too when the page reaches it through
+    // the frame element (contentWindow / contentDocument). Left open: window[i] / window.frames[i] of such a frame.
     const refuse = function () { throw new DOMException('This background tab has no audio (relay.json "background": ["audio"])', 'NotAllowedError'); };
-    for (const k of ['AudioContext', 'webkitAudioContext']) {
-      if (window[k]) { try { Object.defineProperty(window, k, {value: refuse, configurable: false, writable: false}); } catch (e) {} }
-    }
+    const silence = (w) => {
+      try {
+        if (!w || w.__relaySilenced) return;
+        Object.defineProperty(w, '__relaySilenced', {value: true});
+        for (const k of ['AudioContext', 'webkitAudioContext']) {
+          if (w[k]) { try { Object.defineProperty(w, k, {value: refuse, configurable: false, writable: false}); } catch (e) {} }
+        }
+        if (w.speechSynthesis) {
+          try { Object.defineProperty(w.speechSynthesis, 'speak', {value: function () {}, configurable: false, writable: false}); } catch (e) {}
+        }
+      } catch (e) {}
+    };
+    silence(window);
     try {
-      if (window.speechSynthesis) {
-        Object.defineProperty(window.speechSynthesis, 'speak', {value: function () {}, configurable: false, writable: false});
-      }
+      const proto = HTMLIFrameElement.prototype;
+      const win = Object.getOwnPropertyDescriptor(proto, 'contentWindow');
+      const doc = Object.getOwnPropertyDescriptor(proto, 'contentDocument');
+      if (win && win.get) Object.defineProperty(proto, 'contentWindow', {configurable: true, enumerable: win.enumerable, get() { const w = win.get.call(this); silence(w); return w; }});
+      if (doc && doc.get) Object.defineProperty(proto, 'contentDocument', {configurable: true, enumerable: doc.enumerable, get() { const d = doc.get.call(this); if (d) silence(d.defaultView); return d; }});
     } catch (e) {}
     return;
   }

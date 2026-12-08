@@ -70,6 +70,8 @@ public class BackgroundTabsTest {
         boolean matches = nextMatches;
         /** What __relayMediaAction answers (null: the page did not answer). */
         String mediaAnswer = "element";
+        /** How many times the indicator / service heard of a change when this page started loading. */
+        int changesAtLoad = -1;
 
         FakeTab(String app, String name, boolean audio) {
             this.app = app;
@@ -94,6 +96,7 @@ public class BackgroundTabsTest {
 
         @Override
         public String load(String url, long timeoutMs) {
+            if (changesAtLoad < 0) changesAtLoad = changes;
             loads++;
             loaded = url;
             clock.advance(100);
@@ -169,6 +172,11 @@ public class BackgroundTabsTest {
             FakeTab t = new FakeTab(appId, name, audio);
             made.add(t);
             return t;
+        }
+
+        @Override
+        public boolean isolatedSupported() {
+            return true;
         }
     }, new BackgroundTabs.Environment() {
         @Override
@@ -728,11 +736,60 @@ public class BackgroundTabsTest {
         assertTrue(first.closed);
         assertEquals("https://x.test/a", page("p").loaded);
         assertTrue(page("p").audio);
-        // A fresh page that cannot be made (no isolated store here): the tab goes, its old page with it.
+        // A fresh page that cannot be made (no window): the tab goes, its old page with it.
         assertTrue(open(APP, "app", "{\"name\":\"q\",\"url\":\"https://x.test/q\"}").ok());
-        assertEquals("session_unsupported", open(APP, "app", "{\"name\":\"q\",\"session\":\"isolated\"}").error());
-        assertTrue(page("q").closed);
+        FakeTab q = page("q");
+        factoryWorks = false;
+        assertEquals("load_failed", open(APP, "app", "{\"name\":\"q\",\"session\":\"isolated\"}").error());
+        assertTrue(q.closed);
         assertEquals(1, tabs.count());
+    }
+
+    @Test
+    public void theServiceHearsOfANewTabBeforeItsPageLoads() {
+        assertTrue(openAudio("player").ok());
+        assertTrue("changed() before the browse flow", page("player").changesAtLoad >= 1);
+        // Capabilities that grow on a reattach tell it too (keepalive added).
+        int before = changes;
+        assertTrue(open(APP, "app", "{\"name\":\"player\",\"url\":\"https://music.test/player\",\"capabilities\":[\"keepalive\"],\"reload\":true}").ok());
+        assertTrue(changes >= before + 2);
+    }
+
+    @Test
+    public void aHeadNotLoadedKeepsTheTabsCapabilities() {
+        assertTrue(openAudio("player").ok());
+        declared.remove(APP); // the head's snapshot is not on the device (a missed download)
+        assertEquals(0, tabs.headChanged(ME, APP));
+        assertEquals(0, tabs.sweep());
+        assertTrue(tabs.eval(ME, APP, "app", d("{\"name\":\"player\",\"fn\":\"() => 1\"}"), AgentCalls.NEVER).ok());
+        assertTrue(tabs.media(ME, APP, "app", d("{\"name\":\"player\",\"action\":\"play\"}")).ok());
+        assertEquals(1, tabs.count());
+        assertTrue(tabs.views().get(0).audio);
+        // A new tab cannot be given a capability that cannot be checked.
+        assertEquals("not_declared", openAudio("other").error());
+    }
+
+    @Test
+    public void atMostTwoIsolatedTabs() {
+        assertTrue(open(APP, "app", "{\"name\":\"a\",\"url\":\"https://x.test/\",\"session\":\"isolated\"}").ok());
+        assertTrue(open("other", "app", "{\"name\":\"b\",\"url\":\"https://x.test/\",\"session\":\"isolated\"}").ok());
+        assertEquals("limit", open("third", "app", "{\"name\":\"c\",\"url\":\"https://x.test/\",\"session\":\"isolated\"}").error());
+        assertTrue(open("third", "app", "{\"name\":\"c\",\"url\":\"https://x.test/\"}").ok());
+        assertEquals("limit", open("third", "app", "{\"name\":\"c\",\"session\":\"isolated\"}").error());
+        assertFalse("the working page stays", page("c").closed);
+    }
+
+    @Test
+    public void theOpenAnswerCarriesTheBrowseFields() {
+        JsonObject o = parsed(openAudio("player"));
+        assertTrue(o.get("created").getAsBoolean());
+        assertEquals("https://music.test/player", Util.str(o, "url"));
+        assertEquals("Apple Music", Util.str(o, "title"));
+        assertEquals(200, o.get("status").getAsInt());
+        assertTrue(o.get("ms").getAsLong() >= 0);
+        JsonObject again = parsed(open(APP, "app", "{\"name\":\"player\",\"url\":\"https://music.test/player\"}"));
+        assertFalse(again.get("created").getAsBoolean());
+        assertEquals("https://music.test/player", Util.str(again, "url"));
     }
 
     @Test

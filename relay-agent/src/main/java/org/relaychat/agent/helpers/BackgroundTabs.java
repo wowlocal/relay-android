@@ -51,6 +51,8 @@ public final class BackgroundTabs {
     /** A memory trim that is not critical spares keepalive tabs and tabs used within this. */
     public static final long TRIM_RECENT_MS = 60_000;
     public static final int MAX_NAME = 64;
+    /** Isolated sessions among the tabs (each takes one of the hidden pages' 4 throwaway stores). */
+    public static final int MAX_ISOLATED = 2;
     public static final int MAX_LABEL = 60;
 
     public static final String AUDIO = AppManifest.BACKGROUND_AUDIO;
@@ -121,7 +123,10 @@ public final class BackgroundTabs {
 
     /** What the platform knows about the apps. */
     public interface Environment {
-        /** The capabilities the app's head {@code relay.json} declares ({@link AppManifest#background}); null: no such app. */
+        /**
+         * The capabilities the app's head {@code relay.json} declares ({@link AppManifest#background}); null: not known
+         * (the head is not on the device yet, or no such app): open tabs keep theirs, a new one gets none.
+         */
         List<String> declared(String owner, String appId);
 
         /** The owner's (account's) activity log, or null. */
@@ -331,6 +336,10 @@ public final class BackgroundTabs {
                 refused = failure("bad_args", "relay.background.open opts.capabilities lists " + AUDIO + " and " + KEEPALIVE + " (a list)", null);
             }
         }
+        if (refused == null && caps != null && !caps.isEmpty() && env.declared(owner, appId) == null) {
+            refused = failure("not_declared", "the app's version (its relay.json) is not on this device yet, so its \"background\" "
+                    + "capabilities cannot be checked; try again once it loaded", null);
+        }
         if (refused == null && caps != null) {
             List<String> declared = declared(owner, appId);
             for (String c : caps) {
@@ -355,7 +364,6 @@ public final class BackgroundTabs {
             fnGiven = Util.str(d, "fn") != null && !Util.str(d, "fn").trim().isEmpty();
             if (!fnGiven) b.addProperty("fn", NO_FN);
             b.addProperty("keep", name);
-            b.addProperty("show", false);
             for (String k : new String[]{"name", "capabilities", "label", "tapped"}) b.remove(k);
             BrowseRequest.Parsed parsed = BrowseRequest.parse(b);
             if (parsed.request == null) {
@@ -379,6 +387,8 @@ public final class BackgroundTabs {
         boolean needPage = false;
         TabPage oldPage = null;
         String fallbackUrl = null;
+        boolean grew = false;
+        long started = clock.elapsedMs();
         while (true) {
             NativeHelpers.Answer stop = null;
             boolean acquired = false;
@@ -400,11 +410,17 @@ public final class BackgroundTabs {
                                 + "(navigator.userActivation); reattaching to an open one needs no tap", null);
                     } else if (replace && req.url == null && again == null) {
                         stop = failure("bad_args", "the background tab \"" + name + "\" needs a new page and has no address: pass a url", null);
+                    } else if (replace && req.isolatedSession() && isolatedTabs(tab) >= MAX_ISOLATED) {
+                        stop = failure("limit", "at most " + MAX_ISOLATED + " background tabs run on an isolated session", null);
                     } else {
                         fallbackUrl = again;
                         tab.busy = true;
                         acquired = true;
-                        if (caps != null) tab.caps = union(tab.caps, caps);
+                        if (caps != null) {
+                            List<String> before = tab.caps;
+                            tab.caps = union(tab.caps, caps);
+                            grew = !tab.caps.equals(before);
+                        }
                         if (label != null) tab.label = label;
                         if (replace) {
                             oldPage = tab.page;
@@ -428,6 +444,8 @@ public final class BackgroundTabs {
                                 + "(navigator.userActivation)", null);
                     } else if (req.url == null) {
                         stop = failure("bad_args", "no background tab \"" + name + "\" is open: relay.background.open needs a url to make one", null);
+                    } else if (req.isolatedSession() && isolatedTabs(null) >= MAX_ISOLATED) {
+                        stop = failure("limit", "at most " + MAX_ISOLATED + " background tabs run on an isolated session", null);
                     } else {
                         tab = new Tab(owner, appId, name, req.session, new ArrayList<String>(want));
                         tab.label = label;
@@ -443,7 +461,12 @@ public final class BackgroundTabs {
                 log(owner, appId, origin, "open", name, stop, null);
                 return stop;
             }
-            if (acquired) break;
+            if (acquired) {
+                // The service (and the indicator) at once: the person may leave Relay while the page loads, and a
+                // foreground service can only start while Relay is in front.
+                if (created || grew) changed();
+                break;
+            }
             if (cancel.isCancelled() || clock.elapsedMs() >= deadline) {
                 NativeHelpers.Answer a = failure(cancel.isCancelled() ? "cancelled" : "timeout", cancel.isCancelled() ? "the app stopped waiting"
                         : "the background tab \"" + name + "\" was busy with another call until the timeout", null);
@@ -547,14 +570,22 @@ public final class BackgroundTabs {
         NativeHelpers.Answer answer;
         if (flow != null && !flow.ok()) {
             JsonObject head = flow.head.deepCopy();
+            head.addProperty("created", created);
             head.add("tab", status(tab));
             answer = new NativeHelpers.Answer(head, null, null);
         } else {
+            // As iOS: the browse answer's fields (url, title, status, ms), created, and the tab.
             JsonObject head = new JsonObject();
             head.addProperty("ok", true);
-            head.add("tab", status(tab));
+            head.addProperty("created", created);
+            JsonObject st = status(tab);
+            head.addProperty("url", flow != null && Util.str(flow.head, "url") != null ? Util.str(flow.head, "url") : Util.str(st, "url"));
+            head.addProperty("title", flow != null && Util.str(flow.head, "title") != null ? Util.str(flow.head, "title") : Util.str(st, "title"));
+            head.addProperty("status", flow != null ? Util.num(flow.head, "status", 0) : 0);
+            head.addProperty("ms", clock.elapsedMs() - started);
+            head.add("tab", st);
             if (flow != null) {
-                for (String k : new String[]{"world", "world_requested", "note", "person"}) {
+                for (String k : new String[]{"world", "world_requested", "note", "person", "reused"}) {
                     if (flow.head.has(k)) head.add(k, flow.head.get(k));
                 }
             }
@@ -1209,6 +1240,13 @@ public final class BackgroundTabs {
                 + ": relay.background.status and relay.background.eval)", null);
     }
 
+    /** Tabs on an isolated session (other than {@code except}). Locked. */
+    private int isolatedTabs(Tab except) {
+        int n = 0;
+        for (Tab t : tabs) if (t != except && BrowseRequest.ISOLATED.equals(t.session)) n++;
+        return n;
+    }
+
     private List<String> declared(String owner, String appId) {
         List<String> d = env.declared(owner, appId);
         return d != null ? d : Collections.<String>emptyList();
@@ -1225,7 +1263,10 @@ public final class BackgroundTabs {
             caps = new ArrayList<String>(t.caps);
         }
         if (caps.isEmpty()) return true;
-        List<String> declared = declared(t.owner, t.app);
+        // The head not loaded (or not known yet): nothing to check against; the tab keeps what it has (as iOS). An app
+        // that is gone closes its tabs through appRemoved.
+        List<String> declared = env.declared(t.owner, t.app);
+        if (declared == null) return true;
         if (caps.contains(AUDIO) && !declared.contains(AUDIO)) {
             close(t, REASON_CAPABILITY, ORIGIN_RELAY);
             return false;

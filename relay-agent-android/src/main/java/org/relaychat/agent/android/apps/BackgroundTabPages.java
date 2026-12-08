@@ -237,12 +237,26 @@ public final class BackgroundTabPages {
         }
     }
 
-    /** Main thread (the activity is destroyed): the pages leave it, kept, on the application context until the next one. */
+    /**
+     * Main thread (an activity is destroyed): the pages attached to it (a finishing or destroyed activity) leave it,
+     * kept, on the application context until the next one; pages already on a newer activity stay.
+     */
     public static void detach() {
         for (Page p : new ArrayList<Page>(PAGES)) {
+            ViewGroup parent = p.inner.attachedTo();
+            android.app.Activity owner = parent != null ? activityOf(parent.getContext()) : null;
+            if (parent != null && owner != null && !owner.isFinishing() && !owner.isDestroyed()) continue;
             p.inner.reattach(null);
             p.context.setBaseContext(appContext);
         }
+    }
+
+    private static android.app.Activity activityOf(Context c) {
+        while (c instanceof android.content.ContextWrapper) {
+            if (c instanceof android.app.Activity) return (android.app.Activity) c;
+            c = ((android.content.ContextWrapper) c).getBaseContext();
+        }
+        return null;
     }
 
     public static JsonObject debugState() {
@@ -292,12 +306,18 @@ public final class BackgroundTabPages {
     /** A tab's page, made on the main thread (an isolated one on a reserved, wiped profile). Helper thread; null when it cannot be. */
     static Page createPage(final String appId, final String name, final String session, final boolean audio) {
         final boolean isolated = BrowseRequest.ISOLATED.equals(session);
-        final String profile = isolated ? onMain(new Callable<String>() {
+        // A late answer (after the wait gave up) is undone: the profile is released, the page closed.
+        final String profile = isolated ? onMainOrUndo(new Callable<String>() {
             @Override
             public String call() {
                 return HiddenWebPage.reserveIsolated();
             }
-        }, null, 5_000) : null;
+        }, new Undo<String>() {
+            @Override
+            public void undo(String name) {
+                HiddenWebPage.releaseIsolated(name);
+            }
+        }, 5_000) : null;
         if (isolated) {
             if (profile == null) return null;
             final CountDownLatch wiped = new CountDownLatch(1);
@@ -329,7 +349,7 @@ public final class BackgroundTabPages {
                 return null;
             }
         }
-        return onMain(new Callable<Page>() {
+        final Page made = onMainOrUndo(new Callable<Page>() {
             @Override
             public Page call() {
                 ViewGroup root = host != null ? host.hostView() : null;
@@ -353,7 +373,16 @@ public final class BackgroundTabPages {
                 Log.i(TAG, "background tab " + appId + "/" + name + " made (" + session + (audio ? ", audio" : "") + ")");
                 return p;
             }
-        }, null, 5_000);
+        }, new Undo<Page>() {
+            @Override
+            public void undo(Page p) {
+                Log.w(TAG, "background tab " + appId + "/" + name + " made after its call gave up: closed");
+                p.close();
+            }
+        }, 5_000);
+        // Not made in time: the page's body still runs; a page it makes late is closed (its profile with it) and a
+        // failure there releases the profile itself.
+        return made;
     }
 
     static String script(boolean audio) {
@@ -447,7 +476,8 @@ public final class BackgroundTabPages {
                         s.message(json);
                     }
                 });
-            } else if ("media".equals(type) && audio && m.has("media") && m.get("media").isJsonObject()) {
+            } else if ("media".equals(type) && audio && mainFrame && m.has("media") && m.get("media").isJsonObject()) {
+                // The top frame only: Relay's media actions reach the top frame's __relayMediaAction.
                 final JsonObject media = m.getAsJsonObject("media");
                 REPORTS.execute(new Runnable() {
                     @Override
@@ -603,27 +633,42 @@ public final class BackgroundTabPages {
         }
     }
 
-    private static <T> T onMain(final Callable<T> body, T fallback, long timeoutMs) {
+    interface Undo<T> {
+        void undo(T value);
+    }
+
+    /**
+     * {@code body} on the main thread, waited at most {@code timeoutMs}; a value it makes after the wait gave up is
+     * handed to {@code undo} (on main) instead of being lost (a WebView, an isolated profile).
+     */
+    private static <T> T onMainOrUndo(final Callable<T> body, final Undo<T> undo, long timeoutMs) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             try {
                 return body.call();
             } catch (Exception e) {
                 Log.e(TAG, "main", e);
-                return fallback;
+                return null;
             }
         }
-        final Object[] out = {fallback};
+        final Object[] out = {null};
+        final java.util.concurrent.atomic.AtomicInteger state = new java.util.concurrent.atomic.AtomicInteger(); // 0 waiting, 1 done, 2 gave up
         final CountDownLatch latch = new CountDownLatch(1);
         MAIN.post(new Runnable() {
             @Override
             public void run() {
+                T v = null;
                 try {
-                    out[0] = body.call();
+                    v = body.call();
                 } catch (Exception e) {
                     Log.e(TAG, "main", e);
-                } finally {
-                    latch.countDown();
                 }
+                synchronized (out) {
+                    out[0] = v;
+                }
+                if (!state.compareAndSet(0, 1)) {
+                    if (v != null) undo.undo(v);
+                }
+                latch.countDown();
             }
         });
         try {
@@ -631,7 +676,10 @@ public final class BackgroundTabPages {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-        @SuppressWarnings("unchecked") T t = (T) out[0];
-        return t;
+        if (state.compareAndSet(0, 2)) return null; // gave up: a late value is undone
+        synchronized (out) {
+            @SuppressWarnings("unchecked") T t = (T) out[0];
+            return t;
+        }
     }
 }

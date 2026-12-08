@@ -178,9 +178,11 @@ final class RelayBackgroundTabs {
     static void resumed() {
         BackgroundTabPages.reattach();
         RelayBackgroundTabsIndicator.refresh();
+        // Relay is in front: a service a tab needs but that could not start in the background starts now.
+        RelayBackgroundTabsService.sync();
     }
 
-    /** LaunchActivity.onDestroy: the pages leave the activity (kept), the indicator goes with it. */
+    /** LaunchActivity.onDestroy: the pages on that activity leave it (kept), the indicator goes with it. */
     static void activityDestroyed() {
         BackgroundTabPages.detach();
         RelayBackgroundTabsIndicator.activityDestroyed();
