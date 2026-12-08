@@ -2279,7 +2279,7 @@ public final class WidgetHost {
         final CardRun out = new CardRun();
         if (Looper.myLooper() != Looper.getMainLooper()) awaitRenderSlot(5_000);
         final long started = SystemClock.elapsedRealtime();
-        final long[] deadline = {started + budgetMs};
+        final java.util.concurrent.atomic.AtomicLong deadline = new java.util.concurrent.atomic.AtomicLong(started + budgetMs);
         final int[] px = env.glassSize(size);
         out.report.addProperty("id", spec.id);
         out.report.addProperty("size", size.wire);
@@ -2341,12 +2341,19 @@ public final class WidgetHost {
         }
         try {
             while (true) {
+                if (Thread.currentThread().isInterrupted()) {
+                    // The runner was stopped (the account went): nothing ran to judge.
+                    out.failure = "interrupted";
+                    break;
+                }
                 long now = SystemClock.elapsedRealtime();
-                if (now >= deadline[0]) {
+                if (now >= deadline.get()) {
                     out.run.setTimedOut(true);
                     break;
                 }
-                if (out.run.spoke() && calls.inFlight.get() == 0
+                // Done once the page said so, or a browse needed the person (that decides the outcome), and the
+                // helpers are quiet.
+                if ((out.run.spoke() || out.run.helperNeedsPerson()) && calls.inFlight.get() == 0
                         && now - Math.max(calls.lastDone, spokeAt[0]) >= HubLive.QUIET_MS) break;
                 sleep(50);
             }
@@ -2376,7 +2383,7 @@ public final class WidgetHost {
      * what is left of the run (so a site check is classified needs_person before the run ends); every helper answer is
      * read for the outcome (code, blockers, URL).
      */
-    AppWebPage.NativeHandler cardHandler(final CardRun out, final SnapshotCalls calls, final long[] deadline, final boolean person) {
+    AppWebPage.NativeHandler cardHandler(final CardRun out, final SnapshotCalls calls, final java.util.concurrent.atomic.AtomicLong deadline, final boolean person) {
         final AppWebPage.NativeHandler inner = env.nativeHandler();
         return new AppWebPage.NativeHandler() {
             @Override
@@ -2395,10 +2402,14 @@ public final class WidgetHost {
                             // The person's turn may take its whole personTimeout: the run waits for it.
                             long personMs = (long) Util.num(request, "personTimeout", org.relaychat.agent.helpers.BrowseRequest.DEFAULT_PERSON_MS);
                             personMs = Math.max(org.relaychat.agent.helpers.BrowseRequest.MIN_PERSON_MS, Math.min(org.relaychat.agent.helpers.BrowseRequest.MAX_PERSON_MS, personMs));
-                            deadline[0] = Math.max(deadline[0], SystemClock.elapsedRealtime() + requested + personMs + 2_000);
+                            final long until = SystemClock.elapsedRealtime() + requested + personMs + 2_000;
+                            long d;
+                            while ((d = deadline.get()) < until && !deadline.compareAndSet(d, until)) {
+                                // another browse moved it meanwhile: try again
+                            }
                         } else {
                             // Its answer must come back before the run ends: a check counted at its timeout is needs_person.
-                            long left = deadline[0] - SystemClock.elapsedRealtime() - 1_500;
+                            long left = deadline.get() - SystemClock.elapsedRealtime() - 1_500;
                             request.addProperty("timeout", Math.max(org.relaychat.agent.helpers.BrowseRequest.MIN_TIMEOUT_MS, Math.min(requested, left)));
                         }
                     }

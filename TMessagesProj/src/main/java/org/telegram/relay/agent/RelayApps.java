@@ -482,8 +482,19 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
             }
 
             @Override
-            public void openUrl(String url) {
-                if (LaunchActivity.instance != null) org.telegram.messenger.browser.Browser.openUrl(LaunchActivity.instance, url);
+            public String present(String app, String url, java.util.List<String> blockers) {
+                // Relay's own browser with the hand-over bar, as relay.browse's person turn (the session relay.fetch uses).
+                AppSummary a = sync.app(app);
+                String name = a != null && a.name != null ? a.name : app;
+                String host;
+                try {
+                    host = new java.net.URI(url).getHost();
+                } catch (Exception e) {
+                    host = null;
+                }
+                String reason = org.relaychat.agent.helpers.BrowseRequest.reason(blockers, host != null ? host : "the site", name);
+                return RelayPersonPage.forAccount(owner).present(url, app, name, reason,
+                        org.relaychat.agent.helpers.BrowseRequest.DEFAULT_PERSON_MS, org.relaychat.agent.agentcalls.AgentCalls.NEVER);
             }
         };
     }

@@ -58,8 +58,12 @@ public final class RelayHubLive {
         /** A line in the app's activity log, which the bot reads (app_log). */
         void appLog(String app, String line, String level);
 
-        /** Relay's browser at {@code url} (the person's run found a sign-in only a page of the app's own can do). Main thread. */
-        void openUrl(String url);
+        /**
+         * Shows {@code url} to the person in Relay's own browser with the hand-over bar (as relay.browse's person turn:
+         * the same session as relay.fetch's cookies), until Done ({@code done}), the browser closed ({@code closed}),
+         * Stop ({@code stopped}) or the timeout; null when it cannot be shown. Blocks; not on main.
+         */
+        String present(String app, String url, List<String> blockers);
     }
 
     public static final class Target {
@@ -81,6 +85,8 @@ public final class RelayHubLive {
     private final Deque<String> queue = new ArrayDeque<>();
     private final Set<String> personQueued = new HashSet<>();
     private volatile String running;
+    /** The run going now is the person's own (a second tap on that card is ignored). */
+    private volatile boolean runningPerson;
     private final Set<String> changedApps = new LinkedHashSet<>();
     private final List<String> history = new ArrayList<>();
 
@@ -251,7 +257,8 @@ public final class RelayHubLive {
     /** Queues a run (the person's first); false when it is queued or running already. */
     private boolean enqueue(final String id, boolean person) {
         synchronized (queue) {
-            if (id.equals(running) && !person) return false;
+            if (id.equals(running) && (!person || runningPerson)) return false; // a second tap while theirs runs
+            if (person && personQueued.contains(id)) return false;
             if (queue.contains(id)) {
                 if (!person || personQueued.contains(id)) return false;
                 queue.remove(id);
@@ -280,6 +287,7 @@ public final class RelayHubLive {
             if (id == null) return;
             person = personQueued.remove(id);
             running = id;
+            runningPerson = person;
         }
         try {
             runOne(id, person);
@@ -288,6 +296,7 @@ public final class RelayHubLive {
         } finally {
             synchronized (queue) {
                 running = null;
+                runningPerson = false;
             }
         }
     }
@@ -305,24 +314,45 @@ public final class RelayHubLive {
             note(id + ": skipped (" + w.live.app + "/" + w.live.widget + " is not on this device)");
             return;
         }
-        long started = System.currentTimeMillis();
         WidgetHost.CardRun run = r.run(t, HubLive.BUDGET_MS, person);
-        if ("no_window".equals(run.failure)) {
-            note(id + ": skipped (no window)");
-            return; // not a failure: nothing ran
+        HubLive.Outcome outcome = judge(id, run, person);
+        if (outcome == null) return;
+        if (person && HubLive.NEEDS_PERSON.equals(outcome.status) && !run.personShown && outcome.url != null) {
+            // The widget said so itself (a relay.fetch met a sign-in), so no browse showed the person a page: Relay's
+            // own browser does, with the hand-over bar, in the session relay.fetch uses; after Done the widget runs once
+            // more and the card takes that outcome.
+            note(id + ": showing " + outcome.url.replaceAll("[?#].*$", "") + " to the person");
+            String shown = r.present(w.live.app, outcome.url, outcome.blockers);
+            note(id + ": the person " + (shown != null ? shown : "was not shown the page"));
+            if ("done".equals(shown) || "closed".equals(shown)) {
+                if (Thread.currentThread().isInterrupted()) return;
+                run = r.run(t, HubLive.BUDGET_MS, true);
+                HubLive.Outcome again = judge(id, run, true);
+                if (again != null) outcome = again;
+            }
         }
-        HubLive.Outcome o;
-        if (run.failure != null) {
-            o = HubLive.Outcome.error(run.failure);
-        } else {
-            o = HubLive.outcome(run.run);
+        record(w, outcome, person);
+    }
+
+    /** A run's outcome (null: nothing ran to judge: no window, or the runner stopped). */
+    private HubLive.Outcome judge(String id, WidgetHost.CardRun run, boolean person) {
+        if ("no_window".equals(run.failure) || "interrupted".equals(run.failure)) {
+            note(id + ": skipped (" + run.failure + ")");
+            return null; // not a failure: nothing ran
         }
-        final HubLive.Outcome outcome = o;
-        long ms = System.currentTimeMillis() - started;
+        HubLive.Outcome outcome = run.failure != null ? HubLive.Outcome.error(run.failure) : HubLive.outcome(run.run);
         note(id + (person ? " (person)" : "") + ": " + outcome.status + (outcome.reason != null ? " " + outcome.reason : "")
-                + (!outcome.blockers.isEmpty() ? " " + outcome.blockers : "") + ", " + ms + " ms");
+                + (!outcome.blockers.isEmpty() ? " " + outcome.blockers : "") + ", " + (run.report.has("total_ms") ? run.report.get("total_ms").getAsLong() : 0) + " ms");
+        return outcome;
+    }
+
+    /** The outcome into the store (lane), then the tile, the app's log, the PUT, relevance. */
+    private void record(final HubWidget w, final HubLive.Outcome outcome, final boolean person) {
+        final Runner r = runner;
+        final String id = w.id;
+        if (r == null) return;
         hub.onLane(() -> {
-            if (!hub.store.recordRun(id, outcome)) return;
+            if (!hub.store.recordRun(id, outcome, person)) return;
             if (HubLive.OK.equals(outcome.status)) {
                 r.storageChanged(w.live.app, w.live.widget);
             } else {
@@ -334,12 +364,6 @@ public final class RelayHubLive {
             push(w);
             hub.liveChanged();
         });
-        if (person && HubLive.NEEDS_PERSON.equals(outcome.status) && !run.personShown && outcome.url != null) {
-            // The widget said so itself (a fetch met a sign-in): no browse could show the page, so Relay's browser does;
-            // the person signs in there and the next run uses that session.
-            final String url = outcome.url;
-            AndroidUtilities.runOnUIThread(() -> r.openUrl(url));
-        }
     }
 
     /** Lane: the card's pending value to the server (a refused one is said in the app's log: the store's hook); a stale one pulls. */

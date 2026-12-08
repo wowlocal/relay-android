@@ -717,8 +717,9 @@ public final class HubStore {
     synchronized HubWidget applied(HubWidget w) {
         if (w.live == null) return w;
         HubLive.Local l = live.get(HubLive.key(w));
-        if (l == null || l.at <= w.checkedAt) return w;
-        return w.withLive(l.fields, l.at);
+        if (l == null || l.fields == null || l.at <= w.checkedAt) return w;
+        // The stored title stays when the widget's fields lack one (as the server keeps it; iOS RelayHubLive.merged).
+        return w.withLive(withTitle(l.fields, w.fields), l.at);
     }
 
     private List<HubWidget> appliedLocked() {
@@ -783,10 +784,15 @@ public final class HubStore {
      * once. False when the widget is gone or no longer live. Then {@link #pushLive} (off the main thread).
      */
     public boolean recordRun(String id, HubLive.Outcome outcome) {
+        return recordRun(id, outcome, false);
+    }
+
+    /** {@link #recordRun} of the person's own run ({@code person}: their tap on a needs-you card). */
+    public boolean recordRun(String id, HubLive.Outcome outcome, boolean person) {
         synchronized (this) {
             HubWidget w = widgets.get(id);
             if (w == null || w.live == null || outcome == null) return false;
-            liveLocked(w).apply(outcome, clock.wallMs());
+            liveLocked(w).apply(outcome, clock.wallMs(), w.checkedAt, person);
             saveLiveLocked();
         }
         note("live " + id + ": " + outcome.status + (outcome.reason != null ? " (" + outcome.reason + ")" : "")
@@ -862,11 +868,16 @@ public final class HubStore {
         HubWidget w;
         JsonObject fields;
         long age;
+        final long sentAt;
         long now = clock.wallMs();
         synchronized (this) {
             w = widgets.get(id);
             HubLive.Local l = w != null && w.live != null ? live.get(HubLive.key(w)) : null;
             if (l == null || !l.pending || l.fields == null) return new Push("skipped", null, false);
+            if (!configChecked) {
+                // The server's features are not known yet (a run before the first pull): sent by the pull that learns them.
+                return new Push("kept", null, false);
+            }
             if (!liveFeature) {
                 l.pending = false;
                 saveLiveLocked();
@@ -882,6 +893,7 @@ public final class HubStore {
             }
             fields = l.fields.deepCopy();
             age = Math.max(0, now - l.at);
+            sentAt = l.at;
         }
         JsonObject body = new JsonObject();
         body.add("fields", fields);
@@ -897,13 +909,17 @@ public final class HubStore {
         synchronized (this) {
             HubWidget cur = widgets.get(id);
             HubLive.Local l = cur != null && cur.live != null ? live.get(HubLive.key(cur)) : null;
+            // A newer value came while the PUT was out (a run, a tile): the local state is that one's, not this answer's.
+            if (l != null && l.at != sentAt) l = null;
             if (r.status / 100 != 2) {
                 String detail = Util.str(answer, "error");
                 String more = Util.str(answer, "detail");
                 if (more == null) more = Util.str(answer, "message");
                 detail = (detail != null ? detail : "http_" + r.status) + (more != null ? ": " + more : "");
                 if (l != null) {
+                    // Dropped whole: the card shows the server's value and stamp again, and the due rule its check.
                     l.fields = null;
+                    l.at = 0;
                     l.pending = false;
                     l.reason = "put " + detail;
                     saveLiveLocked();

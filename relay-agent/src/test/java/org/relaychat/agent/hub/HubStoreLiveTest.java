@@ -243,6 +243,8 @@ public class HubStoreLiveTest {
             assertNull(s.liveState("b.p").fields);
             assertFalse(s.liveState("b.p").pending);
             assertEquals("1", s.widget("b.p").fields.get("value").getAsString()); // the server's again
+            assertEquals(0, s.widget("b.p").checkedAt); // and its stamp: never checked
+            assertEquals(0, s.liveState("b.p").at); // the due rule does not think it fresh
             plugin.liveStatus = 0;
         }
     }
@@ -280,6 +282,72 @@ public class HubStoreLiveTest {
         assertEquals("stale", p.outcome);
         assertTrue(p.pull);
         assertNull(s.liveState("b.p").fields);
+    }
+
+    @Test
+    public void theStoredTitleStaysOnALocalValue() {
+        liveWidget("p", 1, 1, 0);
+        HubStore s = store();
+        s.refresh("launch");
+        s.recordRun("b.p", ok("{\"value\":5}", T0));
+        assertEquals("Pressure", s.widget("b.p").fields.get("title").getAsString());
+        assertEquals("5", s.widget("b.p").fields.get("value").getAsString());
+        assertEquals(s.widget("b.p").fields, s.widget("b.p").data);
+    }
+
+    @Test
+    public void aValueBeforeTheFeaturesAreKnownIsSentByThePull() {
+        liveWidget("p", 1, 1, 0);
+        HubStore s = store();
+        s.refresh("launch");
+        HubStore next = store(); // a relaunch: the saved list, no v2/config yet
+        next.recordRun("b.p", ok("{\"value\":6}", T0));
+        assertEquals("kept", next.pushLive("b.p").outcome);
+        assertTrue(next.liveState("b.p").pending);
+        assertEquals(0, plugin.count("PUT v1/hub/widgets/b/p/live"));
+        assertTrue(next.refresh("connected"));
+        assertEquals(1, plugin.count("PUT v1/hub/widgets/b/p/live"));
+        assertEquals("6", next.serverWidget("b.p").fields.get("value").getAsString());
+    }
+
+    @Test
+    public void anAnswerForAnOlderValueLeavesTheNewerOne() {
+        liveWidget("p", 1, 1, 0);
+        final HubStore[] s = {null};
+        // The server answers while a newer run lands (the request is out).
+        PluginTransportProxy proxy = new PluginTransportProxy(plugin, new Runnable() {
+            @Override
+            public void run() {
+                clock.advance(1_000);
+                s[0].recordRun("b.p", ok("{\"value\":8}", clock.wallMs()));
+            }
+        });
+        s[0] = new HubStore(proxy, files, "acc", clock, null);
+        s[0].refresh("launch");
+        s[0].recordRun("b.p", ok("{\"value\":7}", T0));
+        assertEquals("sent", s[0].pushLive("b.p").outcome);
+        HubLive.Local l = s[0].liveState("b.p");
+        assertEquals("8", l.fields.get("value").getAsString());
+        assertTrue(l.pending);
+        assertEquals("8", s[0].widget("b.p").fields.get("value").getAsString());
+    }
+
+    /** Runs {@code during} as a live PUT is answered. */
+    static final class PluginTransportProxy implements org.relaychat.agent.wire.PluginTransport {
+        final FakeHubPlugin inner;
+        final Runnable during;
+
+        PluginTransportProxy(FakeHubPlugin inner, Runnable during) {
+            this.inner = inner;
+            this.during = during;
+        }
+
+        @Override
+        public Response request(String method, String path, byte[] body, int timeoutMs) {
+            Response r = inner.request(method, path, body, timeoutMs);
+            if (method.equals("PUT") && path.endsWith("/live")) during.run();
+            return r;
+        }
     }
 
     // MARK: events

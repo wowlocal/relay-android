@@ -1150,7 +1150,8 @@ public final class AppWebPage {
                 com.google.gson.JsonElement f = m.get("fields");
                 if (c == null || f == null || !f.isJsonObject()) return;
                 com.google.gson.JsonElement a = m.get("at");
-                Long at = a != null && a.isJsonPrimitive() && a.getAsJsonPrimitive().isNumber() ? Long.valueOf((long) a.getAsDouble()) : null;
+                // ≤ 0 is none; a Unix time in seconds is taken too (HubLive.cardTime, as iOS).
+                Long at = org.relaychat.agent.hub.HubLive.cardTime(a != null && a.isJsonPrimitive() && a.getAsJsonPrimitive().isNumber() ? a.getAsDouble() : null);
                 c.onCard(f.getAsJsonObject(), at, System.currentTimeMillis());
                 break;
             }

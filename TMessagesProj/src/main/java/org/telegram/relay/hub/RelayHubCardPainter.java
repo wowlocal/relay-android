@@ -116,18 +116,24 @@ final class RelayHubCardPainter {
         }
     }
 
-    /** The check time: HH:mm (the device's 12/24 h) today, the weekday within the week, else "8 Dec". */
+    /** The check time: HH:mm (the device's 12/24 h) today, the weekday within the last 7 calendar days, else "8 Dec". */
     static String time(long at, long now) {
-        java.util.Calendar a = java.util.Calendar.getInstance(), n = java.util.Calendar.getInstance();
-        a.setTimeInMillis(at);
-        n.setTimeInMillis(now);
         Date d = new Date(at);
-        if (a.get(java.util.Calendar.YEAR) == n.get(java.util.Calendar.YEAR) && a.get(java.util.Calendar.DAY_OF_YEAR) == n.get(java.util.Calendar.DAY_OF_YEAR)) {
-            return LocaleController.getInstance().getFormatterDay().format(d);
-        }
-        if (now - at < 6L * 86_400_000L && at <= now) return LocaleController.getInstance().getFormatterWeek().format(d);
+        long days = Math.round((startOfDay(now) - startOfDay(at)) / 86_400_000.0); // calendar days (a DST day is 23 or 25 h)
+        if (days <= 0) return LocaleController.getInstance().getFormatterDay().format(d);
+        if (days < 7) return LocaleController.getInstance().getFormatterWeek().format(d);
         java.util.Locale locale = LocaleController.getInstance().getCurrentLocale();
         return new java.text.SimpleDateFormat("d MMM", locale != null ? locale : java.util.Locale.getDefault()).format(d);
+    }
+
+    private static long startOfDay(long ms) {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        c.setTimeInMillis(ms);
+        c.set(java.util.Calendar.HOUR_OF_DAY, 0);
+        c.set(java.util.Calendar.MINUTE, 0);
+        c.set(java.util.Calendar.SECOND, 0);
+        c.set(java.util.Calendar.MILLISECOND, 0);
+        return c.getTimeInMillis();
     }
 
     /** The stamp as drawn, or null: "⚠ sign in", else the time ("checked 14:05" on a full-width card). */

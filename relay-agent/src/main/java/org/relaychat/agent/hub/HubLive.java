@@ -175,6 +175,12 @@ public final class HubLive {
         public synchronized boolean timedOut() {
             return timedOut;
         }
+
+        /** A helper answered needs_person: the outcome is decided whatever the page says next. */
+        public synchronized boolean helperNeedsPerson() {
+            for (Helper h : helpers) if (NEEDS_PERSON.equals(h.code)) return true;
+            return false;
+        }
     }
 
     /** A run's result: ok (fields, at), needs_person (blockers, url) or error (reason). */
@@ -255,16 +261,25 @@ public final class HubLive {
         return Outcome.error(run.timedOut() ? "timeout" : "no_card");
     }
 
-    /** The card's needs-you words for its blockers: login → sign in, two_factor → code, captcha / challenge → check. */
+    /**
+     * The card's needs-you words for its blockers, by rank whatever their order (as iOS): login → sign in, then
+     * two_factor → code, then captcha / challenge → check, else needs you.
+     */
     public static String needsKind(List<String> blockers) {
-        if (blockers != null) {
-            for (String b : blockers) {
-                if ("login".equals(b)) return "sign_in";
-                if ("two_factor".equals(b)) return "code";
-                if ("captcha".equals(b) || "challenge".equals(b)) return "check";
-            }
-        }
+        if (blockers == null) return "needs_you";
+        if (blockers.contains("login")) return "sign_in";
+        if (blockers.contains("two_factor")) return "code";
+        if (blockers.contains("captcha") || blockers.contains("challenge")) return "check";
         return "needs_you";
+    }
+
+    /**
+     * A {@code card(fields, {at})} time as the page gave it (iOS parity): absent or ≤ 0 is none; below 1e11 it is
+     * seconds (a Unix time), else ms.
+     */
+    public static Long cardTime(Double raw) {
+        if (raw == null || raw.isNaN() || raw <= 0) return null;
+        return raw < 1e11 ? Long.valueOf((long) (raw * 1000)) : Long.valueOf(raw.longValue());
     }
 
     // MARK: the local state
@@ -307,13 +322,25 @@ public final class HubLive {
             return l;
         }
 
-        /** A run ended: the outcome goes in (an ok value replaces the fields; a failure keeps the last good one). */
-        public void apply(Outcome o, long now) {
+        /** {@link #apply(Outcome, long, long, boolean)} for an automatic run. */
+        public void apply(Outcome o, long now, long serverCheckedAt) {
+            apply(o, now, serverCheckedAt, false);
+        }
+
+        /**
+         * A run ended: the outcome goes in. An ok value replaces the fields only when it is newer than the last good one
+         * (this device's and the server's {@code checked_at}: a widget re-sending an old cached value moves nothing); a
+         * failure keeps the last good value. {@code person}: the person's own tap; when it still needs the person the
+         * backoff starts again (their attempt is not one more automatic failure).
+         */
+        public void apply(Outcome o, long now, long serverCheckedAt, boolean person) {
             lastAttempt = now;
             if (OK.equals(o.status)) {
-                fields = o.fields != null ? o.fields.deepCopy() : new JsonObject();
-                at = o.at;
-                pending = true;
+                if (o.at > Math.max(at, serverCheckedAt)) {
+                    fields = o.fields != null ? o.fields.deepCopy() : new JsonObject();
+                    at = o.at;
+                    pending = true;
+                }
                 status = OK;
                 failures = 0;
                 blockers = new ArrayList<String>();
@@ -321,7 +348,7 @@ public final class HubLive {
                 reason = null;
                 return;
             }
-            failures = o.status.equals(status) ? failures + 1 : 1;
+            failures = person && NEEDS_PERSON.equals(o.status) ? 1 : o.status.equals(status) ? failures + 1 : 1;
             status = o.status;
             blockers = new ArrayList<String>(o.blockers);
             url = o.url;
