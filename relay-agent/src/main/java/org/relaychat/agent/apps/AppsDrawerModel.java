@@ -202,6 +202,20 @@ public final class AppsDrawerModel {
      * half, then More at full) whose key is in {@code liveCapable} (interactive and rendered by a web page; a picture tap
      * cannot reach their controls). Keys in order, each once.
      */
+    /**
+     * The widgets of {@code appId} among {@code widgets} (keys {@code widget:<app>/<widget>}): their pictures are made
+     * again when the app gets a new head or new data while the drawer is open (2026-12-08: they kept the old head's).
+     */
+    public static List<String> widgetKeysOf(List<Item> widgets, String appId) {
+        List<String> out = new ArrayList<>();
+        if (appId == null || appId.isEmpty()) return out;
+        String prefix = "widget:" + appId + "/";
+        for (Item i : widgets) {
+            if (i != null && i.kind == Kind.WIDGET && i.key.startsWith(prefix) && !out.contains(i.key)) out.add(i.key);
+        }
+        return out;
+    }
+
     public static List<String> liveWidgets(List<Item> widgets, java.util.Set<String> liveCapable) {
         return liveWidgets(widgets, liveCapable, null);
     }

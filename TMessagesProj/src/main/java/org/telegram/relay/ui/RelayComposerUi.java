@@ -113,6 +113,13 @@ public final class RelayComposerUi {
                 if (result.ok) {
                     return;
                 }
+                if (result.sendsAsMessage()) {
+                    // A bot's DM: Hermes reads "/approve", "/stop", … as messages. Sent as typed, in the topic or
+                    // thread it was typed in (from "New Chat" top-level, as every slash command).
+                    approved.put(params, Boolean.TRUE);
+                    SendMessagesHelper.getInstance(account).sendMessage(params);
+                    return;
+                }
                 BaseFragment fragment = LaunchActivity.getLastFragment();
                 Activity activity = fragment != null ? fragment.getParentActivity() : null;
                 if (result.notFound && activity != null) {

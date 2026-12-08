@@ -48,6 +48,35 @@ public class WidgetsTest {
     }
 
     @Test
+    public void aPictureInMemoryIsCurrentOnlyForTheAppsHeadAndData() {
+        // 2026-12-08: the host's in-memory picture of the old head was handed to the launcher's peeks (and kept by the
+        // tab's entry) after a bot's push; only one of the current head and data is.
+        WidgetReports.SnapshotMeta v1 = new WidgetReports.SnapshotMeta("v1", "e1", 459, 459, 1L, WidgetReports.SnapshotMeta.REVISION, true, 2f);
+        assertTrue(WidgetReports.SnapshotMeta.current(v1, "v1", "e1"));
+        assertFalse("a new head", WidgetReports.SnapshotMeta.current(v1, "v2", "e1"));
+        assertFalse("new data", WidgetReports.SnapshotMeta.current(v1, "v1", "e2"));
+        assertFalse("no meta: unknown origin", WidgetReports.SnapshotMeta.current(null, "v1", "e1"));
+        assertTrue("an app the device does not list", WidgetReports.SnapshotMeta.current(v1, null, null));
+    }
+
+    @Test
+    public void headPicturesRenderOnlyWhatASurfaceShowsAndAreThrottled() {
+        // Review of 2026-12-08: a new head or data rendered every off-screen widget of the app, on every change.
+        WidgetKey shown = new WidgetKey("cart", "total", AppManifest.Size.M);
+        WidgetKey live = new WidgetKey("cart", "items", AppManifest.Size.S);
+        WidgetKey asked = new WidgetKey("cart", "peek", AppManifest.Size.M);
+        WidgetKey other = new WidgetKey("water", "today", AppManifest.Size.S);
+        List<WidgetKey> keys = HeadPictures.keys("cart", Arrays.asList(shown, live, other), Arrays.asList(asked, shown),
+                new java.util.HashSet<WidgetKey>(Arrays.asList(live)));
+        assertEquals(Arrays.asList(shown, asked), keys);
+        assertTrue(HeadPictures.keys("cart", null, null, null).isEmpty());
+        // Debounced, then at most one round every MIN_INTERVAL_MS (a trailing one takes the last change).
+        assertEquals(HeadPictures.DEBOUNCE_MS, HeadPictures.delayMs(100_000, 0));
+        assertEquals(HeadPictures.MIN_INTERVAL_MS - 2_000, HeadPictures.delayMs(102_000, 100_000));
+        assertEquals(HeadPictures.DEBOUNCE_MS, HeadPictures.delayMs(130_000, 100_000));
+    }
+
+    @Test
     public void keysPrintAndParseAsIos() {
         WidgetKey key = new WidgetKey("water", "today", AppManifest.Size.M);
         assertEquals("water/today:m", key.toString());

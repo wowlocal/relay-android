@@ -12,6 +12,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
@@ -317,5 +318,22 @@ public class AppsDrawerTest {
     private static void checkY(String what, Float want, float got) {
         if (want == null) assertTrue(what + " absent", Float.isNaN(got));
         else assertEquals(what, want, got, 0.011);
+    }
+
+    @Test
+    public void anAppChangeRefreshesOnlyThatAppsWidgetPictures() {
+        // 2026-12-08: after a bot's push the drawer kept the old head's pictures; a new head or data makes that app's
+        // widgets' pictures again, not another app's whose id starts the same, never an icon.
+        List<AppsDrawerModel.Item> shown = Arrays.asList(
+                widget("cart", "total", "Total", "Cart"),
+                app("cart", "Cart"),
+                widget("cart", "items", "Items", "Cart"),
+                widget("cart2", "total", "Other total", "Cart 2"),
+                widget("cart", "total", "Total", "Cart"));
+        assertEquals(Arrays.asList("widget:cart/total", "widget:cart/items"), AppsDrawerModel.widgetKeysOf(shown, "cart"));
+        assertEquals(Arrays.asList("widget:cart2/total"), AppsDrawerModel.widgetKeysOf(shown, "cart2"));
+        assertTrue(AppsDrawerModel.widgetKeysOf(shown, "water").isEmpty());
+        assertTrue(AppsDrawerModel.widgetKeysOf(shown, "").isEmpty());
+        assertTrue(AppsDrawerModel.widgetKeysOf(shown, null).isEmpty());
     }
 }

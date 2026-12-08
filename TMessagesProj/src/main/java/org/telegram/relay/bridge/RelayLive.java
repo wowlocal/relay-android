@@ -28,6 +28,7 @@ import org.telegram.relay.mattermost.model.User;
 import org.telegram.relay.mattermost.model.UserStatus;
 import org.telegram.relay.mattermost.ws.ConnectionInfo;
 import org.telegram.relay.mattermost.ws.ConnectionState;
+import org.telegram.relay.mattermost.ws.ForegroundPolicy;
 import org.telegram.relay.mattermost.ws.MattermostWebSocket;
 import org.telegram.relay.mattermost.ws.PresenceKeeper;
 import org.telegram.relay.mattermost.ws.WebSocketEvent;
@@ -257,6 +258,60 @@ final class RelayLive implements WebSocketListener {
         }
     }
 
+    /** When a foreground resume asked for a reconnect (elapsed ms; 0: none pending): the connect logs how long it took. */
+    private volatile long foregroundReconnectAt;
+
+    /**
+     * The app is in the foreground again after {@code backgroundMs} (2026-12-08, iOS: "Connecting…" for minutes after
+     * returning from Settings while a reconnect backoff ran out): a socket that is down or waiting out a backoff
+     * reconnects now with the backoff reset; one mid-handshake is left alone; one that looks connected after a while
+     * away answers a ping within 5 s (on its own thread) or is reconnected. Main thread.
+     */
+    void onForeground(long backgroundMs) {
+        final MattermostWebSocket s;
+        synchronized (this) {
+            s = socket;
+        }
+        ConnectionState state = s != null ? s.getState() : null;
+        ForegroundPolicy.Action action = ForegroundPolicy.onForeground(started, networkAvailable, state != null ? state.kind : null, backgroundMs);
+        if (s == null) {
+            return;
+        }
+        switch (action) {
+            case RECONNECT:
+                RelayConfig.log(TAG, "live: foreground after " + backgroundMs + " ms, socket " + s.getState() + ": reconnect now");
+                foregroundReconnectAt = android.os.SystemClock.elapsedRealtime();
+                setConnectionState(ConnectionsManager.ConnectionStateConnecting);
+                s.reconnectNow();
+                break;
+            case PROBE:
+                // Its own short-lived thread: the ping blocks up to 5 s (never a shared queue).
+                new Thread(() -> {
+                    long t0 = android.os.SystemClock.elapsedRealtime();
+                    try {
+                        s.sendAction("ping", new com.google.gson.JsonObject(), ForegroundPolicy.PROBE_TIMEOUT_MS);
+                        RelayConfig.log(TAG, "live: foreground after " + backgroundMs + " ms, probe answered in "
+                                + (android.os.SystemClock.elapsedRealtime() - t0) + " ms");
+                    } catch (Throwable t) {
+                        if (s != socket || !started) {
+                            return;
+                        }
+                        RelayConfig.log(TAG, "live: foreground after " + backgroundMs + " ms, probe failed after "
+                                + (android.os.SystemClock.elapsedRealtime() - t0) + " ms (" + t + "): reconnect now");
+                        foregroundReconnectAt = android.os.SystemClock.elapsedRealtime();
+                        setConnectionState(ConnectionsManager.ConnectionStateConnecting);
+                        s.reconnectNow();
+                    }
+                }, "relay-foreground-probe").start();
+                break;
+            default:
+                if (state != null && state.kind == ConnectionState.Kind.CONNECTING) {
+                    RelayConfig.log(TAG, "live: foreground after " + backgroundMs + " ms, handshake in progress: left alone");
+                }
+                break;
+        }
+    }
+
     /** Debug: drops the socket; {@code resume=false} also forgets the resume state (forces a catch-up). */
     void debugReconnect(boolean resume) {
         MattermostWebSocket s = socket;
@@ -395,7 +450,10 @@ final class RelayLive implements WebSocketListener {
     }
 
     private void onConnected(ConnectionInfo info) {
-        RelayConfig.log(TAG, "live: connected " + info);
+        long asked = foregroundReconnectAt;
+        foregroundReconnectAt = 0;
+        RelayConfig.log(TAG, "live: connected " + info
+                + (asked != 0 ? " (" + (android.os.SystemClock.elapsedRealtime() - asked) + " ms after the foreground reconnect)" : ""));
         if (info == null || !info.resumed) {
             catchUpNeeded = true;
             // The client asks for the difference; the bridge catches up before answering it.

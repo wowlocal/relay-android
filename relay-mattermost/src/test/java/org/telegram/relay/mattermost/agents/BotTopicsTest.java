@@ -202,4 +202,39 @@ public class BotTopicsTest {
         assertEquals("{\"title\":\"Trip\"}", BotTopics.titleBody(" Trip "));
         assertEquals("{\"title\":\"\"}", BotTopics.titleBody(null));
     }
+
+    @Test
+    public void reenteringABotForumReturnsToTheTopicLastIn() {
+        // 2026-12-08: re-entering the DM always selected "New Chat" and the next message started a new topic.
+        BotTopics.LastTopics last = new BotTopics.LastTopics();
+        assertNull("never open in this session", last.remembered(0, 42));
+        assertEquals(0, BotTopics.topicToOpen(true, last.remembered(0, 42), true));
+        last.record(0, 42, 1007);
+        assertEquals(Long.valueOf(1007), last.remembered(0, 42));
+        assertEquals(1007, BotTopics.topicToOpen(true, last.remembered(0, 42), true));
+        // Per account and dialog.
+        assertNull(last.remembered(1, 42));
+        assertNull(last.remembered(0, 43));
+        // A message, a thread, a deep link or a notification opens what it names, never the remembered topic.
+        assertEquals(0, BotTopics.topicToOpen(false, last.remembered(0, 42), true));
+        // A topic that is gone opens "New Chat".
+        assertEquals(0, BotTopics.topicToOpen(true, last.remembered(0, 42), false));
+        // Last on "New Chat": it stays there.
+        last.record(0, 42, 0);
+        assertEquals(Long.valueOf(0), last.remembered(0, 42));
+        assertEquals(0, BotTopics.topicToOpen(true, last.remembered(0, 42), true));
+        // A renumber changes topic ids: forgotten.
+        last.record(0, 42, 1009);
+        last.forgetDialog(0, 42);
+        assertNull(last.remembered(0, 42));
+    }
+
+    @Test
+    public void unknownSlashCommandsInABotsDmGoOutAsMessages() {
+        // 2026-12-08: "/approve" in a bot's DM asked "Unknown command — send as message?".
+        assertTrue(BotTopics.sendsUnknownCommandAsMessage(true, true));
+        assertFalse("elsewhere the question stays", BotTopics.sendsUnknownCommandAsMessage(true, false));
+        assertFalse("a command that failed otherwise is no message", BotTopics.sendsUnknownCommandAsMessage(false, true));
+        assertFalse(BotTopics.sendsUnknownCommandAsMessage(false, false));
+    }
 }
