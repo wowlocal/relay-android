@@ -41,6 +41,11 @@ public final class NativeHelpers {
     public static final String ORIGIN_APP = "app";
     public static final String ORIGIN_WIDGET = "widget";
     public static final String ORIGIN_SNAPSHOT = "snapshot";
+    /**
+     * A live Hub card's run (docs relay-hub-live.md §4): its widget page offscreen; the runner forces {@code interactive}
+     * (off, on for the person's tap) and clamps the timeout; here it never keeps a page and never closes one an app keeps.
+     */
+    public static final String ORIGIN_CARD = "card";
     public static final String ORIGIN_DEBUG = "debug";
     /** The pages' owner for an {@code app_browse_debug} without an app. */
     static final String DEBUG_APP = "relay-debug";
@@ -218,6 +223,10 @@ public final class NativeHelpers {
             descriptor.addProperty("show", false);
             // Never a kept page: a snapshot neither reuses nor leaves one.
             descriptor.remove("keep");
+        } else if (ORIGIN_CARD.equals(origin) && descriptor != null) {
+            descriptor = descriptor.deepCopy();
+            descriptor.addProperty("show", false);
+            descriptor.remove("keep");
         }
         BrowseRequest.Parsed parsed = BrowseRequest.parse(descriptor);
         Answer answer;
@@ -271,7 +280,7 @@ public final class NativeHelpers {
         }
         Slot slot;
         try {
-            slot = acquire(appId, req, started + req.timeoutMs, cancel);
+            slot = acquire(appId, req, started + req.timeoutMs, cancel, ORIGIN_CARD.equals(origin));
         } catch (Gone g) {
             count("browse." + g.code);
             JsonObject o = new JsonObject();
@@ -404,9 +413,10 @@ public final class NativeHelpers {
 
     /**
      * A page for the call: the kept one (same key and session), a new one on the call's session, or (when 4 are alive)
-     * the oldest idle kept one closed first.
+     * the oldest idle kept one closed first; {@code neverEvict} (a card run) fails {@code busy} instead, so a background
+     * check never costs an app its kept page.
      */
-    private Slot acquire(String appId, BrowseRequest req, long deadline, AgentCalls.Cancel cancel) throws Gone {
+    private Slot acquire(String appId, BrowseRequest req, long deadline, AgentCalls.Cancel cancel, boolean neverEvict) throws Gone {
         while (!cancel.isCancelled()) {
             List<Slot> toClose = new ArrayList<Slot>();
             boolean create = false;
@@ -439,6 +449,11 @@ public final class NativeHelpers {
                     Slot idle = null;
                     for (Slot s : slots) {
                         if (!s.busy && (idle == null || s.lastUsed < idle.lastUsed)) idle = s;
+                    }
+                    if (idle != null && neverEvict) {
+                        closeAll(toClose);
+                        throw new Gone("busy", "every hidden page (at most " + MAX_PAGES + ") is in use or kept by an app,"
+                                + " and a card run never closes a kept page");
                     }
                     if (idle != null) {
                         slots.remove(idle);
@@ -780,7 +795,7 @@ public final class NativeHelpers {
     /** {@code relay.browse.close(key)}: the app's idle kept pages ({@code key} null: all); how many. */
     /** {@code relay.browse.close} from {@code origin}: a snapshot closes nothing (it never has kept pages). */
     public int closePages(String appId, String key, String origin) {
-        return ORIGIN_SNAPSHOT.equals(origin) ? 0 : closePages(appId, key);
+        return ORIGIN_SNAPSHOT.equals(origin) || ORIGIN_CARD.equals(origin) ? 0 : closePages(appId, key);
     }
 
     public int closePages(String appId, String key) {

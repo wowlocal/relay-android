@@ -241,6 +241,11 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 onLane(() -> relevance.store.recordUsed(app, widget, kind));
             }
         });
+        // Live Hub cards (docs relay-hub-live.md §2): a tile on screen that calls relay.widget.card updates its cards.
+        this.widgets.setCardSink((app, widget, fields, at) -> {
+            org.telegram.relay.hub.RelayHub hub = org.telegram.relay.hub.RelayHub.of(account);
+            if (hub != null) hub.live.tileCard(app, widget, fields, at);
+        });
         this.lane = Executors.newSingleThreadExecutor(new ThreadFactory() {
             @Override
             public Thread newThread(Runnable r) {
@@ -434,6 +439,64 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 widgets.headDidChange(app);
             }
         });
+        hubLiveSourceChanged(app);
+    }
+
+    /** A live Hub card's source app changed (a new version, new data): its cards run again (relay-hub-live.md §3). */
+    private void hubLiveSourceChanged(String app) {
+        org.telegram.relay.hub.RelayHub hub = org.telegram.relay.hub.RelayHub.of(account);
+        if (hub != null) hub.live.appChanged(app);
+    }
+
+    /** What the account's live Hub cards need from its apps: the widget, a run, the tile refreshed, the app's log. */
+    org.telegram.relay.hub.RelayHubLive.Runner hubLiveRunner() {
+        return new org.telegram.relay.hub.RelayHubLive.Runner() {
+            @Override
+            public org.telegram.relay.hub.RelayHubLive.Target target(String app, String widget) {
+                if (sync.app(app) == null) return null;
+                AppSnapshot snapshot = sync.headSnapshot(app);
+                if (snapshot == null) return null;
+                for (AppManifest.Widget w : snapshot.manifest().widgets) {
+                    if (!w.id.equals(widget)) continue;
+                    java.util.Map<String, AppManifest.Size> placed = placedWidgets(app);
+                    // The size the person sees it at on the Apps tab, else its default (the layout it renders for).
+                    return new org.telegram.relay.hub.RelayHubLive.Target(app, w, placed.containsKey(w.id) ? placed.get(w.id) : w.defaultSize);
+                }
+                return null;
+            }
+
+            @Override
+            public org.relaychat.agent.android.apps.WidgetHost.CardRun run(org.telegram.relay.hub.RelayHubLive.Target t, long budgetMs, boolean person) {
+                return widgets.runCard(t.app, t.spec, t.size, budgetMs, person);
+            }
+
+            @Override
+            public void storageChanged(final String app, final String widget) {
+                RelayMain.post(() -> widgets.widgetStorageChanged(app, widget));
+            }
+
+            @Override
+            public void appLog(String app, String line, String level) {
+                appNative.helpers.activityLog().append(app, new org.relaychat.agent.helpers.ActivityLog.Entry(System.currentTimeMillis(), "log",
+                        org.relaychat.agent.helpers.NativeHelpers.ORIGIN_CARD, "ok").text(line, level));
+            }
+
+            @Override
+            public String present(String app, String url, java.util.List<String> blockers) {
+                // Relay's own browser with the hand-over bar, as relay.browse's person turn (the session relay.fetch uses).
+                AppSummary a = sync.app(app);
+                String name = a != null && a.name != null ? a.name : app;
+                String host;
+                try {
+                    host = new java.net.URI(url).getHost();
+                } catch (Exception e) {
+                    host = null;
+                }
+                String reason = org.relaychat.agent.helpers.BrowseRequest.reason(blockers, host != null ? host : "the site", name);
+                return RelayPersonPage.forAccount(owner).present(url, app, name, reason,
+                        org.relaychat.agent.helpers.BrowseRequest.DEFAULT_PERSON_MS, org.relaychat.agent.agentcalls.AgentCalls.NEVER);
+            }
+        };
     }
 
     @Override
@@ -449,6 +512,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
                 widgets.dataDidChange(app);
             }
         });
+        hubLiveSourceChanged(app);
     }
 
     @Override

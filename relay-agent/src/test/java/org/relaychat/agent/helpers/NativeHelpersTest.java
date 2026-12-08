@@ -375,6 +375,27 @@ public class NativeHelpersTest {
     }
 
     @Test
+    public void aCardRunNeverClosesAKeptPage() {
+        for (int i = 0; i < 4; i++) {
+            browse("{\"url\":\"https://site.test/" + i + "\",\"fn\":\"g\",\"keep\":\"k" + i + "\"}");
+            clock.advance(1_000);
+        }
+        NativeHelpers.Answer a = helpers.browse("native-helpers", d("{\"url\":\"https://site.test/card\",\"fn\":\"g\",\"keep\":\"mine\"}"),
+                AgentCalls.NEVER, NativeHelpers.ORIGIN_CARD);
+        assertEquals("busy", a.error());
+        assertEquals(4, helpers.pages());
+        for (int i = 0; i < 4; i++) assertFalse(made.get(i).closed);
+        assertEquals(0, helpers.closePages("native-helpers", null, NativeHelpers.ORIGIN_CARD));
+        // With room, it runs on a page of its own and leaves none behind (its keep is ignored).
+        helpers.closePages("native-helpers", "k0");
+        NativeHelpers.Answer b = helpers.browse("native-helpers", d("{\"url\":\"https://site.test/card\",\"fn\":\"g\",\"keep\":\"mine\"}"),
+                AgentCalls.NEVER, NativeHelpers.ORIGIN_CARD);
+        assertTrue(b.json(), b.ok());
+        assertFalse(parsed(b).get("kept").getAsBoolean());
+        assertEquals(3, helpers.pages());
+    }
+
+    @Test
     public void signInNeededInteractiveFalse() {
         blockersUntilPerson = Arrays.asList("login");
         NativeHelpers.Answer a = browse("{\"url\":\"https://site.test/account\",\"fn\":\"f\",\"interactive\":false}");

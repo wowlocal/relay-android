@@ -339,6 +339,7 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         if (!was) {
             hub.store.markSeen();
             hub.refreshSoon("panel");
+            hub.live.revealed("panel"); // live cards that are due run once the open settles
             RelayConfig.log("RelayHub", "panel open account=" + hub.account);
             RelayHub.notifyChanged(hub.account);
         }
@@ -765,7 +766,15 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         @Override
         public void onTap(RelayHubTileView tile) {
             HubWidget w = tile.widget();
-            if (w != null) openLink(w);
+            if (w == null) return;
+            if (w.live != null && hub.live.needsPerson(w.id)) {
+                // A needs-you card: the person's run, with the panel out of the way of Relay's bar and the page.
+                RelayConfig.log("RelayHub", "tap " + w.id + ": the person's run");
+                close(true);
+                hub.live.personRun(w);
+                return;
+            }
+            openLink(w);
         }
 
         @Override
@@ -1019,6 +1028,9 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
             j.addProperty("span", t.span());
             j.addProperty("layout", t.layoutSpan());
             j.addProperty("visual", t.visualKind());
+            if (t.widget().checkedAt > 0) j.addProperty("checkedAt", t.widget().checkedAt);
+            String stamp = t.cardStamp();
+            if (stamp != null) j.addProperty("stamp", stamp);
             j.addProperty("widthDp", Math.round(t.getWidth() / AndroidUtilities.density));
             org.relaychat.agent.hub.HubComposer.Entry e = shownEntries.get(t.widget().id);
             if (e != null) {
@@ -1090,11 +1102,11 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         return true;
     }
 
-    /** Debug remote: a tile's tap (its link). */
+    /** Debug remote: a tile's tap (its link, or a needs-you card's person's run). */
     public boolean debugTap(String id) {
         RelayHubTileView t = tiles.get(id);
         if (t == null || t.widget() == null) return false;
-        openLink(t.widget());
+        tileListener.onTap(t); // as the person's tap: a needs-you card starts the person's run
         return true;
     }
 

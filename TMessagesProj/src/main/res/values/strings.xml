@@ -11875,6 +11875,13 @@
     <string name="RelayHubHideHour">1 Hour</string>
     <string name="RelayHubHideTomorrow">Until Tomorrow</string>
     <string name="RelayHubHideWeek">A Week</string>
+    <string name="RelayHubLiveChecked">checked %1$s</string>
+    <string name="RelayHubLiveCheckedAt">checked at %1$s</string>
+    <string name="RelayHubLiveSignIn">sign in</string>
+    <string name="RelayHubLiveCode">code</string>
+    <string name="RelayHubLiveCheck">check</string>
+    <string name="RelayHubLiveNeedsYou">needs you</string>
+    <string name="RelayHubLiveNeedsA11y">needs you: %1$s</string>
     <string name="RelayThreadsOff">Replies show in their channels because collapsed reply threads are off for your account.</string>
     <string name="RelayThreadsLoading">Loading threads…</string>
     <string name="RelayThreadsTabUnread">%1$s, %2$s unread</string>

@@ -46,6 +46,8 @@ public final class RelayHub {
 
     public final int account;
     public final HubStore store;
+    /** Live cards (docs relay-hub-live.md): the runs of their source widgets on this device. */
+    public final RelayHubLive live;
     private final ExecutorService lane;
     volatile String lastReason = "";
     /** The relevance engine behind the Hub's WidgetRelevance hook (relevance design P3/P4); null: the default provider. */
@@ -209,6 +211,7 @@ public final class RelayHub {
             t.setDaemon(true);
             return t;
         });
+        this.live = new RelayHubLive(this);
         // The person's order and sizes are written off the main thread (Move to Top, Size, new widgets seen).
         this.store.layout().setWriter(Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "hub-disk-" + account);
@@ -222,7 +225,10 @@ public final class RelayHub {
     public static void start(RelayHub hub) {
         synchronized (instances) {
             RelayHub old = instances[hub.account];
-            if (old != null && old != hub) old.lane.shutdownNow();
+            if (old != null && old != hub) {
+                old.lane.shutdownNow();
+                old.live.stop();
+            }
             instances[hub.account] = hub;
         }
         hub.refreshSoon("launch");
@@ -235,7 +241,10 @@ public final class RelayHub {
             hub = instances[account];
             instances[account] = null;
         }
-        if (hub != null) hub.lane.shutdownNow();
+        if (hub != null) {
+            hub.lane.shutdownNow();
+            hub.live.stop();
+        }
         AndroidUtilities.runOnUIThread(() -> RelayHubPanel.closeAll(account));
         notifyChanged(account);
     }
@@ -261,6 +270,11 @@ public final class RelayHub {
     public static void onConnected(int account) {
         RelayHub hub = of(account);
         if (hub != null) hub.refreshSoon("connected");
+    }
+
+    /** Lane: a live value changed a card (relevance re-evaluates with it; the UI hears the store). */
+    void liveChanged() {
+        syncRelevance();
     }
 
     public void refreshSoon(final String reason) {

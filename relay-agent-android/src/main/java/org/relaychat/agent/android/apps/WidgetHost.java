@@ -35,6 +35,7 @@ import org.relaychat.agent.apps.WidgetKey;
 import org.relaychat.agent.apps.HeadPictures;
 import org.relaychat.agent.apps.WidgetPool;
 import org.relaychat.agent.apps.WidgetReports;
+import org.relaychat.agent.hub.HubLive;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -464,6 +465,7 @@ public final class WidgetHost {
         });
         made[0] = page;
         page.setNativeHandler(env.nativeHandler());
+        page.setCardListener(tileCards(key, page, e));
         e.page = page;
         e.ready = null;
         e.themeOld = false;
@@ -610,6 +612,7 @@ public final class WidgetHost {
             }
         });
         page.setNativeHandler(env.nativeHandler());
+        page.setCardListener(tileCards(key, page, null));
         tracked[0] = new OtherPage(key, page, listener);
         otherPages.add(tracked[0]);
         count("otherPages");
@@ -2215,6 +2218,285 @@ public final class WidgetHost {
         report.addProperty("total_ms", SystemClock.elapsedRealtime() - started);
         note("snapshot " + app + "/" + spec.id + "@" + size.wire + " " + (theme.dark ? "dark" : "light") + ": " + (r != null ? r.how : "timeout"));
         return new Shot(image, Math.round(px[0] / density), Math.round(px[1] / density), report, pinned[0]);
+    }
+
+    // MARK: Live Hub cards (docs relay-hub-live.md §2, §4, §5)
+
+    /** Where a tile's {@code relay.widget.card(...)} goes (the account's Hub). Main thread. */
+    public interface CardSink {
+        void tileCard(String app, String widget, JsonObject fields, Long at);
+    }
+
+    private volatile CardSink cardSink;
+
+    public void setCardSink(CardSink sink) {
+        cardSink = sink;
+    }
+
+    /**
+     * A tile's (or another surface's) page: card() goes to the Hub while the page is on screen, a free update that never
+     * starts a run; needsPerson() from a tile changes nothing (only a run says a card needs the person).
+     */
+    private AppWebPage.CardListener tileCards(final WidgetKey key, final AppWebPage page, final Entry e) {
+        return new AppWebPage.CardListener() {
+            @Override
+            public void onCard(JsonObject fields, Long at, long calledAt) {
+                CardSink sink = cardSink;
+                boolean shown = e != null ? e.page == page && isOnScreen(e) : page.webView().isShown();
+                if (sink == null || !shown) return;
+                count("tileCard");
+                sink.tileCard(key.app, key.widget, fields, at);
+            }
+
+            @Override
+            public void onNeedsPerson(String blocker, String url) {
+            }
+        };
+    }
+
+    /**
+     * A card run's result: what the page said ({@code card()} / {@code needsPerson()}) and how its helpers answered, for
+     * {@link HubLive#outcome}; {@link #failure} when the run did not get that far ({@code no_app_version},
+     * {@code no_window}: nothing to judge) or its script failed with nothing said ({@code script_error: …}).
+     */
+    public static final class CardRun {
+        public final HubLive.Run run = new HubLive.Run();
+        public final JsonObject report = new JsonObject();
+        public volatile String failure;
+        /** A browse showed the page to the person (the person's run). */
+        public volatile boolean personShown;
+    }
+
+    /**
+     * A live card's run (relay-hub-live.md §4; iOS {@code RelayHubLiveRunner}): a fresh page of the widget in the back
+     * holder (as {@link #snapshotWidget}), never shown and no picture taken, with the {@code card} handler; it ends when
+     * the page has called card() / needsPerson() and its helper calls have been quiet for {@link HubLive#QUIET_MS}, or at
+     * {@code budgetMs}. {@code person}: the person's tap on a needs-you card (relay.browse forced interactive, so Relay
+     * shows the page with its bar; the budget grows by the browse's person timeout). Foreground only: it needs the
+     * Activity's window. Blocks; not on main.
+     */
+    public CardRun runCard(final String app, final AppManifest.Widget spec, final AppManifest.Size size, final long budgetMs, final boolean person) {
+        final CardRun out = new CardRun();
+        if (Looper.myLooper() != Looper.getMainLooper()) awaitRenderSlot(5_000);
+        final long started = SystemClock.elapsedRealtime();
+        final java.util.concurrent.atomic.AtomicLong deadline = new java.util.concurrent.atomic.AtomicLong(started + budgetMs);
+        final int[] px = env.glassSize(size);
+        out.report.addProperty("id", spec.id);
+        out.report.addProperty("size", size.wire);
+        out.report.addProperty("person", person);
+        final AppRouter.Source source = env.source(app);
+        if (source == null || source.headSnapshot(app) == null) {
+            out.failure = "no_app_version";
+            return out;
+        }
+        final SnapshotCalls calls = new SnapshotCalls();
+        final long[] spokeAt = {0};
+        final java.util.concurrent.atomic.AtomicBoolean abandoned = new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicReference<AppWebPage> made = new java.util.concurrent.atomic.AtomicReference<AppWebPage>();
+        final WidgetTheme t = theme;
+        final AppWebPage page = onMain(new Callable<AppWebPage>() {
+            @Override
+            public AppWebPage call() {
+                FrameLayout h = backHolder();
+                if (h == null || abandoned.get()) return null;
+                AppWebPage p = AppWebPage.createWidget(env.context(), app, env.account(), source, spec, size, t, null, new AppWebPage.WidgetListener() {
+                    @Override
+                    public void onReady(WidgetReports.Ready r) {
+                    }
+
+                    @Override
+                    public void onOpen(String path) {
+                    }
+
+                    @Override
+                    public void onUsed() {
+                    }
+                });
+                p.setCardListener(new AppWebPage.CardListener() {
+                    @Override
+                    public void onCard(JsonObject fields, Long at, long calledAt) {
+                        out.run.card(new HubLive.Card(fields.deepCopy(), calledAt, at));
+                        spokeAt[0] = SystemClock.elapsedRealtime();
+                    }
+
+                    @Override
+                    public void onNeedsPerson(String blocker, String url) {
+                        out.run.needs(new HubLive.Needs(blocker, url));
+                        spokeAt[0] = SystemClock.elapsedRealtime();
+                    }
+                });
+                p.setNativeHandler(cardHandler(out, calls, deadline, person));
+                blockFocus(p.webView());
+                h.addView(p.webView(), new FrameLayout.LayoutParams(px[0], px[1]));
+                made.set(p);
+                p.load();
+                return p;
+            }
+        }, null, 5_000);
+        if (page == null) {
+            abandoned.set(true);
+            destroyLater(made);
+            out.failure = "no_window";
+            return out;
+        }
+        try {
+            while (true) {
+                if (Thread.currentThread().isInterrupted()) {
+                    // The runner was stopped (the account went): nothing ran to judge.
+                    out.failure = "interrupted";
+                    break;
+                }
+                long now = SystemClock.elapsedRealtime();
+                if (now >= deadline.get()) {
+                    out.run.setTimedOut(true);
+                    break;
+                }
+                // Done once the page said so, or a browse needed the person (that decides the outcome), and the
+                // helpers are quiet.
+                if ((out.run.spoke() || out.run.helperNeedsPerson()) && calls.inFlight.get() == 0
+                        && now - Math.max(calls.lastDone, spokeAt[0]) >= HubLive.QUIET_MS) break;
+                sleep(50);
+            }
+        } finally {
+            destroyLater(made);
+        }
+        String[] lines = page.consoleLines();
+        JsonArray errors = new JsonArray();
+        for (String l : lines) if (l.startsWith("uncaught:") || l.startsWith("unhandledrejection:")) errors.add(l);
+        out.report.add("errors", errors);
+        out.report.addProperty("native_calls", calls.made);
+        out.report.addProperty("timed_out", out.run.timedOut());
+        out.report.addProperty("total_ms", SystemClock.elapsedRealtime() - started);
+        if (!out.run.spoke() && out.run.helperCount() == 0 && errors.size() > 0) {
+            out.failure = "script_error: " + org.relaychat.agent.helpers.ActivityLog.clip(errors.get(0).getAsString(), 160);
+        }
+        count("cardRuns");
+        note("card run " + app + "/" + spec.id + (person ? " (person)" : "") + ": " + (out.failure != null ? out.failure
+                : (out.run.spoke() ? "spoke" : "silent") + ", " + calls.made + " helper calls" + (out.run.timedOut() ? ", budget" : "")));
+        return out;
+    }
+
+    /**
+     * The native helpers in a card run (relay-hub-live.md §4): as a snapshot's (relay.agent refused but its reads,
+     * relevance writes sandboxed), with origin {@code card}: relay.fetch runs, relay.browse runs forced
+     * {@code interactive: false} (true in the person's run), never shown unasked, never kept, its timeout clamped to
+     * what is left of the run (so a site check is classified needs_person before the run ends); every helper answer is
+     * read for the outcome (code, blockers, URL).
+     */
+    AppWebPage.NativeHandler cardHandler(final CardRun out, final SnapshotCalls calls, final java.util.concurrent.atomic.AtomicLong deadline, final boolean person) {
+        final AppWebPage.NativeHandler inner = env.nativeHandler();
+        return new AppWebPage.NativeHandler() {
+            @Override
+            public void request(AppWebPage.NativeCall call) {
+                call.setOrigin(org.relaychat.agent.helpers.NativeHelpers.ORIGIN_CARD);
+                if (call.op.equals("fetch") || call.op.equals("browse")) {
+                    final JsonObject request = call.message != null && call.message.has("request") && call.message.get("request").isJsonObject()
+                            ? call.message.getAsJsonObject("request") : null;
+                    final String asked = request != null ? Util.str(request, "url") : null;
+                    if (call.op.equals("browse") && request != null) {
+                        request.addProperty("interactive", person);
+                        request.addProperty("show", false);
+                        request.remove("keep");
+                        long requested = (long) Util.num(request, "timeout", org.relaychat.agent.helpers.BrowseRequest.DEFAULT_TIMEOUT_MS);
+                        if (person) {
+                            // The person's turn may take its whole personTimeout: the run waits for it.
+                            long personMs = (long) Util.num(request, "personTimeout", org.relaychat.agent.helpers.BrowseRequest.DEFAULT_PERSON_MS);
+                            personMs = Math.max(org.relaychat.agent.helpers.BrowseRequest.MIN_PERSON_MS, Math.min(org.relaychat.agent.helpers.BrowseRequest.MAX_PERSON_MS, personMs));
+                            final long until = SystemClock.elapsedRealtime() + requested + personMs + 2_000;
+                            long d;
+                            while ((d = deadline.get()) < until && !deadline.compareAndSet(d, until)) {
+                                // another browse moved it meanwhile: try again
+                            }
+                        } else {
+                            // Its answer must come back before the run ends: a check counted at its timeout is needs_person.
+                            long left = deadline.get() - SystemClock.elapsedRealtime() - 1_500;
+                            request.addProperty("timeout", Math.max(org.relaychat.agent.helpers.BrowseRequest.MIN_TIMEOUT_MS, Math.min(requested, left)));
+                        }
+                    }
+                    calls.inFlight.incrementAndGet();
+                    calls.made++;
+                    calls.lastDone = SystemClock.elapsedRealtime();
+                    final String kind = call.op;
+                    call.setAnswerObserver(new AppWebPage.NativeCall.AnswerObserver() {
+                        @Override
+                        public void answered(AppWebPage.NativeCall c, JsonObject head) {
+                            out.run.helper(helperOf(kind, head, asked));
+                            if ("browse".equals(kind) && head != null && head.has("person") && !"not_shown".equals(Util.str(head, "person"))) out.personShown = true;
+                        }
+                    });
+                    call.onAnswered(new Runnable() {
+                        @Override
+                        public void run() {
+                            calls.lastDone = SystemClock.elapsedRealtime();
+                            calls.inFlight.decrementAndGet();
+                        }
+                    });
+                }
+                if (call.op.equals("relevance")) {
+                    JsonObject request = call.message != null && call.message.has("request") && call.message.get("request").isJsonObject()
+                            ? call.message.getAsJsonObject("request") : new JsonObject();
+                    String op = Util.str(request, "op");
+                    if (!"widget.relevance".equals(op) && !"state.get".equals(op) && !"state.all".equals(op)) {
+                        JsonObject o = new JsonObject();
+                        o.addProperty("ok", true);
+                        o.add("value", com.google.gson.JsonNull.INSTANCE);
+                        call.answer(o, null, null); // nothing a card run does is written
+                        return;
+                    }
+                }
+                if (call.op.equals("agent") && refusedInSnapshot(call.op, call.message)) {
+                    JsonObject o = new JsonObject();
+                    o.addProperty("ok", false);
+                    o.addProperty("error", "snapshot");
+                    o.addProperty("message", "relay.agent does not run in a card run (a live Hub card's offscreen check)");
+                    o.addProperty("detail", "relay.agent does not run in a card run");
+                    call.answer(o, null, null);
+                    return;
+                }
+                if (inner != null) inner.request(call);
+            }
+        };
+    }
+
+    /**
+     * A helper's answer as the outcome reads it: a fetch is ok for a 2xx/3xx status, {@code http_<status>} otherwise; a
+     * browse is ok or its error ({@code needs_person} with its blockers and URL, else the URL it was asked for).
+     */
+    static HubLive.Helper helperOf(String kind, JsonObject head, String asked) {
+        if (head == null) return new HubLive.Helper(kind, "error", null, asked);
+        String code;
+        if (Util.bool(head, "ok", false)) {
+            int status = (int) Util.num(head, "status", 200);
+            code = "fetch".equals(kind) && (status < 200 || status > 399) ? "http_" + status : HubLive.OK;
+        } else {
+            code = Util.str(head, "error");
+            if (code == null) code = "error";
+        }
+        List<String> blockers = new ArrayList<String>();
+        if (head.has("blockers") && head.get("blockers").isJsonArray()) {
+            for (com.google.gson.JsonElement b : head.getAsJsonArray("blockers")) if (b.isJsonPrimitive()) blockers.add(b.getAsString());
+        }
+        String url = Util.str(head, "url");
+        return new HubLive.Helper(kind, code, blockers, url != null && !url.isEmpty() ? url : asked);
+    }
+
+    /**
+     * A card run executed the widget's code at the app's origin (its storage may be fresh now): its tiles refresh, or
+     * render live the next time they show, instead of keeping the old picture (relay-hub-live.md §5). Main thread.
+     */
+    public void widgetStorageChanged(String app, String widget) {
+        boolean any = false;
+        for (Entry e : entries.values()) {
+            if (!e.key.app.equals(app) || !e.key.widget.equals(widget)) continue;
+            any = true;
+            if (e.page != null && e.ready != null) {
+                refresh(e);
+            } else {
+                e.landed = false;
+                e.stale = true;
+            }
+        }
+        if (any) applyWindow();
     }
 
     /** The app's page for a bot: a fresh page (never the person's open app) at the back holder's size. Not on main. */
