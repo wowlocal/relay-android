@@ -39,6 +39,13 @@ import java.util.Map;
  *
  * <p>Muted bots' writes neither bump the person's rev nor send events (server), so the store refreshes after the person
  * unmutes ({@link #mute}) and {@link #handleEvent} asks for a refresh on an unmute event.
+ *
+ * <p>Live cards (docs relay-hub-live.md §1): a per-account local state ({@code relay-hub/<account>/live.json}, {@link
+ * HubLive.Local} keyed by widget id + {@code createdAt}). The widgets the readers hand out have this device's value
+ * applied when it is newer than the server's {@code checked_at} ({@link #applied}); the stored list stays the server's.
+ * A good value goes to the server with {@code PUT v1/hub/widgets/{bot}/{slug}/live} ({@link #pushLive}) when the
+ * {@code hub_live} feature is there; device writes come back as {@code hub_changed} without {@code rev}, merged without a
+ * pull and without moving the person's rev.
  */
 public final class HubStore {
     public interface Listener {
@@ -49,6 +56,7 @@ public final class HubStore {
     public static final int REQUEST_TIMEOUT_MS = 20_000;
     public static final int LOG_LINES = 60;
     public static final String FEATURE = "hub";
+    public static final String LIVE_FEATURE = "hub_live";
 
     private final PluginTransport transport;
     private final FileStore files;
@@ -56,6 +64,9 @@ public final class HubStore {
     private final Clock clock;
     private final Listener listener;
     private final HubLayout layout;
+    private final String livePath;
+    /** Live cards' local state by {@link HubLive#key}. */
+    private final Map<String, HubLive.Local> live = new LinkedHashMap<String, HubLive.Local>();
 
     private final Map<String, HubWidget> widgets = new LinkedHashMap<String, HubWidget>();
     private final List<String> mutedBots = new ArrayList<String>();
@@ -70,6 +81,8 @@ public final class HubStore {
     /** {@code v2/config} answered in this store's lifetime (then {@link #hubFeature} is what it said). */
     private boolean configChecked;
     private boolean hubFeature;
+    /** The server takes device live writes ({@code hub_live}); without it live values stay on this device. */
+    private boolean liveFeature;
 
     private String lastReason = "";
     private String lastStatus = "";
@@ -84,7 +97,28 @@ public final class HubStore {
         this.clock = clock;
         this.listener = listener;
         this.layout = new HubLayout(files, "relay-hub/" + account + "/layout.json", clock);
+        this.livePath = "relay-hub/" + account + "/live.json";
         load(Util.parseObject(files.read(path)));
+        loadLive(Util.parseObject(files.read(livePath)));
+    }
+
+    private void loadLive(JsonObject o) {
+        if (o == null) return;
+        JsonElement cards = o.get("cards");
+        if (cards == null || !cards.isJsonObject()) return;
+        for (Map.Entry<String, JsonElement> e : cards.getAsJsonObject().entrySet()) {
+            if (e.getValue().isJsonObject()) live.put(e.getKey(), HubLive.Local.fromJson(e.getValue().getAsJsonObject()));
+        }
+        liveFeature = Util.bool(o, "feature", false);
+    }
+
+    private void saveLiveLocked() {
+        JsonObject o = new JsonObject();
+        o.addProperty("feature", liveFeature);
+        JsonObject cards = new JsonObject();
+        for (Map.Entry<String, HubLive.Local> e : live.entrySet()) cards.add(e.getKey(), e.getValue().toJson());
+        o.add("cards", cards);
+        files.write(livePath, Util.toBytes(o));
     }
 
     private void load(JsonObject o) {
@@ -173,6 +207,10 @@ public final class HubStore {
             synchronized (this) {
                 configChecked = true;
                 hubFeature = features.contains(FEATURE);
+                if (liveFeature != features.contains(LIVE_FEATURE)) {
+                    liveFeature = features.contains(LIVE_FEATURE);
+                    saveLiveLocked();
+                }
             }
         }
         boolean hub;
@@ -207,6 +245,8 @@ public final class HubStore {
         }
         applyList(HubWidget.listFromJson(list), body);
         finish(reason, "ok", "");
+        // Live values the server has not taken yet (429, no network) are sent again on every pull.
+        pushPending();
         return true;
     }
 
@@ -229,10 +269,12 @@ public final class HubStore {
                 seenRev = rev; // a reset server
             }
             enabled = true;
+            boolean liveChanged = reconcileLiveLocked();
             if (before.equals(stateKeyLocked())) {
-                return;
+                if (!liveChanged) return;
+            } else {
+                saveLocked();
             }
-            saveLocked();
         }
         changed();
     }
@@ -389,6 +431,28 @@ public final class HubStore {
             }
             if ("post".equals(kind)) {
                 refresh = true;
+            } else if ("update".equals(kind) && !data.has("rev") && data.has("checked_at") && !Util.bool(data, "meta", false)
+                    && id != null && widgets.get(id) != null) {
+                // A device's live write (relay-hub-live.md §1: no rev, a checked_at): the person's rev did not move, so no
+                // "updated" dot and no pull; it carries the new value or checked_at only.
+                HubWidget w = widgets.get(id);
+                HubWidget next = w;
+                if (data.has("data")) {
+                    int dataRev = (int) Util.num(data, "data_rev", 0);
+                    if (dataRev > w.dataRev) {
+                        JsonElement f = data.get("fields");
+                        JsonObject fields = f != null && f.isJsonObject() ? f.getAsJsonObject() : null;
+                        JsonElement d = data.get("data");
+                        next = w.withData(d != null ? d : JsonNull.INSTANCE, fields, dataRev, w.htmlRev, w.updatedAt);
+                    }
+                }
+                long checked = Util.num(data, "checked_at", 0);
+                if (checked > next.checkedAt) next = next.withLive(null, checked);
+                if (next != w) {
+                    widgets.put(id, next);
+                    changed = true;
+                }
+                changed |= reconcileLiveLocked();
             } else if ("update".equals(kind)) {
                 HubWidget w = id != null ? widgets.get(id) : null;
                 if (w == null) {
@@ -415,6 +479,7 @@ public final class HubStore {
             } else if ("remove".equals(kind)) {
                 if (id != null && widgets.remove(id) != null) {
                     changed = true;
+                    reconcileLiveLocked();
                 }
                 if (id != null) {
                     layout.forget(id);
@@ -484,12 +549,19 @@ public final class HubStore {
         changed();
     }
 
-    /** Every widget as the server lists it (newest created first), muted bots' included. */
+    /** Every widget as the server lists it (newest created first), muted bots' included; live values applied. */
     public synchronized List<HubWidget> widgets() {
-        return new ArrayList<HubWidget>(widgets.values());
+        return appliedLocked();
     }
 
+    /** The widget with this device's live value applied ({@link #applied}), or null. */
     public synchronized HubWidget widget(String id) {
+        HubWidget w = widgets.get(id);
+        return w != null ? applied(w) : null;
+    }
+
+    /** The widget as the server last said it (no local live value), or null. */
+    public synchronized HubWidget serverWidget(String id) {
         return widgets.get(id);
     }
 
@@ -537,7 +609,7 @@ public final class HubStore {
         if (!enabled()) {
             return new ArrayList<HubLayout.Tile>();
         }
-        return layout.arrange(new ArrayList<HubWidget>(widgets.values()), nowMs, relevance);
+        return layout.arrange(appliedLocked(), nowMs, relevance);
     }
 
     /** The Hub is enabled and shows at least one widget (the pull, the hint and the launcher's Hub row exist). */
@@ -545,7 +617,7 @@ public final class HubStore {
         if (!enabled()) {
             return false;
         }
-        for (HubWidget w : widgets.values()) {
+        for (HubWidget w : appliedLocked()) {
             if (HubLayout.shown(w, nowMs, relevance)) return true;
         }
         return false;
@@ -558,7 +630,7 @@ public final class HubStore {
             return out;
         }
         List<HubWidget> shown = new ArrayList<HubWidget>();
-        for (HubWidget w : widgets.values()) {
+        for (HubWidget w : appliedLocked()) {
             if (HubLayout.shown(w, nowMs, relevance)) shown.add(w);
         }
         Collections.sort(shown, new Comparator<HubWidget>() {
@@ -588,6 +660,7 @@ public final class HubStore {
         if (enabledOverride != null) o.addProperty("enabledOverride", enabledOverride);
         o.addProperty("configChecked", configChecked);
         o.addProperty("hubFeature", hubFeature);
+        o.addProperty("liveFeature", liveFeature);
         o.addProperty("rev", rev);
         o.addProperty("seenRev", seenRev);
         o.addProperty("hint", rev > seenRev);
@@ -606,7 +679,8 @@ public final class HubStore {
             a.addProperty("htmlRev", w.htmlRev);
             a.addProperty("muted", w.muted);
             a.addProperty("expired", w.expired(now));
-            a.addProperty("stale", w.stale(now));
+            a.addProperty("stale", applied(w).stale(now));
+            if (w.live != null) a.add("live", liveDebugLocked(w, now));
             WidgetRelevance.Verdict v = HubLayout.verdict(w, now, relevance);
             a.addProperty("visible", v.visible);
             if (v.score != null) a.addProperty("score", v.score);
@@ -631,6 +705,295 @@ public final class HubStore {
         for (String line : log) lines.add(line);
         o.add("log", lines);
         return o;
+    }
+
+    // MARK: live cards (docs relay-hub-live.md)
+
+    /**
+     * The widget with this device's live value applied: the local fields (and their {@code data} mirror) when their time
+     * is newer than the server's {@code checked_at}, and {@code checkedAt} as the newer of the two; {@code dataRev}
+     * untouched. Anything else as the server said it.
+     */
+    synchronized HubWidget applied(HubWidget w) {
+        if (w.live == null) return w;
+        HubLive.Local l = live.get(HubLive.key(w));
+        if (l == null || l.at <= w.checkedAt) return w;
+        return w.withLive(l.fields, l.at);
+    }
+
+    private List<HubWidget> appliedLocked() {
+        List<HubWidget> out = new ArrayList<HubWidget>(widgets.size());
+        for (HubWidget w : widgets.values()) out.add(applied(w));
+        return out;
+    }
+
+    /**
+     * Local values the server caught up with (its {@code checked_at} not older) are dropped; the state of a widget that is
+     * gone, re-posted (another {@code created_at}) or no longer live goes. True when anything changed (saved).
+     */
+    private boolean reconcileLiveLocked() {
+        boolean any = false;
+        java.util.Set<String> keys = new java.util.HashSet<String>();
+        for (HubWidget w : widgets.values()) {
+            if (w.live == null) continue;
+            String k = HubLive.key(w);
+            keys.add(k);
+            HubLive.Local l = live.get(k);
+            if (l != null && l.fields != null && w.checkedAt >= l.at) {
+                l.fields = null;
+                l.pending = false;
+                any = true;
+            }
+        }
+        for (String k : new ArrayList<String>(live.keySet())) {
+            if (!keys.contains(k)) {
+                live.remove(k);
+                any = true;
+            }
+        }
+        if (any) saveLiveLocked();
+        return any;
+    }
+
+    /** The server takes device live writes ({@code hub_live} in {@code v2/config}'s features). */
+    public synchronized boolean liveFeature() {
+        return liveFeature;
+    }
+
+    /** A copy of the live card's local state on this device (a fresh one when it has none); null when it is not live. */
+    public synchronized HubLive.Local liveState(String id) {
+        HubWidget w = widgets.get(id);
+        if (w == null || w.live == null) return null;
+        HubLive.Local l = live.get(HubLive.key(w));
+        return l != null ? l.copy() : new HubLive.Local();
+    }
+
+    private HubLive.Local liveLocked(HubWidget w) {
+        String k = HubLive.key(w);
+        HubLive.Local l = live.get(k);
+        if (l == null) {
+            l = new HubLive.Local();
+            live.put(k, l);
+        }
+        return l;
+    }
+
+    /**
+     * A card run ended ({@link HubLive#outcome}): its result goes into the local state; the card shows a new value at
+     * once. False when the widget is gone or no longer live. Then {@link #pushLive} (off the main thread).
+     */
+    public boolean recordRun(String id, HubLive.Outcome outcome) {
+        synchronized (this) {
+            HubWidget w = widgets.get(id);
+            if (w == null || w.live == null || outcome == null) return false;
+            liveLocked(w).apply(outcome, clock.wallMs());
+            saveLiveLocked();
+        }
+        note("live " + id + ": " + outcome.status + (outcome.reason != null ? " (" + outcome.reason + ")" : "")
+                + (!outcome.blockers.isEmpty() ? " " + outcome.blockers : ""));
+        changed();
+        return true;
+    }
+
+    /**
+     * A tile on screen called {@code relay.widget.card} (relay-hub-live.md §2): a free update, at most once a minute per
+     * card, never a run. A card that needs the person keeps saying so (a tile's card() cannot tell whether its own fetch
+     * met a sign-in); only a run clears that. True when taken.
+     */
+    public boolean recordTile(String id, JsonObject fields, Long at) {
+        long now = clock.wallMs();
+        synchronized (this) {
+            HubWidget w = widgets.get(id);
+            if (w == null || w.live == null || fields == null) return false;
+            HubLive.Local l = liveLocked(w);
+            if (HubLive.NEEDS_PERSON.equals(l.status) || (l.lastTile > 0 && now - l.lastTile < HubLive.TILE_GAP_MS)) return false;
+            long when = at != null ? Math.min(at, now) : now;
+            if (when <= Math.max(l.at, w.checkedAt)) return false; // not newer than what the card has
+            l.lastTile = now;
+            l.fields = fields.deepCopy();
+            l.at = when;
+            l.pending = true;
+            l.status = HubLive.OK;
+            l.failures = 0;
+            l.blockers = new ArrayList<String>();
+            l.url = null;
+            l.reason = null;
+            saveLiveLocked();
+        }
+        note("live " + id + ": tile value");
+        changed();
+        return true;
+    }
+
+    /** Hears a live value the server refused (400/404/409), wherever the PUT was sent from (a run, a pull). */
+    public interface LiveRejected {
+        void rejected(HubWidget widget, String detail);
+    }
+
+    private volatile LiveRejected liveRejected;
+
+    public void setLiveRejected(LiveRejected l) {
+        liveRejected = l;
+    }
+
+    /** What a {@link #pushLive} did: {@code sent}, {@code skipped}, {@code local} (no feature), {@code kept} (retry), {@code stale}, {@code rejected}. */
+    public static final class Push {
+        public final String outcome;
+        /** The server's error and detail for a rejected value (the app's log gets it), or null. */
+        public final String detail;
+        /** The server has a newer value than ours: the caller pulls the list. */
+        public final boolean pull;
+
+        Push(String outcome, String detail, boolean pull) {
+            this.outcome = outcome;
+            this.detail = detail;
+            this.pull = pull;
+        }
+    }
+
+    /**
+     * Sends the card's pending local value ({@code PUT v1/hub/widgets/{bot}/{slug}/live {fields, age_ms}}) when the fields
+     * differ from the server's or its {@code checked_at} is older than {@code every / 2}; blocking (a background lane).
+     * 200 applies the answer ({@code checked_at}, {@code data_rev}, the fields when changed) and drops the local copy;
+     * {@code stale} drops it and asks for a pull; 400/404/409 drop the pending value (the detail is for the app's log);
+     * 429, other errors and no answer keep it pending for the next pull. Without {@code hub_live} the value stays local.
+     */
+    public Push pushLive(String id) {
+        HubWidget w;
+        JsonObject fields;
+        long age;
+        long now = clock.wallMs();
+        synchronized (this) {
+            w = widgets.get(id);
+            HubLive.Local l = w != null && w.live != null ? live.get(HubLive.key(w)) : null;
+            if (l == null || !l.pending || l.fields == null) return new Push("skipped", null, false);
+            if (!liveFeature) {
+                l.pending = false;
+                saveLiveLocked();
+                return new Push("local", null, false);
+            }
+            boolean differs = !withTitle(l.fields, w.fields).equals(w.fields != null ? w.fields : new JsonObject());
+            boolean old = w.checkedAt <= 0 || now - w.checkedAt >= w.live.every * 1000L / 2;
+            if (!differs && !old) {
+                // The server has this value and checked it lately: nothing to say (the card shows ours meanwhile).
+                l.pending = false;
+                saveLiveLocked();
+                return new Push("skipped", null, false);
+            }
+            fields = l.fields.deepCopy();
+            age = Math.max(0, now - l.at);
+        }
+        JsonObject body = new JsonObject();
+        body.add("fields", fields);
+        body.addProperty("age_ms", age);
+        PluginTransport.Response r = transport.request("PUT", "v1/hub/widgets/" + w.bot + "/" + w.slug + "/live", Util.toBytes(body), REQUEST_TIMEOUT_MS);
+        if (r == null || r.status == 429 || (r.status / 100 != 2 && r.status != 400 && r.status != 404 && r.status != 409)) {
+            note("live put " + id + ": " + (r == null ? "no answer" : r.status) + ", kept");
+            return new Push("kept", null, false);
+        }
+        JsonObject answer = r.json();
+        Push result;
+        boolean changed = false;
+        synchronized (this) {
+            HubWidget cur = widgets.get(id);
+            HubLive.Local l = cur != null && cur.live != null ? live.get(HubLive.key(cur)) : null;
+            if (r.status / 100 != 2) {
+                String detail = Util.str(answer, "error");
+                String more = Util.str(answer, "detail");
+                if (more == null) more = Util.str(answer, "message");
+                detail = (detail != null ? detail : "http_" + r.status) + (more != null ? ": " + more : "");
+                if (l != null) {
+                    l.fields = null;
+                    l.pending = false;
+                    l.reason = "put " + detail;
+                    saveLiveLocked();
+                    changed = true;
+                }
+                result = new Push("rejected", detail, r.status == 404 || r.status == 409);
+            } else if (Util.bool(answer, "stale", false)) {
+                // Another device's value is newer: ours is dropped and the list pulled (its event may follow too).
+                if (l != null) {
+                    l.fields = null;
+                    l.pending = false;
+                    saveLiveLocked();
+                    changed = true;
+                }
+                result = new Push("stale", null, true);
+            } else {
+                long checked = Util.num(answer, "checked_at", 0);
+                if (cur != null) {
+                    HubWidget next = cur;
+                    if (Util.bool(answer, "changed", false)) {
+                        JsonObject f = withTitle(fields, cur.fields);
+                        int dataRev = (int) Math.max(cur.dataRev, Util.num(answer, "data_rev", cur.dataRev));
+                        next = cur.withData(f, f, dataRev, cur.htmlRev, Math.max(cur.updatedAt, checked));
+                    }
+                    if (checked > next.checkedAt) next = next.withLive(null, checked);
+                    widgets.put(id, next);
+                    saveLocked();
+                }
+                if (l != null) {
+                    // The server has it: the record shows it now (fields kept only for an unknown answer).
+                    if (checked > 0) l.fields = null;
+                    l.pending = false;
+                    saveLiveLocked();
+                }
+                changed = true;
+                result = new Push("sent", null, false);
+            }
+        }
+        note("live put " + id + ": " + r.status + " " + result.outcome + (result.detail != null ? " (" + result.detail + ")" : ""));
+        if (changed) changed();
+        LiveRejected rejected = liveRejected;
+        if (rejected != null && "rejected".equals(result.outcome)) rejected.rejected(w, result.detail);
+        return result;
+    }
+
+    /** {@link #pushLive} for every card with a pending value; true when one asks for a pull. */
+    public boolean pushPending() {
+        List<String> ids = new ArrayList<String>();
+        synchronized (this) {
+            for (HubWidget w : widgets.values()) {
+                HubLive.Local l = w.live != null ? live.get(HubLive.key(w)) : null;
+                if (l != null && l.pending) ids.add(w.id);
+            }
+        }
+        boolean pull = false;
+        for (String id : ids) pull |= pushLive(id).pull;
+        return pull;
+    }
+
+    /** The device's fields with the stored {@code title} when they lack one (as the server keeps it). */
+    static JsonObject withTitle(JsonObject device, JsonObject stored) {
+        JsonObject f = device.deepCopy();
+        if (!f.has("title") && stored != null && stored.has("title")) f.add("title", stored.get("title").deepCopy());
+        return f;
+    }
+
+    private JsonObject liveDebugLocked(HubWidget w, long now) {
+        JsonObject o = new JsonObject();
+        o.addProperty("app", w.live.app);
+        o.addProperty("widget", w.live.widget);
+        o.addProperty("every", w.live.every);
+        o.addProperty("serverCheckedAt", w.checkedAt);
+        o.addProperty("checkedAt", applied(w).checkedAt);
+        HubLive.Local l = live.get(HubLive.key(w));
+        o.add("local", l != null ? l.toJson() : new JsonObject());
+        return o;
+    }
+
+    /** Every live card: the server's binding, its times and the local state (the debug remote's {@code hub-live}). */
+    public synchronized JsonArray liveDebug() {
+        long now = clock.wallMs();
+        JsonArray a = new JsonArray();
+        for (HubWidget w : widgets.values()) {
+            if (w.live == null) continue;
+            JsonObject o = liveDebugLocked(w, now);
+            o.addProperty("id", w.id);
+            o.addProperty("title", w.title);
+            a.add(o);
+        }
+        return a;
     }
 
     // MARK: helpers

@@ -16,7 +16,9 @@ import java.util.Map;
 /**
  * The plugin's Hub as the person sees it ({@code server/hub.go}): {@code GET v2/config} with {@code features},
  * {@code GET v1/hub} {@code {widgets, muted_bots, rev}} (muted bots' widgets flagged), the person's
- * {@code DELETE v1/hub/widgets/{bot}/{slug}} and {@code PUT v1/hub/mute}.
+ * {@code DELETE v1/hub/widgets/{bot}/{slug}} and {@code PUT v1/hub/mute}, and a device's live write
+ * {@code PUT v1/hub/widgets/{bot}/{slug}/live {fields, age_ms}} (relay-hub-live.md §1: server stamp, stale writes, title
+ * kept, unchanged fields move only checked_at, no rev).
  */
 final class FakeHubPlugin implements PluginTransport {
     /** v2/config's features; null: the route answers 404 (an old plugin). */
@@ -30,6 +32,10 @@ final class FakeHubPlugin implements PluginTransport {
     /** The bots' compiled Hub scenes (relevance SPEC §4), listed as {@code scenes} when any. */
     final java.util.Map<String, com.google.gson.JsonElement> scenes = new java.util.LinkedHashMap<String, com.google.gson.JsonElement>();
     long rev;
+    /** The server's clock for live stamps. */
+    long now = 1_700_000_000_000L;
+    /** A status the live PUT answers instead (400, 404, 409, 429 …); 0: as the server would. */
+    int liveStatus;
     final List<String> requests = Collections.synchronizedList(new ArrayList<String>());
     final List<String> bodies = Collections.synchronizedList(new ArrayList<String>());
 
@@ -145,7 +151,46 @@ final class FakeHubPlugin implements PluginTransport {
             o.addProperty("rev", rev);
             return ok(o);
         }
+        if (method.equals("PUT") && path.startsWith("v1/hub/widgets/") && path.endsWith("/live")) {
+            return livePut(path, body);
+        }
         return new Response(404, Util.utf8("{}"));
+    }
+
+    private Response livePut(String path, byte[] body) {
+        if (liveStatus != 0) {
+            return new Response(liveStatus, Util.utf8("{\"ok\":false,\"error\":\"" + (liveStatus == 400 ? "bad_fields" : liveStatus == 409 ? "not_live"
+                    : liveStatus == 429 ? "rate_limited" : "hub_widget_not_found") + "\",\"detail\":\"test\"}"));
+        }
+        String[] parts = path.substring("v1/hub/widgets/".length()).split("/");
+        JsonObject w = widgets.get(parts[0] + "." + parts[1]);
+        if (w == null) return new Response(404, Util.utf8("{\"ok\":false,\"error\":\"hub_widget_not_found\"}"));
+        if (!w.has("live")) return new Response(409, Util.utf8("{\"ok\":false,\"error\":\"not_live\"}"));
+        JsonObject in = JsonParser.parseString(Util.string(body)).getAsJsonObject();
+        long stamp = Math.max(0, Math.min(now, now - in.get("age_ms").getAsLong()));
+        long checked = w.has("checked_at") ? w.get("checked_at").getAsLong() : 0;
+        JsonObject o = new JsonObject();
+        o.addProperty("ok", true);
+        if (stamp <= checked) {
+            o.addProperty("stale", true);
+            o.addProperty("checked_at", checked);
+            return ok(o);
+        }
+        JsonObject fields = in.getAsJsonObject("fields").deepCopy();
+        JsonObject stored = w.has("fields") && w.get("fields").isJsonObject() ? w.getAsJsonObject("fields") : new JsonObject();
+        if (!fields.has("title") && stored.has("title")) fields.add("title", stored.get("title"));
+        boolean changed = !fields.equals(stored);
+        if (changed) {
+            w.add("fields", fields);
+            w.add("data", fields.deepCopy());
+            w.addProperty("data_rev", w.get("data_rev").getAsInt() + 1);
+        }
+        w.addProperty("checked_at", stamp);
+        w.addProperty("updated_at", now);
+        o.addProperty("checked_at", stamp);
+        o.addProperty("data_rev", w.get("data_rev").getAsInt());
+        o.addProperty("changed", changed);
+        return ok(o);
     }
 
     private static Response ok(JsonObject o) {

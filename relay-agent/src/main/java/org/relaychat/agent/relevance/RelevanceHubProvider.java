@@ -56,7 +56,8 @@ public final class RelevanceHubProvider implements WidgetRelevance {
     }
 
     static String etag(HubWidget w) {
-        return w.updatedAt + ":" + w.dataRev + ":" + (w.relevance != null ? Util.sha256Hex(Util.toBytes(w.relevance)) : "-") + ":" + w.size;
+        // checkedAt: a live card's value changes without its data_rev (relay-hub-live.md §1, §8).
+        return w.updatedAt + ":" + w.dataRev + ":" + w.checkedAt + ":" + (w.relevance != null ? Util.sha256Hex(Util.toBytes(w.relevance)) : "-") + ":" + w.size;
     }
 
     @Override
@@ -94,7 +95,7 @@ public final class RelevanceHubProvider implements WidgetRelevance {
     /** Computes and caches one widget's answer (takes the engine's lock: never call it under the Hub store's). */
     Cached compute(HubWidget w) {
         long gen = engine.generation();
-        RelevanceEngine.HubAnswer a = engine.judgeHubWidget(w.bot, w.slug, w.title, w.size, w.relevance, w.data, w.updatedAt);
+        RelevanceEngine.HubAnswer a = engine.judgeHubWidget(w.bot, w.slug, w.title, w.size, w.relevance, w.data, w.dataUpdated());
         Cached c = new Cached(new Verdict(a.visible, a.score, a.recheckAt, a.reason), etag(w), gen);
         cache.put(key(w), c);
         return c;
@@ -113,7 +114,7 @@ public final class RelevanceHubProvider implements WidgetRelevance {
      * answer computed again; {@code onChanged} when one changed.
      */
     public void sync(List<HubWidget> widgets) {
-        for (HubWidget w : widgets) engine.setHubWidget(w.bot, w.slug, w.relevance, w.data, w.updatedAt);
+        for (HubWidget w : widgets) engine.setHubWidget(w.bot, w.slug, w.relevance, w.data, w.dataUpdated());
         boolean changed = false;
         for (HubWidget w : widgets) {
             Cached before = cache.get(key(w));
