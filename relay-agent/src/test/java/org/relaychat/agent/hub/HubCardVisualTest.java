@@ -8,6 +8,7 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 /** The widget's {@code visual} survives the list's round trip and the event copies; its resolution's edges. */
 public class HubCardVisualTest {
@@ -46,5 +47,9 @@ public class HubCardVisualTest {
         assertEquals(1.0, s.values[11], 1e-9);
         assertNull(HubCardVisual.of(widget("list", "{\"rows\":[{\"label\":\"a\",\"value\":-1},{\"label\":\"b\",\"value\":0}]}", "{\"chart\":\"bars\"}")));
         assertNull(HubCardVisual.of(widget("stat", "{\"value\":1}", "{\"chart\":\"pie\"}")));
+        // Review: a spark over huge numbers stays finite (halved before the range); a blank unit is not "no unit".
+        HubCardVisual huge = HubCardVisual.of(widget("stat", "{\"value\":1,\"spark\":[-1e308,1e308,0]}", "{\"chart\":\"spark\"}"));
+        for (double v : huge.values) assertTrue(Double.isFinite(v));
+        assertNull(HubCardVisual.of(widget("stat", "{\"value\":\"42%\",\"unit\":\" \"}", "{\"chart\":\"ring\"}")));
     }
 }

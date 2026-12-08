@@ -81,7 +81,8 @@ public final class HubCardVisual {
                 hi = Math.max(hi, x);
             }
             double[] out = new double[spark.size()];
-            for (int i = 0; i < out.length; i++) out[i] = hi == lo ? 0.5 : (spark.get(i) - lo) / (hi - lo);
+            // Halved first: a range near ±1e308 overflows to infinity otherwise (card_vectors.py the same).
+            for (int i = 0; i < out.length; i++) out[i] = hi == lo ? 0.5 : (spark.get(i) / 2 - lo / 2) / (hi / 2 - lo / 2);
             return new HubCardVisual(Kind.SPARK, null, out, 0);
         }
         if (chart.equals("bars")) {
