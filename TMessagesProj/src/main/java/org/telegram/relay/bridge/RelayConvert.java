@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 
 import org.telegram.relay.RelayConfig;
 import org.telegram.relay.account.RelayAccount;
+import org.telegram.relay.mattermost.agents.AgentProgressBlock;
 import org.telegram.relay.mattermost.model.FileInfo;
 import org.telegram.relay.mattermost.model.Post;
 import org.telegram.relay.mattermost.model.Reaction;
@@ -178,8 +179,11 @@ final class RelayConvert {
             // "Forwarded from" header.
             RelayForwards.setCopiedHeader(m, post, account, usersOut);
         }
+        // An agent's progress post in plain words (docs/relay-agent-progress.md): a bot's own post with
+        // props.relay_progress is drawn from the props (one quote collapsed to the current step), not from its text.
+        AgentProgressBlock.Rendered progress = part == layout.textPart && forwarded == null ? progress(post, account) : null;
         if (part == layout.textPart) {
-            FormattedText text = formatWithAttachments(forwarded != null ? forwarded : post);
+            FormattedText text = progress != null ? progress.text : formatWithAttachments(forwarded != null ? forwarded : post);
             m.message = text.getText();
             ArrayList<TLRPC.MessageEntity> entities = entities(text);
             RelayEmoji.of(account).addCustomEmojiEntities(text, entities); // A7c: custom emoji images in text
@@ -224,6 +228,9 @@ final class RelayConvert {
         if (post.isEdited()) {
             m.edit_date = (int) (post.editAt / 1000);
             m.flags |= TLObject.FLAG_15;
+            if (progress != null) {
+                m.edit_hide = true; // a progress post is edited all the time: that is how it shows the steps
+            }
         }
         if (replyToId != 0) {
             TLRPC.TL_messageReplyHeader reply = new TLRPC.TL_messageReplyHeader();
@@ -277,6 +284,28 @@ final class RelayConvert {
      * as {@code post_edited} and converts again. With {@code allow_queries} the widget's requests reach the bot
      * ({@code can_query}; RelayWidgetQueries). Null when the post carries no valid widget.
      */
+    /** A bot's progress post, rendered with the person's settings; null for any other post. */
+    static AgentProgressBlock.Rendered progress(Post post, RelayAccount account) {
+        AgentProgressBlock.Props props = progressProps(post, account);
+        return props != null ? AgentProgressBlock.render(props, org.telegram.relay.agent.RelayAgentProgressPrefs.settings()) : null;
+    }
+
+    /** {@code props.relay_progress} of a bot's own post (the widget's author rule), or null. */
+    static AgentProgressBlock.Props progressProps(Post post, RelayAccount account) {
+        if (post == null || post.props == null || !post.props.has(AgentProgressBlock.PROPS_KEY) || (post.type != null && !post.type.isEmpty())) {
+            return null;
+        }
+        org.telegram.relay.mattermost.model.User user = account != null ? account.cachedUser(post.userId) : null;
+        boolean bot = user != null ? user.isBot : post.isFromBot();
+        return bot ? AgentProgressBlock.parse(post.props.get(AgentProgressBlock.PROPS_KEY)) : null;
+    }
+
+    /** Whether the person removes this (finished) progress post from the device (Settings › Agent progress). */
+    static boolean progressHidden(Post post, RelayAccount account) {
+        AgentProgressBlock.Rendered rendered = progress(post, account);
+        return rendered != null && rendered.hidden;
+    }
+
     static TLRPC.TL_messageMediaWidget widgetMedia(Post post, RelayAccount account) {
         if (post.props == null || !post.props.has("relay_widget") || !post.props.get("relay_widget").isJsonObject()) {
             return null;
@@ -629,6 +658,17 @@ final class RelayConvert {
                     break;
                 case BLOCKQUOTE:
                     entity = new TLRPC.TL_messageEntityBlockquote();
+                    break;
+                case COLLAPSED_QUOTE: {
+                    // An agent's progress (docs/relay-agent-progress.md): Telegram's expandable quote; MessageObject
+                    // collapses a Relay message's whole-text collapsed quote to one line.
+                    TLRPC.TL_messageEntityBlockquote quote = new TLRPC.TL_messageEntityBlockquote();
+                    quote.collapsed = true;
+                    entity = quote;
+                    break;
+                }
+                case SECONDARY:
+                    entity = new TLRPC.TL_messageEntityItalic(); // a step's technical detail
                     break;
                 case HASHTAG:
                     entity = new TLRPC.TL_messageEntityHashtag();

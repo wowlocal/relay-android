@@ -14126,7 +14126,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                             (int) (AndroidUtilities.rectTmp.top + dp(2 + (!drawPinnedTop ? 1 : 0)) + quoteDrawable[q].getIntrinsicHeight())
                     );
                     quoteDrawable[q].setAlpha((int) (0xFF * alpha));
-                    quoteDrawable[q].draw(canvas);
+                    if (!(block.quoteCollapse && currentMessageObject.relayOneLineQuote())) { // Relay: the chevron is that line's mark
+                        quoteDrawable[q].draw(canvas);
+                    }
 
                     blockSpoilersColor = quoteLine.getColor();
 
@@ -14257,7 +14259,8 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                         clip = new GradientClip();
                     }
                     canvas.save();
-                    AndroidUtilities.rectTmp.set(0, block.height(transitionParams) - dp(24), width, block.height(transitionParams));
+                    // Relay: a one-line collapsed quote (agent progress) keeps its line readable: only its bottom edge fades.
+                    AndroidUtilities.rectTmp.set(0, block.height(transitionParams) - dp(currentMessageObject.relayOneLineQuote() ? 6 : 24), width, block.height(transitionParams));
                     clip.draw(canvas, AndroidUtilities.rectTmp, GradientClip.BOTTOM, collapsed);
                     canvas.restore();
                 }
@@ -18784,7 +18787,8 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     clip = new GradientClip();
                 }
                 canvas.save();
-                AndroidUtilities.rectTmp.set(0, block.height(transitionParams) - dp(24), width, block.height(transitionParams));
+                // Relay: a one-line collapsed quote (agent progress) keeps its line readable: only its bottom edge fades.
+                AndroidUtilities.rectTmp.set(0, block.height(transitionParams) - dp(currentMessageObject != null && currentMessageObject.relayOneLineQuote() ? 6 : 24), width, block.height(transitionParams));
                 clip.draw(canvas, AndroidUtilities.rectTmp, GradientClip.BOTTOM, collapsed);
                 canvas.restore();
             }

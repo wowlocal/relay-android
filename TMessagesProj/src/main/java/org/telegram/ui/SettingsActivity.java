@@ -892,7 +892,8 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
     private static final int RELAY_ID_CUSTOM_STATUS = 45;
     private static final int RELAY_ID_SAVED_POSTS = 46; // A7b
     private static final int RELAY_ID_MENTIONS = 47; // A7b; Recent Mentions is a main tab now (Relay tab bar)
-    private static final int RELAY_ID_CLOUD_BROWSER = 48; // the cloud browser hand-off (docs/relay/AGENT-CLOUD.md); the range end
+    private static final int RELAY_ID_CLOUD_BROWSER = 48; // the cloud browser hand-off (docs/relay/AGENT-CLOUD.md)
+    private static final int RELAY_ID_AGENT_PROGRESS = 49; // agents' progress posts (docs/relay-agent-progress.md); the range end
 
     /**
      * Relay: the settings list. Mattermost account (server), the local app settings that work
@@ -915,6 +916,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         // A7b: Mattermost's saved (flagged) posts. Recent Mentions is the Mentions tab (Relay tab bar), as on iOS.
         items.add(SettingCell.Factory.of(RELAY_ID_SAVED_POSTS, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.msg_saved, getString(R.string.RelaySavedPosts)));
         items.add(SettingCell.Factory.of(RELAY_ID_CLOUD_BROWSER, IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom, R.drawable.menu_website, "Cloud browser", org.telegram.relay.ui.RelayCloudBrowserActivity.statusLine(currentAccount))); // Relay: cloud hand-off
+        items.add(SettingCell.Factory.of(RELAY_ID_AGENT_PROGRESS, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.msg_list, org.telegram.relay.ui.RelayAgentProgressActivity.title())); // Relay: agent progress
         items.add(UItem.asShadow(null));
         items.add(SettingCell.Factory.of(2, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.settings_chat, getString(R.string.SettingsChat), getString(R.string.SettingsChatInfo)));
         items.add(SettingCell.Factory.of(5, IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom, R.drawable.settings_sounds, getString(R.string.SettingsNotifications), getString(R.string.SettingsNotificationsInfo)));
@@ -968,6 +970,9 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                 break;
             case RELAY_ID_CLOUD_BROWSER:
                 presentSettingFragment(new org.telegram.relay.ui.RelayCloudBrowserActivity());
+                break;
+            case RELAY_ID_AGENT_PROGRESS:
+                presentSettingFragment(new org.telegram.relay.ui.RelayAgentProgressActivity());
                 break;
             case RELAY_ID_PASSCODE:
                 presentSettingFragment(PasscodeActivity.determineOpenFragment());
@@ -1046,7 +1051,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
             }
             return;
         }
-        if (item.id >= RELAY_ID_SERVER && item.id <= RELAY_ID_CLOUD_BROWSER) {
+        if (item.id >= RELAY_ID_SERVER && item.id <= RELAY_ID_AGENT_PROGRESS) {
             onRelayClick(item.id, view);
             return;
         }

@@ -51,7 +51,14 @@ public final class TextEntity {
          * A heading ({@code #}…{@code ######}, setext), {@link #getLevel()} 1–6. Always paired with
          * {@link #BOLD} over the same range, so renderers without heading sizes show bold text.
          */
-        HEADING
+        HEADING,
+        /**
+         * A block quote collapsed to its first {@link #getLevel()} lines until tapped (Telegram's expandable quote):
+         * only Relay's own rendering of an agent's progress post produces it (docs/relay-agent-progress.md).
+         */
+        COLLAPSED_QUOTE,
+        /** Secondary text: a progress step's technical detail (drawn in italics). */
+        SECONDARY
     }
 
     /** {@code @channel}, {@code @here} and {@code @all}, as {@link #getName()} of a {@link Type#SPECIAL_MENTION}. */
@@ -128,6 +135,11 @@ public final class TextEntity {
         return new TextEntity(Type.CUSTOM_EMOJI, offset, length, null, null, null, null, lower(name), null, 0, false);
     }
 
+    /** A quote collapsed to {@code lines} lines (1–9) until tapped. */
+    public static TextEntity collapsedQuote(int offset, int length, int lines) {
+        return new TextEntity(Type.COLLAPSED_QUOTE, offset, length, null, null, null, null, null, null, Math.max(1, Math.min(9, lines)), false);
+    }
+
     public static TextEntity heading(int offset, int length, int level) {
         return new TextEntity(Type.HEADING, offset, length, null, null, null, null, null, null, Math.max(1, Math.min(6, level)), false);
     }
@@ -187,7 +199,7 @@ public final class TextEntity {
         return targetId;
     }
 
-    /** {@link Type#HEADING}: 1–6. */
+    /** {@link Type#HEADING}: 1–6; {@link Type#COLLAPSED_QUOTE}: the lines shown while collapsed. */
     public int getLevel() {
         return level;
     }
@@ -242,6 +254,7 @@ public final class TextEntity {
     int sortRank() {
         switch (type) {
             case BLOCKQUOTE: return 0;
+            case COLLAPSED_QUOTE: return 0;
             case HEADING: return 1;
             case PRE: return 2;
             case TEXT_URL: return 3;

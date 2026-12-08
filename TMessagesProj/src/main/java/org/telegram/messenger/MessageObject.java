@@ -9227,6 +9227,9 @@ public class MessageObject {
 
                 block.height = textLayout.getHeight();
                 block.collapsedHeight = (int) Math.min(paint.getTextSize() * 1.4f * 3, block.height);
+                if (block.quoteCollapse && relayOneLineQuote()) {
+                    block.collapsedHeight = Math.min(textLayout.getLineBottom(0), block.height); // Relay: agent progress
+                }
                 if (emojiOnlyCount != 0) {
                     switch (emojiOnlyCount) {
                         case 1:
@@ -9260,6 +9263,9 @@ public class MessageObject {
 
                     block.height = block.textLayout.getHeight();//Math.max(block.height, block.textLayout.getLineBottom(block.textLayout.getLineCount() - 1));
                     block.collapsedHeight = (int) Math.min(paint.getTextSize() * 1.4f * 3, block.height);
+                    if (block.quoteCollapse && relayOneLineQuote()) {
+                        block.collapsedHeight = Math.min(block.textLayout.getLineBottom(0), block.height); // Relay: agent progress
+                    }
                 } catch (Exception e) {
                     FileLog.e(e);
                     continue;
@@ -13956,5 +13962,24 @@ public class MessageObject {
             if (found) total++;
         }
         return total;
+    }
+
+    /**
+     * Relay: an agent's progress post (docs/relay-agent-progress.md) is one collapsed quote over the whole text; it
+     * collapses to its first line (the current step, or the summary) instead of Telegram's three. Relay's markdown never
+     * produces a collapsed quote, so the entity is the mark, and it survives the message being stored and reloaded.
+     */
+    public boolean relayOneLineQuote() {
+        if (!org.telegram.relay.RelayConfig.ENABLED || messageOwner == null || messageOwner.entities == null || messageOwner.message == null) {
+            return false;
+        }
+        for (int i = 0; i < messageOwner.entities.size(); i++) {
+            TLRPC.MessageEntity entity = messageOwner.entities.get(i);
+            if (entity instanceof TLRPC.TL_messageEntityBlockquote && ((TLRPC.TL_messageEntityBlockquote) entity).collapsed
+                    && entity.offset == 0 && entity.length >= messageOwner.message.length()) {
+                return true;
+            }
+        }
+        return false;
     }
 }

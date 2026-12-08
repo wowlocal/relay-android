@@ -365,8 +365,16 @@ public final class AgentTurns {
      * the bot's model talking: the caller leaves them out.
      */
     public List<Effect> botPosted(String channelId, String botUserId, String postId, String rootId, String message, long at) {
+        return botPosted(channelId, botUserId, postId, rootId, message, at, false);
+    }
+
+    /**
+     * {@code isProgress}: the post carries {@code props.relay_progress} (docs/relay-agent-progress.md): it is the
+     * progress post whatever its text says (its fallback text, "✓ 14 шагов · 2 мин", reads like an answer).
+     */
+    public List<Effect> botPosted(String channelId, String botUserId, String postId, String rootId, String message, long at, boolean isProgress) {
         List<Effect> effects = new ArrayList<>();
-        AgentProgressText.Kind kind = AgentProgressText.kind(message);
+        AgentProgressText.Kind kind = isProgress ? AgentProgressText.Kind.PROGRESS : AgentProgressText.kind(message);
         if (rootId != null && !rootId.isEmpty()) {
             // A reply under one of the person's roots: the bot answers in threads.
             List<String> roots = ownRoots.get(channelId);
@@ -404,8 +412,13 @@ public final class AgentTurns {
 
     /** An edit of a bot post: the progress post growing is the bot working. */
     public void botEdited(String channelId, String postId, String message, long at) {
+        botEdited(channelId, postId, message, at, false);
+    }
+
+    /** {@code isProgress} as in {@link #botPosted(String, String, String, String, String, long, boolean)}. */
+    public void botEdited(String channelId, String postId, String message, long at, boolean isProgress) {
         Turn turn = turns.get(channelId);
-        if (turn == null || !postId.equals(turn.progressPostId) || AgentProgressText.kind(message) != AgentProgressText.Kind.PROGRESS) {
+        if (turn == null || !postId.equals(turn.progressPostId) || (!isProgress && AgentProgressText.kind(message) != AgentProgressText.Kind.PROGRESS)) {
             return;
         }
         if (turn.lastAnswerAt != null && at - turn.lastAnswerAt < timing.answerSettle) {

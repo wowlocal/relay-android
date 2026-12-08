@@ -904,6 +904,11 @@ final class RelayLive implements WebSocketListener {
         Post before = path.history.cachedPost(post.id);
         path.history.rememberPost(post);
         agents.edited(channel, post); // thread follow: the progress post growing is the bot working
+        if (RelayConvert.progressHidden(post, account)) {
+            // An agent's finished progress post the person removes after the answer (Settings › Agent progress).
+            emitDeleted(channel, Collections.singletonList(post.id));
+            return;
+        }
         List<RelayHistory.Unit> units = mappedUnits(channel.id, post);
         if (units.isEmpty()) {
             return;
@@ -1376,6 +1381,12 @@ final class RelayLive implements WebSocketListener {
                     continue;
                 }
                 List<RelayHistory.Unit> mapped = mappedUnits(channel.id, post);
+                if (!mapped.isEmpty() && post.updateAt >= since && RelayConvert.progressHidden(post, account)) {
+                    // An agent's progress post that finished while we were away, which the person removes after the
+                    // answer (Settings › Agent progress): mapping it would drop it and leave the stored running line.
+                    deleted.add(post.id);
+                    continue;
+                }
                 if (!mapped.isEmpty()) {
                     // Changed since (edit, reactions, reply count); a post untouched since its creation is skipped.
                     if (post.updateAt >= since && post.updateAt > post.createAt) {

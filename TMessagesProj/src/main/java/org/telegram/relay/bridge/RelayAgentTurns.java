@@ -7,6 +7,7 @@ import com.google.gson.JsonParser;
 import org.telegram.relay.RelayConfig;
 import org.telegram.relay.account.RelayAccount;
 import org.telegram.relay.mattermost.PostsQuery;
+import org.telegram.relay.mattermost.agents.AgentProgressBlock;
 import org.telegram.relay.mattermost.agents.AgentTurns;
 import org.telegram.relay.mattermost.agents.AgentTurns.Effect;
 import org.telegram.relay.mattermost.agents.AgentTurns.Phase;
@@ -238,7 +239,9 @@ final class RelayAgentTurns {
         if (bot == null || !bot.equals(post.userId)) {
             return;
         }
-        List<Effect> effects = turns().botPosted(channel.id, post.userId, post.id, post.rootId, post.message, now());
+        // A progress post in plain words (docs/relay-agent-progress.md) is progress whatever its fallback text says.
+        boolean isProgress = post.props != null && AgentProgressBlock.parse(post.props.get(AgentProgressBlock.PROPS_KEY)) != null;
+        List<Effect> effects = turns().botPosted(channel.id, post.userId, post.id, post.rootId, post.message, now(), isProgress);
         apply(effects, channel);
         reconcile();
         ensureTicking();
@@ -248,7 +251,11 @@ final class RelayAgentTurns {
         if (turns == null || post == null || channel == null || account.session.userId.equals(post.userId) || agentBot(channel) == null) {
             return;
         }
-        turns.botEdited(channel.id, post.id, post.message, now());
+        AgentProgressBlock.Props progress = post.props != null ? AgentProgressBlock.parse(post.props.get(AgentProgressBlock.PROPS_KEY)) : null;
+        if (progress != null && progress.isFinished()) {
+            return; // a progress post's last edit (the turn ended: the summary) is not the bot working
+        }
+        turns.botEdited(channel.id, post.id, post.message, now(), progress != null);
         reconcile();
     }
 

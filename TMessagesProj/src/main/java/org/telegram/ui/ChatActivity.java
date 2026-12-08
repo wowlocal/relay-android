@@ -27635,6 +27635,11 @@ public class ChatActivity extends BaseFragment implements
                 old.richCheckboxEcho = false;
             }
             if (messageObject.type >= 0) {
+                if (org.telegram.relay.RelayConfig.ENABLED && messageObject.expandedQuotes == null && old.expandedQuotes != null) {
+                    // Relay: an edit keeps the quotes the person expanded (an agent's progress post is edited all the
+                    // time, docs/relay-agent-progress.md); Telegram's edits snapped them shut.
+                    messageObject.expandedQuotes = old.expandedQuotes;
+                }
                 if (old.replyMessageObject != null) {
                     messageObject.replyMessageObject = old.replyMessageObject;
                     if (messageObject.messageOwner.action instanceof TLRPC.TL_messageActionGameScore) {

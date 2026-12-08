@@ -122,6 +122,9 @@ final class RelayReadPath {
         ArrayList<TLRPC.Message> result = new ArrayList<>(units.size());
         for (RelayHistory.Unit unit : units) {
             Post post = unit.layout.post;
+            if (RelayConvert.progressHidden(post, account)) {
+                continue; // an agent's finished progress post the person removes (Settings › Agent progress)
+            }
             Integer rootId = post.isReply() ? roots.get(post.rootId) : null;
             Integer replies = replyCounts.get(post.id);
             List<String> latest = unit.part == 0 ? repliersByRoot.get(post.id) : null;
