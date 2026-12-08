@@ -163,11 +163,16 @@ def tapped_call(app_id, expr, wait_s=40):
 
 
 def open_app(app_id):
+    """The app's page with the bridge answering. The debug `open` answers no screen when it takes the app's card up to
+    full screen, so success is the bridge answering in that app's page."""
     apps("tab", wait=20)
+    out = {}
     for _ in range(5):
         out = apps("open", wait=40, app=app_id)
-        if out.get("ok"):
-            return out
+        for _ in range(6):
+            if app_js(app_id, "return typeof relay.background", 10) == "object":
+                return {"ok": True}
+            time.sleep(1.0)
         apps("pull", wait=30)
         time.sleep(3)
     return out
@@ -213,9 +218,18 @@ def notification_text():
 
 
 def tap_notification_action(label):
-    d.shell("cmd statusbar expand-notifications", check=False)
-    time.sleep(1.5)
-    node = d.wait_for(text=label, timeout=8) or d.wait_for(desc=label, timeout=3)
+    """Taps `label` (text or content description) in the notification shade or, on Android 13+, the media player
+    in Quick Settings (where the session's custom actions are)."""
+    node = None
+    for how in ("expand-notifications", "expand-settings"):
+        d.shell("cmd statusbar " + how, check=False)
+        time.sleep(2.0)
+        nodes = d.dump()
+        node = d.find(text=label, nodes=nodes) or d.find(desc=label, nodes=nodes)
+        if node:
+            break
+        d.screenshot(os.path.join(SHOTS, "shade-%s.png" % how))
+        print("  (no %r in %s: %s)" % (label, how, sorted({n.desc for n in nodes if n.desc} | {n.text for n in nodes if n.text})[:60]))
     if node:
         d.tap_node(node)
     time.sleep(1.0)
@@ -312,7 +326,6 @@ def main():
     v = call(app_id, "relay.background.open('third', %s)" % json.dumps(SITE + "/audio"))
     check("5a. a third tab of one app: limit", not v.get("ok") and v.get("code") == "limit", v)
     open_app(other)
-    time.sleep(2)
     v = call(other, "relay.background.open('player', %s, {capabilities: ['audio']})" % json.dumps(SITE + "/audio"))
     check("5b. audio without relay.json background: not_declared", not v.get("ok") and v.get("code") == "not_declared", v)
     apps("close", app=other)
@@ -333,7 +346,8 @@ def main():
     check("6c. close() closes the rest", v.get("ok"), v)
     apps("close", app=app_id)
     d.screenshot(os.path.join(SHOTS, "03-after-stop.png"))
-    crashes = d.crashes()
+    # Relay's own process only (uiautomator's dump process can die on its own; it is not the app).
+    crashes = [line for line in d.crashes() if "UiAutomation" not in line]
     check("no crash", not crashes, crashes)
 
     server.shutdown()
