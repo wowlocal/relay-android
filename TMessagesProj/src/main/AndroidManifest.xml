@@ -432,6 +432,17 @@
                 android:value="An assistant the user allowed is operating a web page in the app on the user's behalf while the user does something else; an ongoing notification shows it and stops it." />
         </service>
 
+        <!-- Bot apps' background tabs (docs relay-background-tabs.md §3): runs only while an app's audio or keepalive tab
+             lives; mediaPlayback for audio (MediaStyle notification), specialUse for keepalive. Stop is always there. -->
+        <service
+            android:name="org.telegram.relay.agent.RelayBackgroundTabsService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="A bot app the user opened keeps a web page open (a signed-in session the user started) while the user is in another app; an ongoing notification shows it and stops it." />
+        </service>
+
         <!-- Relay A7c: keeps the Mattermost WebSocket alive in the background (Settings > Notifications). -->
         <service
             android:name="org.telegram.relay.bridge.RelayKeepAlive"

@@ -9,6 +9,7 @@
 //   relay.info() -> {app, version, name, bot, data_etag, data_updated_at}     relay.age(ms) -> "5 min ago"
 //   relay.fetch(input, init) -> Response, relay.browse(url, fn, opts), relay.browse.close(key), relay.log(...args)
 //   (a line in the app's activity log, read by its bot with app_log; relay.log.warn / .error / .debug set the level),
+//   relay.background.{open, eval, media, status, close, on} (app-owned background tabs, docs relay-background-tabs.md),
 //   relay.agent.{tools, call, ask, tell, status} (docs/relay-agent-browser.md "Native helpers", "relay.agent";
 //   docs/relay/AGENT-BROWSER.md §13), relay.event(type, props), relay.state.{get, set, all, onChange},
 //   relay.widget.{relevance, onRelevance, snooze, dismiss, done} (relevance design §3.6).
@@ -240,6 +241,62 @@
     return opts.detail ? out : out.value;
   };
   relay.browse.close = async (key) => strip(await request('browse.close', {keep: key == null ? null : String(key)}));
+  // relay.background (docs relay-background-tabs.md; iOS RelayAppPage.bridgeScript): a hidden tab the app owns, by name,
+  // that outlives its screens, with declared capabilities (relay.json "background": ["audio", "keepalive"]).
+  const backgroundRequest = async (op, payload, signal) => {
+    const out = strip(await request('background.' + op, {request: payload}, null, signal));
+    if (!out.ok) {
+      const e = helperError(Error, 'relay.background.' + op, out);
+      e.name = 'RelayBackgroundError';
+      if (out.tab !== undefined) e.tab = out.tab;
+      throw e;
+    }
+    return out;
+  };
+  const tabName = (name) => String(name == null ? '' : name);
+  relay.background = {
+    // → the whole answer, as iOS: {ok, created, url, title, status, ms, tab, value?}.
+    open: async (name, url, opts) => {
+      opts = opts || {};
+      const ua = navigator.userActivation;
+      const desc = {name: tabName(name), url: url == null ? null : String(url instanceof URL ? url.href : url), args: opts.args || [],
+        world: opts.world === 'isolated' ? 'isolated' : 'page', timeout: opts.timeout, interactive: opts.interactive !== false,
+        reload: !!opts.reload, show: !!opts.show, personTimeout: opts.personTimeout, tapped: ua ? !!(ua.isActive || ua.hasBeenActive) : true};
+      // Absent: none asked for (a reattach keeps the open tab's: capabilities only grow).
+      desc.capabilities = Array.isArray(opts.capabilities) ? opts.capabilities.map(String) : (opts.capabilities == null ? [] : opts.capabilities);
+      if (opts.fn != null) desc.fn = fnSource(opts.fn, 'fn');
+      if (opts.label != null) desc.label = String(opts.label);
+      if (opts.session != null) desc.session = opts.session;
+      if (opts.waitFor != null) desc.waitFor = typeof opts.waitFor === 'string' ? {selector: opts.waitFor} : {fn: fnSource(opts.waitFor, 'waitFor')};
+      return backgroundRequest('open', desc, opts.signal);
+    },
+    // → fn's value ({detail: true}: the whole answer).
+    eval: async (name, fn, opts) => {
+      opts = opts || {};
+      const out = await backgroundRequest('eval', {name: tabName(name), fn: fnSource(fn, 'fn'), args: opts.args || [],
+        world: opts.world === 'isolated' ? 'isolated' : 'page', timeout: opts.timeout}, opts.signal);
+      return opts.detail ? out : out.value;
+    },
+    // → the tab's Status.
+    media: async (name, action, value) => {
+      const p = {name: tabName(name), action: String(action)};
+      if (value !== undefined && value !== null) p.value = Number(value);
+      return (await backgroundRequest('media', p)).tab;
+    },
+    status: async (name) => {
+      const out = await backgroundRequest('status', name == null ? {} : {name: tabName(name)});
+      return name == null ? (out.tabs || []) : (out.tab || null);
+    },
+    close: async (name) => {
+      const out = await backgroundRequest('close', name == null ? {} : {name: tabName(name)});
+      return {ok: true, closed: out.closed || 0};
+    },
+    on: (fn) => {
+      const h = (e) => { try { fn(e.detail); } catch (err) { console.error(err); } };
+      window.addEventListener('relay:background', h);
+      return () => window.removeEventListener('relay:background', h);
+    }
+  };
   // relay.log(...args): one line in the app's activity log on this device (its bot reads it with app_log): strings as
   // they are, anything else as JSON, joined with spaces, at most 500 characters. Never throws.
   const logLine = (level, args) => request('log', {level: level, text: args.map((v) => {

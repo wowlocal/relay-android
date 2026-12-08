@@ -179,6 +179,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         }, RelayPersonPage.forAccount(owner), clock, String.valueOf(owner.account));
         // app_log: every app's helper outcomes and relay.log lines, in its own folder (relay-apps/<account>/<app>/native-log.json).
         this.appNative.helpers.setActivityLog(new org.relaychat.agent.helpers.ActivityLog(cache.files, cache.dir));
+        RelayBackgroundTabs.install(clock); // relay.background: the process's pool of app-owned tabs (once)
         this.widgets = new org.relaychat.agent.android.apps.WidgetHost(new org.relaychat.agent.android.apps.WidgetHost.Environment() {
             @Override
             public android.content.Context context() {
@@ -326,6 +327,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     }
 
     void stop() {
+        RelayBackgroundTabs.accountStopped(account); // sign-out (or the session replaced): the account's background tabs go
         lane.shutdownNow();
         appNative.stop();
         RelayMain.post(new Runnable() {
@@ -429,6 +431,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     public void headChanged(final String app) {
         AppSummary summary = sync.app(app);
         if (summary != null) relevance.onHead(app, summary.headVersion()); // the head's relevance.lock.json
+        RelayBackgroundTabs.headChanged(account, app); // a head that drops a capability ends the tabs using it
         RelayMain.post(new Runnable() {
             @Override
             public void run() {
@@ -530,6 +533,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
             }
         }, null, 3_000);
         recents.forgetApp(app); // nav: a deleted app leaves the launcher
+        RelayBackgroundTabs.appRemoved(account, app); // both deletion paths: its background tabs go
         relevance.onRemoved(app);
         JsonObject r = resetHidden(app);
         sync.noteFromHost("storage of removed " + app + ": " + (r != null ? r.toString() : "reset page did not answer"));
@@ -1247,6 +1251,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         o.addProperty("cacheDir", "files/" + cache.dir);
         o.addProperty("elapsedMs", SystemClock.elapsedRealtime());
         o.add("relevance", relevance.debugState());
+        o.add("background", RelayBackgroundTabs.debugState());
         return o;
     }
 

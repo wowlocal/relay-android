@@ -790,6 +790,30 @@ public final class NativeHelpers {
         return Math.max(500, deadline[0] - clock.elapsedMs());
     }
 
+    // MARK: Background tabs
+
+    /**
+     * {@link BackgroundTabs}: relay.browse's flow (load, settle, waitFor, blockers, the person's turn, fn) on a page the
+     * caller owns, outside this pool (never counted, kept or closed here). {@code broken[0]}: the page is unusable after.
+     */
+    Answer browseOn(HiddenPage page, String appId, BrowseRequest req, AgentCalls.Cancel cancel, boolean[] broken) {
+        long started = clock.elapsedMs();
+        Slot slot = new Slot(appId, req.keep, req.session, page, started);
+        slot.busy = true;
+        Trace trace = new Trace();
+        Answer answer;
+        try {
+            answer = browse(slot, appId, req, started, cancel, trace);
+        } catch (RuntimeException e) {
+            slot.broken = true;
+            JsonObject o = new JsonObject();
+            decorate(o, page, req.url, req.session, trace, started, false);
+            answer = failure("page_crashed", "the background tab failed: " + e, o);
+        }
+        if (broken != null && broken.length > 0) broken[0] = slot.broken || page.isCrashed();
+        return answer;
+    }
+
     // MARK: Kept pages
 
     /** {@code relay.browse.close(key)}: the app's idle kept pages ({@code key} null: all); how many. */

@@ -216,6 +216,12 @@ public final class RelayAgentHooks {
             Log.e(TAG, "presence on destroy", t);
         }
         try {
+            // Background tabs outlive the activity: their pages leave it (kept) for the next one.
+            RelayBackgroundTabs.activityDestroyed();
+        } catch (Throwable t) {
+            Log.e(TAG, "background tabs on destroy", t);
+        }
+        try {
             // Every staged and watched agent page closes with the activity (AGENT-OFFSCREEN §3.5).
             RelayAgentStage.activityDestroyed();
         } catch (Throwable t) {
@@ -356,6 +362,7 @@ public final class RelayAgentHooks {
     public static void onTrimMemory(int level) {
         try {
             if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) RelayAgentCoordinator.onTrimMemory();
+            RelayBackgroundTabs.trimMemory(level); // idle background tabs that do not play (never a playing one)
             // Parallel tasks' memory rule: RUNNING_LOW / RUNNING_CRITICAL (in front, memory is short) and MODERATE /
             // COMPLETE evict every evictable task page and lower the cap for 10 minutes. UI_HIDDEN (20) and BACKGROUND
             // (40) are not memory warnings: every trip to the background sends UI_HIDDEN.
@@ -382,6 +389,12 @@ public final class RelayAgentHooks {
             Log.e(TAG, "presence on resume", t);
         }
         RelayAgentWatch.resumed();
+        try {
+            // Background tabs: their pages on this activity's root, the capsule while any lives.
+            RelayBackgroundTabs.resumed();
+        } catch (Throwable t) {
+            Log.e(TAG, "background tabs on resume", t);
+        }
     }
 
     /**
