@@ -121,6 +121,8 @@ public final class BackgroundTabPages {
                 return host.activityLog(owner);
             }
         }, c);
+        // A coalesced relayTab.post goes out when its window ends, in order with the page's other reports.
+        tabs.setScheduler((ms, r) -> MAIN.postDelayed(() -> REPORTS.execute(r), ms));
         tabs.setListener(new BackgroundTabs.Listener() {
             @Override
             public void event(String owner, String appId, JsonObject detail) {
@@ -461,16 +463,43 @@ public final class BackgroundTabPages {
             sink = s;
         }
 
+        /** The page's answer ({@code handler}, {@code element}, {@code none}), waited ≤ 2 s off main; null: none. */
         @Override
-        public void mediaAction(final String action, final Double value) {
-            final String js = "try { window.__relayMediaAction && window.__relayMediaAction(" + Util.toJson(new com.google.gson.JsonPrimitive(action))
-                    + ", " + (value != null ? String.valueOf(value) : "null") + ") } catch (e) {}; 0";
-            MAIN.post(new Runnable() {
+        public String mediaAction(final String action, final Double value) {
+            final String js = "(function () { try { return window.__relayMediaAction ? String(window.__relayMediaAction("
+                    + Util.toJson(new com.google.gson.JsonPrimitive(action)) + ", " + (value != null ? String.valueOf(value) : "null")
+                    + ")) : 'none'; } catch (e) { return 'none'; } })()";
+            final String[] out = {null};
+            final CountDownLatch done = new CountDownLatch(1);
+            final boolean onMain = Looper.myLooper() == Looper.getMainLooper();
+            Runnable r = new Runnable() {
                 @Override
                 public void run() {
-                    if (!inner.isCrashed()) inner.webView().evaluateJavascript(js, null);
+                    if (inner.isCrashed()) {
+                        done.countDown();
+                        return;
+                    }
+                    inner.webView().evaluateJavascript(js, new android.webkit.ValueCallback<String>() {
+                        @Override
+                        public void onReceiveValue(String v) {
+                            if (v != null && v.length() >= 2 && v.startsWith("\"")) out[0] = v.substring(1, v.length() - 1);
+                            done.countDown();
+                        }
+                    });
                 }
-            });
+            };
+            if (onMain) {
+                // Never block the main thread: the action is sent; its answer is not waited for.
+                r.run();
+                return "sent";
+            }
+            MAIN.post(r);
+            try {
+                done.await(2, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return out[0];
         }
 
         @Override

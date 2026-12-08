@@ -91,8 +91,11 @@ public final class BackgroundTabs {
         /** Where the page reports (set once, right after it is made). */
         void bind(Sink sink);
 
-        /** {@code __relayMediaAction(action, value)} in the page: its Media Session handler, else the playing element. */
-        void mediaAction(String action, Double value);
+        /**
+         * {@code __relayMediaAction(action, value)} in the page: its Media Session handler, else the playing element.
+         * Blocks briefly for the page's answer ({@code handler}, {@code element}, {@code none}); null: it did not answer.
+         */
+        String mediaAction(String action, Double value);
     }
 
     /** What a tab's page reports. Any thread. */
@@ -123,6 +126,11 @@ public final class BackgroundTabs {
 
         /** The owner's (account's) activity log, or null. */
         ActivityLog activityLog(String owner);
+    }
+
+    /** Runs work later (a coalesced {@code relayTab.post} at the end of its 1 s window). */
+    public interface Scheduler {
+        void after(long ms, Runnable r);
     }
 
     /** Who shows the tabs: the app's surfaces (events), the indicator and the service ({@link #changed}). */
@@ -174,6 +182,38 @@ public final class BackgroundTabs {
         }
     }
 
+    /** A page's reports reach its tab only while it is the tab's page (a replaced page's last words are dropped). */
+    final class PageSink implements Sink {
+        final Tab tab;
+        final TabPage page;
+
+        PageSink(Tab tab, TabPage page) {
+            this.tab = tab;
+            this.page = page;
+        }
+
+        private boolean current() {
+            synchronized (BackgroundTabs.this) {
+                return tab.page == null || tab.page == page;
+            }
+        }
+
+        @Override
+        public void media(JsonObject state) {
+            if (current()) onMedia(tab, state);
+        }
+
+        @Override
+        public void message(String json) {
+            if (current()) onMessage(tab, json);
+        }
+
+        @Override
+        public void gone() {
+            if (current()) onGone(tab);
+        }
+    }
+
     final class Tab implements Sink {
         final String owner;
         final String app;
@@ -197,6 +237,9 @@ public final class BackgroundTabs {
         long postWindow;
         int posts;
         int dropped;
+        /** The newest post over the rate, delivered when its window ends (a burst ends on its last value). */
+        JsonElement pendingPost;
+        boolean flushScheduled;
 
         Tab(String owner, String app, String name, String session, List<String> caps) {
             this.owner = owner;
@@ -252,6 +295,7 @@ public final class BackgroundTabs {
     private final Environment env;
     private final Clock clock;
     private volatile Listener listener;
+    private volatile Scheduler scheduler;
     private final List<Tab> tabs = new ArrayList<Tab>();
 
     public BackgroundTabs(Factory factory, Environment env, Clock clock) {
@@ -262,6 +306,10 @@ public final class BackgroundTabs {
 
     public void setListener(Listener listener) {
         this.listener = listener;
+    }
+
+    public void setScheduler(Scheduler scheduler) {
+        this.scheduler = scheduler;
     }
 
     // MARK: Calls
@@ -295,8 +343,15 @@ public final class BackgroundTabs {
         }
         BrowseRequest req = null;
         boolean fnGiven = false;
+        JsonObject b = null;
         if (refused == null) {
-            JsonObject b = d.deepCopy();
+            Tab existing = live(owner, appId, name);
+            if (existing != null && !existing.busy && !enforce(existing)) {
+                refused = failure("not_declared", "the app's relay.json no longer declares audio, which the tab \"" + name + "\" uses; it was closed", null);
+            }
+        }
+        if (refused == null) {
+            b = d.deepCopy();
             fnGiven = Util.str(d, "fn") != null && !Util.str(d, "fn").trim().isEmpty();
             if (!fnGiven) b.addProperty("fn", NO_FN);
             b.addProperty("keep", name);
@@ -323,6 +378,7 @@ public final class BackgroundTabs {
         boolean created = false;
         boolean needPage = false;
         TabPage oldPage = null;
+        String fallbackUrl = null;
         while (true) {
             NativeHelpers.Answer stop = null;
             boolean acquired = false;
@@ -332,10 +388,20 @@ public final class BackgroundTabs {
                     // Capabilities only grow on a reattach (iOS: formUnion); adding audio replaces the silent page.
                     boolean audio = tab.audio() || (caps != null && caps.contains(AUDIO));
                     boolean replace = audio != tab.audio() || !tab.session.equals(req.session) || tab.page == null;
+                    // A fresh page: tap and url are checked before the working page is touched; without a url it
+                    // loads the old page's address.
+                    String again = null;
+                    if (replace && req.url == null) {
+                        again = tab.page != null && tab.page.loadedUrl() != null ? tab.page.loadedUrl() : tab.url;
+                        if (again != null && again.isEmpty()) again = null;
+                    }
                     if (replace && audio && !tab.audio() && !tapped) {
                         stop = failure("needs_tap", "relay.background.open makes an audio tab only after the person tapped in this page "
                                 + "(navigator.userActivation); reattaching to an open one needs no tap", null);
+                    } else if (replace && req.url == null && again == null) {
+                        stop = failure("bad_args", "the background tab \"" + name + "\" needs a new page and has no address: pass a url", null);
                     } else {
+                        fallbackUrl = again;
                         tab.busy = true;
                         acquired = true;
                         if (caps != null) tab.caps = union(tab.caps, caps);
@@ -386,16 +452,10 @@ public final class BackgroundTabs {
             }
             sleep(100);
         }
-        if (oldPage != null) closePage(oldPage, true);
-        if (!created && !capabilitiesHold(tab)) {
-            // A reattach to a tab whose capability the head no longer declares: it goes.
-            synchronized (this) {
-                tab.busy = false;
-            }
-            close(tab, REASON_CAPABILITY, ORIGIN_RELAY);
-            NativeHelpers.Answer a = failure("not_declared", "the app's relay.json no longer declares what the tab \"" + name + "\" uses; it was closed", null);
-            log(owner, appId, origin, "open", name, a, tab);
-            return a;
+        if (fallbackUrl != null) {
+            b.addProperty("url", fallbackUrl);
+            BrowseRequest.Parsed again = BrowseRequest.parse(b);
+            if (again.request != null) req = again.request;
         }
         if (needPage) {
             NativeHelpers.Answer failed = null;
@@ -407,7 +467,7 @@ public final class BackgroundTabs {
                 if (page == null) {
                     failed = failure("load_failed", "Relay has no window for a background tab (it is not running in front)", null);
                 } else {
-                    page.bind(tab);
+                    page.bind(new PageSink(tab, page));
                     synchronized (this) {
                         if (tab.closed) {
                             failed = failure("no_tab", "the background tab \"" + name + "\" was closed while it opened", null);
@@ -418,6 +478,8 @@ public final class BackgroundTabs {
                     if (failed != null) closePage(page, false);
                 }
             }
+            // The working page goes only once its replacement is there (or the tab goes).
+            if (oldPage != null) closePage(oldPage, true);
             if (failed != null) {
                 if (created || !tab.announced) {
                     drop(tab);
@@ -470,8 +532,9 @@ public final class BackgroundTabs {
             log(owner, appId, origin, "open", name, a, tab);
             return a;
         }
-        if (created && ("load_failed".equals(code) || "invalid_url".equals(code) || "session_unsupported".equals(code))) {
-            // Never opened: it goes without a word to the surfaces.
+        if (created && code != null && !"needs_person".equals(code)) {
+            // A first open that failed (other than needing the person, who can sign in from the list): it goes
+            // without a word to the surfaces.
             drop(tab);
             log(owner, appId, origin, "open", name, flow, tab);
             return flow;
@@ -513,9 +576,8 @@ public final class BackgroundTabs {
             tab = live(owner, appId, name);
             if (tab == null) refused = failure("no_tab", "no background tab \"" + name + "\" is open", null);
         }
-        if (refused == null && !capabilitiesHold(tab)) {
-            close(tab, REASON_CAPABILITY, ORIGIN_RELAY);
-            refused = failure("not_declared", "the app's relay.json no longer declares what the tab \"" + name + "\" uses; it was closed", null);
+        if (refused == null && !enforce(tab)) {
+            refused = failure("not_declared", "the app's relay.json no longer declares audio, which the tab \"" + name + "\" uses; it was closed", null);
         }
         if (refused != null) {
             log(owner, appId, origin, "eval", name, refused, tab);
@@ -602,9 +664,8 @@ public final class BackgroundTabs {
             tab = live(owner, appId, name);
             if (tab == null) refused = failure("no_tab", "no background tab \"" + name + "\" is open", null);
         }
-        if (refused == null && !capabilitiesHold(tab)) {
-            close(tab, REASON_CAPABILITY, ORIGIN_RELAY);
-            refused = failure("not_declared", "the app's relay.json no longer declares what the tab \"" + name + "\" uses; it was closed", null);
+        if (refused == null && !enforce(tab)) {
+            refused = failure("not_declared", "the app's relay.json no longer declares audio, which the tab \"" + name + "\" uses; it was closed", null);
         }
         if (refused == null && !tab.audio()) {
             refused = failure("not_declared", "the background tab \"" + name + "\" was not opened with capabilities: ['audio']", null);
@@ -625,16 +686,17 @@ public final class BackgroundTabs {
             }
         }
         for (Tab t : pause) pauseFor(t, tab);
-        if (page != null) page.mediaAction(resolved, value);
+        String via = page != null ? page.mediaAction(resolved, value) : null;
         JsonObject head = new JsonObject();
-        head.addProperty("ok", page != null);
-        if (page == null) {
-            head.addProperty("error", "no_tab");
-            head.addProperty("message", "the background tab \"" + name + "\" has no page yet (it is opening)");
+        head.addProperty("ok", via != null);
+        if (via == null) {
+            head.addProperty("error", "no_answer");
+            head.addProperty("message", page == null ? "the background tab \"" + name + "\" has no page yet (it is opening)"
+                    : "the background tab \"" + name + "\" did not answer the media action");
         }
         head.add("tab", status(tab));
         NativeHelpers.Answer answer = new NativeHelpers.Answer(head, null, null);
-        log(owner, appId, origin, "media", name, answer, tab, resolved);
+        log(owner, appId, origin, "media", name, answer, tab, resolved + (via != null ? " via " + via : ""));
         return answer;
     }
 
@@ -650,10 +712,7 @@ public final class BackgroundTabs {
             return new NativeHelpers.Answer(head, null, null);
         }
         Tab tab = live(owner, appId, name);
-        if (tab != null && !capabilitiesHold(tab)) {
-            close(tab, REASON_CAPABILITY, ORIGIN_RELAY);
-            tab = null;
-        }
+        if (tab != null && !enforce(tab)) tab = null;
         if (tab != null) {
             TabPage page = tab.page;
             if (page != null && !tab.busy && !page.isCrashed()) {
@@ -664,10 +723,9 @@ public final class BackgroundTabs {
                     if (title != null) tab.title = title;
                 }
             }
-            if (!NativeHelpers.ORIGIN_SNAPSHOT.equals(origin)) {
-                synchronized (this) {
-                    tab.touch();
-                }
+            // Every named status call counts as use (a live card reading a kept-warm tab keeps it).
+            synchronized (this) {
+                tab.touch();
             }
         }
         head.add("tab", tab != null ? status(tab) : com.google.gson.JsonNull.INSTANCE);
@@ -740,7 +798,7 @@ public final class BackgroundTabs {
     /** A new head: tabs using a capability it no longer declares go ({@code capability}). */
     public int headChanged(String owner, String appId) {
         int n = 0;
-        for (Tab t : ofApp(owner, appId)) if (!capabilitiesHold(t) && close(t, REASON_CAPABILITY, ORIGIN_RELAY)) n++;
+        for (Tab t : ofApp(owner, appId)) if (!enforce(t)) n++;
         return n;
     }
 
@@ -778,12 +836,13 @@ public final class BackgroundTabs {
         long now = clock.elapsedMs();
         int n = 0;
         for (Tab t : snapshot()) {
+            if (t.pendingPost != null && scheduler == null) flushPost(t);
             if (t.busy) continue;
             TabPage page = t.page;
             if (page != null && page.isCrashed()) {
                 if (close(t, REASON_CRASHED, ORIGIN_RELAY)) n++;
-            } else if (!capabilitiesHold(t)) {
-                if (close(t, REASON_CAPABILITY, ORIGIN_RELAY)) n++;
+            } else if (!enforce(t)) {
+                n++;
             } else if (idle(t, now)) {
                 if (close(t, REASON_IDLE, ORIGIN_RELAY)) n++;
             }
@@ -894,17 +953,18 @@ public final class BackgroundTabs {
         if (mediaChanged || stateChanged) changed();
     }
 
+    /**
+     * One {@code relayTab.post}: at most 64 KB of UTF-8 JSON; at most {@link #MAX_POSTS_PER_SECOND} in a 1 s window,
+     * the newest one over the rate kept and delivered when the window ends. Each delivered post counts as use.
+     */
     void onMessage(Tab tab, String json) {
         if (json == null) return;
         JsonElement data;
+        boolean schedule = false;
+        long wait = 0;
         synchronized (this) {
             if (tab.closed) return;
-            long now = clock.elapsedMs();
-            if (now - tab.postWindow >= 1000) {
-                tab.postWindow = now;
-                tab.posts = 0;
-            }
-            if (tab.posts >= MAX_POSTS_PER_SECOND || json.getBytes(StandardCharsets.UTF_8).length > MAX_MESSAGE_BYTES) {
+            if (json.getBytes(StandardCharsets.UTF_8).length > MAX_MESSAGE_BYTES) {
                 tab.dropped++;
                 return;
             }
@@ -914,9 +974,75 @@ public final class BackgroundTabs {
                 tab.dropped++;
                 return;
             }
-            tab.posts++;
-            tab.lastMessage = data;
-            if (!tab.announced) return;
+            long now = clock.elapsedMs();
+            if (now - tab.postWindow >= 1000) {
+                tab.postWindow = now;
+                tab.posts = 0;
+            }
+            if (tab.posts >= MAX_POSTS_PER_SECOND) {
+                if (tab.pendingPost != null) tab.dropped++;
+                tab.pendingPost = data;
+                if (!tab.flushScheduled) {
+                    tab.flushScheduled = true;
+                    schedule = true;
+                    wait = Math.max(1, tab.postWindow + 1000 - now);
+                }
+                data = null;
+            } else {
+                // A newer post within the rate supersedes one still waiting.
+                if (tab.pendingPost != null) {
+                    tab.pendingPost = null;
+                    tab.dropped++;
+                }
+                deliverLocked(tab, data);
+                if (!tab.announced) data = null;
+            }
+        }
+        if (schedule) scheduleFlush(tab, wait);
+        if (data != null) emit(tab, KIND_MESSAGE, null, data);
+    }
+
+    private void deliverLocked(Tab tab, JsonElement data) {
+        tab.posts++;
+        tab.lastMessage = data;
+        tab.touch();
+    }
+
+    private void scheduleFlush(final Tab tab, long ms) {
+        Scheduler s = scheduler;
+        if (s == null) return; // delivered at the next post or look instead
+        s.after(ms, new Runnable() {
+            @Override
+            public void run() {
+                flushPost(tab);
+            }
+        });
+    }
+
+    /** The window ended: the kept post goes out (the next window's first). */
+    void flushPost(Tab tab) {
+        JsonElement data;
+        long wait = 0;
+        synchronized (this) {
+            tab.flushScheduled = false;
+            if (tab.closed || tab.pendingPost == null) return;
+            long now = clock.elapsedMs();
+            if (now - tab.postWindow < 1000) {
+                tab.flushScheduled = true;
+                wait = tab.postWindow + 1000 - now;
+                data = null;
+            } else {
+                tab.postWindow = now;
+                tab.posts = 0;
+                data = tab.pendingPost;
+                tab.pendingPost = null;
+                deliverLocked(tab, data);
+                if (!tab.announced) return;
+            }
+        }
+        if (data == null) {
+            scheduleFlush(tab, Math.max(1, wait));
+            return;
         }
         emit(tab, KIND_MESSAGE, null, data);
     }
@@ -1088,15 +1214,41 @@ public final class BackgroundTabs {
         return d != null ? d : Collections.<String>emptyList();
     }
 
-    /** Every capability the tab uses is still in the head's relay.json. */
-    boolean capabilitiesHold(Tab t) {
+    /**
+     * The head's relay.json against what the tab uses: without {@code audio} the tab goes ({@code capability}); without
+     * only {@code keepalive} it stays, falling back to the idle rule ({@code state} event). False when it was closed.
+     */
+    boolean enforce(Tab t) {
         List<String> caps;
         synchronized (this) {
+            if (t.closed) return false;
             caps = new ArrayList<String>(t.caps);
         }
         if (caps.isEmpty()) return true;
         List<String> declared = declared(t.owner, t.app);
-        for (String c : caps) if (!declared.contains(c)) return false;
+        if (caps.contains(AUDIO) && !declared.contains(AUDIO)) {
+            close(t, REASON_CAPABILITY, ORIGIN_RELAY);
+            return false;
+        }
+        if (caps.contains(KEEPALIVE) && !declared.contains(KEEPALIVE)) {
+            boolean announced;
+            synchronized (this) {
+                if (t.closed) return false;
+                List<String> kept = new ArrayList<String>(t.caps);
+                kept.remove(KEEPALIVE);
+                t.caps = kept;
+                announced = t.announced;
+            }
+            ActivityLog log = env.activityLog(t.owner);
+            if (log != null) {
+                ActivityLog.Entry e = new ActivityLog.Entry(clock.wallMs(), "background", ORIGIN_RELAY, REASON_CAPABILITY).url(t.url)
+                        .message("the app's new version no longer declares keepalive: the tab follows the idle rule");
+                e.text = text("keepalive", t.name);
+                log.append(t.app, e);
+            }
+            if (announced) emit(t, KIND_STATE, null, null);
+            changed();
+        }
         return true;
     }
 

@@ -3,7 +3,8 @@
 // takes posts from the top frame only).
 //
 //   relayTab.post(data)   (top frame) a JSON value for the app's open surfaces (`relay:background` {kind: 'message'})
-//                          and the tab's `last_message`: at most 64 KB of JSON, 4 a second (false when over the rate).
+//                          and the tab's `last_message`: at most 64 KB of UTF-8 JSON; over 4 a second Relay keeps the
+//                          newest and delivers it when the second ends (a burst ends on its last value).
 //                          Android has no isolated world: the site's own scripts can see relayTab too.
 //
 // In an audio tab (__RELAY_AUDIO__ true), the media observer: navigator.mediaSession's metadata, action handlers and
@@ -17,23 +18,33 @@
   const AUDIO = __RELAY_AUDIO__;
   const send = (m) => { try { const c = window.__relayTab; if (c) c.postMessage(JSON.stringify(m)); } catch (e) {} };
 
-  let windowStart = 0, posts = 0;
   const post = (data) => {
     let s;
     try { s = JSON.stringify(data === undefined ? null : data); } catch (e) { throw new TypeError('relayTab.post: data must be JSON (' + (e && e.message || e) + ')'); }
     if (s === undefined) s = 'null';
     if (new TextEncoder().encode(s).length > 65536) throw new RangeError('relayTab.post: at most 64 KB of JSON');
-    const now = Date.now();
-    if (now - windowStart >= 1000) { windowStart = now; posts = 0; }
-    if (posts >= 4) return false;
-    posts++;
+    // The rate is native's (it keeps the newest post over 4 a second and sends it when the second ends).
     send({type: 'post', data: s});
     return true;
   };
   if (window.top === window) {
     try { Object.defineProperty(window, 'relayTab', {value: Object.freeze({post: post}), enumerable: false}); } catch (e) {}
   }
-  if (!AUDIO) return;
+  if (!AUDIO) {
+    // A tab without `audio` never makes sound (iOS: the same refusal). Media elements already need a gesture here
+    // (setMediaPlaybackRequiresUserGesture), and Android's evaluateJavascript is never one; Web Audio and speech do
+    // not ask for one, so they are refused at document start, every frame.
+    const refuse = function () { throw new DOMException('This background tab has no audio (relay.json "background": ["audio"])', 'NotAllowedError'); };
+    for (const k of ['AudioContext', 'webkitAudioContext']) {
+      if (window[k]) { try { Object.defineProperty(window, k, {value: refuse, configurable: false, writable: false}); } catch (e) {} }
+    }
+    try {
+      if (window.speechSynthesis) {
+        Object.defineProperty(window.speechSynthesis, 'speak', {value: function () {}, configurable: false, writable: false});
+      }
+    } catch (e) {}
+    return;
+  }
 
   // MARK: Media Session
   const handlers = {};

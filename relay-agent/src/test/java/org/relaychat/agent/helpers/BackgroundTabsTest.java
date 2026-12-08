@@ -39,6 +39,20 @@ public class BackgroundTabsTest {
     final Map<String, List<String>> declared = new HashMap<String, List<String>>();
     final ActivityLog activity = new ActivityLog(null, null, clock);
     boolean factoryWorks = true;
+    /** What the next page shows: blockers (a sign-in) and whether waitFor matches. */
+    List<String> nextBlockers = Collections.emptyList();
+    boolean nextMatches = true;
+    /** The fake scheduler's work: [due elapsed ms, runnable]. */
+    final List<Object[]> scheduled = new ArrayList<Object[]>();
+
+    void runDue() {
+        for (Object[] w : new ArrayList<Object[]>(scheduled)) {
+            if ((Long) w[0] <= clock.elapsedMs()) {
+                scheduled.remove(w);
+                ((Runnable) w[1]).run();
+            }
+        }
+    }
 
     final class FakeTab implements BackgroundTabs.TabPage {
         final String app;
@@ -52,6 +66,10 @@ public class BackgroundTabsTest {
         boolean crashed;
         final List<String> actions = new ArrayList<String>();
         String runValue = "\"v\"";
+        List<String> blockers = nextBlockers;
+        boolean matches = nextMatches;
+        /** What __relayMediaAction answers (null: the page did not answer). */
+        String mediaAnswer = "element";
 
         FakeTab(String app, String name, boolean audio) {
             this.app = app;
@@ -65,12 +83,13 @@ public class BackgroundTabsTest {
         }
 
         @Override
-        public void mediaAction(String action, Double value) {
+        public String mediaAction(String action, Double value) {
             actions.add(action + (value != null ? " " + value : ""));
             // The fake page answers like the observer: its element plays or pauses.
-            if (sink != null && (action.equals("play") || action.equals("pause"))) {
+            if (mediaAnswer != null && sink != null && (action.equals("play") || action.equals("pause"))) {
                 sink.media(media(action.equals("play"), "Song"));
             }
+            return mediaAnswer;
         }
 
         @Override
@@ -93,12 +112,12 @@ public class BackgroundTabsTest {
 
         @Override
         public boolean check(BrowseRequest.WaitFor waitFor, JsonArray args, long timeoutMs) {
-            return true;
+            return matches;
         }
 
         @Override
         public List<String> blockers() {
-            return Collections.emptyList();
+            return blockers;
         }
 
         @Override
@@ -194,6 +213,12 @@ public class BackgroundTabsTest {
         declared.put(APP, Arrays.asList("audio", "keepalive"));
         declared.put("other", Collections.<String>emptyList());
         declared.put("third", Collections.<String>emptyList());
+        tabs.setScheduler(new BackgroundTabs.Scheduler() {
+            @Override
+            public void after(long ms, Runnable r) {
+                scheduled.add(new Object[]{clock.elapsedMs() + ms, r});
+            }
+        });
         tabs.setListener(new BackgroundTabs.Listener() {
             @Override
             public void event(String owner, String appId, JsonObject detail) {
@@ -513,10 +538,16 @@ public class BackgroundTabsTest {
     }
 
     @Test
-    public void aSnapshotsStatusDoesNotKeepATab() {
+    public void everyNamedStatusCallCountsAsUse() {
         assertTrue(open("other", "app", "{\"name\":\"plain\",\"url\":\"https://x.test/\"}").ok());
         clock.advance(BackgroundTabs.IDLE_MS - 1_000);
+        // A snapshot's (or a live card's) status keeps a kept-warm tab too.
         assertTrue(tabs.status(ME, "other", "snapshot", d("{\"name\":\"plain\"}")).ok());
+        clock.advance(2_000);
+        assertEquals(0, tabs.sweep());
+        // status() without a name does not.
+        clock.advance(BackgroundTabs.IDLE_MS - 3_000);
+        assertTrue(tabs.status(ME, "other", "app", d("{}")).ok());
         clock.advance(2_000);
         assertEquals(1, tabs.sweep());
         assertEquals("idle", logOf("other").get(logOf("other").size() - 1).code);
@@ -591,39 +622,141 @@ public class BackgroundTabsTest {
         assertEquals("message", Util.str(events.get(0), "kind"));
         assertEquals("{\"price\":1}", events.get(0).get("data").toString());
         assertEquals("{\"price\":1}", events.get(0).getAsJsonObject("status").get("last_message").toString());
-        // At most 4 a second.
+        // At most 4 a second; the newest over the rate is delivered when the window ends.
         for (int i = 2; i <= 6; i++) sink.message("{\"price\":" + i + "}");
         assertEquals(4, events.size());
+        assertEquals(1, scheduled.size());
+        clock.advance(1_000);
+        runDue();
+        assertEquals(5, events.size());
+        assertEquals("a burst ends on its last value", "{\"price\":6}", events.get(4).get("data").toString());
         clock.advance(1_000);
         sink.message("{\"price\":7}");
-        assertEquals(5, events.size());
+        assertEquals(6, events.size());
         // At most 64 KB; not JSON is dropped.
         StringBuilder big = new StringBuilder("\"");
         while (big.length() <= BackgroundTabs.MAX_MESSAGE_BYTES) big.append("x");
         big.append('"');
         sink.message(big.toString());
         sink.message("{not json");
-        assertEquals(5, events.size());
+        assertEquals(6, events.size());
         JsonObject tab = parsed(tabs.status(ME, APP, "app", d("{\"name\":\"feed\"}"))).getAsJsonObject("tab");
         assertEquals("{\"price\":7}", tab.get("last_message").toString());
         assertEquals(APP, eventApps.get(0));
     }
 
     @Test
-    public void capabilityDroppedByANewHeadClosesTheTabs() {
+    public void droppingAudioClosesTheTabDroppingOnlyKeepaliveKeepsIt() {
         assertTrue(openAudio("player").ok());
         assertTrue(open(APP, "app", "{\"name\":\"warm\",\"url\":\"https://x.test/\",\"capabilities\":[\"keepalive\"]}").ok());
+        events.clear();
         declared.put(APP, Collections.singletonList("keepalive"));
         assertEquals(1, tabs.headChanged(ME, APP));
-        assertEquals("capability", Util.str(events.get(events.size() - 1), "reason"));
-        assertEquals("player", Util.str(events.get(events.size() - 1), "name"));
+        assertEquals("closed", Util.str(events.get(0), "kind"));
+        assertEquals("capability", Util.str(events.get(0), "reason"));
+        assertEquals("player", Util.str(events.get(0), "name"));
         assertTrue(page("player").closed);
         assertEquals("paused before it closed", "[pause]", page("player").actions.toString());
-        // Checked at each call too: a head without keepalive, then eval.
+        // A head without keepalive: the tab stays, without it, and follows the idle rule (a state event says so).
+        events.clear();
         declared.put(APP, Collections.<String>emptyList());
-        assertEquals("not_declared", tabs.eval(ME, APP, "app", d("{\"name\":\"warm\",\"fn\":\"() => 1\"}"), AgentCalls.NEVER).error());
+        assertEquals(0, tabs.headChanged(ME, APP));
+        assertEquals(1, tabs.count());
+        assertFalse(tabs.views().get(0).keepalive);
+        assertEquals("state", Util.str(events.get(0), "kind"));
+        assertEquals("[]", events.get(0).getAsJsonObject("status").get("capabilities").toString());
+        assertFalse(page("warm").closed);
+        clock.advance(BackgroundTabs.IDLE_MS + 1);
+        assertEquals(1, tabs.sweep());
+        assertEquals("idle", Util.str(events.get(events.size() - 1), "reason"));
+    }
+
+    @Test
+    public void droppedAudioIsCheckedAtEachCallToo() {
+        assertTrue(openAudio("player").ok());
+        declared.put(APP, Collections.singletonList("keepalive"));
+        assertEquals("not_declared", tabs.eval(ME, APP, "app", d("{\"name\":\"player\",\"fn\":\"() => 1\"}"), AgentCalls.NEVER).error());
         assertEquals(0, tabs.count());
         assertEquals("capability", Util.str(events.get(events.size() - 1), "reason"));
+    }
+
+    @Test
+    public void aFirstOpenThatNeedsThePersonKeepsTheTab() {
+        nextBlockers = Collections.singletonList("login");
+        NativeHelpers.Answer a = open(APP, "app", "{\"name\":\"player\",\"url\":\"https://music.test/\",\"interactive\":false}");
+        assertEquals("needs_person", a.error());
+        JsonObject tab = parsed(a).getAsJsonObject("tab");
+        assertEquals("needs_person", Util.str(tab, "state"));
+        assertEquals(1, tabs.count());
+        assertEquals("needs_person", tabs.views().get(0).state);
+        assertEquals("state", Util.str(events.get(events.size() - 1), "kind"));
+        assertFalse(page("player").closed);
+        // Other first-open failures remove it without a word.
+        nextBlockers = Collections.emptyList();
+        nextMatches = false;
+        events.clear();
+        NativeHelpers.Answer w = open(APP, "app", "{\"name\":\"feed\",\"url\":\"https://x.test/\",\"waitFor\":{\"selector\":\".never\"},\"timeout\":1000}");
+        assertEquals("wait_timeout", w.error());
+        assertEquals(1, tabs.count());
+        assertTrue(page("feed").closed);
+        assertTrue(events.isEmpty());
+    }
+
+    @Test
+    public void mediaWithoutAnAnswerFromThePage() {
+        assertTrue(openAudio("player").ok());
+        page("player").mediaAnswer = null;
+        NativeHelpers.Answer a = tabs.media(ME, APP, "app", d("{\"name\":\"player\",\"action\":\"pause\"}"));
+        assertFalse(a.ok());
+        assertEquals("no_answer", a.error());
+        assertNotNull(parsed(a).get("message"));
+        assertEquals("player", Util.str(parsed(a).getAsJsonObject("tab"), "name"));
+    }
+
+    @Test
+    public void aFreshPageIsCheckedBeforeTheWorkingOneGoes() {
+        assertTrue(open(APP, "app", "{\"name\":\"p\",\"url\":\"https://x.test/a\"}").ok());
+        FakeTab first = page("p");
+        // Adding audio without a tap: refused, the working page untouched.
+        assertEquals("needs_tap", open(APP, "app", "{\"name\":\"p\",\"capabilities\":[\"audio\"],\"tapped\":false}").error());
+        assertFalse(first.closed);
+        assertEquals(1, made.size());
+        // With a tap and no url: the fresh page loads the old page's address; the old one goes after.
+        NativeHelpers.Answer a = open(APP, "app", "{\"name\":\"p\",\"capabilities\":[\"audio\"],\"tapped\":true}");
+        assertTrue(a.json(), a.ok());
+        assertEquals(2, made.size());
+        assertTrue(first.closed);
+        assertEquals("https://x.test/a", page("p").loaded);
+        assertTrue(page("p").audio);
+        // A fresh page that cannot be made (no isolated store here): the tab goes, its old page with it.
+        assertTrue(open(APP, "app", "{\"name\":\"q\",\"url\":\"https://x.test/q\"}").ok());
+        assertEquals("session_unsupported", open(APP, "app", "{\"name\":\"q\",\"session\":\"isolated\"}").error());
+        assertTrue(page("q").closed);
+        assertEquals(1, tabs.count());
+    }
+
+    @Test
+    public void eachDeliveredPostCountsAsUse() {
+        assertTrue(open("other", "app", "{\"name\":\"feed\",\"url\":\"https://x.test/\"}").ok());
+        clock.advance(BackgroundTabs.IDLE_MS - 1_000);
+        page("feed").sink.message("1");
+        clock.advance(2_000);
+        assertEquals(0, tabs.sweep());
+        clock.advance(BackgroundTabs.IDLE_MS);
+        assertEquals(1, tabs.sweep());
+    }
+
+    @Test
+    public void silentTabsRefuseWebAudioAndSpeech() throws Exception {
+        String js = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("../relay-agent-android/src/main/assets/relay-agent/background-tab.js")),
+                java.nio.charset.StandardCharsets.UTF_8);
+        int silent = js.indexOf("if (!AUDIO)");
+        assertTrue(silent > 0);
+        String branch = js.substring(silent, js.indexOf("// MARK: Media Session"));
+        assertTrue(branch.contains("AudioContext"));
+        assertTrue(branch.contains("webkitAudioContext"));
+        assertTrue(branch.contains("speechSynthesis"));
+        assertTrue(js.contains("65536"));
     }
 
     @Test
