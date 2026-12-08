@@ -63,10 +63,13 @@ public final class AppNative {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService pool;
     private boolean sweeping;
+    /** The account the pages belong to ({@code name}): background tabs are kept per account. */
+    private final String owner;
 
     public AppNative(final Host host, HiddenPage.Person person, final Clock clock, String name) {
         this.host = host;
         this.clock = clock;
+        this.owner = name;
         final AtomicInteger n = new AtomicInteger();
         final String prefix = "relay-native-" + name + "-";
         this.pool = Executors.newCachedThreadPool(new ThreadFactory() {
@@ -292,7 +295,8 @@ public final class AppNative {
                 });
                 return true;
             default:
-                return false;
+                // relay.background.* (docs relay-background-tabs.md): the process's pool of app-owned tabs.
+                return BackgroundTabPages.handle(owner, call, helpers);
         }
     }
 

@@ -1171,7 +1171,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
     // MARK: Menus
 
     private ItemOptions appChildren(ItemOptions menu, final RelayApps apps, final AppSummary app) {
-        return RelayAppTasksHost.addMenuItem(menu, apps, app.id).add(org.telegram.messenger.R.drawable.msg_discussion, "Ask " + app.botName(), () -> apps.askBot(app.id))
+        return RelayBackgroundTabs.addMenuItem(RelayAppTasksHost.addMenuItem(menu, apps, app.id), apps, app.id).add(org.telegram.messenger.R.drawable.msg_discussion, "Ask " + app.botName(), () -> apps.askBot(app.id))
                 .add(org.telegram.messenger.R.drawable.msg_clear, "Reset Data", () -> RelayAppScreen.confirmReset(this, apps, app.id))
                 .add(org.telegram.messenger.R.drawable.msg_delete, "Delete", true, () -> RelayAppScreen.confirmDelete(this, apps, app.id, false));
     }

@@ -303,6 +303,7 @@ public final class RelayAgentCoordinator {
     static void onAccountSelected(int account) {
         // Review Important 6: a switched-away account cannot claim, so its keep-awake holds go at the switch.
         RelayAgentAwake.accountSelected(account);
+        RelayBackgroundTabs.accountSelected(account); // another account took the screen: the others' background tabs go
         RelayMain.post(new Runnable() {
             @Override
             public void run() {

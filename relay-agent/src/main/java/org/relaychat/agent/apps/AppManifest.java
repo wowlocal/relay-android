@@ -44,6 +44,10 @@ public final class AppManifest {
     public static final String OPEN_FULLSCREEN = "fullscreen";
     public static final double CARD_HEIGHT_MIN = 240;
     public static final double CARD_HEIGHT_MAX = 900;
+    /** {@code "background"} capabilities the device knows (docs relay-background-tabs.md §2); others are ignored. */
+    public static final String BACKGROUND_AUDIO = "audio";
+    public static final String BACKGROUND_KEEPALIVE = "keepalive";
+    public static final List<String> BACKGROUND_KNOWN = Collections.unmodifiableList(java.util.Arrays.asList(BACKGROUND_AUDIO, BACKGROUND_KEEPALIVE));
 
     /** The value itself when it is one of the two open modes, else null. */
     public static String openMode(String value) {
@@ -182,6 +186,11 @@ public final class AppManifest {
     public final String openMode;
     /** {@code "card_height"}: the expanded card's height in dp (240…900); null: the default (72% of the space). */
     public final Double cardHeight;
+    /**
+     * {@code "background"} (docs relay-background-tabs.md §2): the background-tab capabilities the app declares, among
+     * {@link #BACKGROUND_KNOWN} in that order ({@code "background_audio": true} counts as {@code audio}); empty: none.
+     */
+    public final List<String> background;
 
     public AppManifest(List<Widget> widgets) {
         this(widgets, true);
@@ -196,6 +205,13 @@ public final class AppManifest {
     }
 
     public AppManifest(List<Widget> widgets, boolean page, boolean showIcon, String openMode, Double cardHeight) {
+        this(widgets, page, showIcon, openMode, cardHeight, null);
+    }
+
+    public AppManifest(List<Widget> widgets, boolean page, boolean showIcon, String openMode, Double cardHeight, List<String> background) {
+        List<String> caps = new ArrayList<String>();
+        for (String known : BACKGROUND_KNOWN) if (background != null && background.contains(known)) caps.add(known);
+        this.background = Collections.unmodifiableList(caps);
         this.widgets = Collections.unmodifiableList(new ArrayList<Widget>(widgets));
         this.page = page;
         this.showIcon = showIcon;
@@ -273,17 +289,18 @@ public final class AppManifest {
             }
             if (cardHeight == null) problems.add("card_height must be a number of points from 240 to 900");
         }
+        List<String> background = background(root.getAsJsonObject(), problems);
         JsonElement raw = root.getAsJsonObject().get("widgets");
         if (raw == null) {
             if (!page) problems.add("page: false needs at least one widget");
             if (!showIcon) problems.add("show_icon: false needs at least one widget");
-            boolean plain = page && showIcon && openMode == null && cardHeight == null;
-            return new Parsed(plain ? EMPTY : new AppManifest(Collections.<Widget>emptyList(), page, showIcon, openMode, cardHeight), problems);
+            boolean plain = page && showIcon && openMode == null && cardHeight == null && background.isEmpty();
+            return new Parsed(plain ? EMPTY : new AppManifest(Collections.<Widget>emptyList(), page, showIcon, openMode, cardHeight, background), problems);
         }
         if (!raw.isJsonArray()) {
             problems.add("widgets must be a list");
             if (!showIcon) problems.add("show_icon: false needs at least one widget");
-            return new Parsed(new AppManifest(Collections.<Widget>emptyList(), page, showIcon, openMode, cardHeight), problems);
+            return new Parsed(new AppManifest(Collections.<Widget>emptyList(), page, showIcon, openMode, cardHeight, background), problems);
         }
         JsonArray list = raw.getAsJsonArray();
         List<Widget> widgets = new ArrayList<Widget>();
@@ -376,7 +393,40 @@ public final class AppManifest {
             // Kept false (the debug state shows it); the tab shows the icon anyway while none of its widgets is there.
             problems.add("show_icon: false needs at least one widget");
         }
-        return new Parsed(new AppManifest(widgets, page, showIcon, openMode, cardHeight), problems);
+        return new Parsed(new AppManifest(widgets, page, showIcon, openMode, cardHeight, background), problems);
+    }
+
+    /**
+     * {@code "background": ["audio", "keepalive"]} and the alias {@code "background_audio": true}: the known names (the
+     * plugin refuses unknown ones on push; the device ignores them, noting a problem).
+     */
+    static List<String> background(JsonObject root, List<String> problems) {
+        List<String> out = new ArrayList<String>();
+        JsonElement raw = root.get("background");
+        if (raw != null && !raw.isJsonNull()) {
+            if (raw.isJsonArray()) {
+                for (JsonElement e : raw.getAsJsonArray()) {
+                    String name = e.isJsonPrimitive() && e.getAsJsonPrimitive().isString() ? e.getAsString().trim().toLowerCase(Locale.ROOT) : null;
+                    if (name != null && BACKGROUND_KNOWN.contains(name)) {
+                        if (!out.contains(name)) out.add(name);
+                    } else {
+                        problems.add("background lists " + BACKGROUND_AUDIO + ", " + BACKGROUND_KEEPALIVE);
+                    }
+                }
+            } else {
+                problems.add("background must be a list");
+            }
+        }
+        JsonElement alias = root.get("background_audio");
+        if (alias != null) {
+            Boolean flag = jsonBool(alias);
+            if (flag == null) {
+                problems.add("background_audio must be true or false");
+            } else if (flag && !out.contains(BACKGROUND_AUDIO)) {
+                out.add(BACKGROUND_AUDIO);
+            }
+        }
+        return out;
     }
 
     /** A JSON {@code true} / {@code false}, else null (a string "false" or a number is not one). */
@@ -388,7 +438,8 @@ public final class AppManifest {
     public boolean equals(Object other) {
         return other instanceof AppManifest && ((AppManifest) other).widgets.equals(widgets) && ((AppManifest) other).page == page
                 && ((AppManifest) other).showIcon == showIcon && eq(((AppManifest) other).openMode, openMode)
-                && (cardHeight == null ? ((AppManifest) other).cardHeight == null : cardHeight.equals(((AppManifest) other).cardHeight));
+                && (cardHeight == null ? ((AppManifest) other).cardHeight == null : cardHeight.equals(((AppManifest) other).cardHeight))
+                && background.equals(((AppManifest) other).background);
     }
 
     @Override

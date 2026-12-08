@@ -32,7 +32,10 @@ import java.util.Set;
 public final class AppRouter {
     public static final String HOST_SUFFIX = ".relayapp.invalid";
     public static final Set<String> NATIVE_PATHS = Collections.unmodifiableSet(new HashSet<String>(Arrays.asList(
-            "/__relay/fetch", "/__relay/browse", "/__relay/browse/close", "/__relay/agent", "/__relay/log")));
+            "/__relay/fetch", "/__relay/browse", "/__relay/browse/close", "/__relay/agent", "/__relay/log",
+            // Background tabs (docs relay-background-tabs.md §1): iOS's wire paths; on Android the bridge carries them.
+            "/__relay/background/open", "/__relay/background/eval", "/__relay/background/media", "/__relay/background/status",
+            "/__relay/background/close")));
 
     /** What the router reads of the account's apps ({@link AppSync} implements it through {@link #source}). */
     public interface Source {

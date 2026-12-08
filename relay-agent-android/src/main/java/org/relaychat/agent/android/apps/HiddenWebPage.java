@@ -88,6 +88,8 @@ public final class HiddenWebPage implements HiddenPage {
     private final CookieManager cookies;
     /** What the page logged (console.*, uncaught errors): the last 50 {level, text}. */
     private final ArrayDeque<JsonObject> consoleLines = new ArrayDeque<JsonObject>();
+    /** Told once (main thread) when the renderer went away: a background tab reports {@code crashed} at once. */
+    private volatile Runnable onGone;
 
     public static final String ISOLATED_PREFIX = "relay-hidden-";
     /**
@@ -123,8 +125,17 @@ public final class HiddenWebPage implements HiddenPage {
      * is done with the WebView). Throws when an isolated page cannot have it, so nothing ever falls back to the person's
      * session.
      */
-    @SuppressLint("SetJavaScriptEnabled")
     public HiddenWebPage(Context context, ViewGroup host, Clock clock, String session, String isolatedProfile) {
+        this(context, host, clock, session, isolatedProfile, false);
+    }
+
+    /**
+     * {@code audio}: a background tab with the {@code audio} capability (docs relay-background-tabs.md §3): its media
+     * may start without a gesture ({@code evaluateJavascript} is never one on Android; the tap rule on {@code open}
+     * stands in). Every other hidden page needs a gesture, so it stays silent.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    public HiddenWebPage(Context context, ViewGroup host, Clock clock, String session, String isolatedProfile, boolean audio) {
         webView = new WebView(context);
         if (BrowseRequest.ISOLATED.equals(session)) {
             if (!isolatedSupported() || isolatedProfile == null) {
@@ -151,8 +162,8 @@ public final class HiddenWebPage implements HiddenPage {
         s.setDatabaseEnabled(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
-        // A hidden page never plays sound by itself.
-        s.setMediaPlaybackRequiresUserGesture(true);
+        // A hidden page never plays sound by itself (a background tab with audio: its own media plays).
+        s.setMediaPlaybackRequiresUserGesture(!audio);
         // A new window (target=_blank, window.open) opens in the same page.
         s.setSupportMultipleWindows(false);
         s.setJavaScriptCanOpenWindowsAutomatically(false);
@@ -223,6 +234,26 @@ public final class HiddenWebPage implements HiddenPage {
         return webView;
     }
 
+    /** Main thread, once: run when the renderer goes away (before the page closes itself). */
+    public void setOnGone(Runnable r) {
+        onGone = r;
+    }
+
+    /**
+     * Main thread: the holder moves to {@code host} (a background tab outlives its activity: kept while there is none,
+     * attached to the next one's content root). Null: it leaves its parent (the activity was destroyed).
+     */
+    public void reattach(ViewGroup host) {
+        if (closed || holder.getParent() == host) return;
+        if (holder.getParent() instanceof ViewGroup) ((ViewGroup) holder.getParent()).removeView(holder);
+        if (host != null) host.addView(holder, new FrameLayout.LayoutParams(1, 1));
+    }
+
+    /** Main thread: the view it is attached to, or null. */
+    public ViewGroup attachedTo() {
+        return holder.getParent() instanceof ViewGroup ? (ViewGroup) holder.getParent() : null;
+    }
+
     private final class Client extends WebViewClient {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -265,6 +296,14 @@ public final class HiddenWebPage implements HiddenPage {
             crashed = true;
             Log.w(TAG, "hidden page: renderer gone");
             finishLoad("the page's renderer ended");
+            Runnable gone = onGone;
+            if (gone != null) {
+                try {
+                    gone.run();
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "hidden page: onGone", e);
+                }
+            }
             main.post(new Runnable() {
                 @Override
                 public void run() {
