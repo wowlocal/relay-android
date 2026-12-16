@@ -635,6 +635,9 @@ public final class SettingsCatalog {
                     .scope(Scope.ACCOUNT).page("agent_progress", "").build(),
             s("relay.agent_progress.details", "relay", "Технические подробности", "Technical Details", Kind.BOOL)
                     .scope(Scope.ACCOUNT).page("agent_progress", "").build(),
+            // The floating otter (docs/relay-otter.md, decision 10): the agent's face in a PiP-style window on every screen.
+            s("relay.otter", "relay", "Плавающая выдра", "Floating Otter", Kind.BOOL)
+                    .page("agent", "relay/agent/otter").syn("выдра", "выдру", "otter", "маскот", "mascot", "виталик в окне", "плавающ").build(),
             s("relay.agent.bot", "relay", "Агент", "Agent", Kind.ENUM)
                     .page("agent", "").syn("виталик", "бот", "bot", "агент").build(),
             s("account.server", "account", "Сервер", "Server", Kind.STRING).scope(Scope.SERVER).readOnly()
