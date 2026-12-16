@@ -351,6 +351,25 @@ final class RelayAgentPresence {
         // A card follows the topmost window (watched in a dialog, or the activity again after unwatch).
         if (shownCard != null) placeCard(shownCard);
         refreshRequest();
+        RelayOtter.presenceChanged(); // the floating otter mirrors the same state (docs/relay-otter.md)
+    }
+
+    /**
+     * The floating otter's strip (docs/relay-otter.md, decision 6; iOS {@code RelayAgentStrip.make}): the selected
+     * account's agent state as the pill shows it: a task needing the person or a question card waiting → needsYou, a live
+     * task → working, «✓ finished» for its few seconds → done, else none.
+     */
+    static org.relaychat.agent.otter.RelayOtterMood.Strip otterStrip() {
+        int account = UserConfig.selectedAccount;
+        AccountState s = state(account);
+        AgentHost.Presence p = s != null ? s.presence : null;
+        java.util.List<AgentHost.Presence> all = tasksOf(p);
+        if (anyAttention(all)) return org.relaychat.agent.otter.RelayOtterMood.Strip.NEEDS_YOU;
+        if (shownCard != null && shownCard.account == account && !shownCard.answered) return org.relaychat.agent.otter.RelayOtterMood.Strip.NEEDS_YOU;
+        for (Card c : QUEUE) if (c.account == account && !c.answered) return org.relaychat.agent.otter.RelayOtterMood.Strip.NEEDS_YOU;
+        if (!all.isEmpty()) return org.relaychat.agent.otter.RelayOtterMood.Strip.WORKING;
+        if (p == null && doneText != null && android.os.SystemClock.uptimeMillis() < doneUntil) return org.relaychat.agent.otter.RelayOtterMood.Strip.DONE;
+        return null;
     }
 
     private static void scheduleThumb(final AgentHost.Presence p) {

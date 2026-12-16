@@ -732,4 +732,14 @@
     <string name="RelayAgentAutomatic">Автоматически</string>
     <string name="RelayAgentPageInfo">Круглая кнопка слева от панели вкладок и «Спросить» в меню сообщения открывают разговор с этим агентом поверх текущего экрана. Автоматически — бот, с которым вы работали последним.</string>
     <string name="RelayAgentPageNow">Сейчас: %1$s</string>
+    <!-- Relay: плавающая выдра (docs/relay-otter.md) -->
+    <string name="RelayOtterSetting">Плавающая выдра</string>
+    <string name="RelayOtterSettingInfo">%1$s в маленьком окне на любом экране: нажмите, чтобы поговорить, удерживайте для меню, перетащите в угол или за край.</string>
+    <string name="RelayOtterAskScreen">Спросить про этот экран</string>
+    <string name="RelayOtterWhatsHere">Что на этом экране?</string>
+    <string name="RelayOtterHide">Скрыть выдру</string>
+    <string name="RelayOtterShow">Показать выдру</string>
+    <string name="RelayOtterSettings">Настройки</string>
+    <string name="RelayOtterHidden">Выдра спряталась</string>
+    <string name="RelayOtterUndo">Вернуть</string>
 </resources>

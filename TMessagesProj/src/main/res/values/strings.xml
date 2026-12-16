@@ -12147,4 +12147,14 @@
     <string name="RelayAgentAutomatic">Automatic</string>
     <string name="RelayAgentPageInfo">The round button left of the tab bar and Ask in a message\'s menu open this agent\'s conversation over the current screen. Automatic: the bot you worked with last.</string>
     <string name="RelayAgentPageNow">Now: %1$s</string>
+    <!-- Relay: the floating otter (docs/relay-otter.md) -->
+    <string name="RelayOtterSetting">Floating Otter</string>
+    <string name="RelayOtterSettingInfo">%1$s\'s face in a small window on every screen: tap to talk, hold for the menu, drag it to a corner or off the side.</string>
+    <string name="RelayOtterAskScreen">Ask About This Screen</string>
+    <string name="RelayOtterWhatsHere">What\'s on this screen?</string>
+    <string name="RelayOtterHide">Hide Otter</string>
+    <string name="RelayOtterShow">Show Otter</string>
+    <string name="RelayOtterSettings">Settings</string>
+    <string name="RelayOtterHidden">Otter hidden</string>
+    <string name="RelayOtterUndo">Undo</string>
 </resources>

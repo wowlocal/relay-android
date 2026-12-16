@@ -216,6 +216,11 @@ public final class RelayAgentHooks {
             Log.e(TAG, "presence on destroy", t);
         }
         try {
+            RelayOtter.activityDestroyed();
+        } catch (Throwable t) {
+            Log.e(TAG, "otter on destroy", t);
+        }
+        try {
             // Background tabs outlive the activity: their pages leave it (kept) for the next one.
             RelayBackgroundTabs.activityDestroyed();
         } catch (Throwable t) {
@@ -337,6 +342,11 @@ public final class RelayAgentHooks {
             Log.e(TAG, "presence on pause", t);
         }
         try {
+            RelayOtter.onPause();
+        } catch (Throwable t) {
+            Log.e(TAG, "otter on pause", t);
+        }
+        try {
             RelayAgentCoordinator c = RelayAgentCoordinator.of(org.telegram.messenger.UserConfig.selectedAccount);
             if (c != null) c.browsing.appPaused();
         } catch (Throwable t) {
@@ -356,6 +366,11 @@ public final class RelayAgentHooks {
             RelayAgentCoordinator.onAccountSelected(account);
         } catch (Throwable t) {
             Log.e(TAG, "account selected", t);
+        }
+        try {
+            RelayOtter.onAccountSelected(); // the otter follows the account on screen (its agent bot)
+        } catch (Throwable t) {
+            Log.e(TAG, "otter account", t);
         }
     }
 
@@ -388,6 +403,12 @@ public final class RelayAgentHooks {
             RelayAgentPresence.onResume();
         } catch (Throwable t) {
             Log.e(TAG, "presence on resume", t);
+        }
+        try {
+            // The floating otter (docs/relay-otter.md): in the activity's window, over every fragment.
+            RelayOtter.onResume();
+        } catch (Throwable t) {
+            Log.e(TAG, "otter on resume", t);
         }
         RelayAgentWatch.resumed();
         try {

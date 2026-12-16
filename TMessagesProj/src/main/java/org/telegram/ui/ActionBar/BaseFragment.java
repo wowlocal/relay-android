@@ -1329,6 +1329,11 @@ public abstract class BaseFragment {
         parentDialog = dialog;
     }
 
+    /** Relay (the floating otter, docs/relay-otter.md): the sheet a fragment shown with showAsSheet lives in. */
+    public Dialog relayParentDialog() {
+        return parentDialog;
+    }
+
     public Theme.ResourcesProvider getResourceProvider() {
         return resourceProvider;
     }
