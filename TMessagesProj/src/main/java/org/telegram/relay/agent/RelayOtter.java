@@ -834,7 +834,8 @@ public final class RelayOtter {
                 setEnabled(false);
                 setShown(false, false);
                 Bulletin bulletin = BulletinFactory.global().createSimpleBulletin(R.raw.chats_hide,
-                        LocaleController.getString(R.string.RelayOtterHidden), LocaleController.getString(R.string.RelayOtterUndo), new Runnable() {
+                        LocaleController.getString(R.string.RelayOtterHidden), LocaleController.getString(R.string.RelayOtterUndo),
+                        Bulletin.DURATION_PROLONG, new Runnable() {
                             @Override
                             public void run() {
                                 setEnabled(true);
