@@ -412,6 +412,23 @@ public final class RelayOtter {
         return false;
     }
 
+    /**
+     * Telegram's menus drawn in the activity's own window (a chat's ⋯ menu, a message's menu, ItemOptions without a
+     * window of their own): a shown {@link org.telegram.ui.ActionBar.ActionBarPopupWindow.ActionBarPopupWindowLayout}.
+     */
+    private static boolean menuInWindow(View v, int depth) {
+        if (v == null || v == view || v.getVisibility() != View.VISIBLE || v.getAlpha() < 0.05f || depth > 48) return false;
+        if (v instanceof org.telegram.ui.ActionBar.ActionBarPopupWindow.ActionBarPopupWindowLayout) {
+            return v.isShown() && v.getWidth() > 0 && v.getHeight() > 0;
+        }
+        if (v instanceof RecyclerView || v instanceof WebView || v instanceof PresenceLayer || !(v instanceof ViewGroup)) return false;
+        ViewGroup g = (ViewGroup) v;
+        for (int i = g.getChildCount() - 1; i >= 0; i--) {
+            if (menuInWindow(g.getChildAt(i), depth + 1)) return true;
+        }
+        return false;
+    }
+
     /** Why the otter is not up now (null: it is). */
     private static String hiddenBecause(LaunchActivity a) {
         if (!isEnabled()) return "off";
@@ -426,6 +443,7 @@ public final class RelayOtter {
         if (top != null && top.getLastStoryViewer() != null && top.getLastStoryViewer().isShown()) return "stories";
         if (org.telegram.ui.VoIPFragment.getInstance() != null) return "call";
         if (!menuUp && windowInFront(a)) return "window in front";
+        if (!menuUp && a.getWindow() != null && menuInWindow(a.getWindow().getDecorView(), 0)) return "menu in front";
         return null;
     }
 
