@@ -4384,6 +4384,21 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
             }
 
             @Override
+            protected boolean relayCanSwipeTabs() { // Relay browser UI v4 (UI4-1): swipe the title between tabs
+                return org.telegram.relay.agent.RelayBrowserTabs.canSwipe(ArticleViewer.this);
+            }
+
+            @Override
+            protected boolean relayHasTab(boolean next) {
+                return org.telegram.relay.agent.RelayBrowserTabs.hasTab(ArticleViewer.this, next);
+            }
+
+            @Override
+            protected void relaySwitchTab(boolean next) {
+                org.telegram.relay.agent.RelayBrowserTabs.switchTab(ArticleViewer.this, next);
+            }
+
+            @Override
             protected String relayPageUrl() { // Relay: the ⋮ menu's favourites item (browser v2)
                 return pages != null && pages[0] != null && pages[0].isWeb() && pages[0].getWebView() != null ? pages[0].getWebView().getUrl() : null;
             }
