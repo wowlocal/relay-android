@@ -481,6 +481,7 @@ public final class RelayOtter {
         MOODS.noteStrip(RelayAgentPresence.otterStrip(), SystemClock.uptimeMillis());
         MOODS.noteTyping(botTyping());
         RelayOtterMood m = MOODS.mood(SystemClock.uptimeMillis());
+        if (m != v.mood) RelayConfig.log(TAG, "mood " + v.mood.raw + " -> " + m.raw);
         v.setMood(m);
         v.setLooping(LiteMode.isEnabled(LiteMode.FLAG_ANIMATED_STICKERS_CHAT));
         v.setTucked(p.tucked);
