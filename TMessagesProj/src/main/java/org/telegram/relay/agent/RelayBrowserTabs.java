@@ -20,8 +20,8 @@ import java.util.Map;
  */
 public final class RelayBrowserTabs {
     private static final TabStrip strip = new TabStrip();
-    /** Telegram's minimize animation before the other tab may open (its sheet must have left). */
-    private static final long SWITCH_DELAY_MS = 380;
+    /** The longest wait for Telegram's minimize to finish before the other tab opens anyway. */
+    private static final long SWITCH_WAIT_MS = 1500;
 
     private RelayBrowserTabs() {
     }
@@ -76,8 +76,19 @@ public final class RelayBrowserTabs {
         final BottomSheetTabs tabs = tabsView();
         if (target == null || tabs == null) return;
         viewer.sheet.dismiss(true); // into the tab bar, as ⌄ does
+        // The other tab opens once Telegram's minimize has finished (review 6: a fixed delay cut its spring short).
+        openWhenIdle(tabs, target, System.currentTimeMillis());
+    }
+
+    private static void openWhenIdle(BottomSheetTabs tabs, BottomSheetTabs.WebTabData target, long since) {
         AndroidUtilities.runOnUIThread(() -> {
+            org.telegram.ui.ActionBar.BottomSheetTabsOverlay overlay = LaunchActivity.instance != null ? LaunchActivity.instance.getBottomSheetTabsOverlay() : null;
+            boolean busy = overlay != null && overlay.relayIsAnimating();
+            if (busy && System.currentTimeMillis() - since < SWITCH_WAIT_MS) {
+                openWhenIdle(tabs, target, since);
+                return;
+            }
             if (tabs.getTabs().contains(target)) tabs.openTab(target);
-        }, SWITCH_DELAY_MS);
+        }, 50);
     }
 }

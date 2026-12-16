@@ -1039,7 +1039,7 @@ public class WebActionBar extends FrameLayout {
     /** Switches to that tab (this browser minimizes into the tab bar). */
     protected void relaySwitchTab(boolean next) {}
     public float relaySwipeOffset;
-    private boolean relaySwipeTracking, relaySwiping, relaySwipePast;
+    private boolean relaySwipeTracking, relaySwiping, relaySwipePast, relayHasPrevious, relayHasNext;
     private float relaySwipeDownX, relaySwipeDownY;
     private android.view.VelocityTracker relaySwipeVelocity;
     private ValueAnimator relaySwipeAnimator;
@@ -1069,6 +1069,13 @@ public class WebActionBar extends FrameLayout {
                     return false;
                 }
                 if (Math.abs(dx) < ViewConfiguration.get(getContext()).getScaledTouchSlop() || Math.abs(dx) < 2 * Math.abs(dy)) return false;
+                // Only toward a tab: otherwise the swipe stays Telegram's (review 7: it blocked the sheet's swipe back).
+                relayHasPrevious = relayHasTab(false);
+                relayHasNext = relayHasTab(true);
+                if (!(dx < 0 ? relayHasNext : relayHasPrevious)) {
+                    relaySwipeTracking = false;
+                    return false;
+                }
                 relaySwiping = true;
                 AndroidUtilities.cancelRunOnUIThread(longPressRunnable);
                 pressTime = 0;
@@ -1079,7 +1086,7 @@ public class WebActionBar extends FrameLayout {
                 cancel.recycle();
             }
             final boolean next = dx < 0;
-            final boolean has = relayHasTab(next);
+            final boolean has = next ? relayHasNext : relayHasPrevious;
             relaySwipeOffset = org.relaychat.agent.browserkit.TabStrip.offset(dx, has, getWidth());
             final boolean past = has && org.relaychat.agent.browserkit.TabStrip.commits(dx, 0f, getWidth()) != null;
             if (past != relaySwipePast) {
@@ -1105,7 +1112,7 @@ public class WebActionBar extends FrameLayout {
             org.relaychat.agent.browserkit.TabStrip.Direction direction = action == MotionEvent.ACTION_UP
                 ? org.relaychat.agent.browserkit.TabStrip.commits(dx / AndroidUtilities.density, vx, getWidth() / AndroidUtilities.density) : null;
             final boolean next = direction == org.relaychat.agent.browserkit.TabStrip.Direction.NEXT;
-            if (direction != null && relayHasTab(next)) {
+            if (direction != null && (next ? relayHasNext : relayHasPrevious)) {
                 if (!relaySwipePast) {
                     try { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING); } catch (Exception ignored) {}
                 }
