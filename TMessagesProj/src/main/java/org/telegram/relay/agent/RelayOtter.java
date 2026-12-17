@@ -366,9 +366,26 @@ public final class RelayOtter {
 
     private static final Rect TMP = new Rect();
     private static final int[] ROOT_AT = new int[2];
-    private static final int[] FAB_AT = new int[2];
-    /** When Telegram's floating button was last seen shown (uptime ms). */
-    private static long fabSeenAt;
+    private static final int[] FAB_PARENT_AT = new int[2];
+    /** When each of Telegram's floating buttons was last seen shown (uptime ms). */
+    private static final java.util.WeakHashMap<View, Long> FAB_SEEN = new java.util.WeakHashMap<>();
+
+    private static void collectFloatingButton(View root, org.telegram.ui.Components.FragmentFloatingButton v, List<RelayOtterGeometry.Rect> out) {
+        if (!v.isAttachedToWindow() || !(v.getParent() instanceof View) || !((View) v.getParent()).isShown()) return;
+        long now = SystemClock.uptimeMillis();
+        if (v.getButtonVisible() && v.getVisibility() == View.VISIBLE && v.getAlpha() >= 0.05f) FAB_SEEN.put(v, now);
+        Long seen = FAB_SEEN.get(v);
+        if (seen == null || now - seen >= 1000 || v.getWidth() <= 0) return;
+        // The resting place: the parent's position plus the button's layout and its resting lift (its getTranslationY()
+        // is the resting offset above the tabs, without the hide animation's part), unscaled by the hide.
+        View parent = (View) v.getParent();
+        parent.getLocationInWindow(FAB_PARENT_AT);
+        root.getLocationInWindow(ROOT_AT);
+        float d = density();
+        float x = FAB_PARENT_AT[0] + v.getLeft() + v.getTranslationX() - ROOT_AT[0];
+        float y = FAB_PARENT_AT[1] + v.getTop() + v.getTranslationY() - ROOT_AT[1];
+        out.add(new RelayOtterGeometry.Rect(x / d, y / d, v.getWidth() / d, v.getHeight() / d));
+    }
 
     /**
      * What must not be covered, visible in the activity's window: each chat's composer ({@link ChatActivityEnterView}),
@@ -376,25 +393,19 @@ public final class RelayOtter {
      * ({@link BottomSheetTabs} while it has tabs), Telegram's floating buttons (the chat list's pencil). Lists and web views are not walked (nothing of these is inside them).
      */
     private static void collect(View root, View v, List<RelayOtterGeometry.Rect> out, int depth) {
-        if (v == null || v == view || v.getVisibility() != View.VISIBLE || v.getAlpha() < 0.05f || depth > 48) return;
-        if (v instanceof PresenceLayer) return;
-        boolean wanted = v instanceof ChatActivityEnterView || v instanceof org.telegram.relay.nav.RelayNavBar;
+        if (v == null || v == view || depth > 48) return;
         if (v instanceof org.telegram.ui.Components.FragmentFloatingButton) {
-            // Telegram's floating buttons (the chat list's «Новое сообщение» pencil and its story camera): with the rc-3
-            // default corner (bottom right) the otter sat right on the pencil. The list hides the pencil on every
-            // downward scroll and shows it on the way up: the otter keeps above its resting place until it has been
-            // hidden for a second, so it does not bob with each change of direction (rc-3 review).
-            long now = SystemClock.uptimeMillis();
-            if (((org.telegram.ui.Components.FragmentFloatingButton) v).getButtonVisible()) fabSeenAt = now;
-            if (now - fabSeenAt < 1000 && v.isAttachedToWindow() && v.getWidth() > 0) {
-                v.getLocationInWindow(FAB_AT);
-                root.getLocationInWindow(ROOT_AT);
-                float d = density();
-                float x = FAB_AT[0] - v.getTranslationX() - ROOT_AT[0], y = FAB_AT[1] - v.getTranslationY() - ROOT_AT[1];
-                out.add(new RelayOtterGeometry.Rect(x / d, y / d, v.getWidth() / d, v.getHeight() / d));
-            }
+            // Telegram's floating buttons (the chat list's «Новое сообщение» pencil): with the rc-3 default corner
+            // (bottom right) the otter sat right on the pencil. The list fades the pencil out (alpha, then GONE) on
+            // every downward scroll and back on the way up: the otter keeps above its resting place until that button
+            // has been hidden for a second, so it does not bob with each change of direction. Checked before the
+            // visibility guard below, which a hidden pencil would never pass (rc-3 review).
+            collectFloatingButton(root, (org.telegram.ui.Components.FragmentFloatingButton) v, out);
             return;
         }
+        if (v.getVisibility() != View.VISIBLE || v.getAlpha() < 0.05f) return;
+        if (v instanceof PresenceLayer) return;
+        boolean wanted = v instanceof ChatActivityEnterView || v instanceof org.telegram.relay.nav.RelayNavBar;
         if (v instanceof BottomSheetTabs) {
             BottomSheetTabs tabs = (BottomSheetTabs) v;
             wanted = !tabs.getTabs().isEmpty() && tabs.getHeight(true) > 0;

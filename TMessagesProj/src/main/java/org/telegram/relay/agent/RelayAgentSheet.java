@@ -243,9 +243,16 @@ public final class RelayAgentSheet {
     /** The shrink into the otter under way: its close, and the view it animates (null when none). */
     private static Runnable collapsingClose;
     private static View collapsingView;
+    private static ChatActivity collapsingChat;
 
     /** True when the sheet went into the otter (it is on): the shrink into its frame, then the sheet closes. */
     private static boolean collapseIntoOtter(final ChatActivity chat, boolean animated) {
+        if (collapsingClose != null && collapsingChat != chat) {
+            // A stale shrink of another sheet (its animation was cancelled some other way): forget it (rc-3 review).
+            collapsingClose = null;
+            collapsingView = null;
+            collapsingChat = null;
+        }
         if (collapsingClose != null) {
             // A navigation while the swipe-down's shrink runs: close now, once (rc-3 review: the shrink's end action
             // closed it a second time).
@@ -254,6 +261,7 @@ public final class RelayAgentSheet {
                 collapsingClose = null;
                 if (collapsingView != null) collapsingView.animate().cancel();
                 collapsingView = null;
+                collapsingChat = null;
                 pending.run();
             }
             return true;
@@ -302,11 +310,13 @@ public final class RelayAgentSheet {
                         if (collapsingClose != close) return;
                         collapsingClose = null;
                         collapsingView = null;
+                        collapsingChat = null;
                         close.run();
                     }
                 }).start();
         collapsingClose = close;
         collapsingView = container;
+        collapsingChat = chat;
         return true;
     }
 
@@ -473,6 +483,11 @@ public final class RelayAgentSheet {
         params.onDismiss = new Runnable() {
             @Override
             public void run() {
+                if (collapsingChat == chat) {
+                    collapsingClose = null;
+                    collapsingView = null;
+                    collapsingChat = null;
+                }
                 if (sheetChat == chat) {
                     sheetChat = null;
                     sheetLayout = null;
