@@ -370,12 +370,17 @@ public final class RelayOtter {
     /**
      * What must not be covered, visible in the activity's window: each chat's composer ({@link ChatActivityEnterView}),
      * the bottom tabs ({@code RelayNavBar}: the tab bar with the agent and Apps buttons), Telegram's minimized bar
-     * ({@link BottomSheetTabs} while it has tabs). Lists and web views are not walked (nothing of these is inside them).
+     * ({@link BottomSheetTabs} while it has tabs), Telegram's floating buttons (the chat list's pencil). Lists and web views are not walked (nothing of these is inside them).
      */
     private static void collect(View root, View v, List<RelayOtterGeometry.Rect> out, int depth) {
         if (v == null || v == view || v.getVisibility() != View.VISIBLE || v.getAlpha() < 0.05f || depth > 48) return;
         if (v instanceof PresenceLayer) return;
         boolean wanted = v instanceof ChatActivityEnterView || v instanceof org.telegram.relay.nav.RelayNavBar;
+        if (v instanceof org.telegram.ui.Components.FragmentFloatingButton) {
+            // Telegram's floating buttons (the chat list's «Новое сообщение» pencil and its story camera): with the rc-3
+            // default corner (bottom right) the otter sat right on the pencil.
+            wanted = ((org.telegram.ui.Components.FragmentFloatingButton) v).getButtonVisible();
+        }
         if (v instanceof BottomSheetTabs) {
             BottomSheetTabs tabs = (BottomSheetTabs) v;
             wanted = !tabs.getTabs().isEmpty() && tabs.getHeight(true) > 0;
