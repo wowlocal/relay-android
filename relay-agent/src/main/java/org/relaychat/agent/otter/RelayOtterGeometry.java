@@ -33,7 +33,7 @@ public final class RelayOtterGeometry {
         public static final boolean ENABLED = true;
         /** With the otter on, the agent sheet's swipe-down goes into the otter (not Telegram's minimized bar). */
         public static final boolean SHEET_COLLAPSES_INTO_OTTER = true;
-        /** The window's corner radius (dp), scaled with the size (18 at the first size). */
+        /** The window's corner radius (dp; 18 at relay-otter's first, larger size), the same at every pinch scale. */
         public static final float CORNER_RADIUS = 14f;
     }
 

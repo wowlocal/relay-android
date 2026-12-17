@@ -366,6 +366,9 @@ public final class RelayOtter {
 
     private static final Rect TMP = new Rect();
     private static final int[] ROOT_AT = new int[2];
+    private static final int[] FAB_AT = new int[2];
+    /** When Telegram's floating button was last seen shown (uptime ms). */
+    private static long fabSeenAt;
 
     /**
      * What must not be covered, visible in the activity's window: each chat's composer ({@link ChatActivityEnterView}),
@@ -378,8 +381,19 @@ public final class RelayOtter {
         boolean wanted = v instanceof ChatActivityEnterView || v instanceof org.telegram.relay.nav.RelayNavBar;
         if (v instanceof org.telegram.ui.Components.FragmentFloatingButton) {
             // Telegram's floating buttons (the chat list's «Новое сообщение» pencil and its story camera): with the rc-3
-            // default corner (bottom right) the otter sat right on the pencil.
-            wanted = ((org.telegram.ui.Components.FragmentFloatingButton) v).getButtonVisible();
+            // default corner (bottom right) the otter sat right on the pencil. The list hides the pencil on every
+            // downward scroll and shows it on the way up: the otter keeps above its resting place until it has been
+            // hidden for a second, so it does not bob with each change of direction (rc-3 review).
+            long now = SystemClock.uptimeMillis();
+            if (((org.telegram.ui.Components.FragmentFloatingButton) v).getButtonVisible()) fabSeenAt = now;
+            if (now - fabSeenAt < 1000 && v.isAttachedToWindow() && v.getWidth() > 0) {
+                v.getLocationInWindow(FAB_AT);
+                root.getLocationInWindow(ROOT_AT);
+                float d = density();
+                float x = FAB_AT[0] - v.getTranslationX() - ROOT_AT[0], y = FAB_AT[1] - v.getTranslationY() - ROOT_AT[1];
+                out.add(new RelayOtterGeometry.Rect(x / d, y / d, v.getWidth() / d, v.getHeight() / d));
+            }
+            return;
         }
         if (v instanceof BottomSheetTabs) {
             BottomSheetTabs tabs = (BottomSheetTabs) v;

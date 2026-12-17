@@ -240,8 +240,24 @@ public final class RelayAgentSheet {
         }
     }
 
+    /** The shrink into the otter under way: its close, and the view it animates (null when none). */
+    private static Runnable collapsingClose;
+    private static View collapsingView;
+
     /** True when the sheet went into the otter (it is on): the shrink into its frame, then the sheet closes. */
     private static boolean collapseIntoOtter(final ChatActivity chat, boolean animated) {
+        if (collapsingClose != null) {
+            // A navigation while the swipe-down's shrink runs: close now, once (rc-3 review: the shrink's end action
+            // closed it a second time).
+            if (!animated) {
+                Runnable pending = collapsingClose;
+                collapsingClose = null;
+                if (collapsingView != null) collapsingView.animate().cancel();
+                collapsingView = null;
+                pending.run();
+            }
+            return true;
+        }
         if (!RelayOtter.canCollapseInto()) {
             return false;
         }
@@ -280,7 +296,17 @@ public final class RelayAgentSheet {
                 .translationY(target.centerY() - scaledH / 2f - baseY)
                 .alpha(0f).setDuration(340)
                 .setInterpolator(org.telegram.ui.Components.CubicBezierInterpolator.EASE_OUT_QUINT)
-                .withEndAction(close).start();
+                .withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (collapsingClose != close) return;
+                        collapsingClose = null;
+                        collapsingView = null;
+                        close.run();
+                    }
+                }).start();
+        collapsingClose = close;
+        collapsingView = container;
         return true;
     }
 
