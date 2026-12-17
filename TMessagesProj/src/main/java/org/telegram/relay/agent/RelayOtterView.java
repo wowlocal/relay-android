@@ -77,7 +77,7 @@ final class RelayOtterView extends FrameLayout {
         setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dpf2(18));
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dpf2(org.relaychat.agent.otter.RelayOtterGeometry.Defaults.CORNER_RADIUS));
             }
         });
         setClipToOutline(true);
@@ -206,7 +206,7 @@ final class RelayOtterView extends FrameLayout {
             final boolean live = looping;
             final long t = live ? now : 0;
             final long since = now - moodSince;
-            final float radius = dpf2(18);
+            final float radius = dpf2(org.relaychat.agent.otter.RelayOtterGeometry.Defaults.CORNER_RADIUS);
             rect.set(0, 0, w, h);
 
             // The neon glass.

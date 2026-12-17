@@ -14,6 +14,29 @@ public final class RelayOtterGeometry {
     private RelayOtterGeometry() {
     }
 
+    /**
+     * The floating otter's product defaults, in one place (rc-3; the owner had not answered yet, so these are the
+     * integration's defaults: change them here, and in iOS's {@code RelayOtterDefaults}, nowhere else).
+     */
+    public static final class Defaults {
+        private Defaults() {
+        }
+
+        /** The window at 1x: about 25 % smaller than relay-otter's first 124x136 (phone) and 148x162 (tablet). */
+        public static final float PHONE_W = 96f, PHONE_H = 104f;
+        public static final float TABLET_W = 112f, TABLET_H = 122f;
+        /** The pinch's range around that size. */
+        public static final float MIN_SCALE = 0.8f, MAX_SCALE = 1.3f;
+        /** Where a new otter sits: bottom right, above the bottom tabs and the composer, clear of search and first rows. */
+        public static final Corner CORNER = Corner.BOTTOM_RIGHT;
+        /** «Плавающая выдра» before the person or the agent touches it. */
+        public static final boolean ENABLED = true;
+        /** With the otter on, the agent sheet's swipe-down goes into the otter (not Telegram's minimized bar). */
+        public static final boolean SHEET_COLLAPSES_INTO_OTTER = true;
+        /** The window's corner radius (dp), scaled with the size (18 at the first size). */
+        public static final float CORNER_RADIUS = 14f;
+    }
+
     public enum Corner {
         TOP_LEFT("tl"), TOP_RIGHT("tr"), BOTTOM_LEFT("bl"), BOTTOM_RIGHT("br");
 
@@ -53,8 +76,8 @@ public final class RelayOtterGeometry {
             this.tucked = tucked;
         }
 
-        /** Top right, as Telegram's PiP and the owner's reference. */
-        public static final Place INITIAL = new Place(Corner.TOP_RIGHT, false);
+        /** The default corner ({@link Defaults#CORNER}), untucked. */
+        public static final Place INITIAL = new Place(Defaults.CORNER, false);
 
         @Override
         public boolean equals(Object o) {
@@ -235,13 +258,13 @@ public final class RelayOtterGeometry {
     public static final float FLING_SPEED = 500f;
     /** The PiP's sectors around each direction, in degrees. */
     public static final float ANGLE_EPSILON = 30f;
-    public static final float MIN_SCALE = 0.8f;
-    public static final float MAX_SCALE = 1.3f;
+    public static final float MIN_SCALE = Defaults.MIN_SCALE;
+    public static final float MAX_SCALE = Defaults.MAX_SCALE;
 
     /** The window's size: a little smaller than a 16:9 video PiP of the same area class, portrait for a face. */
     public static Size windowSize(boolean regular, float scale) {
-        float w = regular ? 148f : 124f;
-        float h = regular ? 162f : 136f;
+        float w = regular ? Defaults.TABLET_W : Defaults.PHONE_W;
+        float h = regular ? Defaults.TABLET_H : Defaults.PHONE_H;
         float s = clampScale(scale);
         return new Size(Math.round(w * s), Math.round(h * s));
     }

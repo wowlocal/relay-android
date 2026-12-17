@@ -118,7 +118,7 @@ public final class RelayOtter {
     }
 
     public static boolean isEnabled() {
-        return prefs().getBoolean("enabled", true);
+        return prefs().getBoolean("enabled", RelayOtterGeometry.Defaults.ENABLED);
     }
 
     /** Settings › Agent, the agent's relay.otter, the bulletin's «Вернуть», the sheet's «Показать выдру». */
@@ -888,7 +888,8 @@ public final class RelayOtter {
 
     /** Whether the agent's sheet minimizes into the otter (it is on, and has an agent and a place on screen). */
     static boolean canCollapseInto() {
-        return isEnabled() && view != null && viewActivity != null && lastFrame != null && bot != null;
+        return RelayOtterGeometry.Defaults.SHEET_COLLAPSES_INTO_OTTER && isEnabled() && view != null && viewActivity != null
+                && lastFrame != null && bot != null;
     }
 
     /** The otter's frame on screen (px), where the sheet shrinks to. */
@@ -986,7 +987,7 @@ public final class RelayOtter {
         MOODS.forced = null;
         savePlace(Place.INITIAL);
         saveScale(1f);
-        prefs().edit().putBoolean("enabled", true).apply();
+        prefs().edit().putBoolean("enabled", RelayOtterGeometry.Defaults.ENABLED).apply();
         leaving = false;
         update();
         RelayAgentSheet.otterSettingChanged();

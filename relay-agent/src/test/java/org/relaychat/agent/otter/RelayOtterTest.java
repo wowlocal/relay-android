@@ -39,8 +39,11 @@ public class RelayOtterTest {
 
     @Test
     public void windowSizes() {
-        assertEquals(new Size(124, 136), RelayOtterGeometry.windowSize(false, 1f));
-        assertEquals(new Size(148, 162), RelayOtterGeometry.windowSize(true, 1f));
+        // rc-3 defaults (RelayOtterGeometry.Defaults): about 25 % smaller than the first 124x136 / 148x162.
+        assertEquals(new Size(96, 104), RelayOtterGeometry.windowSize(false, 1f));
+        assertEquals(new Size(112, 122), RelayOtterGeometry.windowSize(true, 1f));
+        assertEquals(new Size(125, 135), RelayOtterGeometry.windowSize(false, 1.3f));
+        assertEquals(new Size(77, 83), RelayOtterGeometry.windowSize(false, 0.8f));
         // The pinch is clamped.
         assertEquals(RelayOtterGeometry.windowSize(false, 1.3f), RelayOtterGeometry.windowSize(false, 3f));
         assertEquals(RelayOtterGeometry.windowSize(false, 0.8f), RelayOtterGeometry.windowSize(false, 0.1f));
@@ -48,7 +51,7 @@ public class RelayOtterTest {
 
     @Test
     public void cornerFrames() {
-        Rect tr = RelayOtterGeometry.frame(Place.INITIAL, SIZE, BOUNDS);
+        Rect tr = RelayOtterGeometry.frame(new Place(Corner.TOP_RIGHT, false), SIZE, BOUNDS);
         assertEquals(new Rect(402 - 4 - 124, 110, 124, 136), tr);
         Rect bl = RelayOtterGeometry.frame(new Place(Corner.BOTTOM_LEFT, false), SIZE, BOUNDS);
         assertEquals(new Rect(4, 780 - 4 - 136, 124, 136), bl);
@@ -171,8 +174,13 @@ public class RelayOtterTest {
     public void cornerIds() {
         for (Corner c : Corner.values()) assertEquals(c, Corner.parse(c.raw));
         assertNull(Corner.parse("middle"));
-        assertEquals(Corner.TOP_RIGHT, Place.INITIAL.corner);
+        // rc-3 default: bottom right, above the bottom limit (the tab bar here), far from the search field.
+        assertEquals(Corner.BOTTOM_RIGHT, Place.INITIAL.corner);
         assertFalse(Place.INITIAL.tucked);
+        Rect f = RelayOtterGeometry.frame(Place.INITIAL, RelayOtterGeometry.windowSize(false, 1f), BOUNDS);
+        assertEquals(398f, f.maxX(), 0f);
+        assertEquals(776f, f.maxY(), 0f);
+        assertTrue(f.minY() > BOUNDS.top + 300);
     }
 
     // MARK: - Moods
