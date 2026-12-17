@@ -158,7 +158,10 @@ public final class RelayAgentSheet {
     /** A navigation goes under the sheet: the sheet steps aside first, into Telegram's minimized bar. */
     static void minimizeIfInFront() {
         if (sheetChat != null) {
-            minimize();
+            // The agent is about to open something: the sheet must be gone before it does, or the new screen lands on
+            // the sheet's own stack and closes with it (rc-3: with the otter on, ui_navigate from the sheet ended on
+            // the chat list). So no shrink animation here; the otter takes the sheet at once.
+            minimize(false);
         }
     }
 
@@ -186,6 +189,10 @@ public final class RelayAgentSheet {
      * bot's name that opens the sheet again on the same topic. Without the bar (no activity) it just closes.
      */
     static void minimize() {
+        minimize(true);
+    }
+
+    static void minimize(boolean animated) {
         final ChatActivity chat = sheetChat;
         final int account = sheetAccount;
         if (chat == null) {
@@ -193,7 +200,7 @@ public final class RelayAgentSheet {
         }
         // The floating otter (docs/relay-otter.md, decision 7): while it is on, the sheet shrinks into it instead of
         // Telegram's minimized bar; a tap on the otter opens it again on the same topic (the draft is the chat's own).
-        if (collapseIntoOtter(chat)) {
+        if (collapseIntoOtter(chat, animated)) {
             return;
         }
         BottomSheetTabs tabs = tabsBar();
@@ -234,7 +241,7 @@ public final class RelayAgentSheet {
     }
 
     /** True when the sheet went into the otter (it is on): the shrink into its frame, then the sheet closes. */
-    private static boolean collapseIntoOtter(final ChatActivity chat) {
+    private static boolean collapseIntoOtter(final ChatActivity chat, boolean animated) {
         if (!RelayOtter.canCollapseInto()) {
             return false;
         }
@@ -256,7 +263,7 @@ public final class RelayAgentSheet {
             }
         };
         RelayConfig.log(RelayAgentNavigation.TAG, "sheet collapsed into the otter");
-        if (target == null || container == null || !container.isAttachedToWindow() || container.getWidth() <= 0 || container.getHeight() <= 0) {
+        if (!animated || target == null || container == null || !container.isAttachedToWindow() || container.getWidth() <= 0 || container.getHeight() <= 0) {
             close.run();
             return true;
         }
