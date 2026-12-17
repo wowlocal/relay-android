@@ -800,9 +800,10 @@ public class WebActionBar extends FrameLayout {
         if (titleProgress < 1) {
             canvas.save();
             final float leftpadding = getWidth() * titleProgress - dp(54 - 24) * Utilities.clamp01(2 * titleProgress);
-            canvas.translate(left + leftpadding, top);
+            canvas.translate(left + leftpadding + relaySwipeOffset, top); // Relay (UI4-1): the title follows a tab swipe
             final float s = lerp(1f, .5f, titleProgress);
-            titles[0].draw(canvas, right - left - leftpadding, bottom - top, (1f - titleProgress) * (1f - searchingProgress));
+            final float relaySwipeAlpha = 1f - Math.min(1f, Math.abs(relaySwipeOffset) / Math.max(1f, .6f * getWidth()));
+            titles[0].draw(canvas, right - left - leftpadding, bottom - top, (1f - titleProgress) * (1f - searchingProgress) * relaySwipeAlpha);
             canvas.restore();
         }
         if (titleProgress > 0) {
@@ -1028,8 +1029,127 @@ public class WebActionBar extends FrameLayout {
     };
 
     public boolean longClicked = false;
+
+    // Relay browser UI v4 (docs/relay-browser-ui-v4.md, UI4-1): a sideways swipe on the title walks the person's tabs
+    // (Safari, Chrome, Firefox). The title follows the finger, rubber-banded where there is no tab that way.
+    /** Whether this browser takes the swipe (a page of the person's, not an agent's). */
+    protected boolean relayCanSwipeTabs() { return false; }
+    /** Whether there is a tab after ({@code next}) or before this one. */
+    protected boolean relayHasTab(boolean next) { return false; }
+    /** Switches to that tab (this browser minimizes into the tab bar). */
+    protected void relaySwitchTab(boolean next) {}
+    public float relaySwipeOffset;
+    private boolean relaySwipeTracking, relaySwiping, relaySwipePast, relayHasPrevious, relayHasNext;
+    private float relaySwipeDownX, relaySwipeDownY;
+    private android.view.VelocityTracker relaySwipeVelocity;
+    private ValueAnimator relaySwipeAnimator;
+
+    private boolean relayTabSwipe(MotionEvent ev) {
+        final int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            relaySwiping = false;
+            relaySwipePast = false;
+            relaySwipeDownX = ev.getX();
+            relaySwipeDownY = ev.getY();
+            relaySwipeTracking = ev.getX() > leftmenu.getRight() && ev.getX() < rightmenu.getLeft() && !isSearching() && !isAddressing()
+                && (relaySwipeAnimator == null || !relaySwipeAnimator.isRunning()) && relayCanSwipeTabs();
+            if (relaySwipeVelocity != null) relaySwipeVelocity.recycle();
+            relaySwipeVelocity = relaySwipeTracking ? android.view.VelocityTracker.obtain() : null;
+            if (relaySwipeVelocity != null) relaySwipeVelocity.addMovement(ev);
+            return false;
+        }
+        if (!relaySwipeTracking) return false;
+        if (relaySwipeVelocity != null) relaySwipeVelocity.addMovement(ev);
+        final float dx = ev.getX() - relaySwipeDownX, dy = ev.getY() - relaySwipeDownY;
+        if (action == MotionEvent.ACTION_MOVE) {
+            if (!relaySwiping) {
+                final boolean held = pressTime != 0 && System.currentTimeMillis() - pressTime > ViewConfiguration.getLongPressTimeout() * .8f;
+                if (longClicked || held) {
+                    relaySwipeTracking = false; // Telegram's hold-and-drag scrubs the page instead
+                    return false;
+                }
+                if (Math.abs(dx) < ViewConfiguration.get(getContext()).getScaledTouchSlop() || Math.abs(dx) < 2 * Math.abs(dy)) return false;
+                // Only toward a tab: otherwise the swipe stays Telegram's (review 7: it blocked the sheet's swipe back).
+                relayHasPrevious = relayHasTab(false);
+                relayHasNext = relayHasTab(true);
+                if (!(dx < 0 ? relayHasNext : relayHasPrevious)) {
+                    relaySwipeTracking = false;
+                    return false;
+                }
+                relaySwiping = true;
+                AndroidUtilities.cancelRunOnUIThread(longPressRunnable);
+                pressTime = 0;
+                getParent().requestDisallowInterceptTouchEvent(true);
+                MotionEvent cancel = MotionEvent.obtain(ev);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+            }
+            final boolean next = dx < 0;
+            final boolean has = next ? relayHasNext : relayHasPrevious;
+            relaySwipeOffset = org.relaychat.agent.browserkit.TabStrip.offset(dx, has, getWidth());
+            final boolean past = has && org.relaychat.agent.browserkit.TabStrip.commits(dx, 0f, getWidth()) != null;
+            if (past != relaySwipePast) {
+                relaySwipePast = past;
+                if (past) {
+                    try { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING); } catch (Exception ignored) {}
+                }
+            }
+            invalidate();
+            return true;
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            relaySwipeTracking = false;
+            float vx = 0f;
+            if (relaySwipeVelocity != null) {
+                relaySwipeVelocity.computeCurrentVelocity(1000);
+                vx = relaySwipeVelocity.getXVelocity() / AndroidUtilities.density;
+                relaySwipeVelocity.recycle();
+                relaySwipeVelocity = null;
+            }
+            if (!relaySwiping) return false;
+            relaySwiping = false;
+            org.relaychat.agent.browserkit.TabStrip.Direction direction = action == MotionEvent.ACTION_UP
+                ? org.relaychat.agent.browserkit.TabStrip.commits(dx / AndroidUtilities.density, vx, getWidth() / AndroidUtilities.density) : null;
+            final boolean next = direction == org.relaychat.agent.browserkit.TabStrip.Direction.NEXT;
+            if (direction != null && (next ? relayHasNext : relayHasPrevious)) {
+                if (!relaySwipePast) {
+                    try { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING); } catch (Exception ignored) {}
+                }
+                relayAnimateSwipe(next ? -getWidth() : getWidth(), () -> {
+                    relaySwitchTab(next);
+                    // The title comes back once this browser is in the tab bar.
+                    AndroidUtilities.runOnUIThread(() -> { relaySwipeOffset = 0; invalidate(); }, 700);
+                });
+            } else {
+                relayAnimateSwipe(0, null);
+            }
+            relaySwipePast = false;
+            return true;
+        }
+        return relaySwiping;
+    }
+
+    private void relayAnimateSwipe(float to, Runnable done) {
+        if (relaySwipeAnimator != null) relaySwipeAnimator.cancel();
+        relaySwipeAnimator = ValueAnimator.ofFloat(relaySwipeOffset, to);
+        relaySwipeAnimator.addUpdateListener(a -> { relaySwipeOffset = (float) a.getAnimatedValue(); invalidate(); });
+        relaySwipeAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator animation) {
+                relaySwipeOffset = to;
+                invalidate();
+                if (done != null) done.run();
+            }
+        });
+        relaySwipeAnimator.setDuration(to == 0 ? 320 : 220);
+        relaySwipeAnimator.setInterpolator(org.telegram.ui.Components.CubicBezierInterpolator.EASE_OUT_QUINT);
+        relaySwipeAnimator.start();
+    }
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (relayTabSwipe(ev)) return true; // Relay browser UI v4 (UI4-1)
         if (ev.getAction() == MotionEvent.ACTION_DOWN) {
             longClicked = false;
             AndroidUtilities.cancelRunOnUIThread(longPressRunnable);

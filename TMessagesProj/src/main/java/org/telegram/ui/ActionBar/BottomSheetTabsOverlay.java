@@ -98,6 +98,11 @@ public class BottomSheetTabsOverlay extends View {
 
     private BottomSheetTabs tabsView;
     private Sheet dismissingSheet;
+
+    /** Relay browser UI v4 (UI4-1): a sheet is minimizing into the tab bar or opening from it. */
+    public boolean relayIsAnimating() {
+        return dismissingSheet != null || openingSheet != null;
+    }
     private Sheet openingSheet;
     private BottomSheetTabs.TabDrawable dismissingTab;
     private BottomSheetTabs.TabDrawable openingTab;
