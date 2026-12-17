@@ -182,7 +182,12 @@ public final class RelayAgentNavigation {
                 public void run() {
                     INavigationLayout layout = fragment.getParentLayout();
                     if (layout != null && layout.getLastFragment() == fragment) {
-                        AndroidUtilities.scrollToFragmentRow(layout, row);
+                        if (fragment instanceof org.telegram.relay.ui.RelayAgentSettingsActivity) {
+                            // A UItem screen: its rows are not fields (the otter's row, docs/relay-otter.md).
+                            ((org.telegram.relay.ui.RelayAgentSettingsActivity) fragment).highlightRow(setting.id);
+                        } else {
+                            AndroidUtilities.scrollToFragmentRow(layout, row);
+                        }
                     }
                 }
             }, 450);

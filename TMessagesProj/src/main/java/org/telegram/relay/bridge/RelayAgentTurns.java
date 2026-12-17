@@ -244,6 +244,7 @@ final class RelayAgentTurns {
         if (!isProgress) {
             botTurnEnded(post.userId); // its answer: the agent pill and dock stop showing it at work (BROW-041)
         }
+        org.telegram.relay.agent.RelayOtter.notePost(account.account, post.userId, isProgress); // the otter's mood
         List<Effect> effects = turns().botPosted(channel.id, post.userId, post.id, post.rootId, post.message, now(), isProgress);
         apply(effects, channel);
         reconcile();
@@ -260,6 +261,7 @@ final class RelayAgentTurns {
             return; // a progress post's last edit (the turn ended: the summary) is not the bot working
         }
         turns.botEdited(channel.id, post.id, post.message, now(), progress != null);
+        org.telegram.relay.agent.RelayOtter.notePost(account.account, post.userId, progress != null); // streaming: speaking
         reconcile();
     }
 

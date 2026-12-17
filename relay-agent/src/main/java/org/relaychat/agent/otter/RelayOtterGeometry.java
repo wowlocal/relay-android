@@ -1,0 +1,413 @@
+package org.relaychat.agent.otter;
+
+import java.util.List;
+
+/**
+ * Where the floating otter window goes (docs/relay-otter.md, decisions 3 and 4; iOS
+ * {@code RelayBrowserKit.RelayOtterGeometry}, ported line for line with the same constants): Telegram's in-app video PiP
+ * ({@code OverlayMediaControllerNode.nodePosition} / {@code nodeLocationForPosition}), so the otter snaps, flings and
+ * tucks exactly as the PiP does, plus what the PiP does not know: the bottom of the screen is the top of whatever must
+ * not be covered under each side (the bottom tabs, a chat's composer, Telegram's minimized bar, the keyboard). Pure (no
+ * Android): the unit is whatever the caller measures in (the app passes dp), y points down.
+ */
+public final class RelayOtterGeometry {
+    private RelayOtterGeometry() {
+    }
+
+    public enum Corner {
+        TOP_LEFT("tl"), TOP_RIGHT("tr"), BOTTOM_LEFT("bl"), BOTTOM_RIGHT("br");
+
+        public final String raw;
+
+        Corner(String raw) {
+            this.raw = raw;
+        }
+
+        public boolean isLeft() {
+            return this == TOP_LEFT || this == BOTTOM_LEFT;
+        }
+
+        public boolean isTop() {
+            return this == TOP_LEFT || this == TOP_RIGHT;
+        }
+
+        public static Corner of(boolean left, boolean top) {
+            if (left) return top ? TOP_LEFT : BOTTOM_LEFT;
+            return top ? TOP_RIGHT : BOTTOM_RIGHT;
+        }
+
+        /** {@code tl|tr|bl|br}; null for anything else. */
+        public static Corner parse(String raw) {
+            for (Corner c : values()) if (c.raw.equals(raw)) return c;
+            return null;
+        }
+    }
+
+    /** A corner, tucked off its side edge or not (Telegram: {@code isMinimized}). */
+    public static final class Place {
+        public final Corner corner;
+        public final boolean tucked;
+
+        public Place(Corner corner, boolean tucked) {
+            this.corner = corner;
+            this.tucked = tucked;
+        }
+
+        /** Top right, as Telegram's PiP and the owner's reference. */
+        public static final Place INITIAL = new Place(Corner.TOP_RIGHT, false);
+
+        @Override
+        public boolean equals(Object o) {
+            if (!(o instanceof Place)) return false;
+            Place p = (Place) o;
+            return p.corner == corner && p.tucked == tucked;
+        }
+
+        @Override
+        public int hashCode() {
+            return corner.hashCode() * 2 + (tucked ? 1 : 0);
+        }
+
+        @Override
+        public String toString() {
+            return corner.raw + (tucked ? " tucked" : "");
+        }
+    }
+
+    public static final class Size {
+        public final float width;
+        public final float height;
+
+        public Size(float width, float height) {
+            this.width = width;
+            this.height = height;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Size && ((Size) o).width == width && ((Size) o).height == height;
+        }
+
+        @Override
+        public int hashCode() {
+            return Float.floatToIntBits(width) * 31 + Float.floatToIntBits(height);
+        }
+
+        @Override
+        public String toString() {
+            return width + "x" + height;
+        }
+    }
+
+    /** A rectangle (left, top, width, height). */
+    public static final class Rect {
+        public final float x;
+        public final float y;
+        public final float width;
+        public final float height;
+
+        public Rect(float x, float y, float width, float height) {
+            this.x = x;
+            this.y = y;
+            this.width = width;
+            this.height = height;
+        }
+
+        public float minX() {
+            return x;
+        }
+
+        public float minY() {
+            return y;
+        }
+
+        public float maxX() {
+            return x + width;
+        }
+
+        public float maxY() {
+            return y + height;
+        }
+
+        public boolean intersects(Rect o) {
+            return o.x < maxX() && x < o.maxX() && o.y < maxY() && y < o.maxY();
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (!(o instanceof Rect)) return false;
+            Rect r = (Rect) o;
+            return r.x == x && r.y == y && r.width == width && r.height == height;
+        }
+
+        @Override
+        public int hashCode() {
+            return (int) (x * 31 + y * 17 + width * 7 + height);
+        }
+
+        @Override
+        public String toString() {
+            return "(" + x + ", " + y + ", " + width + ", " + height + ")";
+        }
+    }
+
+    /** The room the window has, in the overlay's coordinates. */
+    public static final class Bounds {
+        /** The overlay's size (the activity's window). */
+        public final Size size;
+        /** The top limit: below the action bar (status bar + the action bar, as the PiP), and below a call's bar. */
+        public final float top;
+        public final float leftInset;
+        public final float rightInset;
+        /**
+         * The lowest y a window's bottom may reach on the left and on the right side (the top of the tabs, the composer,
+         * the minimized bar or the keyboard under that side; else the bottom system inset).
+         */
+        public final float bottomLeft;
+        public final float bottomRight;
+
+        public Bounds(Size size, float top, float leftInset, float rightInset, float bottomLeft, float bottomRight) {
+            this.size = size;
+            this.top = top;
+            this.leftInset = leftInset;
+            this.rightInset = rightInset;
+            this.bottomLeft = bottomLeft;
+            this.bottomRight = bottomRight;
+        }
+
+        public float bottom(boolean left) {
+            return left ? bottomLeft : bottomRight;
+        }
+
+        public Bounds withBottoms(float left, float right) {
+            return new Bounds(size, top, leftInset, rightInset, left, right);
+        }
+
+        public Bounds withInsets(float left, float right) {
+            return new Bounds(size, top, left, right, bottomLeft, bottomRight);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (!(o instanceof Bounds)) return false;
+            Bounds b = (Bounds) o;
+            return b.size.equals(size) && b.top == top && b.leftInset == leftInset && b.rightInset == rightInset
+                    && b.bottomLeft == bottomLeft && b.bottomRight == bottomRight;
+        }
+
+        @Override
+        public int hashCode() {
+            return size.hashCode() + (int) (top * 13 + bottomLeft * 7 + bottomRight * 3);
+        }
+    }
+
+    /** Where a released window goes (the corner, and whether it tucks off its side). */
+    public static final class Release {
+        public final Corner corner;
+        public final boolean tuck;
+
+        public Release(Corner corner, boolean tuck) {
+            this.corner = corner;
+            this.tuck = tuck;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Release && ((Release) o).corner == corner && ((Release) o).tuck == tuck;
+        }
+
+        @Override
+        public int hashCode() {
+            return corner.hashCode() * 2 + (tuck ? 1 : 0);
+        }
+
+        @Override
+        public String toString() {
+            return corner.raw + (tuck ? " tuck" : "");
+        }
+    }
+
+    /** The PiP's distance from the edges. */
+    public static final float MARGIN = 4f;
+    /** How much of a tucked window stays on screen (the PiP's 40 with the pull arrow). */
+    public static final float TUCKED_VISIBLE = 40f;
+    /** The PiP's fling: at least this speed (units/s) picks the corner the finger threw it at. */
+    public static final float FLING_SPEED = 500f;
+    /** The PiP's sectors around each direction, in degrees. */
+    public static final float ANGLE_EPSILON = 30f;
+    public static final float MIN_SCALE = 0.8f;
+    public static final float MAX_SCALE = 1.3f;
+
+    /** The window's size: a little smaller than a 16:9 video PiP of the same area class, portrait for a face. */
+    public static Size windowSize(boolean regular, float scale) {
+        float w = regular ? 148f : 124f;
+        float h = regular ? 162f : 136f;
+        float s = clampScale(scale);
+        return new Size(Math.round(w * s), Math.round(h * s));
+    }
+
+    /** The pinch's range (Telegram's PiP pinches too). */
+    public static float clampScale(float scale) {
+        return Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
+    }
+
+    public static Rect frame(Place place, Size size, Bounds bounds) {
+        return frame(place, size, bounds, false);
+    }
+
+    /** The window's frame at a place ({@code hidden}: just off its side edge, where it slides in from and out to). */
+    public static Rect frame(Place place, Size size, Bounds bounds, boolean hidden) {
+        float inset = MARGIN + bounds.leftInset;
+        float rightInset = MARGIN + bounds.rightInset;
+        float x;
+        if (place.corner.isLeft()) {
+            if (place.tucked) {
+                x = inset - size.width + TUCKED_VISIBLE;
+            } else if (hidden) {
+                x = -size.width - inset;
+            } else {
+                x = inset;
+            }
+        } else {
+            if (place.tucked) {
+                x = bounds.size.width - rightInset - TUCKED_VISIBLE;
+            } else if (hidden) {
+                x = bounds.size.width + rightInset;
+            } else {
+                x = bounds.size.width - rightInset - size.width;
+            }
+        }
+        float y;
+        float topY = bounds.top + MARGIN;
+        float bottomY = bounds.bottom(place.corner.isLeft()) - MARGIN - size.height;
+        if (place.corner.isTop()) {
+            y = topY;
+        } else {
+            // Never above the top limit: with no room the window keeps the top (it is faded out then: hasRoom).
+            y = Math.max(topY, bottomY);
+        }
+        return new Rect(round(x), round(y), size.width, size.height);
+    }
+
+    /** Swift's {@code rounded()}: half away from zero. */
+    static float round(float v) {
+        return v < 0 ? -Math.round(-v) : Math.round(v);
+    }
+
+    /** Whether the window fits between the top and the bottom limit on a side (landscape with the keyboard does not). */
+    public static boolean hasRoom(Corner corner, Size size, Bounds bounds) {
+        return bounds.bottom(corner.isLeft()) - bounds.top - 2f * MARGIN >= size.height;
+    }
+
+    /**
+     * Where a released window goes: the corner of the half it is in, or the corner the fling points at; {@code tuck} when
+     * it was thrown off its side (the PiP's {@code shouldHide}) or let go with its centre past a side edge.
+     */
+    public static Release release(float centerX, float centerY, float velocityX, float velocityY, Bounds bounds) {
+        boolean left = centerX < bounds.size.width / 2f;
+        float bottom = bounds.bottom(left);
+        boolean top = centerY < bounds.top + (bottom - bounds.top) / 2f;
+        Corner result = Corner.of(left, top);
+        Corner current = result;
+        boolean shouldHide = false;
+        if (velocityX * velocityX + velocityY * velocityY >= FLING_SPEED * FLING_SPEED) {
+            // OverlayMediaControllerNode.nodeLocationForPosition, the same sectors (angle counter-clockwise from +x, y
+            // pointing down on screen).
+            double angle = Math.atan2(velocityY, velocityX) * 180.0 / Math.PI * -1.0;
+            if (angle < 0.0) {
+                angle += 360.0;
+            }
+            float e = ANGLE_EPSILON;
+            switch (current) {
+                case TOP_LEFT:
+                    if ((angle > 0 && angle < 90 - e) || angle > 360 - e) {
+                        result = Corner.TOP_RIGHT;
+                    } else if (angle > 180 + e && angle < 270 + e) {
+                        result = Corner.BOTTOM_LEFT;
+                    } else if (angle > 270 + e && angle < 360 - e) {
+                        result = Corner.BOTTOM_RIGHT;
+                    } else {
+                        shouldHide = true;
+                    }
+                    break;
+                case TOP_RIGHT:
+                    if (angle > 90 + e && angle < 180 + e) {
+                        result = Corner.TOP_LEFT;
+                    } else if (angle > 270 - e && angle < 360 - e) {
+                        result = Corner.BOTTOM_RIGHT;
+                    } else if (angle > 180 + e && angle < 270 - e) {
+                        result = Corner.BOTTOM_LEFT;
+                    } else {
+                        shouldHide = true;
+                    }
+                    break;
+                case BOTTOM_LEFT:
+                    if (angle > 90 - e && angle < 180 - e) {
+                        result = Corner.TOP_LEFT;
+                    } else if (angle < e || angle > 270 + e) {
+                        result = Corner.BOTTOM_RIGHT;
+                    } else if (angle > e && angle < 90 - e) {
+                        result = Corner.TOP_RIGHT;
+                    } else {
+                        shouldHide = true;
+                    }
+                    break;
+                case BOTTOM_RIGHT:
+                    if (angle > e && angle < 90 + e) {
+                        result = Corner.TOP_RIGHT;
+                    } else if (angle > 180 - e && angle < 270 - e) {
+                        result = Corner.BOTTOM_LEFT;
+                    } else if (angle > 90 + e && angle < 180 - e) {
+                        result = Corner.TOP_LEFT;
+                    } else {
+                        shouldHide = true;
+                    }
+                    break;
+            }
+        }
+        // Let go with its centre past a side edge: tucked on that side (the pull arrow already showed while dragging).
+        if (!shouldHide && (centerX < 0f || centerX > bounds.size.width)) {
+            shouldHide = true;
+            result = Corner.of(centerX < 0f, current.isTop());
+        }
+        return new Release(result, shouldHide);
+    }
+
+    /** While dragged: the side whose pull arrow shows (TRUE: left), null while its centre is inside the screen. */
+    public static Boolean dragEdgeIsLeft(float centerX, float width) {
+        if (centerX < 0f) {
+            return Boolean.TRUE;
+        } else if (centerX > width) {
+            return Boolean.FALSE;
+        }
+        return null;
+    }
+
+    /**
+     * The lowest a window's bottom may go over the horizontal range {@code [spanFrom, spanTo]}: the top of the highest
+     * obstruction that overlaps it (anything that must not be covered: tabs, composer, minimized bar, keyboard), else
+     * {@code screenBottom}. Rects are in the overlay's coordinates; empty and off-screen ones are ignored.
+     */
+    public static float bottomLimit(float spanFrom, float spanTo, List<Rect> obstructions, float screenBottom) {
+        float limit = screenBottom;
+        for (Rect rect : obstructions) {
+            if (rect == null || rect.width <= 0.5f || rect.height <= 0.5f || rect.minY() >= screenBottom) {
+                continue;
+            }
+            if (rect.maxX() > spanFrom && rect.minX() < spanTo) {
+                limit = Math.min(limit, rect.minY());
+            }
+        }
+        return limit;
+    }
+
+    /** The horizontal range {from, to} a window of {@code width} covers in a corner of that side (for bottomLimit). */
+    public static float[] span(boolean left, float width, Size size, float leftInset, float rightInset) {
+        if (left) {
+            float x = MARGIN + leftInset;
+            return new float[]{x, x + width};
+        }
+        float x = size.width - MARGIN - rightInset - width;
+        return new float[]{x, x + width};
+    }
+}

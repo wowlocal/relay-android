@@ -1,0 +1,994 @@
+package org.telegram.relay.agent;
+
+import static org.telegram.messenger.AndroidUtilities.dp;
+
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Rect;
+import android.os.SystemClock;
+import android.text.TextUtils;
+import androidx.collection.LongSparseArray;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.webkit.WebView;
+import android.widget.FrameLayout;
+
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.dynamicanimation.animation.DynamicAnimation;
+import androidx.dynamicanimation.animation.SpringAnimation;
+import androidx.dynamicanimation.animation.SpringForce;
+import androidx.recyclerview.widget.RecyclerView;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+import org.relaychat.agent.android.ui.PresenceLayer;
+import org.relaychat.agent.control.AgentChats;
+import org.relaychat.agent.control.SettingsCatalog;
+import org.relaychat.agent.otter.RelayOtterGeometry;
+import org.relaychat.agent.otter.RelayOtterGeometry.Bounds;
+import org.relaychat.agent.otter.RelayOtterGeometry.Corner;
+import org.relaychat.agent.otter.RelayOtterGeometry.Place;
+import org.relaychat.agent.otter.RelayOtterGeometry.Size;
+import org.relaychat.agent.otter.RelayOtterMood;
+import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.LiteMode;
+import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.MessagesController;
+import org.telegram.messenger.R;
+import org.telegram.messenger.UserConfig;
+import org.telegram.relay.RelayConfig;
+import org.telegram.ui.ActionBar.ActionBar;
+import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.BottomSheetTabs;
+import org.telegram.ui.Components.Bulletin;
+import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.ChatActivityEnterView;
+import org.telegram.ui.Components.ItemOptions;
+import org.telegram.ui.Components.PipRoundVideoView;
+import org.telegram.ui.LaunchActivity;
+import org.telegram.ui.PhotoViewer;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * The floating otter on Android (docs/relay-otter.md; iOS {@code RelayOtterController}): the agent's face in a
+ * Telegram-PiP-like window on every screen. A view in {@code LaunchActivity.frameLayout} (the activity's own window,
+ * above every fragment, under the agent's presence layer; no system overlay, no permission), placed by
+ * {@link RelayOtterGeometry} (Telegram's PiP corners, flings and tuck), never over the composer, the bottom tabs,
+ * Telegram's minimized bar or the keyboard (their rects re-read on every layout change and four times a second), and
+ * out of the way of whatever is in front of the activity (dialogs, menus of others, the media viewer, stories, the call
+ * screen, the agent's sheet). Tap: the agent's sheet; hold: Telegram's {@link ItemOptions} menu; pinch: 0.8–1.3×.
+ * The mood ({@link RelayOtterMood}) mirrors the agent pill's presence (the Android status strip), the agent bot's typing
+ * in its DM, and its progress and answer posts there. Main thread only.
+ */
+public final class RelayOtter {
+    static final String TAG = "RelayOtter";
+    private static final String PREFS = "relay_otter";
+    private static final long TICK_MS = 250;
+
+    private static RelayOtterView view;
+    private static LaunchActivity viewActivity;
+    private static ViewTreeObserver.OnGlobalLayoutListener layoutListener;
+
+    private static Place place;
+    private static float scale = -1f;
+    private static final RelayOtterMood.State MOODS = new RelayOtterMood.State();
+
+    /** The agent the otter stands for: the selected account's agent bot (null: none, no otter). */
+    private static AgentChats.Chat bot;
+    private static int botAccount = -1;
+    private static long botLookedUpAt;
+    private static boolean botLookup;
+
+    private static boolean resumed;
+    private static boolean ticking;
+    private static boolean menuUp;
+    private static boolean leaving;
+    private static boolean shown;
+    private static String whyHidden = "not started";
+    private static Bounds lastBounds;
+    private static final List<RelayOtterGeometry.Rect> lastObstructions = new ArrayList<RelayOtterGeometry.Rect>();
+    private static RelayOtterGeometry.Rect lastFrame;
+    private static boolean bounceOnShow;
+    /** The sheet collapsed into the otter (and came back from it): debug state. */
+    private static int collapses;
+
+    private static SpringAnimation springX, springY;
+
+    private RelayOtter() {
+    }
+
+    // MARK: - The setting and the place (relay.otter, SharedPreferences relay_otter.*)
+
+    private static SharedPreferences prefs() {
+        return ApplicationLoader.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    public static boolean isEnabled() {
+        return prefs().getBoolean("enabled", true);
+    }
+
+    /** Settings › Agent, the agent's relay.otter, the bulletin's «Вернуть», the sheet's «Показать выдру». */
+    public static void setEnabled(boolean on) {
+        boolean was = isEnabled();
+        prefs().edit().putBoolean("enabled", on).apply();
+        RelayConfig.log(TAG, "otter " + (on ? "on" : "off"));
+        if (on && !was) {
+            leaving = false;
+            bounceOnShow = true;
+        }
+        RelayMain.post(new Runnable() {
+            @Override
+            public void run() {
+                update();
+                RelayAgentSheet.otterSettingChanged();
+                RelayAgentNavigation.refreshOpenSettings();
+            }
+        });
+    }
+
+    static Place place() {
+        if (place == null) {
+            SharedPreferences p = prefs();
+            Corner c = Corner.parse(p.getString("corner", Place.INITIAL.corner.raw));
+            place = new Place(c != null ? c : Place.INITIAL.corner, p.getBoolean("tucked", false));
+        }
+        return place;
+    }
+
+    static float scale() {
+        if (scale < 0f) scale = RelayOtterGeometry.clampScale(prefs().getFloat("scale", 1f));
+        return scale;
+    }
+
+    private static void savePlace(Place p) {
+        place = p;
+        prefs().edit().putString("corner", p.corner.raw).putBoolean("tucked", p.tucked).apply();
+    }
+
+    private static void saveScale(float s) {
+        scale = RelayOtterGeometry.clampScale(s);
+        prefs().edit().putFloat("scale", scale).apply();
+    }
+
+    static boolean tuckedRight() {
+        return !place().corner.isLeft();
+    }
+
+    // MARK: - Lifecycle (RelayAgentHooks)
+
+    static void onResume() {
+        resumed = true;
+        botLookedUpAt = 0;
+        startTicking();
+        update();
+    }
+
+    static void onPause() {
+        resumed = false;
+        update();
+    }
+
+    static void onAccountSelected() {
+        bot = null;
+        botAccount = -1;
+        botLookedUpAt = 0;
+        RelayMain.post(new Runnable() {
+            @Override
+            public void run() {
+                update();
+            }
+        });
+    }
+
+    /** The agent changed (another bot, a new bot DM): looked up again. */
+    static void agentChanged() {
+        botLookedUpAt = 0;
+        RelayMain.post(new Runnable() {
+            @Override
+            public void run() {
+                update();
+            }
+        });
+    }
+
+    static void activityDestroyed() {
+        detach();
+    }
+
+    private static final Runnable TICK = new Runnable() {
+        @Override
+        public void run() {
+            ticking = false;
+            update();
+            if (resumed && isEnabled()) startTicking();
+        }
+    };
+
+    private static void startTicking() {
+        if (ticking) return;
+        ticking = true;
+        RelayMain.postDelayed(TICK, TICK_MS);
+    }
+
+    private static boolean layoutPending;
+
+    private static void scheduleUpdate() {
+        if (layoutPending) return;
+        layoutPending = true;
+        AndroidUtilities.runOnUIThread(new Runnable() {
+            @Override
+            public void run() {
+                layoutPending = false;
+                update();
+            }
+        }, 32);
+    }
+
+    // MARK: - The view in the activity's window
+
+    private static RelayOtterView ensureView(LaunchActivity a) {
+        if (view != null && viewActivity == a && view.getParent() == a.frameLayout) {
+            keepOrder(a.frameLayout);
+            return view;
+        }
+        detach();
+        final RelayOtterView v = new RelayOtterView(a);
+        v.setVisibility(View.GONE);
+        v.setAlpha(0f);
+        exposeId(v, "relay-otter");
+        v.listener = new RelayOtterView.Listener() {
+            @Override
+            public boolean onTouch(RelayOtterView view, MotionEvent event) {
+                return touch(view, event);
+            }
+        };
+        // TalkBack's activate and long press (touches go through RelayOtterView.onTouchEvent, never these).
+        v.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                tapped();
+            }
+        });
+        v.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View view) {
+                showMenu();
+                return true;
+            }
+        });
+        Size size = windowSize(a);
+        a.frameLayout.addView(v, new FrameLayout.LayoutParams(dp(size.width), dp(size.height)));
+        view = v;
+        viewActivity = a;
+        layoutListener = new ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override
+            public void onGlobalLayout() {
+                scheduleUpdate();
+            }
+        };
+        a.frameLayout.getViewTreeObserver().addOnGlobalLayoutListener(layoutListener);
+        keepOrder(a.frameLayout);
+        return v;
+    }
+
+    /** Last child, or just under the agent's presence layer (its pill and cards stay above the otter). */
+    private static void keepOrder(ViewGroup parent) {
+        int n = parent.getChildCount();
+        View last = parent.getChildAt(n - 1);
+        if (last == view) return;
+        if (last instanceof PresenceLayer && n >= 2 && parent.getChildAt(n - 2) == view) return;
+        view.bringToFront();
+        if (last instanceof PresenceLayer) last.bringToFront();
+    }
+
+    private static void detach() {
+        if (view != null) {
+            if (viewActivity != null && viewActivity.frameLayout != null && layoutListener != null) {
+                viewActivity.frameLayout.getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
+            }
+            AndroidUtilities.removeFromParent(view);
+        }
+        if (springX != null) springX.cancel();
+        if (springY != null) springY.cancel();
+        springX = springY = null;
+        view = null;
+        viewActivity = null;
+        layoutListener = null;
+        shown = false;
+    }
+
+    private static Size windowSize(LaunchActivity a) {
+        return RelayOtterGeometry.windowSize(AndroidUtilities.isTablet(), scale());
+    }
+
+    /** The QA runner's id (uiautomator's resource-id, as {@code relay-*} ids on iOS) and the view's tag. */
+    public static void exposeId(View v, final String id) {
+        v.setTag(id);
+        v.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setViewIdResourceName(host.getContext().getPackageName() + ":id/" + id);
+            }
+        });
+    }
+
+    // MARK: - What is on screen
+
+    private static float density() {
+        return AndroidUtilities.density;
+    }
+
+    /**
+     * The room the window has (dp, in frameLayout's coordinates): below the action bar, beside the system bars and the
+     * cutout, above whatever is under each side.
+     */
+    private static Bounds bounds(LaunchActivity a, Size size) {
+        FrameLayout root = a.frameLayout;
+        float d = density();
+        float w = root.getWidth() / d, h = root.getHeight() / d;
+        WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(root);
+        float left = 0, right = 0, bottomInset = 0, ime = 0, statusBar = AndroidUtilities.statusBarHeight / d;
+        if (insets != null) {
+            androidx.core.graphics.Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            left = bars.left / d;
+            right = bars.right / d;
+            bottomInset = bars.bottom / d;
+            statusBar = Math.max(statusBar, bars.top / d);
+            ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom / d;
+        }
+        float top = statusBar + ActionBar.getCurrentActionBarHeight() / d;
+        float screenBottom = h - bottomInset;
+        lastObstructions.clear();
+        collect(root, root, lastObstructions, 0);
+        if (ime > 0) lastObstructions.add(new RelayOtterGeometry.Rect(0, h - ime, w, ime));
+        Size full = new Size(w, h);
+        float[] ls = RelayOtterGeometry.span(true, size.width, full, left, right);
+        float[] rs = RelayOtterGeometry.span(false, size.width, full, left, right);
+        float bl = RelayOtterGeometry.bottomLimit(ls[0], ls[1], lastObstructions, screenBottom);
+        float br = RelayOtterGeometry.bottomLimit(rs[0], rs[1], lastObstructions, screenBottom);
+        return new Bounds(full, top, left, right, bl, br);
+    }
+
+    private static final Rect TMP = new Rect();
+    private static final int[] ROOT_AT = new int[2];
+
+    /**
+     * What must not be covered, visible in the activity's window: each chat's composer ({@link ChatActivityEnterView}),
+     * the bottom tabs ({@code RelayNavBar}: the tab bar with the agent and Apps buttons), Telegram's minimized bar
+     * ({@link BottomSheetTabs} while it has tabs). Lists and web views are not walked (nothing of these is inside them).
+     */
+    private static void collect(View root, View v, List<RelayOtterGeometry.Rect> out, int depth) {
+        if (v == null || v == view || v.getVisibility() != View.VISIBLE || v.getAlpha() < 0.05f || depth > 48) return;
+        if (v instanceof PresenceLayer) return;
+        boolean wanted = v instanceof ChatActivityEnterView || v instanceof org.telegram.relay.nav.RelayNavBar;
+        if (v instanceof BottomSheetTabs) {
+            BottomSheetTabs tabs = (BottomSheetTabs) v;
+            wanted = !tabs.getTabs().isEmpty() && tabs.getHeight(true) > 0;
+        }
+        if (wanted) {
+            if (v.isShown() && v.getGlobalVisibleRect(TMP)) {
+                root.getLocationInWindow(ROOT_AT);
+                float d = density();
+                out.add(new RelayOtterGeometry.Rect((TMP.left - ROOT_AT[0]) / d, (TMP.top - ROOT_AT[1]) / d, TMP.width() / d, TMP.height() / d));
+            }
+            return;
+        }
+        if (v instanceof RecyclerView || v instanceof WebView || !(v instanceof ViewGroup)) return;
+        ViewGroup g = (ViewGroup) v;
+        for (int i = 0; i < g.getChildCount(); i++) collect(root, g.getChildAt(i), out, depth + 1);
+    }
+
+    /** A window of the app above the activity's (a dialog, a popup menu, the media viewer, the agent's sheet, a call). */
+    private static boolean windowInFront(LaunchActivity a) {
+        List<View> all = AndroidUtilities.allGlobalViews();
+        if (all == null || all.isEmpty()) return false;
+        View decor = a.getWindow() != null ? a.getWindow().getDecorView() : null;
+        for (int i = all.size() - 1; i >= 0; i--) {
+            View v = all.get(i);
+            if (v == decor) return false;
+            if (v == null || !v.isShown() || v.getWidth() <= 1 || v.getHeight() <= 1 || v.getAlpha() < 0.05f) continue;
+            if (v instanceof PipRoundVideoView.PipFrameLayout) continue;
+            ViewGroup.LayoutParams lp = v.getLayoutParams();
+            if (lp instanceof WindowManager.LayoutParams && (((WindowManager.LayoutParams) lp).flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) {
+                continue;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Telegram's menus drawn in the activity's own window (a chat's ⋯ menu, a message's menu, ItemOptions without a
+     * window of their own): a shown {@link org.telegram.ui.ActionBar.ActionBarPopupWindow.ActionBarPopupWindowLayout}.
+     */
+    private static boolean menuInWindow(View v, int depth) {
+        if (v == null || v == view || v.getVisibility() != View.VISIBLE || v.getAlpha() < 0.05f || depth > 48) return false;
+        if (v instanceof org.telegram.ui.ActionBar.ActionBarPopupWindow.ActionBarPopupWindowLayout) {
+            return v.isShown() && v.getWidth() > 0 && v.getHeight() > 0;
+        }
+        if (v instanceof RecyclerView || v instanceof WebView || v instanceof PresenceLayer || !(v instanceof ViewGroup)) return false;
+        ViewGroup g = (ViewGroup) v;
+        for (int i = g.getChildCount() - 1; i >= 0; i--) {
+            if (menuInWindow(g.getChildAt(i), depth + 1)) return true;
+        }
+        return false;
+    }
+
+    /** Why the otter is not up now (null: it is). */
+    private static String hiddenBecause(LaunchActivity a) {
+        if (!isEnabled()) return "off";
+        int account = UserConfig.selectedAccount;
+        if (!UserConfig.getInstance(account).isClientActivated()) return "logged out";
+        if (bot == null || botAccount != account) return "no agent bot";
+        if (!resumed) return "paused";
+        if (leaving) return "leaving";
+        if (RelayAgentSheet.isInFront()) return "sheet";
+        if (PhotoViewer.hasInstance() && PhotoViewer.getInstance().isVisible()) return "media viewer";
+        BaseFragment top = LaunchActivity.getSafeLastFragment();
+        if (top != null && top.getLastStoryViewer() != null && top.getLastStoryViewer().isShown()) return "stories";
+        if (org.telegram.ui.VoIPFragment.getInstance() != null) return "call";
+        if (!menuUp && windowInFront(a)) return "window in front";
+        if (!menuUp && a.getWindow() != null && menuInWindow(a.getWindow().getDecorView(), 0)) return "menu in front";
+        return null;
+    }
+
+    // MARK: - The update (layout changes, 4 Hz, every input)
+
+    static void update() {
+        LaunchActivity a = LaunchActivity.instance;
+        if (a == null || a.isFinishing() || a.frameLayout == null) {
+            whyHidden = "no activity";
+            return;
+        }
+        if (!isEnabled()) {
+            whyHidden = "off";
+            if (view != null && !leaving) setShown(false, false);
+            return;
+        }
+        lookupBot();
+        RelayOtterView v = ensureView(a);
+        if (a.frameLayout.getWidth() <= 0) return;
+        Size size = windowSize(a);
+        int pw = dp(size.width), ph = dp(size.height);
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        if (lp.width != pw || lp.height != ph) {
+            lp.width = pw;
+            lp.height = ph;
+            v.setLayoutParams(lp);
+        }
+        Bounds b = bounds(a, size);
+        lastBounds = b;
+        String why = hiddenBecause(a);
+        Place p = place();
+        if (why == null && !p.tucked && !RelayOtterGeometry.hasRoom(p.corner, size, b)) why = "no room";
+        whyHidden = why == null ? "" : why;
+        // The mood.
+        MOODS.noteStrip(RelayAgentPresence.otterStrip(), SystemClock.uptimeMillis());
+        MOODS.noteTyping(botTyping());
+        RelayOtterMood m = MOODS.mood(SystemClock.uptimeMillis());
+        if (m != v.mood) RelayConfig.log(TAG, "mood " + v.mood.raw + " -> " + m.raw);
+        v.setMood(m);
+        v.setLooping(LiteMode.isEnabled(LiteMode.FLAG_ANIMATED_STICKERS_CHAT));
+        v.setTucked(p.tucked);
+        describe(v, m, p);
+        if (dragging) return;
+        RelayOtterGeometry.Rect f = RelayOtterGeometry.frame(p, size, b);
+        boolean wasShown = shown;
+        setShown(why == null, true);
+        if (why == null) {
+            if (wasShown && openTappedAt != 0 && SystemClock.uptimeMillis() - openTappedAt > 1_500) {
+                // The tap's shrink, and no sheet came (no agent, an error): back as it was.
+                openTappedAt = 0;
+                v.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200).setListener(null).start();
+            }
+            moveTo(f, wasShown && view.getVisibility() == View.VISIBLE);
+            if (!wasShown && bounceOnShow) {
+                bounceOnShow = false;
+                v.bounce();
+            }
+        }
+        lastFrame = f;
+    }
+
+    private static void describe(RelayOtterView v, RelayOtterMood m, Place p) {
+        boolean ru = "ru".equals(lang());
+        String name = bot != null && !TextUtils.isEmpty(bot.title) ? bot.title : (ru ? "Виталик" : "Vitalik");
+        String d = name + ", " + RelayOtterMood.label(m, ru) + (p.tucked ? (ru ? ", спрятана у края" : ", tucked") : "");
+        if (!d.equals(v.getContentDescription())) v.setContentDescription(d);
+    }
+
+    public static String lang() {
+        String l = LocaleController.getInstance().getCurrentLocaleInfo() != null ? LocaleController.getInstance().getCurrentLocaleInfo().shortName : "en";
+        return l != null && l.startsWith("ru") ? "ru" : "en";
+    }
+
+    private static void setShown(boolean on, boolean animated) {
+        final RelayOtterView v = view;
+        if (v == null) return;
+        if (on == shown && (on ? v.getVisibility() == View.VISIBLE : true)) return;
+        shown = on;
+        v.animate().cancel();
+        if (on) {
+            openTappedAt = 0;
+            v.setVisibility(View.VISIBLE);
+            if (animated) {
+                v.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200).setListener(null).start();
+            } else {
+                v.setAlpha(1f);
+                v.setScaleX(1f);
+                v.setScaleY(1f);
+            }
+            v.content.invalidate();
+        } else if (animated && v.getVisibility() == View.VISIBLE) {
+            v.animate().alpha(0f).setDuration(200).setListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    if (!shown) v.setVisibility(View.GONE);
+                }
+            }).start();
+        } else {
+            v.setAlpha(0f);
+            v.setVisibility(View.GONE);
+        }
+    }
+
+    private static void moveTo(RelayOtterGeometry.Rect f, boolean animated) {
+        RelayOtterView v = view;
+        if (v == null) return;
+        float x = f.x * density(), y = f.y * density();
+        if (!animated) {
+            if (springX != null) springX.cancel();
+            if (springY != null) springY.cancel();
+            v.setTranslationX(x);
+            v.setTranslationY(y);
+            return;
+        }
+        if (Math.abs(v.getTranslationX() - x) < 0.5f && Math.abs(v.getTranslationY() - y) < 0.5f) return;
+        springX = spring(springX, v, DynamicAnimation.TRANSLATION_X, x, 0f);
+        springY = spring(springY, v, DynamicAnimation.TRANSLATION_Y, y, 0f);
+    }
+
+    /** The PiP's 0.3 s spring. */
+    private static SpringAnimation spring(SpringAnimation s, View v, DynamicAnimation.ViewProperty prop, float to, float velocity) {
+        if (s == null) {
+            s = new SpringAnimation(v, prop);
+            s.setSpring(new SpringForce().setStiffness(700f).setDampingRatio(0.78f));
+        }
+        if (s.getSpring() == null) s.setSpring(new SpringForce().setStiffness(700f).setDampingRatio(0.78f));
+        s.getSpring().setFinalPosition(to);
+        if (velocity != 0f) s.setStartVelocity(velocity);
+        s.start();
+        return s;
+    }
+
+    // MARK: - The agent and its signals
+
+    private static void lookupBot() {
+        final int account = UserConfig.selectedAccount;
+        long now = SystemClock.uptimeMillis();
+        if (botLookup || (botAccount == account && now - botLookedUpAt < (bot == null ? 5_000 : 60_000))) return;
+        botLookup = true;
+        RelayAgentSheet.lookupBot(account, new RelayAgentSheet.BotListener() {
+            @Override
+            public void bot(AgentChats.Chat found) {
+                botLookup = false;
+                botLookedUpAt = SystemClock.uptimeMillis();
+                if (account != UserConfig.selectedAccount) return;
+                boolean changed = (found == null) != (bot == null) || (found != null && !found.botUserId.equals(bot.botUserId));
+                bot = found;
+                botAccount = account;
+                if (changed) update();
+            }
+        });
+    }
+
+    /** The agent bot is typing in its DM (any topic of it). */
+    private static boolean botTyping() {
+        if (bot == null || bot.dialogId == 0) return false;
+        LongSparseArray<CharSequence> threads = MessagesController.getInstance(UserConfig.selectedAccount).printingStrings.get(bot.dialogId);
+        return threads != null && threads.size() > 0;
+    }
+
+    /**
+     * The bridge (RelayAgentTurns, its serial executor): a post or an edit of a bot in its DM; the otter's agent only.
+     * {@code progress}: a progress post (thinking), else the answer (speaking while it streams by edits).
+     */
+    public static void notePost(final int account, final String botUserId, final boolean progress) {
+        RelayMain.post(new Runnable() {
+            @Override
+            public void run() {
+                if (bot == null || account != UserConfig.selectedAccount || !bot.botUserId.equals(botUserId)) return;
+                long now = SystemClock.uptimeMillis();
+                if (progress) MOODS.noteProgress(now);
+                else MOODS.noteAnswer(now);
+                update();
+            }
+        });
+    }
+
+    /** RelayAgentPresence.refresh: the strip's state may have changed. */
+    static void presenceChanged() {
+        if (view != null) update();
+    }
+
+    // MARK: - Touches: tap, hold, drag, fling, pinch
+
+    private static boolean dragging;
+    private static boolean pressed;
+    private static boolean longPressed;
+    private static boolean pinching;
+    private static float downRawX, downRawY, startTx, startTy;
+    private static float pinchStartDist, pinchStartScale;
+    private static VelocityTracker velocity;
+
+    private static final Runnable LONG_PRESS = new Runnable() {
+        @Override
+        public void run() {
+            if (!pressed || dragging || pinching || view == null) return;
+            longPressed = true;
+            showMenu();
+        }
+    };
+
+    private static boolean touch(RelayOtterView v, MotionEvent e) {
+        int slop = ViewConfiguration.get(v.getContext()).getScaledTouchSlop();
+        if (velocity == null) velocity = VelocityTracker.obtain();
+        MotionEvent abs = MotionEvent.obtain(e);
+        abs.setLocation(e.getRawX(), e.getRawY());
+        velocity.addMovement(abs);
+        abs.recycle();
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                pressed = true;
+                longPressed = false;
+                dragging = false;
+                pinching = false;
+                downRawX = e.getRawX();
+                downRawY = e.getRawY();
+                startTx = v.getTranslationX();
+                startTy = v.getTranslationY();
+                if (springX != null) springX.cancel();
+                if (springY != null) springY.cancel();
+                AndroidUtilities.runOnUIThread(LONG_PRESS, ViewConfiguration.getLongPressTimeout());
+                v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(120).start();
+                return true;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                if (e.getPointerCount() == 2) {
+                    pinching = true;
+                    AndroidUtilities.cancelRunOnUIThread(LONG_PRESS);
+                    pinchStartDist = distance(e);
+                    pinchStartScale = scale();
+                }
+                return true;
+            case MotionEvent.ACTION_MOVE: {
+                if (pinching && e.getPointerCount() >= 2) {
+                    float k = distance(e) / Math.max(1f, pinchStartDist);
+                    float s = RelayOtterGeometry.clampScale(pinchStartScale * k);
+                    v.setScaleX(s / scale());
+                    v.setScaleY(s / scale());
+                    return true;
+                }
+                if (pinching || longPressed) return true;
+                float dx = e.getRawX() - downRawX, dy = e.getRawY() - downRawY;
+                if (!dragging && Math.hypot(dx, dy) > slop) {
+                    dragging = true;
+                    AndroidUtilities.cancelRunOnUIThread(LONG_PRESS);
+                    v.getParent().requestDisallowInterceptTouchEvent(true);
+                    if (place().tucked) {
+                        v.setTucked(false);
+                    }
+                }
+                if (dragging) {
+                    v.setTranslationX(startTx + dx);
+                    v.setTranslationY(startTy + dy);
+                    float cx = (v.getTranslationX() + v.getWidth() / 2f) / density();
+                    float width = lastBounds != null ? lastBounds.size.width : v.getRootView().getWidth() / density();
+                    v.setDragEdge(RelayOtterGeometry.dragEdgeIsLeft(cx, width));
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_POINTER_UP:
+                if (pinching && e.getPointerCount() <= 2) {
+                    float s = RelayOtterGeometry.clampScale(pinchStartScale * distance(e) / Math.max(1f, pinchStartDist));
+                    saveScale(s);
+                    v.setScaleX(1f);
+                    v.setScaleY(1f);
+                    update();
+                }
+                return true;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL: {
+                AndroidUtilities.cancelRunOnUIThread(LONG_PRESS);
+                boolean wasDragging = dragging, wasLong = longPressed, wasPinch = pinching;
+                pressed = false;
+                dragging = false;
+                pinching = false;
+                if (!wasPinch) v.animate().scaleX(1f).scaleY(1f).setDuration(150).start();
+                v.setDragEdge(null);
+                velocity.computeCurrentVelocity(1000);
+                float vx = velocity.getXVelocity() / density(), vy = velocity.getYVelocity() / density();
+                velocity.recycle();
+                velocity = null;
+                if (e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                    update();
+                    return true;
+                }
+                if (wasDragging) {
+                    release(v, vx, vy);
+                } else if (!wasLong && !wasPinch) {
+                    tapped();
+                }
+                return true;
+            }
+        }
+        return true;
+    }
+
+    private static float distance(MotionEvent e) {
+        if (e.getPointerCount() < 2) return 1f;
+        return (float) Math.hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1));
+    }
+
+    /** Let go after a drag: the PiP's corner or tuck, with the finger's speed carried into the spring. */
+    private static void release(RelayOtterView v, float vx, float vy) {
+        Bounds b = lastBounds;
+        if (b == null) {
+            update();
+            return;
+        }
+        float cx = (v.getTranslationX() + v.getWidth() / 2f) / density();
+        float cy = (v.getTranslationY() + v.getHeight() / 2f) / density();
+        RelayOtterGeometry.Release r = RelayOtterGeometry.release(cx, cy, vx, vy, b);
+        Place p = new Place(r.corner, r.tuck);
+        savePlace(p);
+        RelayConfig.log(TAG, "released at " + p + " (v " + Math.round(vx) + "," + Math.round(vy) + ")");
+        v.setTucked(p.tucked);
+        try {
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+        } catch (Exception ignore) {
+        }
+        Size size = windowSize(viewActivity);
+        RelayOtterGeometry.Rect f = RelayOtterGeometry.frame(p, size, b);
+        springX = spring(springX, v, DynamicAnimation.TRANSLATION_X, f.x * density(), vx * density());
+        springY = spring(springY, v, DynamicAnimation.TRANSLATION_Y, f.y * density(), vy * density());
+        lastFrame = f;
+        update();
+    }
+
+    /** A tap: tucked, it comes back to its corner; else the agent's sheet, with the screen under it as context. */
+    private static void tapped() {
+        Place p = place();
+        if (p.tucked) {
+            savePlace(new Place(p.corner, false));
+            if (view != null) view.setTucked(false);
+            update();
+            return;
+        }
+        openSheet(null);
+    }
+
+    private static long openTappedAt;
+
+    private static void openSheet(final String prefill) {
+        final RelayOtterView v = view;
+        openTappedAt = SystemClock.uptimeMillis();
+        if (v != null) {
+            // The otter shrinks and fades into the sheet.
+            v.animate().scaleX(0.6f).scaleY(0.6f).alpha(0f).setDuration(180).setListener(null).start();
+        }
+        RelayAgentSheet.open(UserConfig.selectedAccount, null, prefill);
+    }
+
+    // MARK: - The menu (Telegram's ItemOptions)
+
+    private static void showMenu() {
+        final RelayOtterView v = view;
+        BaseFragment fragment = LaunchActivity.getSafeLastFragment();
+        if (v == null || fragment == null || fragment.getParentActivity() == null) return;
+        try {
+            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        } catch (Exception ignore) {
+        }
+        v.animate().scaleX(1f).scaleY(1f).setDuration(150).start();
+        menuUp = true;
+        ItemOptions o = ItemOptions.makeOptions(fragment, v);
+        o.add(R.drawable.msg_discussion, LocaleController.getString(R.string.RelayOtterAskScreen), new Runnable() {
+            @Override
+            public void run() {
+                openSheet(LocaleController.getString(R.string.RelayOtterWhatsHere));
+            }
+        });
+        o.add(R.drawable.msg_archive_hide, LocaleController.getString(R.string.RelayOtterHide), new Runnable() {
+            @Override
+            public void run() {
+                hideByPerson();
+            }
+        });
+        o.add(R.drawable.msg_settings, LocaleController.getString(R.string.RelayOtterSettings), new Runnable() {
+            @Override
+            public void run() {
+                openSettings();
+            }
+        });
+        o.setOnDismiss(new Runnable() {
+            @Override
+            public void run() {
+                menuUp = false;
+                update();
+            }
+        });
+        o.setDimAlpha(0x50);
+        o.show();
+    }
+
+    /** «Настройки»: Settings › Agent with the otter's row flashing. */
+    static void openSettings() {
+        RelayAgentNavigation.openPage("agent", SettingsCatalog.setting("relay.otter"));
+    }
+
+    /** «Скрыть выдру»: it flies off its edge, the setting goes off, and «Выдра спряталась · Вернуть». */
+    static void hideByPerson() {
+        final RelayOtterView v = view;
+        Bounds b = lastBounds;
+        leaving = true;
+        Runnable off = new Runnable() {
+            @Override
+            public void run() {
+                leaving = false;
+                setEnabled(false);
+                setShown(false, false);
+                Bulletin bulletin = BulletinFactory.global().createSimpleBulletin(R.raw.chats_hide,
+                        LocaleController.getString(R.string.RelayOtterHidden), LocaleController.getString(R.string.RelayOtterUndo),
+                        Bulletin.DURATION_PROLONG, new Runnable() {
+                            @Override
+                            public void run() {
+                                setEnabled(true);
+                            }
+                        });
+                if (bulletin.getLayout() != null) exposeId(bulletin.getLayout(), "relay-otter-hidden-toast");
+                bulletin.show();
+            }
+        };
+        if (v != null && b != null && v.getVisibility() == View.VISIBLE) {
+            RelayOtterGeometry.Rect f = RelayOtterGeometry.frame(place(), windowSize(viewActivity), b, true);
+            v.animate().translationX(f.x * density()).alpha(0.4f).setDuration(260).setListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    off.run();
+                }
+            }).start();
+        } else {
+            off.run();
+        }
+    }
+
+    /** The round agent button's hold while the otter is hidden: it comes back (true: handled). */
+    public static boolean showIfHidden() {
+        if (isEnabled()) return false;
+        setEnabled(true);
+        return true;
+    }
+
+    // MARK: - The sheet collapses into the otter
+
+    /** Whether the agent's sheet minimizes into the otter (it is on, and has an agent and a place on screen). */
+    static boolean canCollapseInto() {
+        return isEnabled() && view != null && viewActivity != null && lastFrame != null && bot != null;
+    }
+
+    /** The otter's frame on screen (px), where the sheet shrinks to. */
+    static Rect frameOnScreen() {
+        if (view == null || lastFrame == null || viewActivity == null) return null;
+        int[] at = new int[2];
+        viewActivity.frameLayout.getLocationOnScreen(at);
+        float d = density();
+        int x = at[0] + Math.round(lastFrame.x * d), y = at[1] + Math.round(lastFrame.y * d);
+        return new Rect(x, y, x + Math.round(lastFrame.width * d), y + Math.round(lastFrame.height * d));
+    }
+
+    /** The sheet went into the otter: it takes it with a small bounce when it shows again. */
+    static void collapsedInto() {
+        collapses++;
+        bounceOnShow = true;
+        if (view != null) {
+            view.setScaleX(1f);
+            view.setScaleY(1f);
+        }
+        AndroidUtilities.runOnUIThread(new Runnable() {
+            @Override
+            public void run() {
+                update();
+                if (shown && view != null) {
+                    bounceOnShow = false;
+                    view.bounce();
+                }
+            }
+        }, 60);
+    }
+
+    // MARK: - Debug remote (RelayAgentDebug op otter; setup only)
+
+    static JsonObject debugState() {
+        JsonObject o = new JsonObject();
+        o.addProperty("enabled", isEnabled());
+        o.addProperty("visible", view != null && shown && view.getVisibility() == View.VISIBLE);
+        o.addProperty("whyHidden", whyHidden);
+        o.addProperty("mood", view != null ? view.mood.raw : MOODS.mood(SystemClock.uptimeMillis()).raw);
+        o.addProperty("forced", MOODS.forced != null ? MOODS.forced.raw : "");
+        RelayOtterMood.Strip strip = MOODS.strip();
+        o.addProperty("strip", strip != null ? strip.name().toLowerCase() : "");
+        o.addProperty("typing", MOODS.typing());
+        o.addProperty("corner", place().corner.raw);
+        o.addProperty("tucked", place().tucked);
+        o.addProperty("scale", scale());
+        o.addProperty("bot", bot != null ? bot.title : "");
+        o.addProperty("looping", view != null && view.looping);
+        o.addProperty("collapses", collapses);
+        o.addProperty("menuUp", menuUp);
+        if (lastFrame != null) {
+            JsonObject f = new JsonObject();
+            f.addProperty("x", lastFrame.x);
+            f.addProperty("y", lastFrame.y);
+            f.addProperty("w", lastFrame.width);
+            f.addProperty("h", lastFrame.height);
+            o.add("frame", f);
+        }
+        if (view != null) {
+            JsonObject now = new JsonObject();
+            now.addProperty("x", view.getTranslationX() / density());
+            now.addProperty("y", view.getTranslationY() / density());
+            now.addProperty("alpha", view.getAlpha());
+            o.add("drawnAt", now);
+        }
+        if (lastBounds != null) {
+            JsonObject b = new JsonObject();
+            b.addProperty("top", lastBounds.top);
+            b.addProperty("bottomLeft", lastBounds.bottomLeft);
+            b.addProperty("bottomRight", lastBounds.bottomRight);
+            b.addProperty("width", lastBounds.size.width);
+            b.addProperty("height", lastBounds.size.height);
+            o.add("bounds", b);
+        }
+        JsonArray obs = new JsonArray();
+        for (RelayOtterGeometry.Rect r : lastObstructions) obs.add(r.toString());
+        o.add("obstructions", obs);
+        o.addProperty("sheetInFront", RelayAgentSheet.isInFront());
+        return o;
+    }
+
+    static void debugPlace(Corner corner, boolean tucked) {
+        savePlace(new Place(corner, tucked));
+        if (view != null) view.setTucked(tucked);
+        update();
+    }
+
+    static void debugMood(RelayOtterMood mood) {
+        MOODS.forced = mood;
+        update();
+    }
+
+    static void debugReset() {
+        MOODS.forced = null;
+        savePlace(Place.INITIAL);
+        saveScale(1f);
+        prefs().edit().putBoolean("enabled", true).apply();
+        leaving = false;
+        update();
+        RelayAgentSheet.otterSettingChanged();
+    }
+}

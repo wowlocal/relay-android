@@ -1,0 +1,277 @@
+package org.relaychat.agent.otter;
+
+import org.junit.Test;
+import org.relaychat.agent.control.SettingsCatalog;
+import org.relaychat.agent.otter.RelayOtterGeometry.Bounds;
+import org.relaychat.agent.otter.RelayOtterGeometry.Corner;
+import org.relaychat.agent.otter.RelayOtterGeometry.Place;
+import org.relaychat.agent.otter.RelayOtterGeometry.Rect;
+import org.relaychat.agent.otter.RelayOtterGeometry.Release;
+import org.relaychat.agent.otter.RelayOtterGeometry.Size;
+
+import java.util.Arrays;
+import java.util.Collections;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * The floating otter (docs/relay-otter.md, OTTER-F1…F4, F10, F11; iOS {@code RelayOtterTests.swift}, the same cases and
+ * numbers): Telegram's PiP corners and flings plus the bottom limit per side, the moods, and the setting in the catalog.
+ */
+public class RelayOtterTest {
+    /** An iPhone 17 Pro-like overlay: 402×874, status bar 62 (+44 navigation bar), the floating tab bar's top at 780. */
+    private static final Bounds BOUNDS = new Bounds(new Size(402, 874), 106, 0, 0, 780, 780);
+    private static final Size SIZE = new Size(124, 136);
+
+    private static Release rel(float cx, float cy, float vx, float vy) {
+        return RelayOtterGeometry.release(cx, cy, vx, vy, BOUNDS);
+    }
+
+    private static Release r(Corner c, boolean tuck) {
+        return new Release(c, tuck);
+    }
+
+    // MARK: - Geometry
+
+    @Test
+    public void windowSizes() {
+        assertEquals(new Size(124, 136), RelayOtterGeometry.windowSize(false, 1f));
+        assertEquals(new Size(148, 162), RelayOtterGeometry.windowSize(true, 1f));
+        // The pinch is clamped.
+        assertEquals(RelayOtterGeometry.windowSize(false, 1.3f), RelayOtterGeometry.windowSize(false, 3f));
+        assertEquals(RelayOtterGeometry.windowSize(false, 0.8f), RelayOtterGeometry.windowSize(false, 0.1f));
+    }
+
+    @Test
+    public void cornerFrames() {
+        Rect tr = RelayOtterGeometry.frame(Place.INITIAL, SIZE, BOUNDS);
+        assertEquals(new Rect(402 - 4 - 124, 110, 124, 136), tr);
+        Rect bl = RelayOtterGeometry.frame(new Place(Corner.BOTTOM_LEFT, false), SIZE, BOUNDS);
+        assertEquals(new Rect(4, 780 - 4 - 136, 124, 136), bl);
+        // Above the tab bar: the window's bottom never passes the limit.
+        assertTrue(bl.maxY() <= BOUNDS.bottomLeft - RelayOtterGeometry.MARGIN);
+    }
+
+    @Test
+    public void safeInsetsOnEachSide() {
+        Bounds b = BOUNDS.withInsets(59, 84);
+        assertEquals(63f, RelayOtterGeometry.frame(new Place(Corner.TOP_LEFT, false), SIZE, b).minX(), 0f);
+        assertEquals(402f - 88f, RelayOtterGeometry.frame(new Place(Corner.TOP_RIGHT, false), SIZE, b).maxX(), 0f);
+    }
+
+    @Test
+    public void tuckedLeavesFortyPoints() {
+        Rect left = RelayOtterGeometry.frame(new Place(Corner.TOP_LEFT, true), SIZE, BOUNDS);
+        assertEquals(4f + 40f, left.maxX(), 0f);
+        Rect right = RelayOtterGeometry.frame(new Place(Corner.BOTTOM_RIGHT, true), SIZE, BOUNDS);
+        assertEquals(402f - 4f - 40f, right.minX(), 0f);
+        assertEquals(780f - 4f, right.maxY(), 0f);
+    }
+
+    @Test
+    public void hiddenIsOffTheSide() {
+        Rect f = RelayOtterGeometry.frame(Place.INITIAL, SIZE, BOUNDS, true);
+        assertTrue(f.minX() >= 402);
+        Rect l = RelayOtterGeometry.frame(new Place(Corner.BOTTOM_LEFT, false), SIZE, BOUNDS, true);
+        assertTrue(l.maxX() <= 0);
+    }
+
+    /** The composer on the right side only (a tablet's split): only a right-side window moves up. */
+    @Test
+    public void bottomPerSide() {
+        Bounds b = BOUNDS.withBottoms(780, 500);
+        Rect bl = RelayOtterGeometry.frame(new Place(Corner.BOTTOM_LEFT, false), SIZE, b);
+        Rect br = RelayOtterGeometry.frame(new Place(Corner.BOTTOM_RIGHT, false), SIZE, b);
+        assertEquals(776f, bl.maxY(), 0f);
+        assertEquals(496f, br.maxY(), 0f);
+    }
+
+    @Test
+    public void noRoomKeepsTheTop() {
+        Bounds b = BOUNDS.withBottoms(780, 200);
+        assertFalse(RelayOtterGeometry.hasRoom(Corner.BOTTOM_RIGHT, SIZE, b));
+        assertTrue(RelayOtterGeometry.hasRoom(Corner.BOTTOM_LEFT, SIZE, b));
+        Rect br = RelayOtterGeometry.frame(new Place(Corner.BOTTOM_RIGHT, false), SIZE, b);
+        assertEquals(110f, br.minY(), 0f);
+    }
+
+    @Test
+    public void releaseWithoutVelocityPicksTheQuarter() {
+        assertEquals(r(Corner.TOP_LEFT, false), rel(80, 200, 0, 0));
+        assertEquals(r(Corner.TOP_RIGHT, false), rel(300, 200, 0, 0));
+        assertEquals(r(Corner.BOTTOM_LEFT, false), rel(80, 700, 0, 0));
+        assertEquals(r(Corner.BOTTOM_RIGHT, false), rel(300, 700, 0, 0));
+        // Slow (under 500/s): still the quarter.
+        assertEquals(r(Corner.TOP_RIGHT, false), rel(300, 200, -300, 0));
+    }
+
+    /** The PiP's sectors: from the top right, thrown left → top left, down → bottom right, down-left → bottom left, right → tucked. */
+    @Test
+    public void flingsFromTopRight() {
+        assertEquals(r(Corner.TOP_LEFT, false), rel(300, 200, -1200, 0));
+        assertEquals(r(Corner.BOTTOM_RIGHT, false), rel(300, 200, 0, 1200));
+        assertEquals(r(Corner.BOTTOM_LEFT, false), rel(300, 200, -900, 900));
+        assertEquals(r(Corner.TOP_RIGHT, true), rel(300, 200, 1200, 0));
+    }
+
+    @Test
+    public void flingsFromBottomLeft() {
+        assertEquals(r(Corner.TOP_LEFT, false), rel(80, 700, 0, -1200));
+        assertEquals(r(Corner.BOTTOM_RIGHT, false), rel(80, 700, 1200, 0));
+        assertEquals(r(Corner.TOP_RIGHT, false), rel(80, 700, 900, -900));
+        assertEquals(r(Corner.BOTTOM_LEFT, true), rel(80, 700, -1200, 0));
+    }
+
+    /** Android only: the other two corners' sectors too (the iOS port's cases above cover two of four). */
+    @Test
+    public void flingsFromTopLeftAndBottomRight() {
+        // A little upward: an exactly horizontal throw is the PiP's 0°, on the open boundary of its sector.
+        assertEquals(r(Corner.TOP_RIGHT, false), rel(80, 200, 1200, -100));
+        assertEquals(r(Corner.BOTTOM_LEFT, false), rel(80, 200, 0, 1200));
+        assertEquals(r(Corner.BOTTOM_RIGHT, false), rel(80, 200, 900, 900));
+        assertEquals(r(Corner.TOP_LEFT, true), rel(80, 200, -1200, 0));
+        assertEquals(r(Corner.TOP_RIGHT, false), rel(300, 700, 0, -1200));
+        assertEquals(r(Corner.BOTTOM_LEFT, false), rel(300, 700, -1200, 0));
+        assertEquals(r(Corner.TOP_LEFT, false), rel(300, 700, -900, -900));
+        assertEquals(r(Corner.BOTTOM_RIGHT, true), rel(300, 700, 1200, 0));
+    }
+
+    @Test
+    public void letGoPastTheEdgeTucks() {
+        assertEquals(r(Corner.TOP_LEFT, true), rel(-10, 200, 0, 0));
+        assertEquals(r(Corner.BOTTOM_RIGHT, true), rel(420, 700, 0, 0));
+        assertEquals(Boolean.TRUE, RelayOtterGeometry.dragEdgeIsLeft(-1, 402));
+        assertEquals(Boolean.FALSE, RelayOtterGeometry.dragEdgeIsLeft(403, 402));
+        assertNull(RelayOtterGeometry.dragEdgeIsLeft(200, 402));
+    }
+
+    /** The bottom limit reads only what is under the window's side. */
+    @Test
+    public void bottomLimitPerSpan() {
+        Rect tabBar = new Rect(20, 790, 362, 64);
+        Rect composer = new Rect(420, 1200, 600, 60);
+        Rect keyboard = new Rect(0, 900, 1024, 400);
+        Size tablet = new Size(1024, 1366);
+        float[] left = RelayOtterGeometry.span(true, 148, tablet, 0, 0);
+        float[] right = RelayOtterGeometry.span(false, 148, tablet, 0, 0);
+        assertEquals(790f, RelayOtterGeometry.bottomLimit(left[0], left[1], Arrays.asList(tabBar, composer), 1346), 0f);
+        assertEquals(1200f, RelayOtterGeometry.bottomLimit(right[0], right[1], Arrays.asList(tabBar, composer), 1346), 0f);
+        assertEquals(900f, RelayOtterGeometry.bottomLimit(right[0], right[1], Arrays.asList(tabBar, composer, keyboard), 1346), 0f);
+        // Empty and off-screen rects do not count.
+        assertEquals(1346f, RelayOtterGeometry.bottomLimit(right[0], right[1],
+                Arrays.asList(new Rect(0, 0, 0, 0), new Rect(0, 2000, 1024, 10)), 1346), 0f);
+        assertEquals(1346f, RelayOtterGeometry.bottomLimit(right[0], right[1], Collections.<Rect>emptyList(), 1346), 0f);
+    }
+
+    @Test
+    public void cornerIds() {
+        for (Corner c : Corner.values()) assertEquals(c, Corner.parse(c.raw));
+        assertNull(Corner.parse("middle"));
+        assertEquals(Corner.TOP_RIGHT, Place.INITIAL.corner);
+        assertFalse(Place.INITIAL.tucked);
+    }
+
+    // MARK: - Moods
+
+    private static final long T0 = 1_800_000_000_000L;
+
+    @Test
+    public void idleByDefault() {
+        RelayOtterMood.State s = new RelayOtterMood.State();
+        assertEquals(RelayOtterMood.IDLE, s.mood(T0));
+        assertNull(s.nextChange(T0));
+    }
+
+    @Test
+    public void stripDrivesThinkingAndNeedsYou() {
+        RelayOtterMood.State s = new RelayOtterMood.State();
+        s.noteStrip(RelayOtterMood.Strip.WORKING, T0);
+        assertEquals(RelayOtterMood.THINKING, s.mood(T0));
+        s.noteStrip(RelayOtterMood.Strip.NEEDS_YOU, T0);
+        assertEquals(RelayOtterMood.NEEDS_YOU, s.mood(T0));
+        // «Нужны вы» wins over everything, even a streaming answer.
+        s.noteAnswer(T0);
+        assertEquals(RelayOtterMood.NEEDS_YOU, s.mood(T0));
+    }
+
+    @Test
+    public void stripDoneBouncesOnce() {
+        RelayOtterMood.State s = new RelayOtterMood.State();
+        s.noteStrip(RelayOtterMood.Strip.WORKING, T0);
+        s.noteStrip(RelayOtterMood.Strip.DONE, T0 + 10_000);
+        assertEquals(RelayOtterMood.DONE, s.mood(T0 + 10_100));
+        assertEquals(Long.valueOf(T0 + 10_000 + RelayOtterMood.State.DONE_DURATION_MS), s.nextChange(T0 + 10_100));
+        assertEquals(RelayOtterMood.IDLE, s.mood(T0 + 13_000));
+        // Still done: no second bounce.
+        s.noteStrip(RelayOtterMood.Strip.DONE, T0 + 13_000);
+        assertEquals(RelayOtterMood.IDLE, s.mood(T0 + 13_000));
+    }
+
+    @Test
+    public void typingThinksAndTheAnswerSpeaks() {
+        RelayOtterMood.State s = new RelayOtterMood.State();
+        s.noteTyping(true);
+        assertEquals(RelayOtterMood.THINKING, s.mood(T0));
+        s.noteAnswer(T0);
+        assertEquals(RelayOtterMood.SPEAKING, s.mood(T0 + 1_000));
+        s.noteTyping(false);
+        s.noteAnswer(T0 + 2_000);
+        assertEquals(RelayOtterMood.SPEAKING, s.mood(T0 + 4_000));
+        assertEquals(Long.valueOf(T0 + 2_000 + RelayOtterMood.State.SPEAKING_WINDOW_MS), s.nextChange(T0 + 4_000));
+        // Stopped streaming: done, then idle.
+        assertEquals(RelayOtterMood.DONE, s.mood(T0 + 5_000));
+        assertEquals(RelayOtterMood.IDLE, s.mood(T0 + 2_000 + RelayOtterMood.State.SPEAKING_WINDOW_MS + RelayOtterMood.State.DONE_DURATION_MS + 100));
+    }
+
+    @Test
+    public void typingAfterAnAnswerThinksAgain() {
+        RelayOtterMood.State s = new RelayOtterMood.State();
+        s.noteAnswer(T0);
+        s.noteTyping(true);
+        assertEquals(RelayOtterMood.THINKING, s.mood(T0 + 3_000));
+    }
+
+    @Test
+    public void progressThinksForAWhile() {
+        RelayOtterMood.State s = new RelayOtterMood.State();
+        s.noteProgress(T0);
+        assertEquals(RelayOtterMood.THINKING, s.mood(T0 + 5_000));
+        assertEquals(RelayOtterMood.IDLE, s.mood(T0 + 7_000));
+        assertEquals(Long.valueOf(T0 + RelayOtterMood.State.PROGRESS_WINDOW_MS), s.nextChange(T0));
+    }
+
+    @Test
+    public void forcedMood() {
+        RelayOtterMood.State s = new RelayOtterMood.State();
+        s.forced = RelayOtterMood.SPEAKING;
+        assertEquals(RelayOtterMood.SPEAKING, s.mood(T0));
+    }
+
+    @Test
+    public void labelsAndIds() {
+        assertEquals("нужны вы", RelayOtterMood.label(RelayOtterMood.NEEDS_YOU, true));
+        assertEquals("thinking", RelayOtterMood.label(RelayOtterMood.THINKING, false));
+        for (RelayOtterMood m : RelayOtterMood.values()) assertEquals(m, RelayOtterMood.parse(m.raw));
+        assertEquals("needsYou", RelayOtterMood.NEEDS_YOU.raw);
+    }
+
+    /** The setting is in the catalog so the agent can list, read and set it (decision 10). */
+    @Test
+    public void catalogHasTheOtter() {
+        SettingsCatalog.Setting d = SettingsCatalog.setting("relay.otter");
+        assertNotNull(d);
+        assertEquals("agent", d.page);
+        assertEquals("Плавающая выдра", d.ru);
+        assertEquals("Floating Otter", d.en);
+        assertEquals(SettingsCatalog.Kind.BOOL, d.kind);
+        assertEquals(SettingsCatalog.Scope.DEVICE, d.scope);
+        assertTrue(d.synonyms.contains("выдра"));
+        assertTrue(d.synonyms.contains("otter"));
+        // The agent finds it by its word.
+        assertTrue(SettingsCatalog.path(d, "ru").endsWith("Агент › Плавающая выдра"));
+    }
+}

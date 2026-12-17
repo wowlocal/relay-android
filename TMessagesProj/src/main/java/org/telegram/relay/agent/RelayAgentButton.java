@@ -56,6 +56,10 @@ public class RelayAgentButton extends FrameLayout implements NotificationCenter.
                     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                 } catch (Exception ignore) {
                 }
+                // The floating otter hidden: the hold brings it back (docs/relay-otter.md, decision 9); else the sheet.
+                if (RelayOtter.showIfHidden()) {
+                    return true;
+                }
                 RelayAgentSheet.open(RelayAgentButton.this.account, null);
                 return true;
             }
@@ -116,6 +120,9 @@ public class RelayAgentButton extends FrameLayout implements NotificationCenter.
 
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
-        if (id == NotificationCenter.relayAgentChanged) refresh();
+        if (id == NotificationCenter.relayAgentChanged) {
+            refresh();
+            RelayOtter.agentChanged();
+        }
     }
 }

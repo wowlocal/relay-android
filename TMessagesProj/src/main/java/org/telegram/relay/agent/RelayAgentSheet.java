@@ -191,6 +191,11 @@ public final class RelayAgentSheet {
         if (chat == null) {
             return;
         }
+        // The floating otter (docs/relay-otter.md, decision 7): while it is on, the sheet shrinks into it instead of
+        // Telegram's minimized bar; a tap on the otter opens it again on the same topic (the draft is the chat's own).
+        if (collapseIntoOtter(chat)) {
+            return;
+        }
         BottomSheetTabs tabs = tabsBar();
         if (tabs != null) {
             dropMinimized(tabs);
@@ -228,6 +233,82 @@ public final class RelayAgentSheet {
         }
     }
 
+    /** True when the sheet went into the otter (it is on): the shrink into its frame, then the sheet closes. */
+    private static boolean collapseIntoOtter(final ChatActivity chat) {
+        if (!RelayOtter.canCollapseInto()) {
+            return false;
+        }
+        dropMinimized(tabsBar());
+        final android.app.Dialog dialog = chat.relayParentDialog();
+        final View container = sheetLayout != null ? sheetLayout.getView() : null;
+        final android.graphics.Rect target = RelayOtter.frameOnScreen();
+        final Runnable close = new Runnable() {
+            @Override
+            public void run() {
+                if (dialog instanceof org.telegram.ui.ActionBar.BottomSheet) {
+                    ((org.telegram.ui.ActionBar.BottomSheet) dialog).skipDismissAnimation();
+                }
+                try {
+                    chat.finishFragment();
+                } catch (Throwable ignore) {
+                }
+                RelayOtter.collapsedInto();
+            }
+        };
+        RelayConfig.log(RelayAgentNavigation.TAG, "sheet collapsed into the otter");
+        if (target == null || container == null || !container.isAttachedToWindow() || container.getWidth() <= 0 || container.getHeight() <= 0) {
+            close.run();
+            return true;
+        }
+        AndroidUtilities.hideKeyboard(container);
+        int[] at = new int[2];
+        container.getLocationOnScreen(at);
+        float s = target.width() / (float) container.getWidth();
+        float scaledH = container.getHeight() * s;
+        float baseX = at[0] - container.getTranslationX(), baseY = at[1] - container.getTranslationY();
+        container.setPivotX(0);
+        container.setPivotY(0);
+        container.animate().scaleX(s).scaleY(s)
+                .translationX(target.left - baseX)
+                .translationY(target.centerY() - scaledH / 2f - baseY)
+                .alpha(0f).setDuration(340)
+                .setInterpolator(org.telegram.ui.Components.CubicBezierInterpolator.EASE_OUT_QUINT)
+                .withEndAction(close).start();
+        return true;
+    }
+
+    /** The otter was turned on or off: «Показать выдру» in the open sheet's ⋯ follows. */
+    static void otterSettingChanged() {
+        ChatActivity chat = sheetChat;
+        if (chat == null || chat.getHeaderItem() == null) return;
+        try {
+            if (RelayOtter.isEnabled()) {
+                chat.getHeaderItem().hideSubItem(MENU_SHOW_OTTER);
+            } else {
+                addShowOtterItem(chat);
+                chat.getHeaderItem().showSubItem(MENU_SHOW_OTTER);
+            }
+        } catch (Throwable ignore) {
+        }
+    }
+
+    /** «Показать выдру» in the sheet's ⋯ menu while the otter is hidden (ChatActivity's menu hands the id here). */
+    public static final int MENU_SHOW_OTTER = 0x52a7a12;
+    private static ChatActivity showOtterAddedTo;
+
+    private static void addShowOtterItem(ChatActivity chat) {
+        if (showOtterAddedTo == chat || chat.getHeaderItem() == null) return;
+        chat.getHeaderItem().lazilyAddSubItem(MENU_SHOW_OTTER, R.drawable.msg_archive_show, LocaleController.getString(R.string.RelayOtterShow));
+        showOtterAddedTo = chat;
+    }
+
+    /** ChatActivity's menu: true when the id was the sheet's «Показать выдру». */
+    public static boolean handleMenuItem(ChatActivity chat, int id) {
+        if (id != MENU_SHOW_OTTER) return false;
+        RelayOtter.setEnabled(true);
+        return true;
+    }
+
     /** The agent's earlier tab leaves the bar (the sheet is up again, or a newer one replaces it). */
     private static void dropMinimized(BottomSheetTabs tabs) {
         if (minimizedTab != null && tabs != null) {
@@ -262,6 +343,9 @@ public final class RelayAgentSheet {
             }
             item.setContentDescription(LocaleController.getString(R.string.RelayAgentMinimize));
             item.setTag("relay-agent-sheet-minimize");
+            if (!RelayOtter.isEnabled()) {
+                addShowOtterItem(chat);
+            }
             item.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -280,6 +364,11 @@ public final class RelayAgentSheet {
      * thread; the lookups run off the main thread.
      */
     public static void open(final int account, final MessageObject quoted) {
+        open(account, quoted, null);
+    }
+
+    /** {@code prefill}: text put in the sheet's composer, ready to send (the otter's «Спросить про этот экран»). */
+    public static void open(final int account, final MessageObject quoted, final String prefill) {
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -309,14 +398,14 @@ public final class RelayAgentSheet {
                 RelayMain.post(new Runnable() {
                     @Override
                     public void run() {
-                        show(account, bot, under, crumb);
+                        show(account, bot, under, crumb, prefill);
                     }
                 });
             }
         }, "relay-agent-sheet").start();
     }
 
-    private static void show(final int account, final AgentChats.Chat bot, JsonObject under, final String crumb) {
+    private static void show(final int account, final AgentChats.Chat bot, JsonObject under, final String crumb, final String prefill) {
         if (isInFront()) {
             return;
         }
@@ -343,6 +432,9 @@ public final class RelayAgentSheet {
             @Override
             public void run() {
                 addCollapseButton(chat);
+                if (!TextUtils.isEmpty(prefill) && chat.getChatActivityEnterView() != null) {
+                    chat.getChatActivityEnterView().setFieldText(prefill);
+                }
             }
         };
         params.onDismiss = new Runnable() {

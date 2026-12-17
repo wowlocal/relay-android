@@ -131,6 +131,61 @@ public final class RelayAgentDebug {
             extra.add("state", org.telegram.relay.bridge.RelayBotTopics.debugSetOverride(account, intent.getStringExtra("bot"), intent.getStringExtra("mode")));
             return true;
         }
+        if (op.equals("otter")) {
+            // The floating otter (docs/relay-otter.md, Testability), setup only: --es do state|place|mood|reset|on|off;
+            // place: --es corner tl|tr|bl|br [--es tucked 1]; mood: --es mood idle|thinking|speaking|needsYou|done|auto
+            // (pins the drawn mood, for the per-state screenshots only).
+            final String what = intent.getStringExtra("do") != null ? intent.getStringExtra("do") : "state";
+            final String corner = intent.getStringExtra("corner");
+            final boolean tucked = "1".equals(intent.getStringExtra("tucked"));
+            final String mood = intent.getStringExtra("mood");
+            String error = RelayMain.call(new Callable<String>() {
+                @Override
+                public String call() {
+                    switch (what) {
+                        case "state":
+                            return null;
+                        case "place": {
+                            org.relaychat.agent.otter.RelayOtterGeometry.Corner c = org.relaychat.agent.otter.RelayOtterGeometry.Corner.parse(corner);
+                            if (c == null) return "corner= tl|tr|bl|br";
+                            RelayOtter.debugPlace(c, tucked);
+                            return null;
+                        }
+                        case "mood": {
+                            if ("auto".equals(mood)) {
+                                RelayOtter.debugMood(null);
+                                return null;
+                            }
+                            org.relaychat.agent.otter.RelayOtterMood m = org.relaychat.agent.otter.RelayOtterMood.parse(mood);
+                            if (m == null) return "mood= idle|thinking|speaking|needsYou|done|auto";
+                            RelayOtter.debugMood(m);
+                            return null;
+                        }
+                        case "reset":
+                            RelayOtter.debugReset();
+                            return null;
+                        case "on":
+                        case "off":
+                            RelayOtter.setEnabled("on".equals(what));
+                            return null;
+                        default:
+                            return "do= state|place|mood|reset|on|off";
+                    }
+                }
+            }, "main thread busy", 5_000);
+            if (error != null) {
+                out.addProperty("error", error);
+                return false;
+            }
+            Thread.sleep(400);
+            extra.add("state", RelayMain.call(new Callable<JsonObject>() {
+                @Override
+                public JsonObject call() {
+                    return RelayOtter.debugState();
+                }
+            }, new JsonObject(), 5_000));
+            return true;
+        }
         if (op.equals("agent-control")) {
             // Agent control (docs/relay-agent-control.md), setup only: --es do state|cmd|hold; cmd: --es action ui_* --es
             // args '{json}' (run here as if the plugin sent it, from the person's agent); hold: --es on 1|0 (toasts and

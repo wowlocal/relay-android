@@ -976,6 +976,19 @@ final class RelaySettingsRegistry {
             }
         });
 
+        // The floating otter (docs/relay-otter.md, decision 10): on by default, this device; the window follows at once.
+        bool("relay.otter", new BoolGet() {
+            @Override
+            public boolean get() {
+                return RelayOtter.isEnabled();
+            }
+        }, new BoolSet() {
+            @Override
+            public void set(boolean on) {
+                RelayOtter.setEnabled(on);
+            }
+        });
+
         new E("relay.agent.bot", new Read() {
             @Override
             public Object read(AgentChats.Chat chat) {
