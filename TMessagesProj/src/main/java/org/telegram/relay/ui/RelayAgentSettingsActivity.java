@@ -69,6 +69,18 @@ public class RelayAgentSettingsActivity extends UniversalFragment {
         if (listView != null) listView.adapter.update(true); // the otter's switch after a change elsewhere
     }
 
+    /** The «Floating Otter» row's view while it is laid out on screen (the otter keeps below it: OTTE-010), else null. */
+    public View otterRowView() {
+        if (listView == null || listView.adapter == null) return null;
+        for (int i = 0; i < listView.getChildCount(); i++) {
+            View child = listView.getChildAt(i);
+            int position = listView.getChildAdapterPosition(child);
+            UItem item = position >= 0 ? listView.adapter.getItem(position) : null;
+            if (item != null && item.id == ID_OTTER) return child;
+        }
+        return null;
+    }
+
     /** Settings › Agent with a row flashing (the agent's ui_settings, the otter's «Настройки»). */
     public void highlightRow(String settingId) {
         if (listView == null || !"relay.otter".equals(settingId)) return;

@@ -51,6 +51,8 @@ final class RelayAgentPresence {
     private static Activity layerActivity;
 
     private static final class AccountState {
+        /** The account's user the presence belongs to (a logout and another login reuse the account's slot; OTTE-008). */
+        long userId;
         AgentHost.Presence presence;
         AgentHost.PresenceActions actions;
         AgentHost.BrowserPage requestPage;
@@ -99,6 +101,16 @@ final class RelayAgentPresence {
     private static boolean headsUpPosted;
 
     private RelayAgentPresence() {
+    }
+
+    /** The account logged out: its agent's presence, cards and done line go with it (OTTE-008). Main thread. */
+    static void forget(int account) {
+        if (account < 0 || account >= ACCOUNTS.length || ACCOUNTS[account] == null) return;
+        AccountState s = ACCOUNTS[account];
+        for (String k : s.attention) RelayAgentNotifications.cancelHeadsUp(account, k);
+        ACCOUNTS[account] = null;
+        if (account == UserConfig.selectedAccount) doneText = null;
+        refresh();
     }
 
     private static AccountState state(int account) {
@@ -207,6 +219,7 @@ final class RelayAgentPresence {
             s.presence = p;
             s.actions = actions;
         }
+        s.userId = UserConfig.getInstance(account).getClientUserId();
         // Attention per task (parallel tasks): a heads-up per task that starts needing the person while a dialog window is
         // on top (the pill and glow are not over it; §5.1 / D6); a task's heads-up goes when its request ends.
         java.util.List<AgentHost.Presence> all = p == null || "done".equals(p.state) ? new ArrayList<AgentHost.Presence>()
@@ -362,12 +375,18 @@ final class RelayAgentPresence {
     static org.relaychat.agent.otter.RelayOtterMood.Strip otterStrip() {
         int account = UserConfig.selectedAccount;
         AccountState s = state(account);
-        AgentHost.Presence p = s != null ? s.presence : null;
+        // Only this session's agent: a presence left from before a logout (or another user of the slot) is not it.
+        boolean mine = s != null && s.userId == UserConfig.getInstance(account).getClientUserId();
+        AgentHost.Presence p = mine ? s.presence : null;
         java.util.List<AgentHost.Presence> all = tasksOf(p);
         if (anyAttention(all)) return org.relaychat.agent.otter.RelayOtterMood.Strip.NEEDS_YOU;
-        if (shownCard != null && shownCard.account == account && !shownCard.answered) return org.relaychat.agent.otter.RelayOtterMood.Strip.NEEDS_YOU;
-        for (Card c : QUEUE) if (c.account == account && !c.answered) return org.relaychat.agent.otter.RelayOtterMood.Strip.NEEDS_YOU;
-        if (!all.isEmpty()) return org.relaychat.agent.otter.RelayOtterMood.Strip.WORKING;
+        if (mine && shownCard != null && shownCard.account == account && !shownCard.answered) return org.relaychat.agent.otter.RelayOtterMood.Strip.NEEDS_YOU;
+        if (mine) for (Card c : QUEUE) if (c.account == account && !c.answered) return org.relaychat.agent.otter.RelayOtterMood.Strip.NEEDS_YOU;
+        // Working while a task does something (a step, or the bot's turn is on: "Thinking about…"); an agent page that
+        // stays open, idle, after its command is not work (OTTE-007: the otter thought for minutes under an «Idle» pill).
+        for (AgentHost.Presence t : all) {
+            if ("working".equals(t.state) || t.awake) return org.relaychat.agent.otter.RelayOtterMood.Strip.WORKING;
+        }
         if (p == null && doneText != null && android.os.SystemClock.uptimeMillis() < doneUntil) return org.relaychat.agent.otter.RelayOtterMood.Strip.DONE;
         return null;
     }

@@ -74,7 +74,21 @@ public enum RelayOtterMood {
             if (kind == Strip.DONE && strip != Strip.DONE) {
                 stripDoneAt = now;
             }
+            // The agent's run ended without the strip's «✓ finished» (Android: its page stays open, idle, after the
+            // command): done once, then idle (OTTE-007).
+            if (kind == null && (strip == Strip.WORKING || strip == Strip.NEEDS_YOU)) {
+                stripDoneAt = now;
+            }
             strip = kind;
+        }
+
+        /** Another session (logout, login, account switch): nothing of the previous one's agent carries over (OTTE-008). */
+        public void reset() {
+            strip = null;
+            stripDoneAt = null;
+            typing = false;
+            lastProgressAt = null;
+            lastAnswerAt = null;
         }
 
         public void noteTyping(boolean typing) {

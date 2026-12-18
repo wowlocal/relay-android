@@ -86,6 +86,8 @@ public final class RelayOtter {
     private static Place place;
     private static float scale = -1f;
     private static final RelayOtterMood.State MOODS = new RelayOtterMood.State();
+    /** The account and user the mood belongs to ({@code account:userId}). */
+    private static String moodSession;
 
     /** The agent the otter stands for: the selected account's agent bot (null: none, no otter). */
     private static AgentChats.Chat bot;
@@ -352,6 +354,20 @@ public final class RelayOtter {
             ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom / d;
         }
         float top = statusBar + ActionBar.getCurrentActionBarHeight() / d;
+        // Settings › Agent (its own menu's «Settings»): a top-corner otter keeps below the «Floating Otter» row, the one
+        // control the person came for (OTTE-010; on iOS the blocks style's section inset leaves it clear).
+        BaseFragment front = LaunchActivity.getSafeLastFragment();
+        if (front instanceof org.telegram.relay.ui.RelayAgentSettingsActivity) {
+            View row = ((org.telegram.relay.ui.RelayAgentSettingsActivity) front).otterRowView();
+            if (row != null && row.isShown()) {
+                int[] at = new int[2];
+                int[] rootAt = new int[2];
+                row.getLocationInWindow(at);
+                root.getLocationInWindow(rootAt);
+                float rowBottom = (at[1] - rootAt[1] + row.getHeight()) / d;
+                if (rowBottom > top) top = rowBottom;
+            }
+        }
         float screenBottom = h - bottomInset;
         lastObstructions.clear();
         collect(root, root, lastObstructions, 0);
@@ -479,6 +495,18 @@ public final class RelayOtter {
 
     // MARK: - The update (layout changes, 4 Hz, every input)
 
+    /** RelayAuth.onTelegramLogout: the session's agent state goes; the mood starts from nothing (OTTE-008). */
+    public static void onLoggedOut(final int account) {
+        AndroidUtilities.runOnUIThread(new Runnable() {
+            @Override
+            public void run() {
+                RelayAgentPresence.forget(account);
+                MOODS.reset();
+                moodSession = null;
+            }
+        });
+    }
+
     static void update() {
         LaunchActivity a = LaunchActivity.instance;
         if (a == null || a.isFinishing() || a.frameLayout == null) {
@@ -508,6 +536,12 @@ public final class RelayOtter {
         if (why == null && !p.tucked && !RelayOtterGeometry.hasRoom(p.corner, size, b)) why = "no room";
         whyHidden = why == null ? "" : why;
         // The mood.
+        String session = UserConfig.selectedAccount + ":" + UserConfig.getInstance(UserConfig.selectedAccount).getClientUserId();
+        if (!session.equals(moodSession)) {
+            // A logout, a login or another account: the mood starts from nothing (OTTE-008).
+            MOODS.reset();
+            moodSession = session;
+        }
         MOODS.noteStrip(RelayAgentPresence.otterStrip(), SystemClock.uptimeMillis());
         MOODS.noteTyping(botTyping());
         RelayOtterMood m = MOODS.mood(SystemClock.uptimeMillis());

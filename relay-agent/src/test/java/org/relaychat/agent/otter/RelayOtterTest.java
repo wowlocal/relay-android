@@ -206,6 +206,33 @@ public class RelayOtterTest {
         assertEquals(RelayOtterMood.NEEDS_YOU, s.mood(T0));
     }
 
+    /** OTTE-007: the agent's run ends with its page left open and idle (no «✓ finished»): done once, then idle. */
+    @Test
+    public void workEndingWithoutTheStripsDoneIsDoneThenIdle() {
+        RelayOtterMood.State s = new RelayOtterMood.State();
+        s.noteStrip(RelayOtterMood.Strip.WORKING, T0);
+        assertEquals(RelayOtterMood.THINKING, s.mood(T0 + 1_000));
+        s.noteStrip(null, T0 + 10_000);
+        assertEquals(RelayOtterMood.DONE, s.mood(T0 + 10_000));
+        assertEquals(RelayOtterMood.IDLE, s.mood(T0 + 10_000 + RelayOtterMood.State.DONE_DURATION_MS));
+        // Nothing running before: no done out of nothing.
+        RelayOtterMood.State quiet = new RelayOtterMood.State();
+        quiet.noteStrip(null, T0);
+        assertEquals(RelayOtterMood.IDLE, quiet.mood(T0));
+    }
+
+    /** OTTE-008: a logout or another account starts the mood from nothing. */
+    @Test
+    public void resetForgetsTheSession() {
+        RelayOtterMood.State s = new RelayOtterMood.State();
+        s.noteStrip(RelayOtterMood.Strip.WORKING, T0);
+        s.noteTyping(true);
+        s.noteProgress(T0);
+        s.reset();
+        assertEquals(RelayOtterMood.IDLE, s.mood(T0 + 1));
+        assertNull(s.strip());
+    }
+
     @Test
     public void stripDoneBouncesOnce() {
         RelayOtterMood.State s = new RelayOtterMood.State();
