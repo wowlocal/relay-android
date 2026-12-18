@@ -206,19 +206,54 @@ public class RelayOtterTest {
         assertEquals(RelayOtterMood.NEEDS_YOU, s.mood(T0));
     }
 
-    /** OTTE-007: the agent's run ends with its page left open and idle (no «✓ finished»): done once, then idle. */
+    /** OTTE-007: the agent's run ends with its page left open and idle: thinking stops; the answered run is done once. */
     @Test
-    public void workEndingWithoutTheStripsDoneIsDoneThenIdle() {
+    public void workEndingWithItsAnswerIsDoneThenIdle() {
         RelayOtterMood.State s = new RelayOtterMood.State();
         s.noteStrip(RelayOtterMood.Strip.WORKING, T0);
         assertEquals(RelayOtterMood.THINKING, s.mood(T0 + 1_000));
+        s.noteAnswer(T0 + 8_000);
         s.noteStrip(null, T0 + 10_000);
-        assertEquals(RelayOtterMood.DONE, s.mood(T0 + 10_000));
-        assertEquals(RelayOtterMood.IDLE, s.mood(T0 + 10_000 + RelayOtterMood.State.DONE_DURATION_MS));
-        // Nothing running before: no done out of nothing.
+        assertEquals(RelayOtterMood.DONE, s.mood(T0 + 10_600));
+        assertEquals(RelayOtterMood.IDLE, s.mood(T0 + 10_500 + RelayOtterMood.State.DONE_DURATION_MS + 100));
+        // A run without an answer ends without a ✓ (as iOS).
         RelayOtterMood.State quiet = new RelayOtterMood.State();
-        quiet.noteStrip(null, T0);
-        assertEquals(RelayOtterMood.IDLE, quiet.mood(T0));
+        quiet.noteStrip(RelayOtterMood.Strip.WORKING, T0);
+        quiet.noteStrip(null, T0 + 5_000);
+        assertEquals(RelayOtterMood.IDLE, quiet.mood(T0 + 5_100));
+    }
+
+    /** OTTE-013 (iOS RelayOtterTests.aTurnThatWorksOnAfterItsAnswerEndsDone): «done» once when the answering turn ends. */
+    @Test
+    public void aTurnThatWorksOnAfterItsAnswerEndsDone() {
+        RelayOtterMood.State s = new RelayOtterMood.State();
+        s.noteTyping(true, T0);
+        s.noteStrip(RelayOtterMood.Strip.WORKING, T0);
+        s.noteProgress(T0 + 2_000);
+        assertEquals(RelayOtterMood.THINKING, s.mood(T0 + 3_000));
+        s.noteAnswer(T0 + 37_000);
+        assertEquals(RelayOtterMood.SPEAKING, s.mood(T0 + 38_000));
+        s.noteProgress(T0 + 41_000);
+        assertEquals(RelayOtterMood.THINKING, s.mood(T0 + 42_000));
+        s.noteTyping(false, T0 + 44_000);
+        s.noteStrip(null, T0 + 55_000);
+        assertEquals(RelayOtterMood.DONE, s.mood(T0 + 55_500));
+        assertEquals(Long.valueOf(T0 + 55_000 + RelayOtterMood.State.DONE_DURATION_MS), s.nextChange(T0 + 55_500));
+        assertEquals(RelayOtterMood.IDLE, s.mood(T0 + 55_000 + RelayOtterMood.State.DONE_DURATION_MS + 100));
+        s.noteTyping(true, T0 + 70_000);
+        assertEquals(RelayOtterMood.THINKING, s.mood(T0 + 71_000));
+        s.noteTyping(false, T0 + 72_000);
+        assertEquals(RelayOtterMood.IDLE, s.mood(T0 + 72_500));
+    }
+
+    @Test
+    public void doneComesWhenTheProgressWindowEnds() {
+        RelayOtterMood.State s = new RelayOtterMood.State();
+        s.noteAnswer(T0);
+        s.noteProgress(T0 + 1_000);
+        assertEquals(RelayOtterMood.THINKING, s.mood(T0 + 4_000));
+        assertEquals(Long.valueOf(T0 + 1_000 + RelayOtterMood.State.PROGRESS_WINDOW_MS), s.nextChange(T0 + 4_000));
+        assertEquals(RelayOtterMood.DONE, s.mood(T0 + 1_000 + RelayOtterMood.State.PROGRESS_WINDOW_MS + 500));
     }
 
     /** OTTE-008: a logout or another account starts the mood from nothing. */
@@ -307,6 +342,6 @@ public class RelayOtterTest {
         assertTrue(d.synonyms.contains("выдра"));
         assertTrue(d.synonyms.contains("otter"));
         // The agent finds it by its word.
-        assertTrue(SettingsCatalog.path(d, "ru").endsWith("Агент › Плавающая выдра"));
+        assertEquals("Настройки › Ход работы агентов › Агент › Плавающая выдра", SettingsCatalog.path(d, "ru"));
     }
 }

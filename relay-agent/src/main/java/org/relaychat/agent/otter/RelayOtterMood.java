@@ -59,6 +59,15 @@ public enum RelayOtterMood {
         private boolean typing;
         private Long lastProgressAt;
         private Long lastAnswerAt;
+        /**
+         * The answer of the run going on (or just ended) that has not had its «done» yet (OTTE-013, iOS
+         * {@code RelayOtterMoodState.pendingAnswerAt}): a real turn keeps working after its answer, so the 2.4 s after
+         * the answer passed under «thinking» and the turn ended without the ✓.
+         */
+        private Long pendingAnswerAt;
+        /** When the strip stopped working / needing the person, and when the bot stopped typing. */
+        private Long stripEndedAt;
+        private Long typingEndedAt;
         /** Debug remote only: the drawn mood is pinned (screenshots of each state). */
         public RelayOtterMood forced;
 
@@ -71,13 +80,13 @@ public enum RelayOtterMood {
         }
 
         public void noteStrip(Strip kind, long now) {
+            boolean busy = kind == Strip.WORKING || kind == Strip.NEEDS_YOU;
+            if (busy) noteActivityStarts(now);
             if (kind == Strip.DONE && strip != Strip.DONE) {
                 stripDoneAt = now;
             }
-            // The agent's run ended without the strip's «✓ finished» (Android: its page stays open, idle, after the
-            // command): done once, then idle (OTTE-007).
-            if (kind == null && (strip == Strip.WORKING || strip == Strip.NEEDS_YOU)) {
-                stripDoneAt = now;
+            if ((strip == Strip.WORKING || strip == Strip.NEEDS_YOU) && !busy) {
+                stripEndedAt = now;
             }
             strip = kind;
         }
@@ -89,18 +98,60 @@ public enum RelayOtterMood {
             typing = false;
             lastProgressAt = null;
             lastAnswerAt = null;
+            pendingAnswerAt = null;
+            stripEndedAt = null;
+            typingEndedAt = null;
         }
 
         public void noteTyping(boolean typing) {
             this.typing = typing;
         }
 
+        /** The typing state with its run boundaries (iOS {@code noteTyping(_:now:)}). */
+        public void noteTyping(boolean typing, long now) {
+            if (typing) {
+                noteActivityStarts(now);
+            } else if (this.typing) {
+                typingEndedAt = now;
+            }
+            this.typing = typing;
+        }
+
         public void noteProgress(long now) {
+            noteActivityStarts(now);
             lastProgressAt = now;
         }
 
         public void noteAnswer(long now) {
+            noteActivityStarts(now);
             lastAnswerAt = now;
+            pendingAnswerAt = now;
+        }
+
+        /** Work comes in after the last run had ended: that run's answer is not this run's; this one ends with a ✓ only if it answers too. */
+        private void noteActivityStarts(long now) {
+            if (pendingAnswerAt != null && !busy(now)) {
+                Long end = activityEnd();
+                if (end != null && end <= now) pendingAnswerAt = null;
+            }
+        }
+
+        private boolean busy(long now) {
+            return within(lastAnswerAt, SPEAKING_WINDOW_MS, now) || thinking(now) || strip == Strip.NEEDS_YOU;
+        }
+
+        /** When the last run's signs of work end: the answer's speaking window, the progress window, the strip, typing. */
+        private Long activityEnd() {
+            Long end = null;
+            if (lastAnswerAt != null) end = max(end, lastAnswerAt + SPEAKING_WINDOW_MS);
+            if (lastProgressAt != null) end = max(end, lastProgressAt + PROGRESS_WINDOW_MS);
+            if (stripEndedAt != null) end = max(end, stripEndedAt);
+            if (typingEndedAt != null) end = max(end, typingEndedAt);
+            return end;
+        }
+
+        private static Long max(Long a, long b) {
+            return a == null || b > a ? Long.valueOf(b) : a;
         }
 
         private static boolean within(Long at, long window, long now) {
@@ -130,10 +181,11 @@ public enum RelayOtterMood {
             if (within(stripDoneAt, DONE_DURATION_MS, now)) {
                 return DONE;
             }
-            // The answer stopped streaming: done, once.
-            if (lastAnswerAt != null) {
-                long elapsed = now - lastAnswerAt;
-                if (elapsed >= SPEAKING_WINDOW_MS && elapsed < SPEAKING_WINDOW_MS + DONE_DURATION_MS) {
+            // The run that answered has ended (the answer stopped streaming and nothing else is going on): done, once.
+            Long end = pendingAnswerAt != null ? activityEnd() : null;
+            if (end != null) {
+                long elapsed = now - end;
+                if (elapsed >= 0 && elapsed < DONE_DURATION_MS) {
                     return DONE;
                 }
             }
@@ -143,11 +195,15 @@ public enum RelayOtterMood {
         /** When the mood changes by itself (a window ends); null when nothing timed is pending. */
         public Long nextChange(long now) {
             Long best = null;
-            long[] candidates = new long[5];
+            long[] candidates = new long[6];
             int n = 0;
             if (lastAnswerAt != null) {
                 candidates[n++] = lastAnswerAt + SPEAKING_WINDOW_MS;
-                candidates[n++] = lastAnswerAt + SPEAKING_WINDOW_MS + DONE_DURATION_MS;
+            }
+            Long end = pendingAnswerAt != null ? activityEnd() : null;
+            if (end != null) {
+                candidates[n++] = end;
+                candidates[n++] = end + DONE_DURATION_MS;
             }
             if (lastProgressAt != null) {
                 candidates[n++] = lastProgressAt + PROGRESS_WINDOW_MS;

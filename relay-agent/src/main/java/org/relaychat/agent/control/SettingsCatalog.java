@@ -692,6 +692,12 @@ public final class SettingsCatalog {
         Page p = page(s.page);
         String page = p != null ? p.title(lang) : sectionTitle(s.section, lang);
         if ("settings".equals(s.page)) return root + " › " + s.title(lang);
+        // Relay's Agent page lives under «Ход работы агентов» (iOS RelaySettingsCatalog.parentPage; rc-3: the toasts
+        // named «Настройки › Агент», a path that does not exist).
+        if ("agent".equals(s.page)) {
+            Page parent = page("agent_progress");
+            if (parent != null) return root + " › " + parent.title(lang) + " › " + page + " › " + s.title(lang);
+        }
         return root + " › " + page + " › " + s.title(lang);
     }
 
