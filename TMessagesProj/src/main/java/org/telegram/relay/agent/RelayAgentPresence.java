@@ -109,6 +109,14 @@ final class RelayAgentPresence {
         AccountState s = ACCOUNTS[account];
         for (String k : s.attention) RelayAgentNotifications.cancelHeadsUp(account, k);
         ACCOUNTS[account] = null;
+        // Its question cards go too (they were only hidden by the user check until the next login's first presence).
+        for (java.util.Iterator<Card> it = QUEUE.iterator(); it.hasNext(); ) {
+            if (it.next().account == account) it.remove();
+        }
+        for (java.util.Iterator<Card> it = PUT_AWAY.iterator(); it.hasNext(); ) {
+            if (it.next().account == account) it.remove();
+        }
+        if (shownCard != null && shownCard.account == account) hide(shownCard);
         if (account == UserConfig.selectedAccount) doneText = null;
         refresh();
     }
@@ -382,10 +390,13 @@ final class RelayAgentPresence {
         if (anyAttention(all)) return org.relaychat.agent.otter.RelayOtterMood.Strip.NEEDS_YOU;
         if (mine && shownCard != null && shownCard.account == account && !shownCard.answered) return org.relaychat.agent.otter.RelayOtterMood.Strip.NEEDS_YOU;
         if (mine) for (Card c : QUEUE) if (c.account == account && !c.answered) return org.relaychat.agent.otter.RelayOtterMood.Strip.NEEDS_YOU;
-        // Working while a task does something (a step, or the bot's turn is on: "Thinking about…"); an agent page that
-        // stays open, idle, after its command is not work (OTTE-007: the otter thought for minutes under an «Idle» pill).
+        // Working while a task does a step; an agent page that stays open, idle, after its command is not work (OTTE-007:
+        // the otter thought for minutes under an «Idle» pill).
+        // Not `awake`: the keep-awake stays on for the 3 min gap after the last command, so the otter thought on under
+        // «Thinking about the next step» long after the answer (rc-3 review). The bot's typing and progress posts are
+        // the mood model's own signs of a turn going on.
         for (AgentHost.Presence t : all) {
-            if ("working".equals(t.state) || t.awake) return org.relaychat.agent.otter.RelayOtterMood.Strip.WORKING;
+            if ("working".equals(t.state)) return org.relaychat.agent.otter.RelayOtterMood.Strip.WORKING;
         }
         if (p == null && doneText != null && android.os.SystemClock.uptimeMillis() < doneUntil) return org.relaychat.agent.otter.RelayOtterMood.Strip.DONE;
         return null;

@@ -357,7 +357,7 @@ public final class RelayOtter {
         // Settings › Agent (its own menu's «Settings»): a top-corner otter keeps below the «Floating Otter» row, the one
         // control the person came for (OTTE-010; on iOS the blocks style's section inset leaves it clear).
         BaseFragment front = LaunchActivity.getSafeLastFragment();
-        if (front instanceof org.telegram.relay.ui.RelayAgentSettingsActivity) {
+        if (place != null && place.corner.isTop() && front instanceof org.telegram.relay.ui.RelayAgentSettingsActivity) {
             View row = ((org.telegram.relay.ui.RelayAgentSettingsActivity) front).otterRowView();
             if (row != null && row.isShown()) {
                 int[] at = new int[2];
@@ -501,8 +501,11 @@ public final class RelayOtter {
             @Override
             public void run() {
                 RelayAgentPresence.forget(account);
-                MOODS.reset();
-                moodSession = null;
+                // Only the visible account's mood (another account's logout leaves it alone; review).
+                if (account == UserConfig.selectedAccount) {
+                    MOODS.reset();
+                    moodSession = null;
+                }
             }
         });
     }
