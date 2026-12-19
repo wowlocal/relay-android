@@ -434,11 +434,12 @@ public final class RelayOtterGeometry {
     /**
      * Where the otter sits in a chat: a bottom corner goes up to the same side's top (below the chat's header), so it
      * only lies over older messages, which scroll under it as under Telegram's PiP; the newest message's row, the
-     * composer and the scroll-to-bottom button stay free. A top corner, tucked or not, stays. Never saved: it is the
-     * visit's placement, the saved corner stays the person's ({@link ChatVisit}).
+     * composer and the scroll-to-bottom button stay free. A top corner stays, and so does a tucked otter (only its pull
+     * tab is on screen; iOS skips the visit when tucked). Never saved: it is the visit's placement, the saved corner
+     * stays the person's ({@link ChatVisit}).
      */
     public static Place inChat(Place saved) {
-        if (saved.corner.isTop()) return saved;
+        if (saved.corner.isTop() || saved.tucked) return saved;
         return new Place(Corner.of(saved.corner.isLeft(), true), saved.tucked);
     }
 
@@ -451,14 +452,23 @@ public final class RelayOtterGeometry {
      * One visit of a chat (OTTE-015): from the chat coming to the front until another screen (or another chat) does. In
      * it the otter sits {@link #inChat} its saved corner, until the person drags it: their drag picks (and saves, as
      * every drag does) the corner the otter keeps for the rest of the visit. Leaving goes back to the saved corner, which
-     * the lift never changed (after a drag, the one they dropped it in). Main thread only.
+     * the lift never changed (after a drag, the one they dropped it in). One update with no chat in front (a sheet over
+     * the chat closing, a stack between two states) is not a leave: only a second one in a row ends the visit, so the
+     * otter neither bobs down and up nor forgets the person's drag. Main thread only.
      */
     public static final class ChatVisit {
         private Object chat;
         private boolean dragged;
+        /** No chat in front at the last update while a visit was on: the next one without it ends the visit. */
+        private boolean missing;
 
         /** The screen in front: the chat's identity (any value with equals), null when it is not a chat. */
         public void onScreen(Object chat) {
+            if (chat == null && this.chat != null && !missing) {
+                missing = true;
+                return;
+            }
+            missing = false;
             if (chat == null ? this.chat == null : chat.equals(this.chat)) return;
             this.chat = chat;
             dragged = false;
@@ -485,6 +495,7 @@ public final class RelayOtterGeometry {
         public void reset() {
             chat = null;
             dragged = false;
+            missing = false;
         }
     }
 

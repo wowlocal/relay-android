@@ -481,6 +481,11 @@ public final class RelayOtter {
             f = a.actionBarLayout != null ? a.actionBarLayout.getSafeLastFragment() : null;
         } else {
             f = LaunchActivity.getSafeLastFragment();
+            // A sheet whose fragment has finished but whose layout is still on the sheet stack (the agent's sheet after
+            // its collapse, before it leaves): the screen under it is what is in front.
+            if (f == null && !a.sheetFragmentsStack.isEmpty() && a.actionBarLayout != null) {
+                f = a.actionBarLayout.getSafeLastFragment();
+            }
         }
         if (!(f instanceof ChatActivity) && AndroidUtilities.isTablet() && a.rightActionBarLayout != null
                 && (RelayAgentSheet.isInFront() || a.sheetFragmentsStack.isEmpty())) {

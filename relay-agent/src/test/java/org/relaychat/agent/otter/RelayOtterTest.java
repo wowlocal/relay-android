@@ -192,8 +192,9 @@ public class RelayOtterTest {
     public void chatLiftsABottomCornerToTheSameSidesTopBelowTheHeader() {
         assertEquals(new Place(Corner.TOP_LEFT, false), RelayOtterGeometry.inChat(new Place(Corner.BOTTOM_LEFT, false)));
         assertEquals(new Place(Corner.TOP_RIGHT, false), RelayOtterGeometry.inChat(Place.INITIAL));
-        // Tucked stays tucked, on its side.
-        assertEquals(new Place(Corner.TOP_RIGHT, true), RelayOtterGeometry.inChat(new Place(Corner.BOTTOM_RIGHT, true)));
+        // Tucked is not lifted (only its pull tab is on screen; iOS skips the visit when tucked).
+        assertEquals(new Place(Corner.BOTTOM_RIGHT, true), RelayOtterGeometry.inChat(new Place(Corner.BOTTOM_RIGHT, true)));
+        assertEquals(new Place(Corner.BOTTOM_LEFT, true), RelayOtterGeometry.inChat(new Place(Corner.BOTTOM_LEFT, true)));
         Bounds chat = BOUNDS.withTop(RelayOtterGeometry.chatTop(BOUNDS.top, HEADER));
         Size size = RelayOtterGeometry.windowSize(false, 1f);
         Rect f = RelayOtterGeometry.frame(RelayOtterGeometry.inChat(new Place(Corner.BOTTOM_LEFT, false)), size, chat);
@@ -230,7 +231,8 @@ public class RelayOtterTest {
         assertEquals(new Place(Corner.TOP_LEFT, false), visit.place(saved));
         visit.onScreen(7); // the 4 Hz update, a dialog over it: the same visit
         assertEquals(new Place(Corner.TOP_LEFT, false), visit.place(saved));
-        visit.onScreen(null); // back to the list
+        visit.onScreen(null); // back to the list: the first update without the chat may be a transient one
+        visit.onScreen(null); // the second ends the visit
         assertFalse(visit.inChat());
         assertEquals(saved, visit.place(saved));
         // The default corner, untouched by any of it.
@@ -256,12 +258,39 @@ public class RelayOtterTest {
         assertEquals(new Place(Corner.TOP_RIGHT, false), visit.place(dropped));
         // A drag off a chat marks nothing.
         visit.onScreen(null);
+        visit.onScreen(null);
         visit.dragged();
         assertFalse(visit.draggedThisVisit());
         visit.onScreen(7);
-        assertEquals(new Place(Corner.TOP_LEFT, true), visit.place(new Place(Corner.BOTTOM_LEFT, true)));
+        assertEquals(new Place(Corner.TOP_LEFT, false), visit.place(new Place(Corner.BOTTOM_LEFT, false)));
         visit.reset();
         assertFalse(visit.inChat());
+    }
+
+    /** The agent sheet over the chat closes: one update with no chat in front is not a leave (the drag is kept). */
+    @Test
+    public void oneUpdateWithoutTheChatKeepsTheVisit() {
+        RelayOtterGeometry.ChatVisit visit = new RelayOtterGeometry.ChatVisit();
+        Place dropped = new Place(Corner.BOTTOM_LEFT, false);
+        visit.onScreen(7);
+        visit.dragged();
+        visit.onScreen(null); // transient: still the same visit, nothing moves
+        assertTrue(visit.inChat());
+        assertTrue(visit.draggedThisVisit());
+        assertEquals(dropped, visit.place(dropped));
+        visit.onScreen(7);
+        assertTrue(visit.draggedThisVisit());
+        assertEquals(dropped, visit.place(dropped));
+        // Undragged, a transient null keeps the lift too (no bob down and up).
+        RelayOtterGeometry.ChatVisit lifted = new RelayOtterGeometry.ChatVisit();
+        lifted.onScreen(7);
+        lifted.onScreen(null);
+        assertEquals(new Place(Corner.TOP_LEFT, false), lifted.place(dropped));
+        // A transient null then another chat: a new visit.
+        visit.onScreen(null);
+        visit.onScreen(9);
+        assertFalse(visit.draggedThisVisit());
+        assertEquals(new Place(Corner.TOP_LEFT, false), visit.place(dropped));
     }
 
     // MARK: - Moods
