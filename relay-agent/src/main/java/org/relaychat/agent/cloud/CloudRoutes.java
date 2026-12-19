@@ -188,7 +188,8 @@ public final class CloudRoutes {
         });
         List<RemoteTask> out = new ArrayList<RemoteTask>();
         for (CloudWire.Route r : list) {
-            if (!r.inCloud()) continue;
+            // In the cloud, or committed to it (cloud-first: a start's task is the cloud's from the commit).
+            if (!r.showsRemote()) continue;
             for (CloudWire.RouteTask t : r.tasks) out.add(new RemoteTask(r, t));
         }
         return out;

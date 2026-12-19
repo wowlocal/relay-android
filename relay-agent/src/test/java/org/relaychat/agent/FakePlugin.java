@@ -59,6 +59,8 @@ public final class FakePlugin {
     public final Map<String, String> handoverEnds = Collections.synchronizedMap(new HashMap<String, String>());
     /** Every hand-over end posted, in order: "id state status" (the declined fallback's two posts). */
     public final List<String> handoverPosts = Collections.synchronizedList(new ArrayList<String>());
+    /** The last end body posted per hand-over id (cloud-first's {@code auto}). */
+    public final Map<String, String> handoverBodies = Collections.synchronizedMap(new HashMap<String, String>());
     /**
      * Plugin 0.8.2 (the iOS worktree's infra/relay-browser/server: commands.go {@code pluginFeatures}, handover.go
      * {@code handOverEnds}): every command event carries {@code features: ["handover_declined"]} and the hand-over end
@@ -210,6 +212,7 @@ public final class FakePlugin {
         if (p.size() >= 4 && p.get(1).equals("handovers") && p.get(3).equals("end")) {
             JsonObject b = JsonParser.parseString(new String(body, StandardCharsets.UTF_8)).getAsJsonObject();
             String state = b.get("state").getAsString();
+            handoverBodies.put(p.get(2), b.toString());
             if (handoverEndStatus != 0) {
                 handoverPosts.add(p.get(2) + " " + state + " " + handoverEndStatus);
                 return json(handoverEndStatus, "{\"error\":\"not_found\"}");
