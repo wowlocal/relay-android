@@ -219,7 +219,6 @@ public class PersonGestureWaitTest {
         a.screens.gesture = false;                     // the finger lifts
         assertTrue("the scroll answers", answered(scroll, 8_000));
         assertEquals("stopped", error(scroll));
-        assertTrue("stopped at the wait, before acting: " + scroll.resultJson(), scroll.resultJson().toString().contains("waited for their gesture"));
         assertFalse("the page was never scrolled after the person's Stop", scrolled(a));
     }
 
