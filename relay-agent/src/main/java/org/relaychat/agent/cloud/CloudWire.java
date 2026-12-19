@@ -61,7 +61,7 @@ public final class CloudWire {
         o.addProperty("device_id", deviceId);
         o.add("bots", CloudJson.array(bots));
         if (tasks != null) o.add("tasks", CloudJson.array(tasks));
-        if (report != null) report.addTo(o);
+        if (report != null) report.addTo(o, true);
         return o;
     }
 
@@ -111,12 +111,32 @@ public final class CloudWire {
         public final List<ReportedPage> pages;
         public final List<String> visibleSites;
         public final List<String> features;
+        /**
+         * The eval grant of each bot that may start tasks (Always Allow for code, its site grants), as a commit's task
+         * {@code eval} carries them: a task that starts in the cloud runs code as here. Only bots with something to
+         * grant; sorted by bot. Sent on {@code PUT /v2/cloud/allowed-bots}, not on the commit (its tasks carry their own).
+         */
+        public final Map<String, EvalGrant> grants;
 
         public PageReport(List<ReportedPage> pages, List<String> visibleSites) {
             this(pages, visibleSites, FEATURES);
         }
 
         public PageReport(List<ReportedPage> pages, List<String> visibleSites, List<String> features) {
+            this(pages, visibleSites, features, null);
+        }
+
+        public PageReport(List<ReportedPage> pages, List<String> visibleSites, List<String> features, Map<String, EvalGrant> grants) {
+            java.util.TreeMap<String, EvalGrant> g = new java.util.TreeMap<String, EvalGrant>();
+            if (grants != null) {
+                for (Map.Entry<String, EvalGrant> e : grants.entrySet()) {
+                    EvalGrant v = e.getValue();
+                    if (e.getKey() == null || e.getKey().isEmpty() || v == null || (!v.trusted && v.origins.isEmpty())) continue;
+                    List<String> origins = new ArrayList<String>(new java.util.TreeSet<String>(v.origins));
+                    g.put(e.getKey(), new EvalGrant(v.trusted, origins));
+                }
+            }
+            this.grants = java.util.Collections.unmodifiableMap(g);
             java.util.TreeSet<ReportedPage> p = new java.util.TreeSet<ReportedPage>();
             if (pages != null) p.addAll(pages);
             this.pages = java.util.Collections.unmodifiableList(new ArrayList<ReportedPage>(p));
@@ -130,10 +150,14 @@ public final class CloudWire {
         public PageReport excluding(java.util.Collection<String> keys) {
             List<ReportedPage> left = new ArrayList<ReportedPage>();
             for (ReportedPage p : pages) if (keys == null || !keys.contains(p.bot + "/" + p.task)) left.add(p);
-            return new PageReport(left, visibleSites, features);
+            return new PageReport(left, visibleSites, features, grants);
         }
 
         void addTo(JsonObject o) {
+            addTo(o, false);
+        }
+
+        void addTo(JsonObject o, boolean withGrants) {
             JsonArray a = new JsonArray();
             for (ReportedPage p : pages) {
                 JsonObject j = new JsonObject();
@@ -145,13 +169,18 @@ public final class CloudWire {
             o.add("pages", a);
             o.add("visible_sites", CloudJson.array(visibleSites));
             o.add("features", CloudJson.array(features));
+            if (withGrants && !grants.isEmpty()) {
+                JsonObject g = new JsonObject();
+                for (Map.Entry<String, EvalGrant> e : grants.entrySet()) g.add(e.getKey(), e.getValue().encode());
+                o.add("grants", g);
+            }
         }
 
         @Override
         public boolean equals(Object other) {
             if (!(other instanceof PageReport)) return false;
             PageReport o = (PageReport) other;
-            return pages.equals(o.pages) && visibleSites.equals(o.visibleSites) && features.equals(o.features);
+            return pages.equals(o.pages) && visibleSites.equals(o.visibleSites) && features.equals(o.features) && grants.equals(o.grants);
         }
 
         @Override
@@ -664,6 +693,18 @@ public final class CloudWire {
             o.addProperty("trusted", trusted);
             o.add("origins", CloudJson.array(origins));
             return o;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (!(other instanceof EvalGrant)) return false;
+            EvalGrant g = (EvalGrant) other;
+            return trusted == g.trusted && origins.equals(g.origins);
+        }
+
+        @Override
+        public int hashCode() {
+            return (trusted ? 1 : 0) * 31 + origins.hashCode();
         }
     }
 

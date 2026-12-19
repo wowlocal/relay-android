@@ -589,7 +589,9 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         // every 30 minutes (the plugin trusts a report 2 hours).
         CloudWire.PageReport report = reportWanted;
         long t = SystemClock.elapsedRealtime();
-        boolean reportDue = report != null && (!report.equals(reportSent) || reportSentAt < 0 || t - reportSentAt >= REPORT_EVERY_MS);
+        // The plugin keeps a reported own page on screen 10 minutes: while one is on screen the report goes every 5.
+        long every = report != null && !report.visibleSites.isEmpty() ? REPORT_VISIBLE_EVERY_MS : REPORT_EVERY_MS;
+        boolean reportDue = report != null && (!report.equals(reportSent) || reportSentAt < 0 || t - reportSentAt >= every);
         if (bots.equals(allowedBotsSent) && tasks.equals(continueTasksSent) && !reportDue) return;
         // A report change goes at once, but never more than every 2 s (a failing PUT is not retried every second).
         if (!now && allowedBotsTriedAt >= 0 && t - allowedBotsTriedAt < (reportDue ? 2_000 : 10_000)) return;
@@ -612,6 +614,8 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
 
     /** The report at least this often (the plugin keeps a device's report 2 hours). */
     static final long REPORT_EVERY_MS = 30 * 60_000L;
+    /** While the person's own page is on screen (the plugin keeps a visible site 10 minutes). */
+    static final long REPORT_VISIBLE_EVERY_MS = 5 * 60_000L;
     /** The report the check made last (worker), what the plugin last took, and when (elapsed ms, -1: due now). */
     private volatile CloudWire.PageReport reportWanted;
     private CloudWire.PageReport reportSent;
@@ -635,7 +639,9 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
             String site = own != null ? CloudSite.siteOfUrl(own) : null;
             if (site != null) visible.add(site);
         }
-        return new CloudWire.PageReport(pages, visible);
+        // The code grants of the bots that may start tasks (as a commit carries them per task): a task that starts in
+        // the cloud runs code as here, without a phone commit.
+        return new CloudWire.PageReport(pages, visible, CloudWire.PageReport.FEATURES, session.cloudGrants());
     }
 
     // MARK: AgentSession.CloudTasks

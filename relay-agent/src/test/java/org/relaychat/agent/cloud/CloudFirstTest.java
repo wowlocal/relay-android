@@ -186,6 +186,28 @@ public class CloudFirstTest {
     }
 
     @Test
+    public void theReportCarriesTheAllowedBotsGrants() {
+        Map<String, CloudWire.EvalGrant> grants = new LinkedHashMap<String, CloudWire.EvalGrant>();
+        grants.put("b2", new CloudWire.EvalGrant(false, Arrays.asList("https://z.com", "https://a.com", "https://a.com")));
+        grants.put("b1", new CloudWire.EvalGrant(true, Collections.<String>emptyList()));
+        grants.put("b3", new CloudWire.EvalGrant(false, Collections.<String>emptyList()));
+        CloudWire.PageReport report = new CloudWire.PageReport(Collections.<CloudWire.ReportedPage>emptyList(), Collections.<String>emptyList(),
+                CloudWire.PageReport.FEATURES, grants);
+        assertEquals("a bot with nothing to grant is left out", Arrays.asList("b1", "b2"), new java.util.ArrayList<String>(report.grants.keySet()));
+        JsonObject put = CloudWire.allowedBotsRequest("dev-12345678", Arrays.asList("b1", "b2"), Collections.<String>emptyList(), report);
+        assertEquals("{\"b1\":{\"trusted\":true,\"origins\":[]},\"b2\":{\"trusted\":false,\"origins\":[\"https://a.com\",\"https://z.com\"]}}",
+                put.get("grants").toString());
+        // A change of a grant is a change of the report; the commit's tasks carry their own (not the report's).
+        assertFalse(report.equals(new CloudWire.PageReport(Collections.<CloudWire.ReportedPage>emptyList(), Collections.<String>emptyList())));
+        assertEquals(report, new CloudWire.PageReport(Collections.<CloudWire.ReportedPage>emptyList(), Collections.<String>emptyList(), CloudWire.PageReport.FEATURES, grants));
+        JsonObject commit = CloudWire.commitRequest("dev-12345678", 1, new LinkedHashMap<String, List<CloudWire.CommitTask>>(), null, null, null, null, true, report);
+        assertFalse(commit.has("grants"));
+        JsonObject none = CloudWire.allowedBotsRequest("dev-12345678", Arrays.asList("b1"), null,
+                new CloudWire.PageReport(Collections.<CloudWire.ReportedPage>emptyList(), Collections.<String>emptyList()));
+        assertFalse("no grants: left out", none.has("grants"));
+    }
+
+    @Test
     public void doneUrl() {
         String u = "https://github.com/settings/profile?tab=1";
         assertTrue(CloudDoneUrl.matches("https://github.com/settings", u));

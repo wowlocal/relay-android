@@ -878,18 +878,24 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
     }
 
     /**
-     * Cloud-first's page report: the address of the person's own browser page on screen now (not an agent's page, not a
-     * minimized one), or null. Not on the main thread.
+     * Cloud-first's page report: the address of the person's own browser page that is actually on screen now (the top
+     * browser, shown, not minimized, not under another window or screen, not an agent's page), or null. A minimized or
+     * background own page does not count: it would keep its site off the cloud for every new task. Not on the main thread.
      */
     String personShownUrl() {
         return RelayMain.call(new Callable<String>() {
             @Override
             public String call() {
+                if (ApplicationLoader.mainInterfacePaused || LaunchActivity.instance == null) return null;
                 ArticleViewer v = shownViewer();
-                if (v == null || RelayAgentStage.entryOf(v) != null) return null;
+                // A minimized browser is no shown sheet (its tab only).
+                if (v == null || RelayAgentStage.entryOf(v) != null || (v.sheet != null && !shown(v))) return null;
                 WebView w = webView(v);
                 if (w == null || w instanceof RelayAgentWebView && !((RelayAgentWebView) w).isPersonsPage()) return null;
-                return w.getUrl();
+                // On screen: attached, visible up its hierarchy, its window focused (no chat or dialog over it).
+                if (!w.isShown() || w.getWindowToken() == null || !w.hasWindowFocus()) return null;
+                String url = w.getUrl();
+                return url == null || url.startsWith("about:") ? null : url;
             }
         }, null, 2_000);
     }

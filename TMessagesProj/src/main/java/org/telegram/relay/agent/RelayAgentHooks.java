@@ -680,6 +680,9 @@ public final class RelayAgentHooks {
             if (view != null && url != null && everAgent(view)) {
                 org.relaychat.agent.android.cloud.CloudWebPage.of(view).noteCommitted(url);
                 RelayCloudHandoff.navigated(view, url); // cloud-first: a hand-over's done_url
+            } else if (view != null && url != null) {
+                // cloud-first: the person's own page moved: the page report (its site on screen) goes again now
+                RelayCloudHandoff.poke();
             }
         } catch (Throwable t) {
             Log.e(TAG, "cloud committed", t);

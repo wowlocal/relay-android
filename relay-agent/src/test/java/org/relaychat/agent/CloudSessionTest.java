@@ -155,6 +155,19 @@ public class CloudSessionTest {
     }
 
     @Test
+    public void theReportsGrantsAreTheCommitsEvalGrants() {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device d = device(plugin);
+        d.ui.evalAnswer = AgentHost.EvalAnswer.SITE;
+        assertTrue(result(send(plugin, "a", "open", "{\"url\":\"https://shop.example/a\"}"), 10_000).get("ok").getAsBoolean());
+        assertTrue(result(send(plugin, "a", "eval", "{\"code\":\"return 1\",\"purpose\":\"p\"}"), 10_000).get("ok").getAsBoolean());
+        java.util.Map<String, CloudWire.EvalGrant> grants = d.session.cloudGrants();
+        CloudWire.EvalGrant commit = d.session.cloudCommit(Collections.singletonList(FakePlugin.BOT + "/a")).eval.get(FakePlugin.BOT + "/a");
+        assertEquals(commit, grants.get(FakePlugin.BOT));
+        assertEquals(Collections.singletonList("https://shop.example"), grants.get(FakePlugin.BOT).origins);
+    }
+
+    @Test
     public void theCommitCarriesTheBotsEvalGrant() {
         // A site grant ("Allow on This Site") of a bot allowed once.
         FakePlugin plugin = new FakePlugin();

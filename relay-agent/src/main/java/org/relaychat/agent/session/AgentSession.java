@@ -3422,6 +3422,30 @@ public final class AgentSession implements PluginEvents.Listener {
         return out != null ? out : new ArrayList<String>();
     }
 
+    /**
+     * Cloud-first's page report: the eval grant of each bot that may start tasks now ({@code allowed_bots}): trusted
+     * (Always Allow for code) and the origins the person allowed it, the same values a commit's task {@code eval}
+     * carries; only bots with something to grant. Any thread but the session's.
+     */
+    public Map<String, org.relaychat.agent.cloud.CloudWire.EvalGrant> cloudGrants() {
+        Map<String, org.relaychat.agent.cloud.CloudWire.EvalGrant> out = onSession(new Callable<Map<String, org.relaychat.agent.cloud.CloudWire.EvalGrant>>() {
+            @Override
+            public Map<String, org.relaychat.agent.cloud.CloudWire.EvalGrant> call() {
+                Map<String, org.relaychat.agent.cloud.CloudWire.EvalGrant> m = new java.util.TreeMap<String, org.relaychat.agent.cloud.CloudWire.EvalGrant>();
+                if (permissions == null) return m;
+                for (String bot : cloudAllowedBotsNow()) {
+                    boolean trusted = EvalGrants.isTrusted(bot, allowedBots, effectivePermissions());
+                    List<String> origins = evalGrants.sites(bot);
+                    if (trusted || (origins != null && !origins.isEmpty())) {
+                        m.put(bot, new org.relaychat.agent.cloud.CloudWire.EvalGrant(trusted, origins));
+                    }
+                }
+                return m;
+            }
+        });
+        return out != null ? out : new HashMap<String, org.relaychat.agent.cloud.CloudWire.EvalGrant>();
+    }
+
     /** Any thread: the set now (the host's debug state). */
     public List<String> cloudAllowedBots() {
         List<String> out = onSession(new Callable<List<String>>() {
