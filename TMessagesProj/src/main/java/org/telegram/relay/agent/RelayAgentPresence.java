@@ -264,6 +264,11 @@ final class RelayAgentPresence {
 
     /** Whether the page of {@code p} is on the stage now (the pill shows only then). */
     private static boolean staged(AgentHost.Presence p) {
+        if (p != null && p.cloud) {
+            // A task in the cloud (cloud-first: every new agent task) has no page here: its pill shows while no task page
+            // of the account is watched; its tap is Watch, its hold the cloud menu (Смотреть, Взять управление, …).
+            return RelayAgentStage.watched(UserConfig.selectedAccount) == null;
+        }
         if (p == null || !(p.page instanceof RelayBrowserHost.Page)) return false;
         ArticleViewer v = ((RelayBrowserHost.Page) p.page).viewer;
         RelayAgentStage.Entry e = RelayAgentStage.entryOf(v);
@@ -329,6 +334,11 @@ final class RelayAgentPresence {
                 // Browser v2 (D1): the task's language (iOS AgentPresenceState.activityLine).
                 org.relaychat.agent.browserkit.AgentStrings words = p.strings();
                 String line = activityLine(p, words);
+                if (p.cloud) {
+                    // A task in the cloud: «☁ в облаке», as its row in the task list.
+                    title = "☁ " + title;
+                    line = p.attention() ? words.needsYou(p.attention) : words.inCloud();
+                }
                 if (!p.title.isEmpty() && !p.host.isEmpty() && !p.attention()) line = p.host + " · " + line;
                 String description;
                 if (all.size() >= 2) {
