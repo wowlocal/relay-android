@@ -220,6 +220,16 @@ final class Fakes {
         @Override public void driving(AgentHost.BrowserPage page, boolean driving) { }
         @Override public String hosting(AgentHost.BrowserPage page) { return page == null ? "none" : "activity"; }
 
+        /** rc-3 BROW-073: the person's finger is on the page (or its sheet settles); the pages asked about. */
+        volatile boolean gesture;
+        final List<AgentHost.BrowserPage> gestureAsked = Collections.synchronizedList(new ArrayList<AgentHost.BrowserPage>());
+
+        @Override
+        public boolean personGesture(AgentHost.BrowserPage page) {
+            gestureAsked.add(page);
+            return gesture;
+        }
+
         /** popup → the page that opened it (a sign-in popup). */
         final java.util.Map<Page, Page> openers = new java.util.concurrent.ConcurrentHashMap<Page, Page>();
 

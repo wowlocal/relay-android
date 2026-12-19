@@ -185,7 +185,8 @@ public class WebActionBar extends FrameLayout {
             @Override
             public void setState(boolean state) {
                 super.setState(state);
-                forwardButton.setContentDescription(state ? getString(R.string.PollCollapse) : getString(R.string.Forward));
+                // Relay (BROW-073): false is the collapse arrow (Telegram labelled it «Переслать» and the arrow «Свернуть»).
+                forwardButton.setContentDescription(state ? getString(R.string.Forward) : getString(R.string.RelayAgentMinimize));
             }
         });
         forwardButtonDrawable.setState(false);
@@ -1147,9 +1148,89 @@ public class WebActionBar extends FrameLayout {
         relaySwipeAnimator.start();
     }
 
+    // Relay (rc-3 BROW-073): a downward drag on the header pulls the browser sheet down at any scroll position of its
+    // page, as Telegram's browser and mini-app headers do; Telegram Android moves the sheet only by over-pulling a page
+    // at its top. Same rules as that over-pull (org.relaychat.agent.browserkit.SheetDrag). Sideways stays the title's.
+    /** Whether a vertical drag on this header moves the sheet now (a browser sheet, not typing in a field). */
+    protected boolean relayCanDragSheet() { return false; }
+    /** The sheet follows the finger: {@code dy} px below where the drag was claimed (raw screen coordinates). */
+    protected void relaySheetDrag(float dy) {}
+    /** The finger lifted ({@code cancelled}: the gesture was taken away): minimize or put the sheet back. */
+    protected void relaySheetDragEnd(float dy, float velocityY, float distance, long elapsedMs, boolean cancelled) {}
+    private boolean relayDragTracking, relayDragging;
+    private float relayDragDownX, relayDragDownY, relayDragStartY;
+    private long relayDragDownTime;
+    private android.view.VelocityTracker relayDragVelocity;
+
+    private boolean relaySheetDragTouch(MotionEvent ev) {
+        final int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            relayDragging = false;
+            relayDragDownX = ev.getRawX();
+            relayDragDownY = ev.getRawY();
+            relayDragDownTime = ev.getEventTime();
+            relayDragTracking = !isSearching() && !isAddressing() && relayCanDragSheet();
+            if (relayDragVelocity != null) relayDragVelocity.recycle();
+            relayDragVelocity = relayDragTracking ? android.view.VelocityTracker.obtain() : null;
+            if (relayDragVelocity != null) relayDragVelocity.addMovement(ev);
+            return false;
+        }
+        if (!relayDragTracking) return false;
+        if (relayDragVelocity != null) {
+            // Raw coordinates: the header moves with the sheet under the finger.
+            MotionEvent raw = MotionEvent.obtain(ev);
+            raw.setLocation(ev.getRawX(), ev.getRawY());
+            relayDragVelocity.addMovement(raw);
+            raw.recycle();
+        }
+        final float d = AndroidUtilities.density;
+        final float dx = ev.getRawX() - relayDragDownX, dy = ev.getRawY() - relayDragDownY;
+        if (action == MotionEvent.ACTION_MOVE) {
+            if (!relayDragging) {
+                if (relaySwiping || longClicked) {
+                    relayDragTracking = false; // the title's tab swipe or Telegram's hold-and-drag scrub has it
+                    return false;
+                }
+                final float slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                if (!org.relaychat.agent.browserkit.SheetDrag.claims(dx / d, dy / d, slop / d)) {
+                    if (Math.hypot(dx, dy) >= slop) relayDragTracking = false; // sideways or up: not the sheet's
+                    return false;
+                }
+                relayDragging = true;
+                relayDragStartY = ev.getRawY();
+                AndroidUtilities.cancelRunOnUIThread(longPressRunnable);
+                pressTime = 0;
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                MotionEvent cancel = MotionEvent.obtain(ev);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel); // the button or the title under the finger is not pressed
+                cancel.recycle();
+            }
+            relaySheetDrag(ev.getRawY() - relayDragStartY);
+            return true;
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            relayDragTracking = false;
+            float vy = 0f;
+            if (relayDragVelocity != null) {
+                relayDragVelocity.computeCurrentVelocity(1000);
+                vy = relayDragVelocity.getYVelocity();
+                relayDragVelocity.recycle();
+                relayDragVelocity = null;
+            }
+            if (!relayDragging) return false;
+            relayDragging = false;
+            relaySheetDragEnd(ev.getRawY() - relayDragStartY, vy, (float) Math.hypot(dx, dy), ev.getEventTime() - relayDragDownTime,
+                action == MotionEvent.ACTION_CANCEL);
+            return true;
+        }
+        return relayDragging;
+    }
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
         if (relayTabSwipe(ev)) return true; // Relay browser UI v4 (UI4-1)
+        if (relaySheetDragTouch(ev)) return true; // Relay (BROW-073)
         if (ev.getAction() == MotionEvent.ACTION_DOWN) {
             longClicked = false;
             AndroidUtilities.cancelRunOnUIThread(longPressRunnable);
@@ -1169,7 +1250,9 @@ public class WebActionBar extends FrameLayout {
             pressTime = 0;
         }
         pressX = ev.getX();
-        return super.dispatchTouchEvent(ev);
+        final boolean handled = super.dispatchTouchEvent(ev);
+        // Relay (BROW-073): a touch-down on the header's empty part keeps its moves, so the sheet's drag can start there.
+        return handled || ev.getActionMasked() == MotionEvent.ACTION_DOWN && relayDragTracking;
     }
 
     public class ForwardDrawable extends Drawable {

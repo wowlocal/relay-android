@@ -83,6 +83,8 @@ public final class AgentSession implements PluginEvents.Listener {
         public long appReportDelayMs = 500;
         /** A pause between commands longer than this ends the task the person minimized the page during. */
         public long personMinimizedGapMs = 30_000;
+        /** rc-3 BROW-073: the longest a page-moving command waits for the person's gesture on its page. */
+        public long personGestureMaxWaitMs = PersonGestureWait.MAX_WAIT_MS;
         /** How often a closed browser is looked for while the person has the page. */
         public long personCheckMs = 1_000;
         /** How long a maximize may take. */
@@ -4175,6 +4177,7 @@ public final class AgentSession implements PluginEvents.Listener {
 
         /** Runs an allowed command on the page (the executor), with the bar's state kept. */
         private AgentResult execute(final AgentCommand command) {
+            waitForPersonGesture(command);
             // Keep-awake (§6.1): a run starts with the first command executed on the agent's page after consent. The host
             // for the notification: the address the command opens, else the page's (read here, off the session thread).
             String opens = command.string("url");
@@ -4283,6 +4286,48 @@ public final class AgentSession implements PluginEvents.Listener {
             // The code line reads the page's address (the main thread), so it is worked out here, off the session thread.
             refreshCodeLine();
             return result;
+        }
+
+        /**
+         * rc-3 BROW-073: the person's gesture first. While their finger is on this task's page (a drag of the browser
+         * sheet or of the page) or the sheet settles, a command that moves the page waits ({@link PersonGestureWait}, at
+         * most {@link Timing#personGestureMaxWaitMs}); reads go at once. Nothing is paused or refused. Runner thread.
+         */
+        private void waitForPersonGesture(final AgentCommand command) {
+            if (!PersonGestureWait.waits(command.action)) return;
+            final AgentHost.BrowserPage page = onSession(new Callable<AgentHost.BrowserPage>() {
+                @Override
+                public AgentHost.BrowserPage call() {
+                    return browser;
+                }
+            });
+            if (page == null) return;
+            long waited;
+            try {
+                waited = PersonGestureWait.await(new PersonGestureWait.Probe() {
+                    @Override
+                    public boolean gesture() {
+                        return screens.personGesture(page);
+                    }
+
+                    @Override
+                    public boolean interrupted() {
+                        return stopRequested || closedAll || !page.isAlive();
+                    }
+                }, clock, timing.personGestureMaxWaitMs, PersonGestureWait.POLL_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            if (waited > 0) {
+                final long ms = waited;
+                onSessionRun(new Runnable() {
+                    @Override
+                    public void run() {
+                        note("task " + key + ": " + command.action + " waited " + ms + " ms for the person's gesture");
+                    }
+                });
+            }
         }
 
         /** Works out the bar's code line for the bot driving the page shown and updates the bar. Runner thread. */

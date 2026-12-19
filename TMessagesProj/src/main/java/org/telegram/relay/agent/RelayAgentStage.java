@@ -349,6 +349,7 @@ final class RelayAgentStage {
         holder.add(sheet.windowView);
         sheet.relaySetDismissing(false);
         sheet.animateDismiss(false, false, null);
+        sheet.relayResetPull(); // rc-3 BROW-073: unwatched by a pull (the header's or the page's), watched again full height
         sheet.setBackProgress(0f);
         if (viewer.pages[0] != null) viewer.pages[0].resume();
         if (viewer.pages[1] != null) viewer.pages[1].resume();

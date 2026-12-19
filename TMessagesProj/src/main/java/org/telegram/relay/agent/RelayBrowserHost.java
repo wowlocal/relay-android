@@ -877,6 +877,12 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
         }, null);
     }
 
+    /** rc-3 BROW-073: the person's finger is on the page's sheet, or it settles (volatile reads, any thread). */
+    @Override
+    public boolean personGesture(AgentHost.BrowserPage page) {
+        return page instanceof Page && ((Page) page).viewer.relayPersonGesture();
+    }
+
     // MARK: ScriptRuntime.Host (main thread)
 
     @Override
