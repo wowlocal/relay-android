@@ -790,4 +790,41 @@ public class CloudSessionTest {
         }
         assertNull("two holders of shop.example otherwise", ret.done);
     }
+    @Test
+    public void takeBackIsClaimedInTheBackgroundToo() {
+        // Android restores a hand-over's give-back while Relay is in the background: the agent's take_back returns it
+        // from there (the hand-over ends auto=agent after the commit lands).
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        FakeReturn ret = new FakeReturn();
+        d.session.setCloudReturn(ret);
+        String id = handOver(plugin, d, "{\"reason\":\"sign in\"}");
+        d.app.foreground = false;
+        FakePlugin.Record take = send(plugin, "a", "take_back", null);
+        ret.awaitCall();
+        assertTrue(ret.byAgent);
+        ret.done.done(AgentSession.ReturnOutcome.LANDED, null);
+        JsonObject r = result(take, 5_000);
+        assertTrue(r.toString(), r.get("ok").getAsBoolean());
+        assertEquals("cloud", r.get("moved_to").getAsString());
+        assertTrue(ended(plugin, id, "done", 3_000));
+        assertTrue(plugin.handoverBodies.get(id), plugin.handoverBodies.get(id).contains("\"auto\":\"agent\""));
+    }
+
+    @Test
+    public void aStagedPageBroughtBackCanBeTakenOverAndGivenBackToTheCloud() {
+        // The debug takeover and «Взять управление»: watch first, then Take over; a bot command is refused; Give back
+        // returns the page (finishPersonPart).
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        FakeReturn ret = new FakeReturn();
+        d.session.setCloudReturn(ret);
+        assertTrue(result(send(plugin, "a", "open", "{\"url\":\"https://shop.example/a\"}"), 10_000).get("ok").getAsBoolean());
+        assertTrue(d.session.cloudTakeOver(FakePlugin.BOT + "/a"));
+        JsonObject snap = result(send(plugin, "a", "snapshot", null), 5_000);
+        assertEquals(snap.toString(), "person_in_control", snap.get("error").getAsString());
+        assertTrue(d.session.giveBackPage(FakePlugin.BOT + "/a"));
+        ret.awaitCall();
+        assertFalse(ret.byAgent);
+    }
 }

@@ -641,7 +641,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
     private CloudWire.PageReport pageReport(List<AgentSession.CloudFacts> facts, Set<String> excluding) {
         List<CloudWire.ReportedPage> pages = new ArrayList<CloudWire.ReportedPage>();
         for (AgentSession.CloudFacts f : facts) {
-            String site = siteOf(f);
+            String site = f.appPage ? null : siteOrRestored(f.key, f.url);
             if (!f.livePage || f.appPage || site == null || f.fenced || committed.containsKey(f.key)) continue;
             if (excluding != null && excluding.contains(f.key)) continue;
             pages.add(new CloudWire.ReportedPage(f.bot, f.task, site));
@@ -724,6 +724,10 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
             if (v != null && v[1] != null) f.url = (String) v[1];
             if (f.url != null && !f.url.isEmpty()) lastUrls.put(f.key, f.url);
         }
+        // A restored page's route site goes with its page.
+        Set<String> live = new HashSet<String>();
+        for (AgentSession.CloudFacts f : facts) if (f.livePage) live.add(f.key);
+        for (String key : new ArrayList<String>(restoredSites.keySet())) if (!live.contains(key) && !restoring.containsKey(key)) restoredSites.remove(key);
         // Cloud-first: the page report, pushed with the consent lists when it changed (pushAllowedBots below).
         reportWanted = pageReport(facts, null);
         pushAllowedBots(false);
@@ -1321,10 +1325,25 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
     /** Task key → the page being restored here (its route's site): reported as on this phone until the restore ends. */
     private final Map<String, CloudWire.ReportedPage> restoring = new java.util.concurrent.ConcurrentHashMap<String, CloudWire.ReportedPage>();
 
+    /**
+     * Task key → {site, address} of a page restored here from its route: the page's site while its WebView has no http
+     * address of its own (a restore in the background, a load not committed yet). Until the page goes.
+     */
+    private final Map<String, String[]> restoredSites = new java.util.concurrent.ConcurrentHashMap<String, String[]>();
+
+    /** The page's site: its address's, else the route's it was restored from. */
+    private String siteOrRestored(String key, String url) {
+        String site = url != null ? CloudSite.siteOfUrl(url) : null;
+        if (site != null) return site;
+        String[] r = key != null ? restoredSites.get(key) : null;
+        return r != null ? r[0] : null;
+    }
+
     /** Worker: the tasks' pages of {@code site} are being restored here: the report says so now. */
     private void markRestoring(String site, List<CloudWire.RouteTask> tasks) {
         boolean added = false;
         for (CloudWire.RouteTask t : tasks) {
+            restoredSites.put(t.key(), new String[]{site, t.url != null ? t.url : ""});
             if (restoring.put(t.key(), new CloudWire.ReportedPage(t.bot, t.task, site)) == null) added = true;
         }
         if (added && isOn()) {
@@ -1846,8 +1865,9 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         if (!isCloudFirst() || key == null || returning.contains(key)) return false;
         String now = lastUrls.get(key);
         String u = now != null ? now : url;
-        if (u == null || u.startsWith("relayapp:")) return false;
-        String site = CloudSite.siteOfUrl(u);
+        if (u != null && u.startsWith("relayapp:")) return false;
+        // A page restored in the background may have no address of its own yet: its route's site stands.
+        String site = siteOrRestored(key, u);
         if (site == null) return false;
         if (cache.settings.keptOnPhone.contains(site)) return false;
         return refusals.refusedAt(site, System.currentTimeMillis()) < 0;
@@ -1917,7 +1937,11 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
             if (v != null && v[1] != null) f.url = (String) v[1];
             if (f.key.equals(key)) mine = f;
         }
-        String site = mine != null ? siteOf(mine) : null;
+        String site = mine != null && !mine.appPage ? siteOrRestored(key, mine.url) : null;
+        if (mine != null && (mine.url == null || CloudSite.httpHost(mine.url) == null) && restoredSites.get(key) != null) {
+            // Restored in the background, its WebView not on an address yet: the commit names the route's.
+            mine.url = restoredSites.get(key)[1];
+        }
         if (mine == null || !mine.livePage || mine.appPage || site == null || views.get(key) == null) {
             note("return " + key + ": no page with a website here; nothing to return");
             return AgentSession.ReturnOutcome.NOT_RETURNED;
@@ -1930,7 +1954,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         // person's, none goes (two holders otherwise).
         List<AgentSession.CloudFacts> list = new ArrayList<AgentSession.CloudFacts>();
         for (AgentSession.CloudFacts f : facts) {
-            if (!f.livePage || f.appPage || !site.equals(siteOf(f))) continue;
+            if (!f.livePage || f.appPage || !site.equals(f == mine ? site : siteOrRestored(f.key, f.url))) continue;
             if (!f.key.equals(key) && f.personHasPage) {
                 note("return " + key + ": " + f.key + " on " + site + " is the person's; the page stays here");
                 return AgentSession.ReturnOutcome.NOT_RETURNED;

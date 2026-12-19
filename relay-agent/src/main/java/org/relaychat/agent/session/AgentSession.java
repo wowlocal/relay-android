@@ -121,7 +121,9 @@ public final class AgentSession implements PluginEvents.Listener {
     /** Commands that only read the page: a minimized browser stays minimized for them. */
     static final Set<String> READ_ONLY = new HashSet<String>(Arrays.asList("snapshot", "status", "extract", "screenshot", "console", "page_text", "close"));
     /** What a device in the background (or not showing this account) still claims (§8.9). */
-    static final Set<String> BACKGROUND = new HashSet<String>(Arrays.asList("page_text", "app_report"));
+    // take_back (cloud-first): the agent returns a hand-over's page to the cloud whatever Relay's state (Android restores
+    // a give-back in the background; the page goes back from there too).
+    static final Set<String> BACKGROUND = new HashSet<String>(Arrays.asList("page_text", "app_report", "take_back"));
     /**
      * Agent control (docs/relay-agent-control.md): the app's settings, screen and navigation. Claimed only while Relay is
      * in front for this account (never in the background, whatever runs there); no consent, no task page, no queue.

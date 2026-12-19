@@ -852,7 +852,9 @@ public final class RelayAgentDebug {
                 c.session.stopAgent(true);
                 return true;
             case "takeover":
-                return c.session.takeOver(intent.getStringExtra("task"));
+                // Watch first, as the pill and the rows do (the bar is on the watched page): a page brought back from
+                // the cloud and still staged can be taken over too (cloud-first «Взять управление»).
+                return c.session.cloudTakeOver(intent.getStringExtra("task"));
             case "giveback":
                 return c.session.giveBackPage(intent.getStringExtra("task"));
             case "browse": {
