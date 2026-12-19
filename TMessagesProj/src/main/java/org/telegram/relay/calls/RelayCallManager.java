@@ -63,6 +63,12 @@ public final class RelayCallManager {
     static final int DH_G = 3;
     /** The "library version" of Relay calls in Telegram's protocol objects. */
     static final String LIBRARY_VERSION = "9.0.0";
+    /**
+     * The library version of a call with a voice bot: below Telegram's "2.7.7", so {@code VoIPService} offers no video
+     * (the agent has no camera), as Telegram does for a peer whose app cannot do video.
+     */
+    static final String VOICE_ONLY_LIBRARY_VERSION = "2.7.6";
+    private static final String KV_VOICE_BOTS = "calls_voice_bots";
 
     public interface Answer {
         void answer(TLObject response);
@@ -100,6 +106,11 @@ public final class RelayCallManager {
     final Map<String, RelayCall> live = new ConcurrentHashMap<>();
     /** {@link #live} was filled from {@code GET /calls/active} at least once. */
     volatile boolean liveSynced;
+    /**
+     * The plugin's {@code voice_bots} ({@code GET /config}, read after every WebSocket connect, kept in the account's
+     * database between runs): the bots a person calls like a person. Every other bot stays uncallable.
+     */
+    private volatile java.util.Set<String> voiceBots;
 
     /** The 1:1 call the app presents (one call at a time for all accounts), main thread. */
     static DirectSession direct;
@@ -110,6 +121,66 @@ public final class RelayCallManager {
         this.client = new RelayCallsClient(relay.client);
         this.ownUserId = relay.session.userId;
         this.deviceId = deviceId(relay);
+        this.voiceBots = splitIds(relay.db().kv(KV_VOICE_BOTS));
+    }
+
+    /** Whether the account's calls plugin lists this Mattermost user as a voice bot (any thread). */
+    public static boolean isVoiceBot(int account, String userId) {
+        RelayCallManager manager = of(account);
+        return manager != null && userId != null && manager.voiceBots.contains(userId);
+    }
+
+    static java.util.Set<String> splitIds(String joined) {
+        java.util.Set<String> ids = new java.util.LinkedHashSet<>();
+        if (joined != null) {
+            for (String id : joined.split(",")) {
+                if (!id.isEmpty()) {
+                    ids.add(id);
+                }
+            }
+        }
+        return Collections.unmodifiableSet(ids);
+    }
+
+    /**
+     * {@code GET /config}: a change of {@code voice_bots} is kept and the users it touches load their full user
+     * again, so their chats and profiles show or hide the call buttons ({@code userFull.phone_calls_available}).
+     * Background thread.
+     */
+    private void refreshConfiguration() {
+        RelayCallsClient.Configuration config;
+        try {
+            config = client.configuration();
+        } catch (RelayCallsException e) {
+            Log.i(TAG, "config: " + e.status + " " + e.getMessage());
+            return;
+        }
+        java.util.Set<String> fresh = splitIds(config.enabled ? String.join(",", config.voiceBots) : "");
+        java.util.Set<String> old = voiceBots;
+        if (fresh.equals(old)) {
+            return;
+        }
+        voiceBots = fresh;
+        relay.db().putKv(KV_VOICE_BOTS, String.join(",", fresh));
+        java.util.Set<String> changed = new java.util.HashSet<>(fresh);
+        changed.addAll(old);
+        java.util.Set<String> both = new java.util.HashSet<>(fresh);
+        both.retainAll(old);
+        changed.removeAll(both);
+        Log.i(TAG, "config: voice bots " + fresh + " (changed " + changed + ")");
+        List<Long> tlIds = new ArrayList<>();
+        for (String id : changed) {
+            tlIds.add(relay.userTlId(id));
+        }
+        org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> {
+            org.telegram.messenger.MessagesController mc = org.telegram.messenger.MessagesController.getInstance(account);
+            for (long tlId : tlIds) {
+                TLRPC.User user = mc.getUser(tlId);
+                if (user != null) {
+                    mc.loadFullUser(user, 0, true);
+                }
+            }
+        });
     }
 
     /** A UUID per install and account (kept in the account's database), as {@code relayCallsDeviceId} on iOS. */
@@ -141,6 +212,7 @@ public final class RelayCallManager {
 
     /** After every WebSocket (re)connect: events are not replayed, so the active calls are fetched. */
     public void onSocketConnected() {
+        scheduler.io(this::refreshConfiguration);
         scheduler.io(() -> {
             try {
                 List<RelayCall> calls = client.activeCalls();
@@ -290,14 +362,20 @@ public final class RelayCallManager {
             return;
         }
         final String dm = channelId;
+        // A voice bot (the agent) is called by voice only.
+        final boolean voiceBot = voiceBots.contains(peerUserId);
+        final boolean video = req.video && !voiceBot;
         scheduler.post(() -> {
             if (hasActiveCall()) {
                 answer.answer(error(400, "CALL_ALREADY_ACTIVE"));
                 return;
             }
             RelayLiveKitEngine engine = RelayVoip.engine();
-            RelayDirectCall controller = RelayDirectCall.outgoing(client, engine, scheduler, ownUserId, deviceId, dm, peerUserId, req.video);
-            DirectSession session = new DirectSession(this, controller, engine, 0, peerTlId, true, req.video);
+            RelayDirectCall controller = RelayDirectCall.outgoing(client, engine, scheduler, ownUserId, deviceId, dm, peerUserId, video);
+            DirectSession session = new DirectSession(this, controller, engine, 0, peerTlId, true, video);
+            if (voiceBot) {
+                session.library = VOICE_ONLY_LIBRARY_VERSION;
+            }
             session.gAHash = req.g_a_hash;
             // Bridge plays the callee: b, g_b.
             session.secret = new BigInteger(1, randomBytes(256));
@@ -305,7 +383,7 @@ public final class RelayCallManager {
             session.pendingRequest = answer;
             direct = session;
             controller.observe(session);
-            Log.i(TAG, "requestCall: ringing " + peerUserId + " in " + dm + (req.video ? " (video)" : ""));
+            Log.i(TAG, "requestCall: ringing " + peerUserId + " in " + dm + (video ? " (video)" : "") + (voiceBot ? " (voice bot)" : ""));
             controller.start();
         });
     }

@@ -31,10 +31,55 @@ public final class RelayCallsClient implements RelayCallsApi {
         public boolean camera;
         public boolean ringing;
         public int ringTimeoutSeconds = 45;
+        /**
+         * {@code voice_bots} (plugin 0.5.0): the bot accounts a person can call like a person (the agent's voice
+         * worker answers them), Mattermost user ids, in the server's order. Empty when the plugin lists none or is
+         * older; every other bot stays uncallable.
+         */
+        public List<String> voiceBots = new ArrayList<>();
 
         public boolean supportsRinging() {
             return enabled && version >= 2 && ringing;
         }
+
+        /** Whether a direct call to this bot rings it (the plugin is on and lists it). */
+        public boolean isVoiceBot(String userId) {
+            return enabled && userId != null && voiceBots.contains(userId);
+        }
+
+        /** The {@code GET /config} answer's object. */
+        public static Configuration from(JsonObject o) {
+            Configuration c = new Configuration();
+            c.enabled = !o.has("enabled") || RelayCall.bool(o, "enabled");
+            c.version = (int) RelayCall.number(o, "version", 1);
+            c.maxParticipants = (int) RelayCall.number(o, "max_participants", 0);
+            c.screenSharing = RelayCall.bool(o, "screen_sharing");
+            c.camera = RelayCall.bool(o, "camera");
+            c.ringing = RelayCall.bool(o, "ringing");
+            c.ringTimeoutSeconds = (int) RelayCall.number(o, "ring_timeout_seconds", 45);
+            JsonElement bots = o.get("voice_bots");
+            if (bots != null && bots.isJsonArray()) {
+                for (JsonElement bot : bots.getAsJsonArray()) {
+                    if (bot != null && bot.isJsonPrimitive() && bot.getAsJsonPrimitive().isString()) {
+                        String id = bot.getAsString();
+                        if (isMattermostId(id) && !c.voiceBots.contains(id)) {
+                            c.voiceBots.add(id);
+                        }
+                    }
+                }
+            }
+            return c;
+        }
+    }
+
+    /** A Mattermost id: 26 lowercase letters and digits. */
+    static boolean isMattermostId(String id) {
+        boolean ok = id != null && id.length() == 26;
+        for (int i = 0; ok && i < id.length(); i++) {
+            char c = id.charAt(i);
+            ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+        }
+        return ok;
     }
 
     private final MattermostClient client;
@@ -44,16 +89,7 @@ public final class RelayCallsClient implements RelayCallsApi {
     }
 
     public Configuration configuration() throws RelayCallsException {
-        JsonObject o = object(request("GET", "config", null, false));
-        Configuration c = new Configuration();
-        c.enabled = !o.has("enabled") || RelayCall.bool(o, "enabled");
-        c.version = (int) RelayCall.number(o, "version", 1);
-        c.maxParticipants = (int) RelayCall.number(o, "max_participants", 0);
-        c.screenSharing = RelayCall.bool(o, "screen_sharing");
-        c.camera = RelayCall.bool(o, "camera");
-        c.ringing = RelayCall.bool(o, "ringing");
-        c.ringTimeoutSeconds = (int) RelayCall.number(o, "ring_timeout_seconds", 45);
-        return c;
+        return Configuration.from(object(request("GET", "config", null, false)));
     }
 
     /** {@code GET /channels/<id>}: the channel's current call or null. */
@@ -175,12 +211,7 @@ public final class RelayCallsClient implements RelayCallsApi {
     // MARK: Validation
 
     static void validateChannel(String id) throws RelayCallsException {
-        boolean ok = id != null && id.length() == 26;
-        for (int i = 0; ok && i < id.length(); i++) {
-            char c = id.charAt(i);
-            ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
-        }
-        if (!ok) {
+        if (!isMattermostId(id)) {
             throw new RelayCallsException(RelayCallsException.INVALID_CHANNEL, "This conversation is not ready for calls.", null);
         }
     }
