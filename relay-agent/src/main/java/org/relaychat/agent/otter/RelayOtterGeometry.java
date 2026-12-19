@@ -210,6 +210,11 @@ public final class RelayOtterGeometry {
             return new Bounds(size, top, left, right, bottomLeft, bottomRight);
         }
 
+        /** The same room with another top limit (a chat's header: its action bar and the panels under it, OTTE-015). */
+        public Bounds withTop(float top) {
+            return new Bounds(size, top, leftInset, rightInset, bottomLeft, bottomRight);
+        }
+
         @Override
         public boolean equals(Object o) {
             if (!(o instanceof Bounds)) return false;
@@ -422,6 +427,65 @@ public final class RelayOtterGeometry {
             }
         }
         return limit;
+    }
+
+    // MARK: - In a chat (OTTE-015)
+
+    /**
+     * Where the otter sits in a chat: a bottom corner goes up to the same side's top (below the chat's header), so it
+     * only lies over older messages, which scroll under it as under Telegram's PiP; the newest message's row, the
+     * composer and the scroll-to-bottom button stay free. A top corner, tucked or not, stays. Never saved: it is the
+     * visit's placement, the saved corner stays the person's ({@link ChatVisit}).
+     */
+    public static Place inChat(Place saved) {
+        if (saved.corner.isTop()) return saved;
+        return new Place(Corner.of(saved.corner.isLeft(), true), saved.tucked);
+    }
+
+    /** A chat's top limit: below its header (the action bar and the pinned and other panels under it), never higher. */
+    public static float chatTop(float top, float headerBottom) {
+        return Math.max(top, headerBottom);
+    }
+
+    /**
+     * One visit of a chat (OTTE-015): from the chat coming to the front until another screen (or another chat) does. In
+     * it the otter sits {@link #inChat} its saved corner, until the person drags it: their drag picks (and saves, as
+     * every drag does) the corner the otter keeps for the rest of the visit. Leaving goes back to the saved corner, which
+     * the lift never changed (after a drag, the one they dropped it in). Main thread only.
+     */
+    public static final class ChatVisit {
+        private Object chat;
+        private boolean dragged;
+
+        /** The screen in front: the chat's identity (any value with equals), null when it is not a chat. */
+        public void onScreen(Object chat) {
+            if (chat == null ? this.chat == null : chat.equals(this.chat)) return;
+            this.chat = chat;
+            dragged = false;
+        }
+
+        /** The person dropped the otter somewhere (a drag, a fling, a tuck): it stays there for this visit. */
+        public void dragged() {
+            if (chat != null) dragged = true;
+        }
+
+        public boolean inChat() {
+            return chat != null;
+        }
+
+        public boolean draggedThisVisit() {
+            return dragged;
+        }
+
+        /** Where the otter goes now, from the saved place. */
+        public Place place(Place saved) {
+            return chat != null && !dragged ? RelayOtterGeometry.inChat(saved) : saved;
+        }
+
+        public void reset() {
+            chat = null;
+            dragged = false;
+        }
     }
 
     /** The horizontal range {from, to} a window of {@code width} covers in a corner of that side (for bottomLimit). */

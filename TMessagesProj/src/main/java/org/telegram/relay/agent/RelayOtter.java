@@ -57,6 +57,7 @@ import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.ChatActivityEnterView;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.PipRoundVideoView;
+import org.telegram.ui.ChatActivity;
 import org.telegram.ui.LaunchActivity;
 import org.telegram.ui.PhotoViewer;
 
@@ -109,6 +110,11 @@ public final class RelayOtter {
     private static int collapses;
 
     private static SpringAnimation springX, springY;
+
+    /** OTTE-015: the chat in front and the person's drag in it (the otter goes up to the top while there). */
+    private static final RelayOtterGeometry.ChatVisit CHAT_VISIT = new RelayOtterGeometry.ChatVisit();
+    /** The chat in front at the last update: {left, right, header bottom} (dp, frameLayout's coordinates); null: none. */
+    private static float[] chatArea;
 
     private RelayOtter() {
     }
@@ -168,6 +174,25 @@ public final class RelayOtter {
 
     static boolean tuckedRight() {
         return !place().corner.isLeft();
+    }
+
+    /**
+     * Where the otter sits now: its saved place, or in a chat (OTTE-015) the same side's top while the chat is under
+     * that side and the person has not dragged it in this visit. Never saved.
+     */
+    static Place placed() {
+        Place saved = place();
+        if (chatArea == null || !overChat(saved.corner.isLeft())) return saved;
+        return CHAT_VISIT.place(saved);
+    }
+
+    /** Whether the chat in front lies under the otter's column on that side (a tablet's chat is the right pane only). */
+    private static boolean overChat(boolean left) {
+        float[] area = chatArea;
+        if (area == null || lastBounds == null || viewActivity == null) return area != null;
+        Size size = windowSize(viewActivity);
+        float[] span = RelayOtterGeometry.span(left, size.width, lastBounds.size, lastBounds.leftInset, lastBounds.rightInset);
+        return span[1] > area[0] && span[0] < area[1];
     }
 
     // MARK: - Lifecycle (RelayAgentHooks)
@@ -339,7 +364,7 @@ public final class RelayOtter {
      * The room the window has (dp, in frameLayout's coordinates): below the action bar, beside the system bars and the
      * cutout, above whatever is under each side.
      */
-    private static Bounds bounds(LaunchActivity a, Size size) {
+    private static Bounds bounds(LaunchActivity a, Size size, Place p) {
         FrameLayout root = a.frameLayout;
         float d = density();
         float w = root.getWidth() / d, h = root.getHeight() / d;
@@ -354,10 +379,12 @@ public final class RelayOtter {
             ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom / d;
         }
         float top = statusBar + ActionBar.getCurrentActionBarHeight() / d;
+        // A chat (OTTE-015): below its header, the action bar and the pinned message or other panels under it.
+        if (chatArea != null && overChat(p.corner.isLeft())) top = RelayOtterGeometry.chatTop(top, chatArea[2]);
         // Settings › Agent (its own menu's «Settings»): a top-corner otter keeps below the «Floating Otter» row, the one
         // control the person came for (OTTE-010; on iOS the blocks style's section inset leaves it clear).
         BaseFragment front = LaunchActivity.getSafeLastFragment();
-        if (place != null && place.corner.isTop() && front instanceof org.telegram.relay.ui.RelayAgentSettingsActivity) {
+        if (p.corner.isTop() && front instanceof org.telegram.relay.ui.RelayAgentSettingsActivity) {
             View row = ((org.telegram.relay.ui.RelayAgentSettingsActivity) front).otterRowView();
             if (row != null && row.isShown()) {
                 int[] at = new int[2];
@@ -439,6 +466,52 @@ public final class RelayOtter {
         if (v instanceof RecyclerView || v instanceof WebView || !(v instanceof ViewGroup)) return;
         ViewGroup g = (ViewGroup) v;
         for (int i = 0; i < g.getChildCount(); i++) collect(root, g.getChildAt(i), out, depth + 1);
+    }
+
+    /**
+     * The conversation on screen (OTTE-015): Telegram's {@link ChatActivity} at the front of the activity's stack (the
+     * agent's DM too), the right pane's on a tablet. While the agent's sheet is up the otter is hidden under it and the
+     * sheet shrinks into the otter's frame over the screen under it, so that screen's chat counts, not the sheet's.
+     * Dialogs, menus and other windows over the chat do not change it (they hide the otter, the visit goes on); a chat
+     * that is closing (back, a swipe let go) is not one any more: {@code getSafeLastFragment} skips it.
+     */
+    private static ChatActivity frontChat(LaunchActivity a) {
+        BaseFragment f;
+        if (RelayAgentSheet.isInFront()) {
+            f = a.actionBarLayout != null ? a.actionBarLayout.getSafeLastFragment() : null;
+        } else {
+            f = LaunchActivity.getSafeLastFragment();
+        }
+        if (!(f instanceof ChatActivity) && AndroidUtilities.isTablet() && a.rightActionBarLayout != null
+                && (RelayAgentSheet.isInFront() || a.sheetFragmentsStack.isEmpty())) {
+            f = a.rightActionBarLayout.getSafeLastFragment();
+        }
+        if (!(f instanceof ChatActivity)) return null;
+        ChatActivity chat = (ChatActivity) f;
+        if (chat.isInPreviewMode() || chat.getFragmentView() == null || !chat.getFragmentView().isAttachedToWindow()) return null;
+        return chat;
+    }
+
+    /**
+     * The chat's room, {left, right, header bottom} in dp in the overlay's coordinates: its layout's width (not the
+     * chat's own, which slides while it opens or is swiped back) and the top of its messages, Telegram's own
+     * {@code chatListViewPaddingTop} (the action bar, the pinned message, the top panels, topic tabs) over its list.
+     */
+    private static float[] measureChat(FrameLayout root, ChatActivity chat) {
+        float d = density();
+        root.getLocationInWindow(ROOT_AT);
+        int[] at = new int[2];
+        View pane = chat.getParentLayout() != null ? chat.getParentLayout().getView() : null;
+        if (pane == null || pane.getWidth() <= 0) pane = root;
+        pane.getLocationInWindow(at);
+        float left = (at[0] - ROOT_AT[0]) / d, right = left + pane.getWidth() / d;
+        float header = 0f;
+        View list = chat.getChatListView();
+        if (list != null && list.getHeight() > 0) {
+            list.getLocationInWindow(at);
+            header = (at[1] - ROOT_AT[1] + chat.chatListViewPaddingTop) / d - 4f; // the padding's own dp(4) under the panels
+        }
+        return new float[]{left, right, header};
     }
 
     /** A window of the app above the activity's (a dialog, a popup menu, the media viewer, the agent's sheet, a call). */
@@ -534,10 +607,13 @@ public final class RelayOtter {
             lp.height = ph;
             v.setLayoutParams(lp);
         }
-        Bounds b = bounds(a, size);
+        ChatActivity chat = frontChat(a);
+        CHAT_VISIT.onScreen(chat != null ? (Object) chat.getClassGuid() : null);
+        chatArea = chat != null ? measureChat(a.frameLayout, chat) : null;
+        Place p = placed();
+        Bounds b = bounds(a, size, p);
         lastBounds = b;
         String why = hiddenBecause(a);
-        Place p = place();
         if (why == null && !p.tucked && !RelayOtterGeometry.hasRoom(p.corner, size, b)) why = "no room";
         whyHidden = why == null ? "" : why;
         // The mood.
@@ -825,6 +901,8 @@ public final class RelayOtter {
         RelayOtterGeometry.Release r = RelayOtterGeometry.release(cx, cy, vx, vy, b);
         Place p = new Place(r.corner, r.tuck);
         savePlace(p);
+        // In a chat the person's drop wins for the rest of the visit (OTTE-015); like any drag it is their corner now.
+        CHAT_VISIT.dragged();
         RelayConfig.log(TAG, "released at " + p + " (v " + Math.round(vx) + "," + Math.round(vy) + ")");
         v.setTucked(p.tucked);
         try {
@@ -934,7 +1012,7 @@ public final class RelayOtter {
             }
         };
         if (v != null && b != null && v.getVisibility() == View.VISIBLE) {
-            RelayOtterGeometry.Rect f = RelayOtterGeometry.frame(place(), windowSize(viewActivity), b, true);
+            RelayOtterGeometry.Rect f = RelayOtterGeometry.frame(placed(), windowSize(viewActivity), b, true);
             v.animate().translationX(f.x * density()).alpha(0.4f).setDuration(260).setListener(new AnimatorListenerAdapter() {
                 @Override
                 public void onAnimationEnd(Animator animation) {
@@ -1005,6 +1083,11 @@ public final class RelayOtter {
         o.addProperty("typing", MOODS.typing());
         o.addProperty("corner", place().corner.raw);
         o.addProperty("tucked", place().tucked);
+        // OTTE-015: where it sits now (a chat lifts a bottom corner to the top without saving it).
+        o.addProperty("placedCorner", placed().corner.raw);
+        o.addProperty("inChat", chatArea != null);
+        o.addProperty("chatDragged", CHAT_VISIT.draggedThisVisit());
+        if (chatArea != null) o.addProperty("chatHeaderBottom", chatArea[2]);
         o.addProperty("scale", scale());
         o.addProperty("bot", bot != null ? bot.title : "");
         o.addProperty("looping", view != null && view.looping);
@@ -1055,6 +1138,7 @@ public final class RelayOtter {
     static void debugReset() {
         MOODS.forced = null;
         savePlace(Place.INITIAL);
+        CHAT_VISIT.reset();
         saveScale(1f);
         prefs().edit().putBoolean("enabled", RelayOtterGeometry.Defaults.ENABLED).apply();
         leaving = false;

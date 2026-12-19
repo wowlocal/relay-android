@@ -183,6 +183,87 @@ public class RelayOtterTest {
         assertTrue(f.minY() > BOUNDS.top + 300);
     }
 
+    // MARK: - In a chat (OTTE-015)
+
+    /** A chat's header under the action bar: a pinned message panel, its bottom at 160. */
+    private static final float HEADER = 160f;
+
+    @Test
+    public void chatLiftsABottomCornerToTheSameSidesTopBelowTheHeader() {
+        assertEquals(new Place(Corner.TOP_LEFT, false), RelayOtterGeometry.inChat(new Place(Corner.BOTTOM_LEFT, false)));
+        assertEquals(new Place(Corner.TOP_RIGHT, false), RelayOtterGeometry.inChat(Place.INITIAL));
+        // Tucked stays tucked, on its side.
+        assertEquals(new Place(Corner.TOP_RIGHT, true), RelayOtterGeometry.inChat(new Place(Corner.BOTTOM_RIGHT, true)));
+        Bounds chat = BOUNDS.withTop(RelayOtterGeometry.chatTop(BOUNDS.top, HEADER));
+        Size size = RelayOtterGeometry.windowSize(false, 1f);
+        Rect f = RelayOtterGeometry.frame(RelayOtterGeometry.inChat(new Place(Corner.BOTTOM_LEFT, false)), size, chat);
+        assertEquals(new Rect(4, HEADER + 4, 96, 104), f);
+        // Clear of the newest rows over the composer (the bottom limit), at every pinch scale.
+        for (float s : new float[]{0.8f, 1f, 1.3f}) {
+            Rect g = RelayOtterGeometry.frame(RelayOtterGeometry.inChat(Place.INITIAL), RelayOtterGeometry.windowSize(false, s), chat);
+            assertEquals(HEADER + 4, g.minY(), 0f);
+            assertEquals(398f, g.maxX(), 0f);
+            assertTrue(g.maxY() < chat.bottomRight - 300);
+        }
+        // Never above the action bar: a header not laid out yet (0) keeps the usual top.
+        assertEquals(BOUNDS.top, RelayOtterGeometry.chatTop(BOUNDS.top, 0f), 0f);
+    }
+
+    @Test
+    public void chatKeepsATopCorner() {
+        for (Corner c : new Corner[]{Corner.TOP_LEFT, Corner.TOP_RIGHT}) {
+            for (boolean tucked : new boolean[]{false, true}) {
+                Place p = new Place(c, tucked);
+                assertEquals(p, RelayOtterGeometry.inChat(p));
+            }
+        }
+    }
+
+    @Test
+    public void leavingTheChatRestoresTheSavedCorner() {
+        RelayOtterGeometry.ChatVisit visit = new RelayOtterGeometry.ChatVisit();
+        Place saved = new Place(Corner.BOTTOM_LEFT, false);
+        visit.onScreen(null);
+        assertEquals(saved, visit.place(saved));
+        visit.onScreen(7); // a chat comes to the front
+        assertTrue(visit.inChat());
+        assertEquals(new Place(Corner.TOP_LEFT, false), visit.place(saved));
+        visit.onScreen(7); // the 4 Hz update, a dialog over it: the same visit
+        assertEquals(new Place(Corner.TOP_LEFT, false), visit.place(saved));
+        visit.onScreen(null); // back to the list
+        assertFalse(visit.inChat());
+        assertEquals(saved, visit.place(saved));
+        // The default corner, untouched by any of it.
+        assertEquals(Corner.BOTTOM_RIGHT, Place.INITIAL.corner);
+        visit.onScreen(8);
+        assertEquals(new Place(Corner.TOP_RIGHT, false), visit.place(Place.INITIAL));
+    }
+
+    @Test
+    public void aDragInTheChatWinsForThatVisit() {
+        RelayOtterGeometry.ChatVisit visit = new RelayOtterGeometry.ChatVisit();
+        visit.onScreen(7);
+        // Lifted to the top right, the person drags it back down: their drop (saved, as every drag) stays.
+        Place dropped = new Place(Corner.BOTTOM_RIGHT, false);
+        visit.dragged();
+        assertTrue(visit.draggedThisVisit());
+        assertEquals(dropped, visit.place(dropped));
+        visit.onScreen(7);
+        assertEquals(dropped, visit.place(dropped));
+        // Another chat (opened from this one) is a new visit: lifted again.
+        visit.onScreen(9);
+        assertFalse(visit.draggedThisVisit());
+        assertEquals(new Place(Corner.TOP_RIGHT, false), visit.place(dropped));
+        // A drag off a chat marks nothing.
+        visit.onScreen(null);
+        visit.dragged();
+        assertFalse(visit.draggedThisVisit());
+        visit.onScreen(7);
+        assertEquals(new Place(Corner.TOP_LEFT, true), visit.place(new Place(Corner.BOTTOM_LEFT, true)));
+        visit.reset();
+        assertFalse(visit.inChat());
+    }
+
     // MARK: - Moods
 
     private static final long T0 = 1_800_000_000_000L;
