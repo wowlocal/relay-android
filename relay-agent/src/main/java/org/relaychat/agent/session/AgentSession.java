@@ -3712,6 +3712,15 @@ public final class AgentSession implements PluginEvents.Listener {
             return true;
         }
         if (!watchTask(key)) return false;
+        // A page brought back from the cloud has run no command here yet: its bar (Take over's home) is not up. It goes
+        // up now, with the bot's name from the route (CLOU-006).
+        onSessionRun(new Runnable() {
+            @Override
+            public void run() {
+                Task t = taskOrFront(key);
+                if (t != null && !t.barShown && t.browser != null && t.browser.isAlive()) t.showBar();
+            }
+        });
         return takeOver(key);
     }
 
@@ -5392,7 +5401,8 @@ public final class AgentSession implements PluginEvents.Listener {
         }
 
         private AgentHost.BarState barState() {
-            String name = activeBot != null ? activeBot.botName() + (title.isEmpty() ? "" : " · " + title) : "Agent";
+            String name = activeBot != null ? activeBot.botName() + (title.isEmpty() ? "" : " · " + title)
+                    : cloudBotName != null && !cloudBotName.isEmpty() ? cloudBotName + (title.isEmpty() ? "" : " · " + title) : "Agent";
             boolean forgettable = activeBot != null && permissions != null && permissions.alwaysAllowed.contains(activeBot.botUserId);
             AgentStrings strings = strings();
             // The headline: the step with "…" while it runs, the last step between commands, else "" (the dock: thinking).
