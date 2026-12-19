@@ -961,7 +961,9 @@ public final class CloudWire {
             m.hosts = CloudJson.strings(CloudJson.arr(o, "hosts"));
             m.gen = CloudJson.num(o, "gen", 0);
             for (String x : CloudJson.strings(CloudJson.arr(o, "extra_sites"))) {
-                if (x != null && !x.isEmpty()) m.extraSites.add(x.toLowerCase(java.util.Locale.ROOT));
+                // A public suffix (the service's rough site rule can name github.io) would let every site's cookies in.
+                String site = x != null ? x.trim().toLowerCase(java.util.Locale.ROOT) : "";
+                if (!site.isEmpty() && !CloudSite.isPublicSuffix(site)) m.extraSites.add(site);
             }
             return m;
         }

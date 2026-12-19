@@ -273,21 +273,47 @@ public final class CommandStore {
         }
         List<PersonWait> all = new ArrayList<PersonWait>(waits.values());
         waits.clear();
+        ending.clear();
         saveWaits();
         return all;
     }
 
-    /** The waits of one task ({@code <bot>/<task>}), removed from the store (the others stay). */
+    /**
+     * The waits of one task ({@code <bot>/<task>}), removed from the store (the others stay). Waits marked ending
+     * ({@link #endingPersonWaits}) are not taken again: their end is on its way.
+     */
     public List<PersonWait> takePersonWaits(String task) {
         List<PersonWait> out = new ArrayList<PersonWait>();
         for (PersonWait w : new ArrayList<PersonWait>(waits.values())) {
-            if (w.task.equals(task)) {
+            if (w.task.equals(task) && !ending.contains(w.id)) {
                 out.add(w);
                 waits.remove(w.id);
             }
         }
         if (!out.isEmpty()) saveWaits();
         return out;
+    }
+
+    /** Ids of waits whose end is owed (cloud-first: told once the page's return is committed). In memory only. */
+    private final java.util.Set<String> ending = new java.util.HashSet<String>();
+
+    /**
+     * Cloud-first: the waits of one task whose end is owed but not sent yet (the page's return to the cloud is being
+     * committed): they stay in the store, marked ending, so a relaunch still ends them {@code app_lost}; each goes with
+     * {@link #removePersonWait} once its end was sent.
+     */
+    public List<PersonWait> endingPersonWaits(String task) {
+        List<PersonWait> out = new ArrayList<PersonWait>();
+        for (PersonWait w : waits.values()) {
+            if (w.task.equals(task) && ending.add(w.id)) out.add(w);
+        }
+        return out;
+    }
+
+    /** A wait's end was sent (or given up): it leaves the store. */
+    public void removePersonWait(String id) {
+        ending.remove(id);
+        if (waits.remove(id) != null) saveWaits();
     }
 
     public Map<String, String> personWaits() {

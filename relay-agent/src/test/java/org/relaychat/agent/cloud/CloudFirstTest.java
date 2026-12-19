@@ -223,6 +223,48 @@ public class CloudFirstTest {
         assertFalse(CloudDoneUrl.matches("https://github.com/", "about:blank"));
         assertFalse(CloudDoneUrl.matches("about:*", "about:blank"));
         assertFalse(CloudDoneUrl.matches("https://evil.example/*github.com", u));
+        // A pattern names a host.
+        assertFalse(CloudDoneUrl.matches("https://*", u));
+        assertFalse(CloudDoneUrl.matches("http*", u));
+        assertFalse(CloudDoneUrl.matches("https://*/*", u));
+        assertFalse(CloudDoneUrl.matches("github.com/settings", u));
+        // A prefix ends at a boundary.
+        assertFalse(CloudDoneUrl.matches("https://a.com", "https://a.com.evil/"));
+        assertTrue(CloudDoneUrl.matches("https://a.com", "https://a.com"));
+        assertTrue(CloudDoneUrl.matches("https://a.com", "https://a.com/x"));
+        assertTrue(CloudDoneUrl.matches("https://a.com", "https://a.com?q=1"));
+        assertTrue(CloudDoneUrl.matches("https://a.com", "https://a.com:8443/"));
+        assertTrue(CloudDoneUrl.matches("https://a.com/acc", "https://a.com/acc#top"));
+        assertFalse(CloudDoneUrl.matches("https://a.com/acc", "https://a.com/account"));
+        assertTrue(CloudDoneUrl.matches("https://a.com/acc/", "https://a.com/acc/x"));
+        assertFalse(CloudDoneUrl.matches("https://*.a.com/done", "https://x.a.com/doneness"));
+        assertTrue(CloudDoneUrl.matches("https://*.a.com/done", "https://x.a.com/done?ok"));
+    }
+
+    @Test
+    public void publicSuffixExtraSitesAreIgnored() {
+        CloudWire.Mailbox m = CloudWire.Mailbox.decode("{\"site\":\"me.github.io\",\"epoch\":1,\"extra_sites\":[\"github.io\",\"com\",\"co.uk\",\"idp.example\"]}");
+        assertEquals(Collections.singletonList("idp.example"), m.extraSites);
+        assertEquals(Arrays.asList("me.github.io", "idp.example"), m.filterSites("me.github.io"));
+    }
+
+    @Test
+    public void endingWaitsStayInTheStoreUntilSent() {
+        org.relaychat.agent.store.KeyValueStore kv = new org.relaychat.agent.store.KeyValueStore.Memory();
+        org.relaychat.agent.store.KeyValueStore app = new org.relaychat.agent.store.KeyValueStore.Memory();
+        org.relaychat.agent.store.CommandStore store = new org.relaychat.agent.store.CommandStore(kv, app, org.relaychat.agent.session.Clock.SYSTEM);
+        store.addPersonWait(new org.relaychat.agent.store.CommandStore.PersonWait("h1", "hand_over", "b", "ch", true, "b/t"));
+        store.addPersonWait(new org.relaychat.agent.store.CommandStore.PersonWait("h2", "hand_over", "b", "ch", true, "b/u"));
+        assertEquals(1, store.endingPersonWaits("b/t").size());
+        assertEquals("marked once", 0, store.endingPersonWaits("b/t").size());
+        assertTrue("not taken again by the task", store.takePersonWaits("b/t").isEmpty());
+        // A relaunch before the end was sent still finds it (app_lost).
+        org.relaychat.agent.store.CommandStore relaunch = new org.relaychat.agent.store.CommandStore(kv, app, org.relaychat.agent.session.Clock.SYSTEM);
+        assertTrue(relaunch.personWaits().containsKey("h1"));
+        store.removePersonWait("h1");
+        org.relaychat.agent.store.CommandStore later = new org.relaychat.agent.store.CommandStore(kv, app, org.relaychat.agent.session.Clock.SYSTEM);
+        assertFalse(later.personWaits().containsKey("h1"));
+        assertTrue(later.personWaits().containsKey("h2"));
     }
 
     @Test
