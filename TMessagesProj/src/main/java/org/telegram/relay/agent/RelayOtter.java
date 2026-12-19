@@ -422,6 +422,8 @@ public final class RelayOtter {
         if (v.getVisibility() != View.VISIBLE || v.getAlpha() < 0.05f) return;
         if (v instanceof PresenceLayer) return;
         boolean wanted = v instanceof ChatActivityEnterView || v instanceof org.telegram.relay.nav.RelayNavBar;
+        // rc-3 BROW-073: the agent's dock under a watched page (its ⌄, ✋ and ■ are in thumb reach): the otter keeps above it.
+        if (v instanceof org.relaychat.agent.android.ui.AgentBar) wanted = ((org.relaychat.agent.android.ui.AgentBar) v).isDocked();
         if (v instanceof BottomSheetTabs) {
             BottomSheetTabs tabs = (BottomSheetTabs) v;
             wanted = !tabs.getTabs().isEmpty() && tabs.getHeight(true) > 0;

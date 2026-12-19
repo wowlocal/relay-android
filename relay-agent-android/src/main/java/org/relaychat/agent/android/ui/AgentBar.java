@@ -130,6 +130,37 @@ public final class AgentBar extends LinearLayout {
         int side = SheetTheme.dp(context, 16);
         row.setPadding(side, SheetTheme.dp(context, 12), SheetTheme.dp(context, 12), SheetTheme.dp(context, 12));
 
+        // rc-3 BROW-073 (owner: «может кнопку добавить снизу?»): ⌄, Telegram's minimize arrow, at the dock's leading
+        // end, in thumb reach and away from the otter's bottom-right corner; a 48 dp target around its 36 dp circle.
+        // It does what the sheet's swipe down does: the page goes back offscreen, the agent goes on (never close, never
+        // stop). The uiautomator id is relay-browser-minimize (iOS's identifier).
+        hide = new TextView(context);
+        hide.setBackground(new MinimizeDrawable(context, theme.secondaryText));
+        hide.setClickable(true);
+        hide.setFocusable(true);
+        hide.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                listener.onHide();
+            }
+        });
+        hide.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(android.widget.Button.class.getName());
+                info.setViewIdResourceName(host.getContext().getPackageName() + ":id/relay-browser-minimize");
+            }
+        });
+        int target = SheetTheme.dp(context, MINIMIZE_TARGET_DP), inset = (target - SheetTheme.dp(context, 36)) / 2;
+        LayoutParams mlp = new LayoutParams(target, target);
+        // The circle lines up with the row's 16 dp edge; the row keeps its height (the target overhangs its padding).
+        mlp.leftMargin = -inset;
+        mlp.rightMargin = SheetTheme.dp(context, 10) - inset;
+        mlp.topMargin = -inset;
+        mlp.bottomMargin = -inset;
+        row.addView(hide, mlp);
+
         avatar = new TextView(context);
         avatar.setTextColor(0xFFFFFFFF);
         avatar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
@@ -153,12 +184,6 @@ public final class AgentBar extends LinearLayout {
         texts.addView(subtitle);
         row.addView(texts, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
-        hide = circle(context, "⌄", theme.secondaryText, new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                listener.onHide();
-            }
-        });
         takeOver = circle(context, "✋", ACCENT, new OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -197,7 +222,7 @@ public final class AgentBar extends LinearLayout {
             }
         });
         int gap = SheetTheme.dp(context, 8);
-        for (TextView b : new TextView[]{hide, takeOver, resume, stop}) {
+        for (TextView b : new TextView[]{takeOver, resume, stop}) {
             LayoutParams lp = new LayoutParams(b == resume ? LayoutParams.WRAP_CONTENT : SheetTheme.dp(context, 36), SheetTheme.dp(context, 36));
             lp.leftMargin = gap;
             row.addView(b, lp);
@@ -248,7 +273,50 @@ public final class AgentBar extends LinearLayout {
         return t;
     }
 
-    /** A round icon button (✋, ■, ⌄): the colour on a 16 % tint of itself. */
+    /** ⌄'s touch target (dp): Android's 48 dp minimum, around the 36 dp circle the other buttons have. */
+    public static final int MINIMIZE_TARGET_DP = 48;
+
+    /**
+     * ⌄ as Telegram draws its browser's minimize (WebActionBar.ForwardDrawable in its collapse state: a 2 dp chevron
+     * pointing down) on the dock's 36 dp circle, a 16 % tint of the colour, centred in the 48 dp target.
+     */
+    static final class MinimizeDrawable extends android.graphics.drawable.Drawable {
+        private final android.graphics.Paint fill = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Paint stroke = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path path = new android.graphics.Path();
+        private final float circle, glyph;
+
+        MinimizeDrawable(Context context, int color) {
+            fill.setColor((color & 0x00FFFFFF) | 0x29000000);
+            stroke.setColor(color);
+            stroke.setStyle(android.graphics.Paint.Style.STROKE);
+            stroke.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            stroke.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+            stroke.setStrokeWidth(SheetTheme.dp(context, 2));
+            circle = SheetTheme.dp(context, 36);
+            glyph = SheetTheme.dp(context, 24);
+        }
+
+        @Override
+        public void draw(android.graphics.Canvas canvas) {
+            Rect b = getBounds();
+            float cx = b.exactCenterX(), cy = b.exactCenterY();
+            canvas.drawCircle(cx, cy, circle / 2f, fill);
+            // Telegram's arms: .27 of the 24 dp glyph each way, the tip a little below the centre.
+            float arm = glyph * .27f, tip = cy + arm / 2f;
+            path.rewind();
+            path.moveTo(cx - arm, tip - arm);
+            path.lineTo(cx, tip);
+            path.lineTo(cx + arm, tip - arm);
+            canvas.drawPath(path, stroke);
+        }
+
+        @Override public void setAlpha(int alpha) { }
+        @Override public void setColorFilter(android.graphics.ColorFilter filter) { }
+        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+    }
+
+    /** A round icon button (✋, ■): the colour on a 16 % tint of itself. */
     private static TextView circle(Context context, String glyph, int color, OnClickListener click) {
         TextView b = new TextView(context);
         b.setText(glyph);
@@ -372,7 +440,7 @@ public final class AgentBar extends LinearLayout {
         resume.setText(s.resume());
         takeOver.setContentDescription(s.takeOver());
         stop.setContentDescription(s.stop());
-        hide.setContentDescription(s.hidePage());
+        hide.setContentDescription(s.minimize());
         done.setContentDescription(s.done());
         cant.setContentDescription(s.cant());
         resume.setContentDescription(s.resume());

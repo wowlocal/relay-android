@@ -148,6 +148,14 @@ public final class AgentHost {
         default String personLiveUrl() {
             return null;
         }
+
+        /**
+         * rc-3 BROW-073: the person's finger is on {@code page}'s browser (a drag of its sheet or of the page), or the
+         * sheet still settles after one. Page-moving commands wait for it ({@link PersonGestureWait}). Any thread.
+         */
+        default boolean personGesture(BrowserPage page) {
+            return false;
+        }
     }
 
     /** The person's answer to the permission prompt. */

@@ -83,6 +83,8 @@ public final class AgentSession implements PluginEvents.Listener {
         public long appReportDelayMs = 500;
         /** A pause between commands longer than this ends the task the person minimized the page during. */
         public long personMinimizedGapMs = 30_000;
+        /** rc-3 BROW-073: the longest a page-moving command waits for the person's gesture on its page. */
+        public long personGestureMaxWaitMs = PersonGestureWait.MAX_WAIT_MS;
         /** How often a closed browser is looked for while the person has the page. */
         public long personCheckMs = 1_000;
         /** How long a maximize may take. */
@@ -4175,6 +4177,8 @@ public final class AgentSession implements PluginEvents.Listener {
 
         /** Runs an allowed command on the page (the executor), with the bar's state kept. */
         private AgentResult execute(final AgentCommand command) {
+            AgentResult afterGesture = waitForPersonGesture(command);
+            if (afterGesture != null) return afterGesture;
             // Keep-awake (§6.1): a run starts with the first command executed on the agent's page after consent. The host
             // for the notification: the address the command opens, else the page's (read here, off the session thread).
             String opens = command.string("url");
@@ -4283,6 +4287,80 @@ public final class AgentSession implements PluginEvents.Listener {
             // The code line reads the page's address (the main thread), so it is worked out here, off the session thread.
             refreshCodeLine();
             return result;
+        }
+
+        /**
+         * rc-3 BROW-073: the person's gesture first. While their finger is on this task's page (a drag of the browser
+         * sheet or of the page) or the sheet settles, a command that moves the page waits ({@link PersonGestureWait}, at
+         * most {@link Timing#personGestureMaxWaitMs} and never past the command's deadline); reads go at once. A touch on
+         * the dock's ■ or ✋ is such a gesture too: what the person did meanwhile wins (review of dd4370d50). Null: run
+         * the command; else its answer without acting (stopped, person_in_control, cancelled). Runner thread.
+         */
+        private AgentResult waitForPersonGesture(final AgentCommand command) {
+            if (!PersonGestureWait.waits(command.action)) return null;
+            final Object[] at = onSession(new Callable<Object[]>() {
+                @Override
+                public Object[] call() {
+                    return new Object[]{browser, epoch};
+                }
+            });
+            final AgentHost.BrowserPage page = (AgentHost.BrowserPage) at[0];
+            final long mine = (Long) at[1];
+            if (page == null) return null;
+            final long now = clock.elapsedMs();
+            final long left = command.deadlineMs() > 0 ? command.deadlineMs() - now - 1_000 : Long.MAX_VALUE;
+            final long maxMs = Math.max(0, Math.min(timing.personGestureMaxWaitMs, left));
+            final int[] polls = {0};
+            long waited;
+            boolean interrupted = false;
+            try {
+                waited = PersonGestureWait.await(new PersonGestureWait.Probe() {
+                    @Override
+                    public boolean gesture() {
+                        return screens.personGesture(page);
+                    }
+
+                    @Override
+                    public boolean interrupted() {
+                        if (stopRequested || closedAll) return true;
+                        // The session's own state and the page every 250 ms (isAlive asks the main thread).
+                        if (++polls[0] % 5 != 0) return false;
+                        boolean stop = onSession(new Callable<Boolean>() {
+                            @Override
+                            public Boolean call() {
+                                return cancelledIds.contains(command.id) || epoch != mine || handOverId != null || takenOverSince >= 0;
+                            }
+                        });
+                        return stop || !page.isAlive();
+                    }
+                }, clock, maxMs, PersonGestureWait.POLL_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                interrupted = true;
+                waited = -1;
+            }
+            if (waited == 0) return null;
+            final long ms = waited;
+            final boolean broken = interrupted;
+            return onSession(new Callable<AgentResult>() {
+                @Override
+                public AgentResult call() {
+                    if (ms > 0) note("task " + key + ": " + command.action + " waited " + ms + " ms for the person's gesture");
+                    if (cancelledIds.contains(command.id)) {
+                        return AgentResult.failure("cancelled", "the bot cancelled this command while it waited for the person's gesture");
+                    }
+                    if (stopRequested || closedAll || epoch != mine) {
+                        return AgentResult.failure("stopped", "the person stopped this task while your command waited for their gesture");
+                    }
+                    if (personHasPage()) {
+                        return personInControl(command);
+                    }
+                    if (broken) {
+                        return AgentResult.failure("action_failed", "the device stopped while the command waited for the person's gesture");
+                    }
+                    return null;
+                }
+            });
         }
 
         /** Works out the bar's code line for the bot driving the page shown and updates the bar. Runner thread. */
@@ -5109,6 +5187,16 @@ public final class AgentSession implements PluginEvents.Listener {
         }
 
         private void refuseWhilePersonHasPage(AgentCommand command) {
+            AgentResult result = decorate(command, personInControl(command));
+            deliver(result, command);
+            refusedWhilePersonHasPage++;
+            if (takenOverSince >= 0) {
+                updateBar();
+            }
+        }
+
+        /** Session thread: person_in_control for {@code command} (the bot waits for the person's message). */
+        private AgentResult personInControl(AgentCommand command) {
             CommandStore.PersonWait wait;
             if (handOverId != null && command.botUserId.equals(handOverBot)) {
                 wait = new CommandStore.PersonWait(handOverId, "hand_over", command.botUserId, command.channelId, false, key);
@@ -5120,14 +5208,10 @@ public final class AgentSession implements PluginEvents.Listener {
             String detail = handOverId != null
                     ? "the person is still doing what you handed the page over for; a message comes in this chat when they are done: wait for it"
                     : "the person took the page over; a message comes in this chat when they give it back: wait for it (or ask them in the chat to tap Resume, «Продолжить», under the page)";
-            AgentResult result = decorate(command, AgentResult.failure("person_in_control", detail));
+            AgentResult result = AgentResult.failure("person_in_control", detail);
             result.extra.addProperty("handover_id", wait.id);
             result.extra.addProperty("handover_kind", wait.kind);
-            deliver(result, command);
-            refusedWhilePersonHasPage++;
-            if (takenOverSince >= 0) {
-                updateBar();
-            }
+            return result;
         }
 
         /** Take over: the running command finishes, later ones are refused until Give back. */

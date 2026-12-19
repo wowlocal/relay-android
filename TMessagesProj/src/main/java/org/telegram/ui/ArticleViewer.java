@@ -4399,6 +4399,21 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
             }
 
             @Override
+            protected boolean relayCanDragSheet() { // Relay (rc-3 BROW-073): the header drags the sheet
+                return sheet != null && sheet.relayCanDragFromHeader();
+            }
+
+            @Override
+            protected void relaySheetDrag(float dy) {
+                if (sheet != null) sheet.relayHeaderDrag(dy);
+            }
+
+            @Override
+            protected void relaySheetDragEnd(float dy, float velocityY, float distance, long elapsedMs, boolean cancelled) {
+                if (sheet != null) sheet.relayHeaderDragEnd(dy, velocityY, distance, elapsedMs, cancelled);
+            }
+
+            @Override
             protected String relayPageUrl() { // Relay: the ⋮ menu's favourites item (browser v2)
                 return pages != null && pages[0] != null && pages[0].isWeb() && pages[0].getWebView() != null ? pages[0].getWebView().getUrl() : null;
             }
@@ -16402,6 +16417,96 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
         public boolean fullyAttachedToActionBar;
         public boolean nestedVerticalScroll;
 
+        // Relay (rc-3 BROW-073): the sheet comes down by its header at any scroll position of its page, as Telegram's
+        // browser and mini-app sheets do (Telegram Android only by over-pulling a page at its top); and the agent's
+        // page-moving commands wait while the person's finger is on the sheet or it settles (PersonGestureWait).
+        private volatile boolean relayTouching;
+        private volatile long relayTouchEndedAt = -1;
+        private volatile boolean relayHeaderDragging;
+        private float relayHeaderBase;
+        /** How long the sheet counts as settling after the finger lifts (its spring or dismiss animation; iOS 0.5 s). */
+        public static final long RELAY_GESTURE_SETTLE_MS = 500;
+
+        /** The person's finger is on this sheet, or it settles after their gesture. Any thread. */
+        public boolean relayPersonGesture() {
+            if (relayTouching || relayHeaderDragging) return true;
+            final long ended = relayTouchEndedAt;
+            return ended >= 0 && android.os.SystemClock.uptimeMillis() - ended < RELAY_GESTURE_SETTLE_MS;
+        }
+
+        void relayTrackTouch(MotionEvent ev) {
+            final int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                relayTouching = true;
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                relayTouching = false;
+                relayTouchEndedAt = android.os.SystemClock.uptimeMillis();
+            }
+        }
+
+        boolean relayCanDragFromHeader() {
+            if (dismissing || released || openProgress < 1f || backProgress > 0f || ArticleViewer.this.windowView != null && ArticleViewer.this.windowView.movingPage) return false;
+            if (textSelectionHelper != null && textSelectionHelper.isInSelectionMode()) return false;
+            final PageLayout page = pages[0];
+            return page != null && (page.isWeb() || page.isArticle());
+        }
+
+        void relayHeaderDrag(float dy) {
+            final PageLayout page = pages[0];
+            if (page == null) return;
+            final float off = org.relaychat.agent.browserkit.SheetDrag.offset(dy / AndroidUtilities.density) * AndroidUtilities.density;
+            if (!relayHeaderDragging) {
+                relayHeaderDragging = true;
+                if (page.isWeb()) {
+                    page.swipeContainer.cancelStickTo();
+                    relayHeaderBase = -page.swipeContainer.getOffsetY() + page.swipeContainer.getTopActionBarOffsetY();
+                } else if (dismissAnimator != null) {
+                    dismissAnimator.cancel();
+                }
+            }
+            if (page.isWeb()) {
+                // The page's own over-pull: the swipe container (and with it the sheet's top) follows the finger.
+                page.swipeContainer.setSwipeOffsetY(relayHeaderBase + off);
+            } else {
+                dismissProgress = Utilities.clamp(off / Math.max(1, getEmptyPadding()), 1, 0);
+                updateTranslation();
+                checkFullyVisible();
+            }
+        }
+
+        /**
+         * The page's over-pull undone, as release() does for a sheet that minimized by a pull (swipeBack): an agent's
+         * page that went offscreen by a pull is not released but staged, and came back half down when watched again.
+         */
+        public void relayResetPull() {
+            final PageLayout page = pages[0];
+            if (page == null || !page.isWeb()) return;
+            page.swipeBack = false;
+            page.swipeContainer.cancelStickTo();
+            page.swipeContainer.setSwipeOffsetY(-page.swipeContainer.getOffsetY() + page.swipeContainer.getTopActionBarOffsetY());
+        }
+
+        void relayHeaderDragEnd(float dy, float velocityY, float distance, long elapsedMs, boolean cancelled) {
+            final PageLayout page = pages[0];
+            relayHeaderDragging = false;
+            relayTouchEndedAt = android.os.SystemClock.uptimeMillis();
+            if (page == null) return;
+            final float d = AndroidUtilities.density;
+            final boolean landscape = AndroidUtilities.displaySize.x > AndroidUtilities.displaySize.y;
+            final org.relaychat.agent.browserkit.SheetDrag.Release release = cancelled ? org.relaychat.agent.browserkit.SheetDrag.Release.RESTORE
+                : org.relaychat.agent.browserkit.SheetDrag.release(org.relaychat.agent.browserkit.SheetDrag.offset(dy / d), velocityY / d, distance / d, elapsedMs, landscape);
+            if (release == org.relaychat.agent.browserkit.SheetDrag.Release.MINIMIZE) {
+                // What the page's own over-pull does (swipeContainer's delegate): minimize into the tabs; an agent's
+                // watched page goes back offscreen and the agent goes on (RelayAgentHooks.onAgentSheetDismiss).
+                if (page.isWeb()) page.swipeBack = true;
+                dismiss(true);
+            } else if (page.isWeb()) {
+                page.swipeContainer.stickTo(relayHeaderBase);
+            } else {
+                animateDismiss(false, true, null);
+            }
+        }
+
         public class WindowView extends SizeNotifierFrameLayout implements BaseFragment.AttachedSheetWindow, BottomSheetTabsOverlay.SheetView {
 
             public WindowView(Context context) {
@@ -16576,6 +16681,7 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
 
             @Override
             public boolean dispatchTouchEvent(MotionEvent ev) {
+                relayTrackTouch(ev); // Relay (BROW-073): the agent's page-moving commands wait for the person's finger
                 if (ev.getAction() == MotionEvent.ACTION_DOWN && ev.getY() < (attachedToActionBar ? 0 : getListTop())) {
                     dismiss(true);
                     return true;
@@ -16818,6 +16924,13 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
     // agent's dock hides and the page is full height.
     public boolean relayChromeBusy() {
         return actionBar != null && (actionBar.isAddressing() || actionBar.isSearching());
+    }
+
+    // Relay (rc-3 BROW-073): the person's finger is on this browser's sheet, or it settles after their gesture: the
+    // agent's page-moving commands wait for it (org.relaychat.agent.session.PersonGestureWait). Any thread.
+    public boolean relayPersonGesture() {
+        final Sheet s = sheet;
+        return s != null && s.relayPersonGesture();
     }
 
     // Relay (browser v2, 1.7): the start page opens a site in this browser.
