@@ -305,14 +305,16 @@ final class RelayConvert {
         return bot ? AgentProgressBlock.parse(post.props.get(AgentProgressBlock.PROPS_KEY)) : null;
     }
 
-    /** A bot's own post with {@code props.relay_voice_transcript} v1, in the app's language; null for any other post. */
+    /** A voice bot's own post with {@code props.relay_voice_transcript} v1, in the app's language; null for any other post. */
     static FormattedText voiceTranscript(Post post, RelayAccount account) {
         if (post == null || post.props == null || !post.props.has(AgentVoiceTranscript.PROPS_KEY) || (post.type != null && !post.type.isEmpty())) {
             return null;
         }
         org.telegram.relay.mattermost.model.User user = account != null ? account.cachedUser(post.userId) : null;
         boolean bot = user != null ? user.isBot : post.isFromBot();
-        AgentVoiceTranscript.Props props = bot ? AgentVoiceTranscript.parse(post.props.get(AgentVoiceTranscript.PROPS_KEY)) : null;
+        // Only the voice bot's own transcripts (the calls plugin's voice_bots), never another bot's that carries the props.
+        boolean voiceBot = bot && account != null && org.telegram.relay.calls.RelayCallManager.isVoiceBot(account.account, post.userId);
+        AgentVoiceTranscript.Props props = voiceBot ? AgentVoiceTranscript.parse(post.props.get(AgentVoiceTranscript.PROPS_KEY)) : null;
         if (props == null) {
             return null;
         }
