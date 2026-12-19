@@ -92,6 +92,25 @@ through Telegram's join path; `joinGroupCall` of a call still ringing for the us
 (`RelayGroupCall.incoming(…).accept()`, as iOS) instead of a plain join. Decline declines on the plugin; a ring that
 stops (answered elsewhere, caller gone, expired) is hidden, and an unanswered ring ends as missed on the plugin.
 
+## Voice bots (calls with the agent)
+
+The plugin's `GET /config` (0.5.0) lists `voice_bots`: bot user ids whose voice worker answers a ring like a person
+(`/calls/<id>/received`, `/accept {device_id:"agent"}`, joins LiveKit as `<botId>:agent`). `RelayCallManager` reads the
+config after every WebSocket connect (app start and reconnects), keeps the list in the account's kv
+(`calls_voice_bots`) and, when it changes, reloads the touched users' full user. `users.getFullUser` gives a listed bot
+`phone_calls_available` (voice only, `video_calls_available` false), so the chat header call icon and the profile's
+Call button appear exactly as for a person; every other bot stays uncallable. A call to a voice bot rings audio-only and
+reports library version 2.7.6, below Telegram's 2.7.7, so `VoIPFragment` keeps its camera button disabled, as Telegram
+does for a peer that cannot do video. The rest is the normal 1:1 flow (answer matched on the LiveKit identity's user
+part). Telegram's own 20 s receive timeout ends an outgoing call the callee never reported `received` for, so the
+worker must post `received` within that.
+
+After the call the worker posts, as the bot, `props.relay_voice_transcript` (`v` 1: `call_id`, `record_post_id`,
+`duration_ms`, `agent_name`, `lines[{role: user|agent, text}]`) with a markdown fallback `message`.
+`AgentVoiceTranscript` (relay-mattermost, JVM-tested) draws it as «Расшифровка звонка · 2 мин» / "Call transcript ·
+2 min" (the app's language) over one expandable quote, collapsed to Telegram's three lines, each line starting with the
+speaker in bold («Вы» / "You", or `agent_name`). Another `v`, or a post not written by a bot, shows the markdown.
+
 ## Known gaps
 
 - No push wake-up for rings while the process is dead (rings arrive over the WebSocket; the keep-alive service or
