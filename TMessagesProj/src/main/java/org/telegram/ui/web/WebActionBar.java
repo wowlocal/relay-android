@@ -1158,6 +1158,7 @@ public class WebActionBar extends FrameLayout {
     /** The finger lifted ({@code cancelled}: the gesture was taken away): minimize or put the sheet back. */
     protected void relaySheetDragEnd(float dy, float velocityY, float distance, long elapsedMs, boolean cancelled) {}
     private boolean relayDragTracking, relayDragging;
+    private int relayDragPointer;
     private float relayDragDownX, relayDragDownY, relayDragStartY;
     private long relayDragDownTime;
     private android.view.VelocityTracker relayDragVelocity;
@@ -1169,20 +1170,17 @@ public class WebActionBar extends FrameLayout {
             relayDragDownX = ev.getRawX();
             relayDragDownY = ev.getRawY();
             relayDragDownTime = ev.getEventTime();
+            relayDragPointer = ev.getPointerId(0);
             relayDragTracking = !isSearching() && !isAddressing() && relayCanDragSheet();
             if (relayDragVelocity != null) relayDragVelocity.recycle();
             relayDragVelocity = relayDragTracking ? android.view.VelocityTracker.obtain() : null;
-            if (relayDragVelocity != null) relayDragVelocity.addMovement(ev);
+            relayDragAddRaw(ev);
             return false;
         }
         if (!relayDragTracking) return false;
-        if (relayDragVelocity != null) {
-            // Raw coordinates: the header moves with the sheet under the finger.
-            MotionEvent raw = MotionEvent.obtain(ev);
-            raw.setLocation(ev.getRawX(), ev.getRawY());
-            relayDragVelocity.addMovement(raw);
-            raw.recycle();
-        }
+        if (action == MotionEvent.ACTION_POINTER_DOWN) return relayDragging;
+        if (action == MotionEvent.ACTION_POINTER_UP && ev.getPointerId(ev.getActionIndex()) != relayDragPointer) return relayDragging;
+        relayDragAddRaw(ev);
         final float d = AndroidUtilities.density;
         final float dx = ev.getRawX() - relayDragDownX, dy = ev.getRawY() - relayDragDownY;
         if (action == MotionEvent.ACTION_MOVE) {
@@ -1198,6 +1196,7 @@ public class WebActionBar extends FrameLayout {
                 }
                 relayDragging = true;
                 relayDragStartY = ev.getRawY();
+                relayDropTabSwipe(); // the sheet owns this gesture now (review: the title's swipe could take its UP)
                 AndroidUtilities.cancelRunOnUIThread(longPressRunnable);
                 pressTime = 0;
                 if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
@@ -1209,7 +1208,8 @@ public class WebActionBar extends FrameLayout {
             relaySheetDrag(ev.getRawY() - relayDragStartY);
             return true;
         }
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+        // The finger that started the drag lifting ends it (a second finger lifting does not).
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_UP) {
             relayDragTracking = false;
             float vy = 0f;
             if (relayDragVelocity != null) {
@@ -1227,8 +1227,31 @@ public class WebActionBar extends FrameLayout {
         return relayDragging;
     }
 
+    /** The drag's samples in raw screen coordinates (the header moves with the sheet under the finger). */
+    private void relayDragAddRaw(MotionEvent ev) {
+        if (relayDragVelocity == null) return;
+        MotionEvent raw = MotionEvent.obtain(ev);
+        raw.setLocation(ev.getRawX(), ev.getRawY());
+        relayDragVelocity.addMovement(raw);
+        raw.recycle();
+    }
+
+    /** The title's tab swipe stops tracking this gesture (the sheet's drag has it). */
+    private void relayDropTabSwipe() {
+        relaySwipeTracking = false;
+        if (relaySwipeVelocity != null) {
+            relaySwipeVelocity.recycle();
+            relaySwipeVelocity = null;
+        }
+    }
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (relayDragging && ev.getActionMasked() != MotionEvent.ACTION_DOWN) {
+            // Relay (BROW-073): a drag of the sheet keeps the whole gesture, to its UP (review of dd4370d50).
+            relaySheetDragTouch(ev);
+            return true;
+        }
         if (relayTabSwipe(ev)) return true; // Relay browser UI v4 (UI4-1)
         if (relaySheetDragTouch(ev)) return true; // Relay (BROW-073)
         if (ev.getAction() == MotionEvent.ACTION_DOWN) {
@@ -1240,7 +1263,9 @@ public class WebActionBar extends FrameLayout {
                 pressTime = System.currentTimeMillis();
                 AndroidUtilities.runOnUIThread(longPressRunnable, (long) (ViewConfiguration.getLongPressTimeout() * .8f));
             }
-        } else if (ev.getAction() == MotionEvent.ACTION_MOVE && System.currentTimeMillis() - pressTime > ViewConfiguration.getLongPressTimeout() * .8f) {
+        } else if (ev.getAction() == MotionEvent.ACTION_MOVE && pressTime != 0 && System.currentTimeMillis() - pressTime > ViewConfiguration.getLongPressTimeout() * .8f) {
+            // Relay (BROW-073): only a hold that started on the title scrubs (pressTime 0 is a touch on ←, ⌄, ⋮: the
+            // first move scrubbed at once and took the sheet's drag).
             AndroidUtilities.cancelRunOnUIThread(longPressRunnable);
             longClicked = true;
             onScrolledProgress((float) (ev.getX() - pressX) / (.8f * getWidth()));

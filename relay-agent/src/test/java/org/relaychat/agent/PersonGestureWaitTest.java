@@ -191,4 +191,83 @@ public class PersonGestureWaitTest {
         assertTrue(click.resultJson().toString(), click.resultJson().get("ok").getAsBoolean());
         a.screens.gesture = false;
     }
+
+    // Review of dd4370d50: what the person did during the wait wins (■ and ✋ on the dock are such a gesture).
+
+    private static String error(FakePlugin.Record r) {
+        JsonObject o = r.resultJson();
+        return o.has("error") && !o.get("error").isJsonNull() ? o.get("error").getAsString() : (o.get("ok").getAsBoolean() ? "ok" : "?");
+    }
+
+    private static boolean scrolled(Fakes.Device a) {
+        for (String call : new ArrayList<String>(a.screens.page.runtime.calls)) {
+            if (call.startsWith("scroll")) return true;
+        }
+        return false;
+    }
+
+    @Test
+    public void stopDuringTheWaitStopsTheCommandBeforeItActs() {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device a = device(plugin, 15_000);
+        a.openPage();
+        assertTrue(answered(send(plugin, "snapshot", null), 8_000));
+        a.screens.gesture = true;                      // the finger on ■
+        FakePlugin.Record scroll = send(plugin, "scroll", "{\"direction\":\"down\"}");
+        assertFalse("the scroll waits", answered(scroll, 800));
+        a.ui.actions.stop(false);                      // ■
+        a.screens.gesture = false;                     // the finger lifts
+        assertTrue("the scroll answers", answered(scroll, 8_000));
+        assertEquals("stopped", error(scroll));
+        assertTrue("stopped at the wait, before acting: " + scroll.resultJson(), scroll.resultJson().toString().contains("waited for their gesture"));
+        assertFalse("the page was never scrolled after the person's Stop", scrolled(a));
+    }
+
+    @Test
+    public void takeOverDuringTheWaitAnswersPersonInControl() {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device a = device(plugin, 15_000);
+        a.openPage();
+        assertTrue(answered(send(plugin, "snapshot", null), 8_000));
+        a.screens.gesture = true;                      // the finger on ✋
+        FakePlugin.Record scroll = send(plugin, "scroll", "{\"direction\":\"down\"}");
+        assertFalse("the scroll waits", answered(scroll, 800));
+        assertTrue("Take over", a.session.takeOver());
+        a.screens.gesture = false;
+        assertTrue("the scroll answers", answered(scroll, 8_000));
+        assertEquals("person_in_control", error(scroll));
+        assertTrue("the bot learns how to wait for the person", scroll.resultJson().toString().contains("handover_id"));
+        assertFalse("the page the person took was not scrolled", scrolled(a));
+    }
+
+    @Test
+    public void theBotsCancelDuringTheWaitCancelsIt() {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device a = device(plugin, 15_000);
+        a.openPage();
+        assertTrue(answered(send(plugin, "snapshot", null), 8_000));
+        a.screens.gesture = true;
+        String id = System.nanoTime() + "-scroll";
+        FakePlugin.Record scroll = plugin.send(id, "scroll", Fakes.args("{\"direction\":\"down\"}"), 20_000);
+        assertFalse("the scroll waits", answered(scroll, 800));
+        plugin.cancel(id);
+        assertTrue("the cancel ends the wait while the finger stays down", answered(scroll, 6_000));
+        assertEquals("cancelled", error(scroll));
+        assertFalse(scrolled(a));
+        a.screens.gesture = false;
+    }
+
+    @Test
+    public void theWaitNeverRunsPastTheCommandsDeadline() {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device a = device(plugin, 15_000);
+        a.openPage();
+        assertTrue(answered(send(plugin, "snapshot", null), 8_000));
+        a.screens.gesture = true;
+        // A 4 s command: it waits at most until a second before its deadline, then acts.
+        FakePlugin.Record click = plugin.send(System.nanoTime() + "-click", "click", Fakes.args("{\"index\":0}"), 4_000);
+        assertTrue("it acts before its deadline", answered(click, 6_000));
+        assertTrue(click.resultJson().toString(), click.resultJson().get("ok").getAsBoolean());
+        a.screens.gesture = false;
+    }
 }
