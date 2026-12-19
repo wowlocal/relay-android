@@ -225,7 +225,7 @@
     <string name="RelayCloudStatus">Состояние</string>
     <string name="RelayCloudKeptHeader">Сайты только на телефоне</string>
     <string name="RelayCloudKeptRemove">Убрать</string>
-    <string name="RelayCloudKeptNone">Нет. Чтобы страницы сайта оставались на этом телефоне, выберите «Оставить на телефоне» в меню задачи.</string>
+    <string name="RelayCloudKeptNone">Нет. Чтобы страницы сайта оставались на этом телефоне, выберите «Оставлять на телефоне» в меню задачи.</string>
     <string name="RelayCloudKeptInfo">Страницы агентов на этих сайтах никогда не переносятся в облако. Нажмите на сайт, чтобы убрать его.</string>
     <string name="RelayCloudKeptRemoveConfirm">Снова разрешить переносить страницы агентов на %1$s в облако?</string>
     <string name="RelayCloudStatusOff">Выключен</string>
@@ -244,7 +244,7 @@
     <string name="RelayAgentDefaultName">Агент</string>
     <string name="RelayCloudWatch">Смотреть</string>
     <string name="RelayCloudBringBackToPhone">Вернуть на телефон</string>
-    <string name="RelayCloudKeepOnPhone">Оставить на телефоне</string>
+    <string name="RelayCloudKeepOnPhone">Оставлять на телефоне</string>
     <string name="RelayCloudStopWho">Остановить: %1$s</string>
     <string name="RelayCloudWatchA11y">Страница в облаке (только просмотр)</string>
     <string name="RelayCloudWatchTitle">%1$s · в облаке</string>
@@ -255,6 +255,11 @@
     <string name="RelayCloudUseHere">Открыть здесь</string>
     <string name="RelayCloudLeaseUseHereInfo">Страница загрузится здесь, когда «Открыть здесь» вернёт %1$s на этот телефон. Задача %2$s на этом сайте вернётся вместе с ней.</string>
     <string name="RelayCloudLeaseWaiting">%1$s сейчас используется в облаке; эта страница подождёт, пока сайт не вернётся на телефон.</string>
+    <string name="RelayCloudTakeOver">Взять управление</string>
+    <string name="RelayCloudKeepSiteOnPhone">Оставлять %1$s на телефоне</string>
+    <string name="RelayCloudStopShort">Стоп</string>
+    <string name="RelayCloudBrowserInfoCloudFirst">Агенты открывают страницы в облачном браузере, а не на телефоне: телефон не греется и не тратит заряд. Страница переходит на телефон, только когда нужны вы (вход, код, подтверждение), и возвращается в облако, когда вы нажмёте «Готово». Пока облачный браузер держит страницу, ваши входы в аккаунты на этих сайтах копируются в него.</string>
+    <string name="RelayCloudOnByDefault">Включено по умолчанию</string>
     <string name="RelayAgentChannelBrowsing">Агент в браузере</string>
     <string name="RelayAgentChannelNeedsYou">Агенту нужны вы</string>
     <string name="RelayAgentAPage">страница</string>

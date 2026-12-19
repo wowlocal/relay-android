@@ -877,6 +877,23 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
         }, null);
     }
 
+    /**
+     * Cloud-first's page report: the address of the person's own browser page on screen now (not an agent's page, not a
+     * minimized one), or null. Not on the main thread.
+     */
+    String personShownUrl() {
+        return RelayMain.call(new Callable<String>() {
+            @Override
+            public String call() {
+                ArticleViewer v = shownViewer();
+                if (v == null || RelayAgentStage.entryOf(v) != null) return null;
+                WebView w = webView(v);
+                if (w == null || w instanceof RelayAgentWebView && !((RelayAgentWebView) w).isPersonsPage()) return null;
+                return w.getUrl();
+            }
+        }, null, 2_000);
+    }
+
     // MARK: ScriptRuntime.Host (main thread)
 
     @Override

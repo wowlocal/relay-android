@@ -12024,7 +12024,7 @@
     <string name="RelayCloudStatus">Status</string>
     <string name="RelayCloudKeptHeader">Sites kept on the phone</string>
     <string name="RelayCloudKeptRemove">Remove</string>
-    <string name="RelayCloudKeptNone">None. Use Keep on phone in a task\'s menu to keep a site\'s pages on this phone.</string>
+    <string name="RelayCloudKeptNone">None. Use Keep on Phone in a task\'s menu to keep a site\'s pages on this phone.</string>
     <string name="RelayCloudKeptInfo">Agent pages of these sites never move to the cloud. Tap a site to remove it.</string>
     <string name="RelayCloudKeptRemoveConfirm">Let %1$s\'s agent pages move to the cloud again?</string>
     <string name="RelayCloudStatusOff">Off</string>
@@ -12041,7 +12041,7 @@
     <string name="RelayAgentDefaultName">Agent</string>
     <string name="RelayCloudWatch">Watch</string>
     <string name="RelayCloudBringBackToPhone">Bring back to phone</string>
-    <string name="RelayCloudKeepOnPhone">Keep on phone</string>
+    <string name="RelayCloudKeepOnPhone">Keep on Phone</string>
     <string name="RelayCloudStopWho">Stop %1$s</string>
     <string name="RelayCloudWatchA11y">The page in the cloud (read-only)</string>
     <string name="RelayCloudWatchTitle">%1$s · in the cloud</string>
@@ -12052,6 +12052,11 @@
     <string name="RelayCloudUseHere">Use here</string>
     <string name="RelayCloudLeaseUseHereInfo">The page loads here after Use here brings %1$s back to this phone. %2$s\'s task there moves back with it.</string>
     <string name="RelayCloudLeaseWaiting">%1$s is in use in the cloud right now; this page waits until it is back on this phone.</string>
+    <string name="RelayCloudTakeOver">Take Over</string>
+    <string name="RelayCloudKeepSiteOnPhone">Keep %1$s on Phone</string>
+    <string name="RelayCloudStopShort">Stop</string>
+    <string name="RelayCloudBrowserInfoCloudFirst">Agents open pages in a cloud browser instead of on your phone, so the phone stays cool and keeps its charge. A page comes to your phone only when you are needed (a sign-in, a code, a confirmation) and goes back to the cloud when you tap Done. Your sign-ins for those sites are copied to the cloud browser while it holds the page.</string>
+    <string name="RelayCloudOnByDefault">On by default</string>
     <string name="RelayAgentChannelBrowsing">Agent browsing</string>
     <string name="RelayAgentChannelNeedsYou">Agent needs you</string>
     <string name="RelayAgentAPage">a page</string>

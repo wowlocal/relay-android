@@ -597,6 +597,8 @@ final class RelayAgentPresence {
         if (p.attention()) return s.needsYou(p.attention);
         if (p.personHasPage) return s.youHaveThePage();
         if (!p.activity.isEmpty() && "working".equals(p.state)) return p.activity;
+        // Cloud-first: why the page runs on the phone although the cloud browser is on (the command's cloud_fallback).
+        if (p.cloudNote != null && !"working".equals(p.state)) return s.cloudFallback(p.cloudNote);
         return "working".equals(p.state) ? s.workingEllipsis() : (p.awake ? s.thinking() : s.idle());
     }
 

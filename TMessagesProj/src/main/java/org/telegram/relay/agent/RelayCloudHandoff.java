@@ -67,10 +67,12 @@ import java.util.concurrent.TimeUnit;
  * Threads: one worker per account for decisions and plugin calls (it may block), the main thread only for WebView
  * lookups and loads.
  */
-public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSync.Delegate {
+public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSession.CloudReturn, CloudSync.Delegate {
     static final String TAG = "RelayCloud";
     static final String KV_SETTINGS = "cloud_settings";
     static final String KV_REFUSALS = "cloud_refusals";
+    /** Cloud-first: site → the jar generation of the last mailbox this device applied for it (the seed's applied_gen). */
+    static final String KV_APPLIED_GEN = "cloud_applied_gen";
     /** How long a Bring back waits for the plugin's route to come back to this phone. */
     static final long BRING_BACK_WAIT_MS = 60_000;
 
@@ -81,6 +83,8 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
     final PluginTransport transport;
     final KeyValueStore kv;
     final String deviceId;
+    /** The account's browser host (the person's own page on screen, for the page report). */
+    final RelayBrowserHost screens;
     final CloudRoutes routes = new CloudRoutes();
     private volatile CloudWire.SettingsCache cache;
     private final CloudPolicy.Refusals refusals;
@@ -131,6 +135,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         this.transport = transport;
         this.kv = kv;
         this.deviceId = c.session.deviceId();
+        this.screens = c.screens;
         this.cache = CloudWire.SettingsCache.decode(kv.get(KV_SETTINGS));
         this.refusals = CloudPolicy.Refusals.decode(kv.get(KV_REFUSALS));
         this.mirrorStore = new CloudMirrorStore(kv);
@@ -240,6 +245,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
             instances[account] = this;
         }
         session.setCloudTasks(this);
+        session.setCloudReturn(this); // cloud-first: the return after the person's part, the agent's take_back
         session.setCloudPageClosing(new AgentSession.CloudPageClosing() {
             @Override
             public void beforeClose(String key, AgentHost.BrowserPage page) {
@@ -493,6 +499,13 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
 
     /** Worker: what a route change means for the phone's pages. */
     private void afterRoute(CloudWire.Route route) {
+        if (route.committedToCloud()) {
+            // Cloud-first: the cloud's from the commit (a start has no page here). Its tasks are remembered for a later
+            // Bring back («Взять управление»), and a start asks this device for the site's cookies (the seed).
+            if (!route.tasks.isEmpty()) rememberAway(route);
+            if (route.seed) seed(route);
+            return;
+        }
         if (route.inCloud()) {
             // The site's memory follows its cloud route, also when the route lost its tasks (the bot ended them): a
             // later Bring back must not reopen a task that ended in the cloud (CloudPolicy.tasksToReopen).
@@ -527,6 +540,12 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
             if (bringing.contains(route.site)) {
                 if (route.heldBy(deviceId)) finishBringBack(route.site);
             } else if (cloudRoutes.containsKey(route.site) && route.heldBy(deviceId)) {
+                if (route.device.isEmpty() && isCloudFirst() && !adoptFirst(route)) {
+                    // Cloud-first, multi-device (review #9): a give-back that names no device is the first device's.
+                    forgetAway(route.site);
+                    localUnfence(route.site);
+                    return;
+                }
                 // Given back without a Bring back of ours (idle, the service's restart, the setting off): the mailbox.
                 bringing.add(route.site);
                 finishBringBack(route.site);
@@ -566,17 +585,57 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         List<String> bots = allowedBotsWanted;
         List<String> tasks = continueTasksWanted;
         if (!isOn() || bots == null || tasks == null || !routes.isLoaded()) return;
-        if (bots.equals(allowedBotsSent) && tasks.equals(continueTasksSent)) return;
+        // The page report rides along (cloud-first): sent when it changes, on every return to the front, and at least
+        // every 30 minutes (the plugin trusts a report 2 hours).
+        CloudWire.PageReport report = reportWanted;
         long t = SystemClock.elapsedRealtime();
-        if (!now && allowedBotsTriedAt >= 0 && t - allowedBotsTriedAt < 10_000) return;
+        boolean reportDue = report != null && (!report.equals(reportSent) || reportSentAt < 0 || t - reportSentAt >= REPORT_EVERY_MS);
+        if (bots.equals(allowedBotsSent) && tasks.equals(continueTasksSent) && !reportDue) return;
+        // A report change goes at once, but never more than every 2 s (a failing PUT is not retried every second).
+        if (!now && allowedBotsTriedAt >= 0 && t - allowedBotsTriedAt < (reportDue ? 2_000 : 10_000)) return;
         allowedBotsTriedAt = t;
-        byte[] body = CloudWire.allowedBotsRequest(deviceId, bots, tasks).toString().getBytes(StandardCharsets.UTF_8);
+        byte[] body = CloudWire.allowedBotsRequest(deviceId, bots, tasks, report).toString().getBytes(StandardCharsets.UTF_8);
         PluginTransport.Response r = transport.request(CloudWire.ALLOWED_BOTS_METHOD, CloudWire.ALLOWED_BOTS, body, 10_000);
         if (r != null && r.status < 300) {
             allowedBotsSent = new ArrayList<String>(bots);
             continueTasksSent = new ArrayList<String>(tasks);
+            if (report != null) {
+                reportSent = report;
+                reportSentAt = SystemClock.elapsedRealtime();
+            }
         }
-        note("allowed bots: " + bots.size() + " bot(s), " + tasks.size() + " task(s) → " + (r == null ? "no answer (again later)" : String.valueOf(r.status)));
+        note("allowed bots: " + bots.size() + " bot(s), " + tasks.size() + " task(s)" + (report != null ? ", " + report.pages.size() + " page(s)" : "")
+                + " → " + (r == null ? "no answer (again later)" : String.valueOf(r.status)));
+    }
+
+    // MARK: Cloud-first: the page report (review #2, #7, #10)
+
+    /** The report at least this often (the plugin keeps a device's report 2 hours). */
+    static final long REPORT_EVERY_MS = 30 * 60_000L;
+    /** The report the check made last (worker), what the plugin last took, and when (elapsed ms, -1: due now). */
+    private volatile CloudWire.PageReport reportWanted;
+    private CloudWire.PageReport reportSent;
+    private volatile long reportSentAt = -1;
+
+    /**
+     * The live agent task pages with a website (not bot apps), and their sites; the site of the person's own browser
+     * page on screen while Relay is in front. {@code excluding}: pages that are leaving (a commit's: the cloud's then).
+     */
+    private CloudWire.PageReport pageReport(List<AgentSession.CloudFacts> facts, Set<String> excluding) {
+        List<CloudWire.ReportedPage> pages = new ArrayList<CloudWire.ReportedPage>();
+        for (AgentSession.CloudFacts f : facts) {
+            String site = siteOf(f);
+            if (!f.livePage || f.appPage || site == null || f.fenced || committed.containsKey(f.key)) continue;
+            if (excluding != null && excluding.contains(f.key)) continue;
+            pages.add(new CloudWire.ReportedPage(f.bot, f.task, site));
+        }
+        List<String> visible = new ArrayList<String>();
+        if (backgroundSince < 0 && !ApplicationLoader.mainInterfacePaused && screens != null) {
+            String own = screens.personShownUrl();
+            String site = own != null ? CloudSite.siteOfUrl(own) : null;
+            if (site != null) visible.add(site);
+        }
+        return new CloudWire.PageReport(pages, visible);
     }
 
     // MARK: AgentSession.CloudTasks
@@ -626,13 +685,16 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
             resolveUncertain();
         }
         if (!isOn()) return;
-        pushAllowedBots(false);
         List<AgentSession.CloudFacts> facts = session.cloudFacts();
         Map<String, Object[]> views = views(facts);
         for (AgentSession.CloudFacts f : facts) {
             Object[] v = views.get(f.key);
             if (v != null && v[1] != null) f.url = (String) v[1];
+            if (f.url != null && !f.url.isEmpty()) lastUrls.put(f.key, f.url);
         }
+        // Cloud-first: the page report, pushed with the consent lists when it changed (pushAllowedBots below).
+        reportWanted = pageReport(facts, null);
+        pushAllowedBots(false);
         CloudSync s = ensureSync();
         // Follow the live task pages (not a bot app's), and only those.
         Set<String> follow = new HashSet<String>();
@@ -671,7 +733,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         List<CloudPolicy.SiteTask> siteTasks = new ArrayList<CloudPolicy.SiteTask>();
         String why = null;
         for (AgentSession.CloudFacts f : facts) {
-            if (!f.livePage || f.appPage) continue;
+            if (!f.livePage || f.appPage || f.returning) continue;
             boolean holds = awake.holding(account, f.key) && awake.state(account, f.key) != KeepAwake.State.IDLE;
             if (holds) holdingNow.add(f.key);
             if (!foreground && heldLast.contains(f.key) && !holds) endedInBackground.add(f.key);
@@ -732,8 +794,18 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
 
     /** Worker: the commit of {@code sites} (finding 3: interrupted and released commands; the fence; the last deltas). */
     private void commit(Map<String, List<AgentSession.CloudFacts>> sites, String reason, Map<String, Object[]> views) {
+        commit(sites, reason, views, null);
+    }
+
+    /**
+     * {@code returning} (cloud-first, task key → the person's note; null: a hide's commit): the person's part is over
+     * and the pages go back to the cloud now, Relay open: the final delta must have reached the shadow (up to 3 s, no
+     * 10 s cushion before the takeover), the commit is {@code immediate} with each task's note. The outcome
+     * (AgentSession.ReturnOutcome), or -1 for a hide's commit.
+     */
+    private int commit(Map<String, List<AgentSession.CloudFacts>> sites, String reason, Map<String, Object[]> views, final Map<String, String> returning) {
         CloudSync s = sync;
-        if (s == null) return;
+        if (s == null) return AgentSession.ReturnOutcome.FAILED;
         List<String> keys = new ArrayList<String>();
         for (List<AgentSession.CloudFacts> list : sites.values()) for (AgentSession.CloudFacts f : list) keys.add(f.key);
         // The order of a commit (CloudCommitSequence; the lab's rotate case): fence (awaited), settle the page's
@@ -744,6 +816,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         final Map<String, List<AgentSession.CloudFacts>> siteFacts = sites;
         final String why = reason;
         final CloudSync sc = s;
+        final int[] outcome = {returning != null ? AgentSession.ReturnOutcome.FAILED : AgentSession.ReturnOutcome.NOT_RETURNED};
         CloudCommitSequence.run(keys, new CloudCommitSequence.Steps() {
             @Override
             public void fence(List<String> ks) {
@@ -777,13 +850,24 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
 
             @Override
             public void commit(List<String> ks) {
+                if (returning != null) {
+                    // The return has no 10 s cushion before the takeover: the final delta must have reached the shadow.
+                    long end = SystemClock.elapsedRealtime() + 3_000;
+                    while (SystemClock.elapsedRealtime() < end) {
+                        boolean all = true;
+                        for (String key : ks) if (!sc.isSynced(key)) all = false;
+                        if (all) break;
+                        sleep(100);
+                    }
+                }
                 for (String key : ks) {
                     CloudSyncState.Mirror m = sc.mirror(key);
                     if (m != null) keepMirror(key, m); // the base, saved at the commit (the last acknowledged shadow)
                 }
-                postCommit(siteFacts, ks, partsOut[0], why);
+                outcome[0] = postCommit(siteFacts, ks, partsOut[0], why, returning);
             }
         }, CLOCK);
+        return outcome[0];
     }
 
     /** Elapsed time for the commit's settle. */
@@ -805,20 +889,25 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
     };
 
     /** Worker: {@code POST /v2/cloud/commit} of {@code sites} after the fence, the settle and the final delta. */
-    private void postCommit(Map<String, List<AgentSession.CloudFacts>> sites, List<String> keys, AgentSession.CloudCommitParts parts, String reason) {
+    private int postCommit(Map<String, List<AgentSession.CloudFacts>> sites, List<String> keys, AgentSession.CloudCommitParts parts, String reason,
+                           Map<String, String> returning) {
         CloudSync s = sync;
-        if (s == null || parts == null) return;
+        if (s == null || parts == null) return AgentSession.ReturnOutcome.FAILED;
         Map<String, List<CloudWire.CommitTask>> body = new LinkedHashMap<String, List<CloudWire.CommitTask>>();
         for (Map.Entry<String, List<AgentSession.CloudFacts>> e : sites.entrySet()) {
             List<CloudWire.CommitTask> tasks = new ArrayList<CloudWire.CommitTask>();
             // Each task carries the bot's eval grant as the phone decided it (else every eval in the cloud asks).
-            for (AgentSession.CloudFacts f : e.getValue()) tasks.add(new CloudWire.CommitTask(f.bot, f.task, f.title, f.url, parts.eval.get(f.key)));
+            for (AgentSession.CloudFacts f : e.getValue()) {
+                tasks.add(new CloudWire.CommitTask(f.bot, f.task, f.title, f.url, parts.eval.get(f.key), returning != null ? returning.get(f.key) : null));
+            }
             body.put(e.getKey(), tasks);
         }
         List<CloudWire.Interrupted> interrupted = new ArrayList<CloudWire.Interrupted>();
         for (String[] i : parts.interrupted) interrupted.add(new CloudWire.Interrupted(i[0], i[1]));
+        // The page report goes with the commit, without the pages that move (they are the cloud's from now on).
+        CloudWire.PageReport report = pageReport(session.cloudFacts(), new HashSet<String>(keys));
         JsonObject request = CloudWire.commitRequest(deviceId, System.currentTimeMillis(), body, interrupted, parts.released, parts.allowedBots,
-                parts.continueTasks);
+                parts.continueTasks, returning != null, report);
         PluginTransport.Response r = transport.request("POST", CloudWire.COMMIT, request.toString().getBytes(StandardCharsets.UTF_8), 10_000);
         commits++;
         if (r == null || r.status >= 500) {
@@ -831,21 +920,23 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
                 uncertain.put(e.getKey(), siteKeys);
             }
             uncertainCheckedAt = -1;
-            return;
+            return AgentSession.ReturnOutcome.FAILED;
         }
         if (r.status == 404) {
             // A plugin without the hand-off: nothing was committed.
             note("commit (" + reason + ") of " + body.keySet() + ": 404");
             session.cloudCommitAnswered(keys, false);
             for (String site : body.keySet()) localUnfence(site, keys);
-            return;
+            return AgentSession.ReturnOutcome.FAILED;
         }
         if (r.status >= 300) {
             note("commit (" + reason + ") refused: " + r.status + " " + r.text());
             session.cloudCommitAnswered(keys, false);
             for (String site : body.keySet()) localUnfence(site, keys);
-            return;
+            return AgentSession.ReturnOutcome.FAILED;
         }
+        reportSent = report;
+        reportSentAt = SystemClock.elapsedRealtime();
         // Answered: the plugin re-targets the released commands (published again with the same ids where the site stays).
         session.cloudCommitAnswered(keys, true);
         Set<String> landed = new HashSet<String>();
@@ -867,8 +958,10 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         }
         // A site the answer did not mention: not committed.
         for (String site : body.keySet()) if (!landed.contains(site) && routes.route(site) == null) localUnfence(site, keys);
-        note("commit (" + reason + "): " + landed + " committed, " + parts.released.size() + " released, " + parts.interrupted.size() + " interrupted");
+        note("commit (" + reason + "): " + landed + " committed, " + parts.released.size() + " released, " + parts.interrupted.size() + " interrupted"
+                + (returning != null ? " (immediate: the person's part is over)" : ""));
         session.cloudChanged();
+        return !landed.isEmpty() && landed.containsAll(body.keySet()) ? AgentSession.ReturnOutcome.LANDED : AgentSession.ReturnOutcome.FAILED;
     }
 
     /** Worker: a site this device's tasks are away on (the cloud holds it): kept on disk until it is taken back. */
@@ -1027,6 +1120,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
     /** Relay came to the front (LaunchActivity.onResume). */
     void onForeground() {
         backgroundSince = -1;
+        reportSentAt = -1; // the page report again on every return to the front
         CloudSync s = sync;
         if (s != null) {
             s.setAppState("active");
@@ -1072,7 +1166,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
     void bringBack(final String site, String reason) {
         if (bringing.contains(site)) return;
         CloudWire.Route current = routes.route(site);
-        if (current != null && current.inCloud() && !current.tasks.isEmpty()) rememberAway(current);
+        if (current != null && current.showsRemote() && !current.tasks.isEmpty()) rememberAway(current);
         bringing.add(site);
         bringBacks++;
         byte[] body = CloudWire.bringBackRequest(deviceId, site, reason).toString().getBytes(StandardCharsets.UTF_8);
@@ -1080,6 +1174,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         if (r == null || r.status >= 300) {
             note("bring back " + site + " (" + reason + "): " + (r == null ? "no answer" : r.status + " " + r.text()));
             bringing.remove(site);
+            dropTakeOverAfter(site);
             return;
         }
         note("bring back " + site + " (" + reason + ") asked");
@@ -1102,6 +1197,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
                 } else if (SystemClock.elapsedRealtime() > until) {
                     note("bring back " + site + ": the route did not come back in " + (BRING_BACK_WAIT_MS / 1000) + " s");
                     bringing.remove(site);
+                    dropTakeOverAfter(site);
                 } else {
                     worker.schedule(this, 2_000, TimeUnit.MILLISECONDS);
                 }
@@ -1188,7 +1284,8 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
                     hosts.addAll(m.hosts);
                 }
             }
-            CloudSite.ImportFilter filter = new CloudSite.ImportFilter(Collections.singletonList(site), hosts);
+            CloudSite.ImportFilter filter = new CloudSite.ImportFilter(mailbox.filterSites(site), hosts);
+            noteApplied(site, mailbox);
             CloudWebPage.Applied applied;
             try {
                 applied = CloudWebPage.applyCookies(mailbox, mirror, filter);
@@ -1242,7 +1339,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
                 note("bring back " + key + ": the page is here already; kept" + (pending ? " (adopted)" : ""));
                 session.cloudRestoring(key, false);
                 if (t.handover != null && t.handover.id != null && !t.handover.id.isEmpty()) {
-                    session.cloudHandOver(key, t.handover.id, t.botName, t.channel, t.handover.message);
+                    session.cloudHandOver(key, t.handover.id, t.botName, t.channel, t.handover.message, t.handover.doneUrl);
                 }
                 continue;
             }
@@ -1284,7 +1381,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
                 // Only the route's site and the hosts the phone named for the page (its redirect hosts).
                 Set<String> hosts = new HashSet<String>();
                 if (mirror != null) hosts.addAll(mirror.hosts);
-                CloudSite.ImportFilter filter = new CloudSite.ImportFilter(Collections.singletonList(site), hosts);
+                CloudSite.ImportFilter filter = new CloudSite.ImportFilter(mailbox.filterSites(site), hosts);
                 CloudWebPage.Applied applied;
                 try {
                     applied = CloudWebPage.apply(mailbox, page, mirror, filter, w);
@@ -1294,6 +1391,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
                     Log.w(TAG, "[" + account + "] apply", e);
                 }
                 if (!applied.ok) allApplied = false;
+                noteApplied(site, mailbox);
                 note("bring back " + key + ": " + applied.summary() + (applied.ok ? "" : " (not all written)"));
                 if (applied.ok) {
                     mirrors.remove(key);
@@ -1313,7 +1411,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
             session.cloudRestoring(key, false); // its commands run now
             if (t.handover != null && t.handover.id != null && !t.handover.id.isEmpty()) {
                 // A hand-over still open in the cloud: its card on the restored page; Done / I can't / Stop end it.
-                boolean shown = session.cloudHandOver(key, t.handover.id, t.botName, t.channel, t.handover.message);
+                boolean shown = session.cloudHandOver(key, t.handover.id, t.botName, t.channel, t.handover.message, t.handover.doneUrl);
                 note("bring back " + key + ": the bot's hand-over from the cloud " + (shown ? "shown" : "not shown (no page)"));
             }
         }
@@ -1329,6 +1427,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         else if (mailbox != null) note("bring back " + site + ": the mailbox is kept (" + (missing ? "a page could not be made" : "not all written") + ")");
         if (!missing && !keepAway) forgetAway(site);
         session.cloudChanged();
+        takeOverAfterBringBack(site);
     }
 
     /** A remote task's Stop: {@code POST /v2/cloud/stop}. Worker. */
@@ -1348,7 +1447,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         if (!keptSites.contains(site)) keptSites.add(site);
         putSettings(null, null, keptSites, null);
         CloudWire.Route r = routes.route(site);
-        if (r != null && r.inCloud()) bringBack(site, "person");
+        if (r != null && (r.inCloud() || r.committedToCloud())) bringBack(site, "person"); // the plugin refuses to un-fence a cloud-first start
         else if (r != null && r.state == CloudWire.RouteState.COMMITTED) unfence(site);
     }
 
@@ -1377,7 +1476,8 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
                     Map<String, Object[]> views = views(facts);
                     for (AgentSession.CloudFacts f : facts) {
                         Object[] v = views.get(f.key);
-                        if (v == null || f.fenced || fencedViews.containsKey(f.key)) continue;
+                        // A page the person has (a hand-over, Take over) is never paused under them (cloud-first, review #17).
+                        if (v == null || f.fenced || f.personHasPage || fencedViews.containsKey(f.key)) continue;
                         fenceView(f.key, (WebView) v[0], "socket");
                         socketFenced.add(f.key);
                     }
@@ -1533,7 +1633,11 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
             @Override
             public void run() {
                 CloudWire.Route r = c.routes.route(site);
-                if (r != null && r.state == CloudWire.RouteState.COMMITTED && (r.device.isEmpty() || r.device.equals(c.deviceId))) c.unfence(site);
+                if (r != null && r.cloudFirst && r.state != CloudWire.RouteState.PHONE) {
+                    // Cloud-first: the agent's page comes here in Take over (it waits), and returns on «Вернуть»; a
+                    // committed start is never un-fenced (review #5, #7).
+                    for (CloudRoutes.RemoteTask t : c.routes.remoteTasks()) if (t.site.equals(site)) c.takeOverRemote(t.key);
+                } else if (r != null && r.state == CloudWire.RouteState.COMMITTED && (r.device.isEmpty() || r.device.equals(c.deviceId))) c.unfence(site);
                 else if (r != null) c.bringBack(site, "person");
             }
         });
@@ -1574,12 +1678,371 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         }
     }
 
+    // MARK: Cloud-first (docs/relay-cloud-first.md in the iOS repo, plugin 0.22.0)
+
+    /** Task key → its page's address as the last check read it (the return's site; any thread). */
+    private final Map<String, String> lastUrls = new java.util.concurrent.ConcurrentHashMap<String, String>();
+    /** Task keys whose return runs now (one at a time per page). */
+    private final Set<String> returning = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+    /** Seeds sent, per "site e&lt;epoch&gt;" (one per start; worker). */
+    private final LinkedHashMap<String, Boolean> seeded = new LinkedHashMap<String, Boolean>();
+    /** «Взять управление» on a cloud task: task key → {site, when it was asked (elapsed ms)}; taken over once its page is back. */
+    private final Map<String, Object[]> takeOverAfter = new java.util.concurrent.ConcurrentHashMap<String, Object[]>();
+
+    /** The person's cloud browser runs cloud-first here. */
+    boolean isCloudFirst() {
+        CloudWire.SettingsCache c = cache;
+        return c != null && c.isCloudFirst();
+    }
+
+    @Override
+    public boolean cloudFirst() {
+        return isCloudFirst();
+    }
+
+    /** AgentSession.CloudReturn (the session thread, quick): no plugin call, no main-thread call. */
+    @Override
+    public boolean shouldReturn(String key, String url) {
+        if (!isCloudFirst() || key == null || returning.contains(key)) return false;
+        String now = lastUrls.get(key);
+        String u = now != null ? now : url;
+        if (u == null || u.startsWith("relayapp:")) return false;
+        String site = CloudSite.siteOfUrl(u);
+        if (site == null) return false;
+        if (cache.settings.keptOnPhone.contains(site)) return false;
+        return refusals.refusedAt(site, System.currentTimeMillis()) < 0;
+    }
+
+    /**
+     * AgentSession.CloudReturn: the person's part is over (or the agent's take_back, or the first result after consent):
+     * the page's site is committed to the cloud now, every live task page of the site with it (one holder per site),
+     * the fence, the final delta (synced, up to 3 s), {@code POST /v2/cloud/commit} with {@code immediate}. The page
+     * stays fenced until the cloud has it, then closes (afterRoute). On the worker; {@code done} once.
+     */
+    @Override
+    public void returnToCloud(final String key, final String note, final boolean byAgent, final org.relaychat.agent.browserkit.AgentLanguage lang,
+                              final AgentSession.ReturnOutcome done) {
+        if (!returning.add(key)) {
+            done.done(AgentSession.ReturnOutcome.NOT_RETURNED);
+            return;
+        }
+        final Runnable job = new Runnable() {
+            @Override
+            public void run() {
+                int outcome = AgentSession.ReturnOutcome.NOT_RETURNED;
+                try {
+                    outcome = returnNow(key, note);
+                } catch (Throwable t) {
+                    Log.w(TAG, "[" + account + "] return", t);
+                    outcome = AgentSession.ReturnOutcome.FAILED;
+                } finally {
+                    returning.remove(key);
+                }
+                if (outcome == AgentSession.ReturnOutcome.LANDED) {
+                    String bot = botNameOf(key);
+                    org.relaychat.agent.browserkit.AgentStrings words = new org.relaychat.agent.browserkit.AgentStrings(lang);
+                    toast(byAgent ? words.takenToCloud(bot) : words.continuesInCloud(bot));
+                }
+                done.done(outcome);
+            }
+        };
+        try {
+            if (stopped) throw new java.util.concurrent.RejectedExecutionException();
+            worker.execute(job);
+        } catch (RuntimeException e) {
+            returning.remove(key);
+            done.done(AgentSession.ReturnOutcome.FAILED);
+        }
+    }
+
+    /** Worker: the return's commit. */
+    private int returnNow(String key, String note) {
+        if (!isCloudFirst()) return AgentSession.ReturnOutcome.NOT_RETURNED;
+        List<AgentSession.CloudFacts> facts = session.cloudFacts();
+        Map<String, Object[]> views = views(facts);
+        AgentSession.CloudFacts mine = null;
+        for (AgentSession.CloudFacts f : facts) {
+            Object[] v = views.get(f.key);
+            if (v != null && v[1] != null) f.url = (String) v[1];
+            if (f.key.equals(key)) mine = f;
+        }
+        String site = mine != null ? siteOf(mine) : null;
+        if (mine == null || !mine.livePage || mine.appPage || site == null || views.get(key) == null) {
+            note("return " + key + ": no page with a website here; nothing to return");
+            return AgentSession.ReturnOutcome.NOT_RETURNED;
+        }
+        if (cache.settings.keptOnPhone.contains(site) || refusals.refusedAt(site, System.currentTimeMillis()) >= 0) {
+            note("return " + key + ": " + site + " stays on the phone (kept or refused)");
+            return AgentSession.ReturnOutcome.NOT_RETURNED;
+        }
+        // Every live task page of the site goes together (one holder per site), if it may.
+        List<AgentSession.CloudFacts> list = new ArrayList<AgentSession.CloudFacts>();
+        for (AgentSession.CloudFacts f : facts) {
+            if (!f.livePage || f.appPage || f.fenced || !site.equals(siteOf(f)) || views.get(f.key) == null) continue;
+            if (!f.key.equals(key) && f.personHasPage) continue;
+            list.add(f);
+        }
+        CloudSync s = ensureSync();
+        // The pages stay followed (warm sync) until they close: the shadow has what the person did.
+        for (AgentSession.CloudFacts f : list) s.register(f.key, site, (WebView) views.get(f.key)[0]);
+        s.start();
+        Map<String, List<AgentSession.CloudFacts>> sites = new LinkedHashMap<String, List<AgentSession.CloudFacts>>();
+        sites.put(site, list);
+        Map<String, String> notes = new HashMap<String, String>();
+        if (note != null) notes.put(key, note);
+        note("return " + key + " (" + site + ", " + list.size() + " page(s)) to the cloud");
+        int outcome = commit(sites, "return", views, notes);
+        if (outcome != AgentSession.ReturnOutcome.LANDED) {
+            for (AgentSession.CloudFacts f : list) if (!f.key.equals(key)) kept.put(f.key, "the cloud did not take the page back");
+        }
+        return outcome;
+    }
+
+    private String botNameOf(String key) {
+        for (AgentSession.CloudFacts f : session.cloudFacts()) {
+            if (f.key.equals(key) && f.botName != null && !f.botName.isEmpty()) return f.botName;
+        }
+        return org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.RelayAgentDefaultName);
+    }
+
+    /** A Telegram toast (the agent-control toasts' bulletin) while Relay is in front. Any thread. */
+    static void toast(final String text) {
+        RelayMain.post(new Runnable() {
+            @Override
+            public void run() {
+                if (ApplicationLoader.mainInterfacePaused) return;
+                try {
+                    org.telegram.ui.Components.Bulletin b = org.telegram.ui.Components.BulletinFactory.global()
+                            .createSimpleBulletin(org.telegram.messenger.R.raw.forward, text);
+                    if (b.getLayout() != null) b.getLayout().setTag("relay-agent-cloud-toast");
+                    b.show();
+                } catch (Throwable t) {
+                    Log.w(TAG, "toast", t);
+                }
+            }
+        });
+    }
+
+    // MARK: Cloud-first: the seed and the applied generation
+
+    /**
+     * Worker: a start the plugin committed while this device is here ({@code seed}): the site's cookies from the agent
+     * pages' store (WebView's CookieManager, as the hand-off reads them) go to the service, once per (site, epoch), with
+     * the jar generation this device last applied for the site (the service's jar rule).
+     */
+    private void seed(CloudWire.Route route) {
+        String mark = route.site + " e" + route.epoch;
+        if (!isCloudFirst() || seeded.containsKey(mark)) return;
+        seeded.put(mark, Boolean.TRUE);
+        while (seeded.size() > 64) seeded.remove(seeded.keySet().iterator().next());
+        long started = SystemClock.elapsedRealtime();
+        Set<String> hosts = new java.util.LinkedHashSet<String>();
+        hosts.add(route.site);
+        hosts.add("www." + route.site);
+        for (CloudWire.RouteTask t : route.tasks) {
+            String h = t.url != null ? CloudSite.httpHost(t.url) : null;
+            if (h != null) hosts.add(h);
+        }
+        for (CloudSyncState.Mirror m : mirrors.values()) {
+            if (m != null && m.hosts != null) for (String h : m.hosts) if (route.site.equals(CloudSite.siteOfHost(h))) hosts.add(h);
+        }
+        CloudSite.ImportFilter filter = new CloudSite.ImportFilter(Collections.singletonList(route.site), null);
+        List<JsonObject> cookies = new ArrayList<JsonObject>();
+        try {
+            for (JsonObject c : org.relaychat.agent.android.cloud.CloudCookieJar.export(hosts, "https://" + route.site + "/", System.currentTimeMillis()).values()) {
+                if (filter.allowsCookieDomain(CloudJson.str(c, "domain", ""))) cookies.add(c);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "[" + account + "] seed cookies", t);
+        }
+        long applied = appliedGen(route.site);
+        CloudSync s = ensureSync();
+        byte[] body = CloudWire.seedRequest(route.epoch, cookies, applied).toString().getBytes(StandardCharsets.UTF_8);
+        PluginTransport.Response r = s != null ? s.service("POST", CloudWire.seedPath(route.site), body, 5_000) : null;
+        note("seed " + route.site + " e" + route.epoch + ": " + cookies.size() + " cookie(s), applied gen " + applied + ", "
+                + (r == null ? "no answer" : r.status < 300 ? "taken" : "not taken (" + r.status + ")") + " in " + (SystemClock.elapsedRealtime() - started) + " ms");
+    }
+
+    /** The jar generation of the last mailbox this device applied for the site (0: none). */
+    long appliedGen(String site) {
+        return CloudJson.num(CloudJson.parseObject(kv.get(KV_APPLIED_GEN)), site, 0);
+    }
+
+    /** A mailbox was applied here (a restore, or without a page): its generation is this device's now (per account). */
+    private void noteApplied(String site, CloudWire.Mailbox mailbox) {
+        if (mailbox == null || mailbox.gen <= 0 || site == null) return;
+        JsonObject all = CloudJson.parseObject(kv.get(KV_APPLIED_GEN));
+        if (CloudJson.num(all, site, 0) >= mailbox.gen) return;
+        all.addProperty(site, mailbox.gen);
+        while (all.size() > 256) {
+            String oldest = null;
+            long min = Long.MAX_VALUE;
+            for (Map.Entry<String, com.google.gson.JsonElement> e : all.entrySet()) {
+                long v = e.getValue().isJsonPrimitive() ? e.getValue().getAsLong() : 0;
+                if (v < min) {
+                    min = v;
+                    oldest = e.getKey();
+                }
+            }
+            if (oldest == null) break;
+            all.remove(oldest);
+        }
+        kv.put(KV_APPLIED_GEN, all.toString());
+    }
+
+    // MARK: Cloud-first: adopt before restoring (multi-device, review #9)
+
+    /**
+     * Worker: {@code POST /v2/cloud/adopted} before the pages of a give-back that names no device open: true when this
+     * device may restore (adopted, or the plugin could not be reached); false when another device has it (409).
+     */
+    private boolean adoptFirst(CloudWire.Route route) {
+        byte[] body = CloudWire.adoptedRequest(deviceId, route.site, route.epoch).toString().getBytes(StandardCharsets.UTF_8);
+        PluginTransport.Response r = transport.request("POST", CloudWire.ADOPTED, body, 10_000);
+        if (r != null && r.status == 409) {
+            note("take back " + route.site + ": another device has it (409); not restored here");
+            return false;
+        }
+        if (r != null && r.status < 300) {
+            note("adopted " + route.site + " e" + route.epoch + " before restoring");
+            CloudWire.Route adopted = CloudWire.decodeRouteEnvelope(r.json());
+            if (adopted != null) routes.apply(adopted);
+        }
+        return true;
+    }
+
+    // MARK: Cloud-first: «Взять управление» on a cloud task
+
+    /**
+     * Any thread: Bring back (the service finishes the step and writes the state), then the restored page in Take over,
+     * on screen; «Вернуть» returns it (AgentSession's give-back).
+     */
+    void takeOverRemote(final String key) {
+        final CloudRoutes.RemoteTask t = routes.remoteTask(key);
+        if (t == null) return;
+        takeOverAfter.put(key, new Object[]{t.site, SystemClock.elapsedRealtime()});
+        run("take over", new Runnable() {
+            @Override
+            public void run() {
+                if (bringing.contains(t.site)) return; // the take over follows that Bring back
+                bringBack(t.site, "person");
+            }
+        });
+    }
+
+    /** Worker: the site's pages are back (finishBringBack): the ones the person asked for go into Take over. */
+    private void takeOverAfterBringBack(String site) {
+        for (final String key : new ArrayList<String>(takeOverAfter.keySet())) {
+            Object[] want = takeOverAfter.get(key);
+            if (want == null || SystemClock.elapsedRealtime() - (Long) want[1] > 120_000) {
+                takeOverAfter.remove(key);
+                continue;
+            }
+            if (!site.equals(want[0])) continue;
+            takeOverAfter.remove(key);
+            if (!session.cloudHasLivePage(key)) {
+                note("take over " + key + ": no page came back");
+                continue;
+            }
+            Thread th = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    boolean ok = false;
+                    for (int i = 0; i < 6 && !ok && !stopped; i++) {
+                        ok = session.cloudTakeOver(key);
+                        if (!ok) sleep(500);
+                    }
+                    note("take over " + key + ": " + (ok ? "the person has the page" : "no page came back"));
+                }
+            }, "relay-cloud-take-over");
+            th.setDaemon(true);
+            th.start();
+        }
+    }
+
+    private void dropTakeOverAfter(String site) {
+        for (String key : new ArrayList<String>(takeOverAfter.keySet())) {
+            Object[] want = takeOverAfter.get(key);
+            if (want != null && site.equals(want[0])) takeOverAfter.remove(key);
+        }
+    }
+
+    // MARK: Cloud-first: done_url
+
+    /**
+     * BWVC's committed main-frame navigation of an agent page ({@code doUpdateVisitedHistory}, the main thread): while
+     * the task's hand-over carries a {@code done_url} the address matches, the finished load ends the hand-over for the
+     * person ({@code auto: done_url}) and the page returns to the cloud.
+     */
+    static void navigated(final WebView view, final String url) {
+        RelayAgentStage.Entry e = RelayAgentStage.entryOf(view);
+        final RelayCloudHandoff c = e != null ? of(e.account) : null;
+        if (c == null || url == null || !c.isCloudFirst()) return;
+        c.run("done_url", new Runnable() {
+            @Override
+            public void run() {
+                List<AgentSession.CloudFacts> facts = c.session.cloudFacts();
+                String key = null;
+                for (AgentSession.CloudFacts f : facts) {
+                    if (f.doneUrl == null || !org.relaychat.agent.cloud.CloudDoneUrl.matches(f.doneUrl, url)) continue;
+                    if (webViewOfOnMain(f.page) == view) key = f.key;
+                }
+                if (key == null) return;
+                final String k = key;
+                // The load finishes first (at most 10 s), off the worker.
+                Thread waiter = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        long until = SystemClock.elapsedRealtime() + 10_000;
+                        String now = url;
+                        while (SystemClock.elapsedRealtime() < until) {
+                            Object[] st = RelayMain.call(new Callable<Object[]>() {
+                                @Override
+                                public Object[] call() {
+                                    return new Object[]{view.getProgress(), view.getUrl()};
+                                }
+                            }, null);
+                            if (st == null) return;
+                            now = (String) st[1];
+                            if ((Integer) st[0] >= 100) break;
+                            sleep(250);
+                        }
+                        c.note("done_url reached on " + k + "?: " + (now != null ? CloudSite.httpHost(now) : "no address"));
+                        c.session.cloudDoneUrlReached(k, now);
+                    }
+                }, "relay-cloud-done-url");
+                waiter.setDaemon(true);
+                waiter.start();
+            }
+        });
+    }
+
+    private static WebView webViewOfOnMain(final AgentHost.BrowserPage page) {
+        return RelayMain.call(new Callable<WebView>() {
+            @Override
+            public WebView call() {
+                return webViewOf(page);
+            }
+        }, null);
+    }
+
     // MARK: Debug (RelayAgentDebug)
 
     JsonObject debugState() {
         final JsonObject o = new JsonObject();
         o.addProperty("on", isOn());
+        o.addProperty("cloudFirst", isCloudFirst());
         o.add("settings", CloudJson.parseObject(cache.encode()));
+        CloudWire.PageReport rep = reportSent;
+        if (rep != null) {
+            JsonObject r = new JsonObject();
+            JsonObject full = CloudWire.allowedBotsRequest("", new ArrayList<String>(), null, rep);
+            r.add("pages", full.get("pages"));
+            r.add("visible_sites", full.get("visible_sites"));
+            o.add("reportSent", r);
+        }
+        o.add("returning", CloudJson.array(new ArrayList<String>(returning)));
+        o.add("appliedGen", CloudJson.parseObject(kv.get(KV_APPLIED_GEN)));
         o.addProperty("status", statusLine());
         o.addProperty("deviceId", deviceId);
         o.addProperty("foreground", backgroundSince < 0);

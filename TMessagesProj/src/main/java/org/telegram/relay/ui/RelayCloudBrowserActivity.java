@@ -104,7 +104,8 @@ public class RelayCloudBrowserActivity extends UniversalFragment {
     protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         RelayCloudSettings.State s = state != null ? state : RelayCloudSettings.state(currentAccount);
         items.add(UItem.asCheck(ID_SWITCH, getString(R.string.RelayCloudBrowser)).setChecked(s.enabled).setEnabled(s.usable && !busy));
-        items.add(UItem.asShadow((s.note != null ? s.note + ". " : "") + getString(R.string.RelayCloudBrowserInfo)));
+        // Cloud-first (docs/relay-cloud-first.md): agents open pages in the cloud; the page comes here only when needed.
+        items.add(UItem.asShadow((s.note != null ? s.note + ". " : "") + getString(s.cloudFirst ? R.string.RelayCloudBrowserInfoCloudFirst : R.string.RelayCloudBrowserInfo)));
         items.add(UItem.asHeader(getString(R.string.RelayCloudEngine)));
         // Plain radio rows (asRadio with a value draws the value over the title), the explanation below the group as
         // on iOS.
