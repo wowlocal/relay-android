@@ -1,5 +1,9 @@
 package org.relaychat.agent.phone;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+
 import org.relaychat.agent.observe.PageSnapshot;
 import org.relaychat.agent.session.Clock;
 import org.relaychat.agent.wire.AgentCommand;
@@ -7,6 +11,7 @@ import org.relaychat.agent.wire.AgentResult;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -23,8 +28,14 @@ public final class PhoneExecutor {
     public static final Set<String> ACTIONS = new TreeSet<String>(Arrays.asList(
             "phone_apps", "phone_open", "phone_snapshot", "phone_click", "phone_hold", "phone_tap_at", "phone_type",
             "phone_scroll", "phone_back", "phone_home", "phone_recents", "phone_wait", "phone_screenshot",
-            "phone_status", "phone_close"));
+            "phone_status", "phone_close", "phone_do"));
     static final Set<String> DIRECTIONS = new TreeSet<String>(Arrays.asList("down", "up", "left", "right"));
+    /** phone_do: the most steps one command runs, so a batch stays inside the bot's command timeout. */
+    public static final int MAX_STEPS = 40;
+    /** phone_do: the single actions a step may name (no nesting, no consent/status/close). */
+    static final Set<String> STEP_ACTIONS = new TreeSet<String>(Arrays.asList(
+            "open", "click", "hold", "type", "scroll", "back", "home", "recents", "wait", "snapshot", "screenshot",
+            "tap_at"));
     /**
      * Common names people (and so the bot, in their words) use for the system apps, Russian and English, to what the
      * launcher's label or the package carries: a phone in English has "Clock", one in Russian "Часы", the same package.
@@ -96,6 +107,15 @@ public final class PhoneExecutor {
         if (!device.ready()) {
             return AgentResult.failure(notReadyCode(), notReadyDetail());
         }
+        if (action.equals("phone_do")) {
+            return runSteps(command);
+        }
+        return runSimple(command);
+    }
+
+    /** One phone action (not phone_do): the switch, then the tail that remembers the screen it left. */
+    private AgentResult runSimple(AgentCommand command) {
+        String action = command.action;
         boolean keepShot = false;
         boolean compareDigest = false;
         String before = lastDigest;
@@ -309,6 +329,208 @@ public final class PhoneExecutor {
         return result;
     }
 
+    /**
+     * phone_do (docs/relay/AGENT-PHONE.md): runs several steps in one command on the device — one round trip for the
+     * bot instead of one per tap. Each step is {@code {"action": "open"|"click"|"hold"|"type"|"scroll"|"back"|
+     * "home"|"recents"|"wait"|"snapshot"}, ...} and may name its element by {@code "label"} (with an optional
+     * {@code "kind"}) from the screen right before the step instead of a {@code [index]} of the last observation.
+     * Each step runs as the single action would, screen and all. A step that fails stops the batch: the result is that
+     * step's error with {@code steps_done}, {@code failed_step} (1-based) and the screen it stopped on, so the bot
+     * retries from there (a needs_approval step again with confirm: true).
+     */
+    private AgentResult runSteps(AgentCommand command) {
+        JsonElement raw = command.args.get("steps");
+        if (raw == null || !raw.isJsonArray()) {
+            return AgentResult.failure("bad_args", "phone_do needs steps: an array like [{\"action\":\"open\",\"app\":\"Clock\"},{\"action\":\"click\",\"label\":\"Add alarm\"}]");
+        }
+        JsonArray steps = raw.getAsJsonArray();
+        if (steps.size() == 0) {
+            return AgentResult.failure("bad_args", "phone_do steps is empty: give at least one step");
+        }
+        if (steps.size() > MAX_STEPS) {
+            return AgentResult.failure("bad_args", "phone_do takes at most " + MAX_STEPS + " steps (got " + steps.size() + "): split the work into batches");
+        }
+        boolean confirm = Boolean.TRUE.equals(command.bool("confirm"));
+        List<String> did = new ArrayList<String>();
+        AgentResult last = null;
+        for (int i = 0; i < steps.size(); i++) {
+            int n = i + 1;
+            JsonElement el = steps.get(i);
+            if (el == null || !el.isJsonObject()) {
+                return failedStep(AgentResult.failure("bad_step", "step " + n + " is not an object"));
+            }
+            JsonObject step = el.getAsJsonObject();
+            String rawAction = stepString(step, "action");
+            String a = rawAction != null ? rawAction.trim().toLowerCase(Locale.ROOT) : "";
+            if (a.startsWith("phone_")) a = a.substring("phone_".length());
+            String label = stepString(step, "label");
+            String kind = stepString(step, "kind");
+            if (a.isEmpty()) {
+                return failedStep(AgentResult.failure("bad_step", "step " + n + " needs action: one of " + join(STEP_ACTIONS, ", ")));
+            }
+            if (!STEP_ACTIONS.contains(a)) {
+                return failedStep(AgentResult.failure("bad_step", "step " + n + ": action " + PageSnapshot.prefix(a, 30) + " is not one of " + join(STEP_ACTIONS, ", ")));
+            }
+            JsonObject args = new JsonObject();
+            for (Map.Entry<String, JsonElement> en : step.entrySet()) {
+                String k = en.getKey();
+                if (k.equals("action") || k.equals("label") || k.equals("kind")) continue;
+                args.add(k, en.getValue());
+            }
+            if ((a.equals("click") || a.equals("hold") || a.equals("type") || a.equals("scroll")) && label != null && !label.trim().isEmpty()) {
+                args.remove("index");
+                Resolution res = resolveLabel(label.trim(), kind != null ? kind.trim().toLowerCase(Locale.ROOT) : "");
+                if (res.error != null) {
+                    return failedStep(AgentResult.failure(res.error, "step " + n + " (" + a + " " + quote(PageSnapshot.prefix(label.trim(), 40)) + "): " + res.detail));
+                }
+                args.addProperty("index", res.index);
+            }
+            if (confirm) args.addProperty("confirm", true);
+            AgentCommand stepCommand = new AgentCommand(command.id + "#" + n, "phone_" + a, args, command.botUserId, command.botUsername,
+                    command.botDisplayName, command.channelId, command.deadlineMs(), command.contractVersion, command.evalAllowedSites,
+                    command.features, command.task, command.taskTitle);
+            AgentResult r = runSimple(stepCommand);
+            if (!r.ok) {
+                AgentResult out = new AgentResult(false, "stopped at step " + n + " (" + a
+                        + (label != null && !label.trim().isEmpty() ? " " + quote(PageSnapshot.prefix(label.trim(), 40)) : "") + "): " + r.outcome, r.error);
+                copyExtras(r, out);
+                out.extra.addProperty("steps_done", did.size());
+                out.extra.addProperty("failed_step", n);
+                attachDid(out, did);
+                if (r.observation != null) {
+                    out.observation = r.observation;
+                    out.title = r.title;
+                } else {
+                    observe(out);
+                }
+                if (r.imageJpeg != null) {
+                    out.imageJpeg = r.imageJpeg;
+                    out.imageMime = r.imageMime;
+                }
+                return out;
+            }
+            did.add(r.outcome != null ? r.outcome : a);
+            last = r;
+        }
+        AgentResult out = AgentResult.ok("did " + steps.size() + (steps.size() == 1 ? " step: " : " steps: ") + PhoneScreen.join(did, "; "));
+        if (last != null) {
+            out.observation = last.observation;
+            out.title = last.title;
+            copyExtras(last, out);
+            if (last.imageJpeg != null) {
+                out.imageJpeg = last.imageJpeg;
+                out.imageMime = last.imageMime;
+            }
+        }
+        out.extra.addProperty("steps_done", did.size());
+        attachDid(out, did);
+        return out;
+    }
+
+    private AgentResult failedStep(AgentResult r) {
+        r.extra.addProperty("steps_done", 0);
+        observe(r);
+        return r;
+    }
+
+    private static void attachDid(AgentResult out, List<String> did) {
+        JsonArray arr = new JsonArray();
+        for (String d : did) arr.add(d);
+        out.extra.add("did", arr);
+    }
+
+    private static void copyExtras(AgentResult from, AgentResult to) {
+        for (Map.Entry<String, JsonElement> e : from.extra.entrySet()) {
+            if (!to.extra.has(e.getKey()) && !e.getKey().equals("did") && !e.getKey().equals("steps_done") && !e.getKey().equals("failed_step")) {
+                to.extra.add(e.getKey(), e.getValue());
+            }
+        }
+    }
+
+    private static String stepString(JsonObject step, String key) {
+        JsonElement e = step.get(key);
+        if (e != null && e.isJsonPrimitive() && e.getAsJsonPrimitive().isString()) return e.getAsString();
+        return null;
+    }
+
+    private static final class Resolution {
+        int index = -1;
+        String error;
+        String detail;
+    }
+
+    /**
+     * The element a phone_do step's label names on the screen right before it: exact label or hint first, then a part
+     * of one; an optional kind (button, item, field, switch, icon, tab, checkbox, radio) narrows the search. Two or
+     * more matches are ambiguous (the bot passes kind or the [index]) rather than a guess.
+     */
+    private Resolution resolveLabel(String label, String kind) {
+        String want = normLabel(label);
+        Resolution res = new Resolution();
+        List<PhoneScreen.Element> all = new ArrayList<PhoneScreen.Element>(shown.values());
+        Collections.sort(all, new java.util.Comparator<PhoneScreen.Element>() {
+            @Override
+            public int compare(PhoneScreen.Element x, PhoneScreen.Element y) {
+                return Integer.compare(x.index, y.index);
+            }
+        });
+        List<PhoneScreen.Element> pool = new ArrayList<PhoneScreen.Element>();
+        for (PhoneScreen.Element e : all) {
+            if (kind.isEmpty() || e.kind.equals(kind)) pool.add(e);
+        }
+        if (pool.isEmpty()) {
+            res.error = "unknown_label";
+            res.detail = (kind.isEmpty() ? "the screen has no elements" : "the screen has no " + kind + " elements")
+                    + (all.isEmpty() ? " (call phone_snapshot or phone_open first)" : "; it shows: " + labelSummary(all));
+            return res;
+        }
+        List<PhoneScreen.Element> exact = new ArrayList<PhoneScreen.Element>();
+        List<PhoneScreen.Element> loose = new ArrayList<PhoneScreen.Element>();
+        for (PhoneScreen.Element e : pool) {
+            String l = normLabel(e.label);
+            String h = normLabel(e.hint);
+            if (l.equals(want) || (!h.isEmpty() && h.equals(want))) exact.add(e);
+            else if ((!l.isEmpty() && l.contains(want)) || (!h.isEmpty() && h.contains(want))) loose.add(e);
+        }
+        List<PhoneScreen.Element> matches = exact.isEmpty() ? loose : exact;
+        if (matches.isEmpty()) {
+            res.error = "unknown_label";
+            res.detail = "no " + (kind.isEmpty() ? "element" : kind) + " matches " + quote(label) + "; the screen shows: " + labelSummary(pool);
+            return res;
+        }
+        if (matches.size() > 1) {
+            List<PhoneScreen.Element> enabled = new ArrayList<PhoneScreen.Element>();
+            for (PhoneScreen.Element e : matches) if (e.enabled) enabled.add(e);
+            if (!enabled.isEmpty()) matches = enabled;
+        }
+        if (matches.size() > 1) {
+            res.error = "ambiguous_label";
+            res.detail = quote(label) + " matches " + matches.size() + " elements: " + labelSummary(matches)
+                    + "; pass \"kind\" or use the one you mean: inline as {\"action\":\"click\",\"index\":N}";
+            return res;
+        }
+        res.index = matches.get(0).index;
+        return res;
+    }
+
+    private static String labelSummary(List<PhoneScreen.Element> elements) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < elements.size() && i < 16; i++) {
+            PhoneScreen.Element e = elements.get(i);
+            String l = e.label.isEmpty() ? e.hint : e.label;
+            if (l == null || l.isEmpty()) l = e.kind;
+            if (b.length() > 0) b.append(", ");
+            b.append('[').append(e.index).append("]<" + e.kind + ">").append(PageSnapshot.prefix(l, 32));
+        }
+        if (elements.size() > 16) b.append(", …");
+        return b.toString();
+    }
+
+    private static String normLabel(String s) {
+        if (s == null) return "";
+        return s.replace('\u00A0', ' ').replace('\u0451', '\u0435').replace('\u0401', '\u0415').replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+    }
+
     private AgentResult listApps(AgentCommand command) {
         String query = command.string("query");
         String q = query != null ? query.trim().toLowerCase(Locale.ROOT) : "";
@@ -454,12 +676,27 @@ public final class PhoneExecutor {
         long start = clock.elapsedMs();
         // A beat first: a soft keyboard takes a few hundred milliseconds to appear after a field is tapped, and until
         // it does the screen's layout does not move yet; an observation taken before it shows the old bounds and the
-        // next tap lands where the dialog used to be. Its events restart the quiet window below anyway.
-        sleep(Math.min(500, quiet));
+        // next tap lands where the dialog used to be. The beat ends as soon as the screen reacts (a tap on a digit
+        // changes the display in a few tens of milliseconds): then the quiet window runs from the last change, so a
+        // fast screen settles in about quiet ms instead of the whole beat plus quiet. Its events restart the quiet
+        // window below anyway.
+        long last = device.lastChangeMs();
+        boolean reacted = false;
+        long beat = Math.min(500, quiet);
+        while (clock.elapsedMs() - start < beat) {
+            if (device.lastChangeMs() != last) {
+                reacted = true;
+                break;
+            }
+            sleep(Math.min(50, Math.max(1, beat - (clock.elapsedMs() - start))));
+        }
+        if (!reacted && clock.elapsedMs() - device.lastChangeMs() >= quiet) {
+            return;
+        }
         while (clock.elapsedMs() - start < max) {
             long since = clock.elapsedMs() - device.lastChangeMs();
             if (since >= quiet) return;
-            sleep(Math.min(quiet - since, 100));
+            sleep(Math.min(quiet - since, 50));
         }
     }
 

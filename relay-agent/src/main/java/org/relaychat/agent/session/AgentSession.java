@@ -139,7 +139,8 @@ public final class AgentSession implements PluginEvents.Listener {
      */
     public static final Set<String> PHONE = new HashSet<String>(Arrays.asList("phone_apps", "phone_open", "phone_snapshot",
             "phone_click", "phone_hold", "phone_tap_at", "phone_type", "phone_scroll", "phone_back", "phone_home",
-            "phone_recents", "phone_wait", "phone_screenshot", "phone_hand_over", "phone_status", "phone_close"));
+            "phone_recents", "phone_wait", "phone_screenshot", "phone_hand_over", "phone_status", "phone_close",
+            "phone_do"));
     /** The device feature in the ack (the plugin refuses phone_* to a device that does not list it). */
     public static final String FEATURE_PHONE = "phone";
     /** Offscreen snapshots (docs/relay-widget-snapshot.md): claimed at once, no task page, no queue, nothing shown. */

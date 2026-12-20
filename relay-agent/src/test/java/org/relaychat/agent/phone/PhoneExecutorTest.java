@@ -320,4 +320,163 @@ public class PhoneExecutorTest {
         assertEquals("unknown_element", after.error);
         assertFalse(close.toJson().toString().isEmpty());
     }
+
+    @Test
+    public void phoneDoRunsSeveralLabelStepsInOneCommand() {
+        FakePhoneDevice d = device();
+        final String[] expr = {""};
+        d.screen(CALC, text("0", 0, 400, 1080, 600),
+                node("2", "button", "2", 0, 800, 200, 1000, true, false),
+                node("7", "button", "7", 200, 800, 400, 1000, true, false),
+                node("×", "button", "×", 400, 800, 600, 1000, true, false),
+                node("4", "button", "4", 0, 1000, 200, 1200, true, false),
+                node("3", "button", "3", 200, 1000, 400, 1200, true, false),
+                node("=", "button", "=", 400, 1000, 600, 1200, true, false),
+                node("C", "button", "C", 600, 1000, 800, 1200, true, false));
+        d.tapHandler = new FakePhoneDevice.TapHandler() {
+            @Override
+            public boolean onTap(FakePhoneDevice dev, float x, float y) {
+                int col = (int) (x / 200), row = (int) ((y - 800) / 200);
+                String[] grid = {"2", "7", "×", "", "4", "3", "=", "C"};
+                int k = row * 4 + col;
+                if (k < 0 || k >= grid.length || grid[k].isEmpty()) return false;
+                String ch = grid[k];
+                String display;
+                if (ch.equals("C")) {
+                    expr[0] = "";
+                    display = "0";
+                } else if (ch.equals("=")) {
+                    display = expr[0].equals("27×43") ? "1161" : "?";
+                } else {
+                    expr[0] = expr[0] + ch;
+                    display = expr[0];
+                }
+                dev.screen(CALC, text(display, 0, 400, 1080, 600),
+                        node("2", "button", "2", 0, 800, 200, 1000, true, false),
+                        node("7", "button", "7", 200, 800, 400, 1000, true, false),
+                        node("×", "button", "×", 400, 800, 600, 1000, true, false),
+                        node("4", "button", "4", 0, 1000, 200, 1200, true, false),
+                        node("3", "button", "3", 200, 1000, 400, 1200, true, false),
+                        node("=", "button", "=", 400, 1000, 600, 1200, true, false),
+                        node("C", "button", "C", 600, 1000, 800, 1200, true, false));
+                return true;
+            }
+        };
+        PhoneExecutor ex = new PhoneExecutor(clock, d);
+        String steps = "[{\"action\":\"open\",\"app\":\"Калькулятор\"},"
+                + "{\"action\":\"click\",\"label\":\"2\"},{\"action\":\"click\",\"label\":\"7\"},{\"action\":\"click\",\"label\":\"×\"},"
+                + "{\"action\":\"phone_click\",\"label\":\"4\"},{\"action\":\"click\",\"label\":\"3\"},{\"action\":\"click\",\"label\":\"=\"}]";
+        AgentResult r = ex.execute(cmd("phone_do", "{\"steps\":" + steps + "}"));
+        assertTrue(r.outcome, r.ok);
+        assertEquals(CALC, d.foreground);
+        assertEquals(6, d.taps.size());
+        assertTrue(r.observation, r.observation.contains("1161"));
+        assertTrue(r.outcome, r.outcome.contains("did 7 steps: opened Calculator"));
+        assertTrue(r.outcome, r.outcome.contains("tapped “=” button [5]"));
+        assertEquals(7, r.extra.get("steps_done").getAsInt());
+        assertEquals(7, r.extra.getAsJsonArray("did").size());
+        assertEquals(CALC, r.extra.get("app").getAsString());
+        assertFalse(r.extra.has("failed_step"));
+        // After the batch the screen's indexes are the last screen's, like after any command.
+        AgentResult snap = ex.execute(cmd("phone_snapshot", "{}"));
+        assertTrue(snap.observation, snap.observation.contains("[0]<button>2</button>"));
+    }
+
+    @Test
+    public void phoneDoStopsAtRiskyStepAndResumesWithConfirm() {
+        FakePhoneDevice d = device();
+        d.foreground = SETTINGS;
+        d.tapHandler = new FakePhoneDevice.TapHandler() {
+            @Override
+            public boolean onTap(FakePhoneDevice dev, float x, float y) {
+                if (y > 1500) {
+                    dev.screen(SETTINGS, text("Paid", 0, 300, 400, 360));
+                }
+                return true;
+            }
+        };
+        PhoneExecutor ex = new PhoneExecutor(clock, d);
+        ex.execute(cmd("phone_snapshot", "{}"));
+        String all = "[{\"action\":\"click\",\"label\":\"Wi‑Fi\"},{\"action\":\"click\",\"label\":\"Pay now\"},{\"action\":\"back\"}]";
+        AgentResult r = ex.execute(cmd("phone_do", "{\"steps\":" + all + "}"));
+        assertFalse(r.ok);
+        assertEquals("needs_approval", r.error);
+        assertEquals(1, r.extra.get("steps_done").getAsInt());
+        assertEquals(2, r.extra.get("failed_step").getAsInt());
+        assertTrue(r.outcome, r.outcome.contains("stopped at step 2"));
+        assertEquals("Pay now", r.extra.get("label").getAsString());
+        assertNotNull(r.observation);
+        assertTrue(r.observation, r.observation.contains("APP: Settings"));
+        assertEquals(1, d.taps.size());
+        assertEquals(1, r.extra.getAsJsonArray("did").size());
+        // The person said yes: the rest again with confirm: true (the first step already happened).
+        AgentResult rest = ex.execute(cmd("phone_do", "{\"confirm\":true,\"steps\":[{\"action\":\"click\",\"label\":\"Pay now\"},{\"action\":\"back\"}]}"));
+        assertTrue(rest.outcome, rest.ok);
+        assertEquals(2, d.taps.size());
+        assertTrue(rest.observation, rest.observation.contains("Paid"));
+        assertEquals(Arrays.asList("back"), d.globals);
+    }
+
+    @Test
+    public void phoneDoNamesUnknownAndAmbiguousLabelsAndTypesByLabel() {
+        FakePhoneDevice d = device();
+        d.screen(SETTINGS, node("AM", "item", "AM", 0, 100, 100, 200, true, false),
+                node("AM", "switch", "AM", 200, 100, 300, 200, true, false),
+                node("More", "button", "More", 0, 300, 200, 400, true, false),
+                node("More", "button", "More", 0, 400, 200, 500, true, false));
+        d.foreground = SETTINGS;
+        PhoneExecutor ex = new PhoneExecutor(clock, d);
+        ex.execute(cmd("phone_snapshot", "{}"));
+        AgentResult none = ex.execute(cmd("phone_do", "{\"steps\":[{\"action\":\"click\",\"label\":\"Save\"}]}"));
+        assertFalse(none.ok);
+        assertEquals("unknown_label", none.error);
+        assertTrue(none.outcome, none.outcome.contains("the screen shows"));
+        assertTrue(none.observation, none.observation.contains("APP: Settings"));
+        assertEquals(0, none.extra.get("steps_done").getAsInt());
+        AgentResult kindedNone = ex.execute(cmd("phone_do", "{\"steps\":[{\"action\":\"click\",\"label\":\"More\",\"kind\":\"tab\"}]}"));
+        assertEquals("unknown_label", kindedNone.error);
+        AgentResult ambiguous = ex.execute(cmd("phone_do", "{\"steps\":[{\"action\":\"click\",\"label\":\"AM\"}]}"));
+        assertEquals("ambiguous_label", ambiguous.error);
+        assertTrue(ambiguous.outcome, ambiguous.outcome.contains("[0]<item>AM"));
+        assertTrue(ambiguous.outcome, ambiguous.outcome.contains("[1]<switch>AM"));
+        AgentResult kinded = ex.execute(cmd("phone_do", "{\"steps\":[{\"action\":\"click\",\"label\":\"AM\",\"kind\":\"switch\"}]}"));
+        assertTrue(kinded.outcome, kinded.ok);
+        assertEquals(Arrays.asList("250,150"), d.taps);
+        // Two buttons with the same label: an index from the latest observation picks one.
+        AgentResult ambiguous2 = ex.execute(cmd("phone_do", "{\"steps\":[{\"action\":\"click\",\"label\":\"More\"}]}"));
+        assertEquals("ambiguous_label", ambiguous2.error);
+        AgentResult index = ex.execute(cmd("phone_do", "{\"steps\":[{\"action\":\"click\",\"index\":3}]}"));
+        assertTrue(index.outcome, index.ok);
+        assertEquals(Arrays.asList("250,150", "100,450"), d.taps);
+        // type names its field by label, and scroll by the list item it holds.
+        d.screen(SETTINGS, field("", "Search settings", 0, 100, 1000, 200), node("Wi‑Fi", "item", "Wi‑Fi", 0, 400, 1080, 600, true, false));
+        d.focusField = "s";
+        ex.execute(cmd("phone_snapshot", "{}"));
+        AgentResult typed = ex.execute(cmd("phone_do", "{\"steps\":[{\"action\":\"type\",\"label\":\"Search settings\",\"text\":\"wifi\"},{\"action\":\"scroll\",\"label\":\"Wi‑Fi\",\"direction\":\"down\"}]}"));
+        assertTrue(typed.outcome, typed.ok);
+        assertEquals(Arrays.asList("wifi"), d.texts);
+        assertEquals(1, d.swipes.size());
+    }
+
+    @Test
+    public void phoneDoValidatesItsSteps() {
+        FakePhoneDevice d = device();
+        PhoneExecutor ex = new PhoneExecutor(clock, d);
+        assertEquals("bad_args", ex.execute(cmd("phone_do", "{}")).error);
+        assertEquals("bad_args", ex.execute(cmd("phone_do", "{\"steps\":[]}")).error);
+        assertEquals("bad_step", ex.execute(cmd("phone_do", "{\"steps\":[\"click\"]}")).error);
+        assertEquals("bad_step", ex.execute(cmd("phone_do", "{\"steps\":[{\"label\":\"Alarm\"}]}")).error);
+        assertEquals("bad_step", ex.execute(cmd("phone_do", "{\"steps\":[{\"action\":\"do\",\"steps\":[]}]}")).error);
+        assertEquals("bad_step", ex.execute(cmd("phone_do", "{\"steps\":[{\"action\":\"fly\"}]}")).error);
+        assertTrue(d.taps.isEmpty());
+        StringBuilder many = new StringBuilder("[");
+        for (int i = 0; i <= PhoneExecutor.MAX_STEPS; i++) {
+            if (i > 0) many.append(',');
+            many.append("{\"action\":\"back\"}");
+        }
+        many.append(']');
+        AgentResult big = ex.execute(cmd("phone_do", "{\"steps\":" + many + "}"));
+        assertEquals("bad_args", big.error);
+        assertTrue(big.outcome, big.outcome.contains("at most 40"));
+    }
 }

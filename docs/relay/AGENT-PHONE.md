@@ -22,7 +22,7 @@ Clock (будильник), Calendar, Settings, a calculator, a bank or shop app
   changes.
 - **Verbs** (the rest of this doc): `phone_apps`, `phone_open`, `phone_snapshot`, `phone_click`, `phone_hold`,
   `phone_tap_at`, `phone_type`, `phone_scroll`, `phone_back`, `phone_home`, `phone_recents`, `phone_wait`,
-  `phone_screenshot`, `phone_hand_over`, `phone_status`, `phone_close`.
+  `phone_screenshot`, `phone_hand_over`, `phone_status`, `phone_close`, `phone_do`.
 
 ## 2. Where the code is
 
@@ -60,6 +60,8 @@ Clock (будильник), Calendar, Settings, a calculator, a bank or shop app
 | `phone_hand_over` | `reason`, `message?` | Gives the phone to the person (sign-in, password, permission dialog, a choice that is theirs): the needs-you notification with their message and Done; until Done (or Stop) phone commands answer `person_in_control`; its result carries `handover_id` = the command's id and `handover_kind: hand_over`, the plugin stores the hand-over record like the browser's, and Done ends it (`POST /v2/handovers/{id}/end`). |
 | `phone_status` | — | Whether Relay can act now and the app in front (no consent, no keep-awake). |
 | `phone_close` | — | Ends the phone run (keep-awake releases, hand-over ends if any); the app stays as the person left it. |
+| `phone_do` | `steps`, `confirm?` | Runs up to 40 single steps (`open`, `click`, `hold`, `type`, `scroll`, `back`, `home`, `recents`, `wait`, `snapshot`, `screenshot`, `tap_at`) in one command — one round trip for the bot instead of one per tap. A step names its element by `label` (exact label or hint first, then a part of one; `kind` narrows: button, item, field, switch, icon, tab, checkbox, radio) from the screen right before the step, or by `index` of the latest observation; `confirm: true` passes the risky gate to every step. Each step runs as the single verb would (its own settle and observation, indexes renumber). The result's `outcome` is `did N steps: …`, `extra.did` lists each step's outcome, `extra.steps_done` counts them; a step that fails stops the batch with that step's error, `extra.failed_step` (1-based), `steps_done`, `did` and the observation of the screen it stopped on (`needs_approval` carries the step's `index`/`label`; the bot retries with only the steps from `failed_step` on, with `confirm: true` after the person's yes). Label errors: `unknown_label` (the detail lists what the screen has), `ambiguous_label` (lists the matching `[index]<kind>label`), `bad_step` (a step is not an object, has no action or an action not in the list). |
+| `phone_do` validation | | `steps` missing/empty/not an array or more than 40 → `bad_args`; errors before any step ran carry `steps_done: 0` and the current screen. |
 
 Each acting verb answers with a fresh observation (the screen after it). Elements are numbered per observation, like
 a page: `[3]<button>Add alarm</button>`, `[1]<field placeholder="Search" focused>…</field>`,
@@ -70,7 +72,7 @@ Error codes: `accessibility_off` (the service is off and the person did not turn
 allow the bot / did not answer), `needs_approval`, `unknown_element` (index not in the latest observation),
 `stale_screenshot`, `app_not_found`, `ambiguous_app`, `did_not_open`, `no_field`, `not_a_field`, `disabled`,
 `gesture_failed`, `screenshot_unavailable`, `person_in_control`, `timeout`, `cancelled`, `unsupported`,
-`unknown_action`, `action_failed`.
+`unknown_action`, `action_failed`; `phone_do`'s own: `unknown_label`, `ambiguous_label`, `bad_step`.
 
 ## 4. Life of a phone command
 
@@ -131,13 +133,18 @@ The phone run (the executor with the last observation's elements and the active 
 
 ## 7. Tests (as built, 2026-12-20)
 
-- **JVM:** `relay-agent` `./gradlew test` — 849 tests, 0 failures (1 skipped: the live relevance test); the phone
-  ones (`--tests 'org.relaychat.agent.phone.*'`, 14 tests) over the fake device:
+- **JVM:** `relay-agent` `./gradlew test` — 853 tests, 1 transient failure in `TaskTest.codeCardsComeOneAtATime`
+  (passed on rerun, untouched by phone work), 1 skipped (the live relevance test); the phone
+  ones (`--tests 'org.relaychat.agent.phone.*'`, 18 tests) over the fake device:
   observation and numbering, tap by index and its fresh screen, long press (`phone_hold`), the risky-tap gate,
   stale index, typing into a field and submitting, no focused field, opening by name/package/ambiguity/packages,
   the Russian and English names of the system apps, `phone_apps` and its query, screenshot → `phone_tap_at` pixel
   scaling and staleness, scroll, back/home/recents, wait, the `accessibility_off` answers, status, close and unknown
-  actions.
+  actions; `phone_do`: a batch of label-addressed steps in one command (open by Russian alias, digits, prefix
+  `phone_click`, indexes of the last screen kept after the batch), the risky step stopping the batch
+  (`needs_approval`, `steps_done`, `failed_step`, the settings screen) and the rest resumed with `confirm: true`,
+  `unknown_label`/`ambiguous_label` with the candidates listed, `kind` narrowing, inline `index`, `type` and
+  `scroll` by label, and the step validation (`bad_args`, `bad_step`, 41 steps).
 - **Android build:** `:TMessagesProj_App:assembleAfatRelease` (x86_64) on the `relay-local` emulator (Android 11,
   x86_64): test builds with minify off, and the release build with R8 (`minifyEnabled true`, `shrinkResources true`,
   53 MB) built and smoke-checked on the emulator (service bound; `phone_status`, `phone_open`, `phone_hold` ok).
