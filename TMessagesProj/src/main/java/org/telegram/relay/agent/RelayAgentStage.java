@@ -262,6 +262,11 @@ final class RelayAgentStage {
         StageHolder holder = holder();
         if (holder != null) holder.remove(sheet.windowView);
         AndroidUtilities.removeFromParent(sheet.windowView);
+        // BROW-079: the stage lays the window view out at the window's size (StageHolder.add); watched, it fills the
+        // fragment's container as every sheet does (the default parameters attachInternal's addView would give it). The
+        // container ends above Telegram's web-tabs strip; the window's size ran under it, so after «Стоп» the page left
+        // to the person had its bottom cut by the sheet's edge above the person's minimized tab.
+        sheet.windowView.setLayoutParams(new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
         // §8.5 / review B2: hosted in its own dialog window on tablets or when a window is on top, as openTab does.
         BottomSheetTabDialog.checkSheet(sheet);
         fragment.addSheet(sheet);
