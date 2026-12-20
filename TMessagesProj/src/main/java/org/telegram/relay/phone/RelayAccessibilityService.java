@@ -224,6 +224,7 @@ public class RelayAccessibilityService extends AccessibilityService {
         if (node == null || depth > 12 || out.size() >= 12) return;
         if (depth > 0) {
             CharSequence t = node.getText();
+            if (t == null || t.length() == 0) t = node.getContentDescription();
             if (t != null && t.length() > 0) out.add(t.toString().trim());
         }
         int n = node.getChildCount();
