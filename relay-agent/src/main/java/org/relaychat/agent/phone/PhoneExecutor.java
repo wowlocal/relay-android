@@ -24,6 +24,27 @@ public final class PhoneExecutor {
             "phone_apps", "phone_open", "phone_snapshot", "phone_click", "phone_tap_at", "phone_type", "phone_scroll",
             "phone_back", "phone_home", "phone_recents", "phone_wait", "phone_screenshot", "phone_status", "phone_close"));
     static final Set<String> DIRECTIONS = new TreeSet<String>(Arrays.asList("down", "up", "left", "right"));
+    /**
+     * Common names people (and so the bot, in their words) use for the system apps, Russian and English, to what the
+     * launcher's label or the package carries: a phone in English has "Clock", one in Russian "Часы", the same package.
+     * A third-party app is always found by its own label or package (phone_apps).
+     */
+    private static final String[][] APP_ALIASES = {
+            {"будильник|часы|clock|alarm|alarms|timer|stopwatch", "deskclock|alarmclock|clockpackage|clock"},
+            {"настройки|настроек|settings", "settings"},
+            {"календарь|calendar|events", "calendar"},
+            {"калькулятор|calculator", "calculator|calc"},
+            {"контакты|контакт|contacts|people", "contacts"},
+            {"телефон|звонилка|dialer|phone", "dialer"},
+            {"сообщения|сообщение|смс|messages|sms", "messaging|mms|sms|messenger"},
+            {"камера|camera", "camera"},
+            {"галерея|фото|gallery|photos", "photos|gallery"},
+            {"браузер|хром|browser|chrome", "chrome|browser"},
+            {"почта|gmail|mail|email", "gmail|mail|email"},
+            {"карты|maps", "maps"},
+            {"файлы|файловый менеджер|files", "documentsui|files"},
+            {"музыка|music", "music|yt music|spotify"},
+    };
 
     private final Clock clock;
     private final PhoneDevice device;
@@ -269,9 +290,13 @@ public final class PhoneExecutor {
         List<PhoneDevice.App> apps = device.apps();
         List<String> lines = new ArrayList<String>();
         List<String> seen = new ArrayList<String>();
+        List<String> aliased = new ArrayList<String>();
+        if (!q.isEmpty()) {
+            for (PhoneDevice.App a : aliasMatches(apps, q)) aliased.add(a.packageName);
+        }
         for (PhoneDevice.App a : apps) {
             if (a == null || a.packageName.isEmpty()) continue;
-            if (!q.isEmpty() && !a.label.toLowerCase(Locale.ROOT).contains(q) && !a.packageName.toLowerCase(Locale.ROOT).contains(q)) continue;
+            if (!q.isEmpty() && !aliased.contains(a.packageName) && !a.label.toLowerCase(Locale.ROOT).contains(q) && !a.packageName.toLowerCase(Locale.ROOT).contains(q)) continue;
             if (seen.contains(a.packageName)) continue;
             seen.add(a.packageName);
             lines.add("- " + (a.label.isEmpty() ? a.packageName : a.label) + " — " + a.packageName);
@@ -302,6 +327,7 @@ public final class PhoneExecutor {
             else if (label.contains(lower) || pkg.contains(lower)) loose.add(a);
         }
         List<PhoneDevice.App> matches = exact.isEmpty() ? loose : exact;
+        if (matches.isEmpty()) matches = aliasMatches(apps, lower);
         if (matches.isEmpty()) {
             AgentResult r = AgentResult.failure("app_not_found", "no launchable app matches \"" + PageSnapshot.prefix(app, 60) + "\": call phone_apps to see what the phone has");
             return r;
@@ -338,6 +364,37 @@ public final class PhoneExecutor {
         settleQuiet(600, 2_000);
         AgentResult r = AgentResult.ok("opened " + (target.label.isEmpty() ? target.packageName : target.label) + " (" + target.packageName + ")");
         return r;
+    }
+
+    /**
+     * The installed apps a common name means (docs/relay/AGENT-PHONE.md): "часы", "будильник", "Clock" -> Clock;
+     * "настройки", "Settings" -> Settings; what the package or the label carries.
+     */
+    static List<PhoneDevice.App> aliasMatches(List<PhoneDevice.App> apps, String lower) {
+        List<PhoneDevice.App> out = new ArrayList<PhoneDevice.App>();
+        if (lower == null || lower.isEmpty() || apps == null) return out;
+        for (String[] row : APP_ALIASES) {
+            boolean word = false;
+            for (String w : row[0].split("\\|")) {
+                if (w.equals(lower)) {
+                    word = true;
+                    break;
+                }
+            }
+            if (!word) continue;
+            for (PhoneDevice.App a : apps) {
+                if (a == null || a.packageName.isEmpty()) continue;
+                String pkg = a.packageName.toLowerCase(Locale.ROOT);
+                String label = a.label.toLowerCase(Locale.ROOT);
+                for (String t : row[1].split("\\|")) {
+                    if (pkg.contains(t) || label.contains(t)) {
+                        if (!out.contains(a)) out.add(a);
+                        break;
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     /** Observes the screen into {@code result} and remembers its elements for the next command's indexes. */

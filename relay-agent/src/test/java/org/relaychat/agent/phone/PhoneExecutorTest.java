@@ -177,6 +177,30 @@ public class PhoneExecutorTest {
     }
 
     @Test
+    public void openResolvesRussianAndEnglishNamesOfSystemApps() {
+        FakePhoneDevice d = device();
+        PhoneExecutor ex = new PhoneExecutor(clock, d);
+        for (String name : new String[]{"Часы", "будильник", "Clock", "clock", "Будильник"}) {
+            d.foreground = CALC;
+            AgentResult r = ex.execute(cmd("phone_open", "{\"app\":\"" + name + "\"}"));
+            assertTrue(name + ": " + r.outcome, r.ok);
+            assertEquals(name, CLOCK, d.foreground);
+        }
+        d.foreground = CALC;
+        AgentResult settings = ex.execute(cmd("phone_open", "{\"app\":\"Настройки\"}"));
+        assertTrue(settings.outcome, settings.ok);
+        assertEquals(SETTINGS, d.foreground);
+        // "часы" in phone_apps finds Clock too.
+        AgentResult listed = ex.execute(cmd("phone_apps", "{\"query\":\"часы\"}"));
+        assertTrue(listed.observation, listed.observation.contains("APPS (1):"));
+        assertTrue(listed.observation, listed.observation.contains("Clock — " + CLOCK));
+        // A name that is neither a label, a package nor a known word stays not found and says so.
+        AgentResult none = ex.execute(cmd("phone_open", "{\"app\":\"Банк\"}"));
+        assertFalse(none.ok);
+        assertEquals("app_not_found", none.error);
+    }
+
+    @Test
     public void appsListsLaunchableAppsAndFilters() {
         FakePhoneDevice d = device();
         PhoneExecutor ex = new PhoneExecutor(clock, d);
