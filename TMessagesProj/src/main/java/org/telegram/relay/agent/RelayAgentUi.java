@@ -547,12 +547,13 @@ final class RelayAgentUi implements AgentHost.Ui {
 
     /**
      * The height of Telegram's web-tabs strip (the person's minimized pages) drawn over the bottom of the activity's
-     * sheets, as it is now (it animates in and out); 0 for a page in its own dialog window, which covers the strip.
+     * sheets, once settled (its animated height would move the dock, and skip a frame, on every frame of the strip's
+     * animation; review); 0 for a page in its own dialog window, which covers the strip.
      */
     static int webTabsHeight(ArticleViewer viewer) {
         if (viewer == null || viewer.sheet == null || viewer.sheet.dialog != null || viewer.sheet.fragment == null) return 0;
         org.telegram.ui.ActionBar.INavigationLayout layout = viewer.sheet.fragment.getParentLayout();
-        return layout != null ? Math.max(0, layout.getBottomTabsHeight(true)) : 0;
+        return layout != null ? Math.max(0, layout.getBottomTabsHeight(false)) : 0;
     }
 
     /** The session's bar actions block on its thread: never on the main thread. */
