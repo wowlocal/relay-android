@@ -216,6 +216,15 @@ public final class RelayAgentDebug {
             return false;
         }
         switch (op) {
+            case "phone": {
+                // Phone control (docs/relay/AGENT-PHONE.md): --es action phone_* [--es args '{json}']; runs as a bot
+                // would (no plugin, the consent granted) and answers the result JSON.
+                String action = intent.getStringExtra("action");
+                String args = intent.getStringExtra("args");
+                JsonObject result = com.google.gson.JsonParser.parseString(c.session.debugPhone(action, args)).getAsJsonObject();
+                extra.add("result", result);
+                return result.has("ok") && result.get("ok").getAsBoolean();
+            }
             case "state": {
                 JsonObject s = c.session.debugState();
                 for (Map.Entry<String, JsonElement> e : s.entrySet()) extra.add(e.getKey(), e.getValue());

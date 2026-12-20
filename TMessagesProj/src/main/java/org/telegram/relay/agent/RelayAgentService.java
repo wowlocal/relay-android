@@ -36,6 +36,7 @@ public class RelayAgentService extends Service {
     static final String ACTION_UPDATE = "org.relaychat.agent.SERVICE_UPDATE";
     static final String ACTION_STOP = "org.relaychat.agent.SERVICE_STOP";
     static final String ACTION_CANT = "org.relaychat.agent.SERVICE_CANT";
+    static final String ACTION_DONE = "org.relaychat.agent.SERVICE_DONE";
     static final String ACTION_DISMISSED = "org.relaychat.agent.SERVICE_DISMISSED";
 
     static volatile boolean running;
@@ -91,6 +92,10 @@ public class RelayAgentService extends Service {
             case ACTION_CANT:
                 Log.i(TAG, "agent service: I can't from the notification");
                 RelayAgentAwake.notificationCantDo();
+                break;
+            case ACTION_DONE:
+                Log.i(TAG, "agent service: Done from the notification");
+                RelayAgentAwake.notificationDone();
                 break;
             case ACTION_DISMISSED:
                 // Android 14+: the person swiped the notification away; Stop must stay reachable (review Important 7).
