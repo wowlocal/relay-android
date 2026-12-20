@@ -133,8 +133,9 @@ The phone run (the executor with the last observation's elements and the active 
 
 ## 7. Tests (as built, 2026-12-20)
 
-- **JVM:** `relay-agent` `./gradlew test` — 853 tests, 1 transient failure in `TaskTest.codeCardsComeOneAtATime`
-  (passed on rerun, untouched by phone work), 1 skipped (the live relevance test); the phone
+- **JVM:** `relay-agent` `./gradlew test` — 853 tests, 0 failures, 1 skipped (the live relevance test; one
+  intermediate run had a transient `TaskTest.codeCardsComeOneAtATime` failure that passed on rerun and in the final
+  run); the phone
   ones (`--tests 'org.relaychat.agent.phone.*'`, 18 tests) over the fake device:
   observation and numbering, tap by index and its fresh screen, long press (`phone_hold`), the risky-tap gate,
   stale index, typing into a field and submitting, no focused field, opening by name/package/ambiguity/packages,
