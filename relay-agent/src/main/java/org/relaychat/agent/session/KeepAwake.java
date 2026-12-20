@@ -69,6 +69,8 @@ public final class KeepAwake {
         public final boolean needsYouPlain;
         /** WORKING without the service while Relay is in the background: the "paused" notification (§6.2). */
         public final boolean paused;
+        /** Phone control's run: the notification says "is using <app>" and its hand-over offers Done. */
+        public final boolean phone;
         /**
          * Parallel tasks: the task keys ({@code <account>|<bot>/<task>}) whose pages are forced visible (WORKING), one line
          * per run for the service notification ("Vitalik · flights — github.com — working"), and its title ("Vitalik
@@ -85,12 +87,20 @@ public final class KeepAwake {
         Holds(boolean screen, boolean wakeLock, long wakeLockTimeoutMs, boolean fgs, Set<Integer> forceVisible, String notification, int account,
               String bot, String host, String message, boolean declinable, long deadManMs, boolean needsYouPlain, boolean paused) {
             this(screen, wakeLock, wakeLockTimeoutMs, fgs, forceVisible, notification, account, bot, host, message, declinable, deadManMs,
-                    needsYouPlain, paused, new TreeSet<String>(), new ArrayList<String>(), "", 0);
+                    needsYouPlain, paused, new TreeSet<String>(), new ArrayList<String>(), "", 0, false);
         }
 
         Holds(boolean screen, boolean wakeLock, long wakeLockTimeoutMs, boolean fgs, Set<Integer> forceVisible, String notification, int account,
               String bot, String host, String message, boolean declinable, long deadManMs, boolean needsYouPlain, boolean paused,
               Set<String> forceVisibleTasks, List<String> lines, String title, int runs) {
+            this(screen, wakeLock, wakeLockTimeoutMs, fgs, forceVisible, notification, account, bot, host, message, declinable, deadManMs,
+                    needsYouPlain, paused, forceVisibleTasks, lines, title, runs, false);
+        }
+
+        Holds(boolean screen, boolean wakeLock, long wakeLockTimeoutMs, boolean fgs, Set<Integer> forceVisible, String notification, int account,
+              String bot, String host, String message, boolean declinable, long deadManMs, boolean needsYouPlain, boolean paused,
+              Set<String> forceVisibleTasks, List<String> lines, String title, int runs, boolean phone) {
+            this.phone = phone;
             this.forceVisibleTasks = Collections.unmodifiableSet(forceVisibleTasks);
             this.lines = Collections.unmodifiableList(lines);
             this.title = title;
@@ -147,6 +157,8 @@ public final class KeepAwake {
         String message = "";
         boolean declinable;
         boolean running;
+        /** Acts on the phone's other apps (docs/relay/AGENT-PHONE.md): its notification says so (Done on a hand-over). */
+        boolean phone;
         long commandDeadline;
         final long startedAt;
         long since;
@@ -226,6 +238,11 @@ public final class KeepAwake {
      * page (WAITING_PERSON).
      */
     public synchronized void commandStarted(int account, String task, String botUserId, String botName, String title, String host, long deadlineElapsedMs) {
+        commandStarted(account, task, botUserId, botName, title, host, deadlineElapsedMs, false);
+    }
+
+    /** {@code phone}: the command acts on the phone's other apps (docs/relay/AGENT-PHONE.md), not on a page. */
+    public synchronized void commandStarted(int account, String task, String botUserId, String botName, String title, String host, long deadlineElapsedMs, boolean phone) {
         long now = clock.elapsedMs();
         Run r = runs.get(key(account, task));
         if (r == null) {
@@ -238,6 +255,7 @@ public final class KeepAwake {
         }
         r.botUserId = botUserId;
         r.bot = botName;
+        r.phone = phone;
         if (title != null) r.title = title;
         if (host != null && !host.isEmpty()) r.host = host;
         r.running = true;
@@ -644,7 +662,8 @@ public final class KeepAwake {
         }
         Holds out = new Holds(working, working, wakeLockMs, fgs, fv, notification, shown != null ? shown.account : -1,
                 shown != null ? shown.bot : "", shown != null ? shown.host : "", shown != null ? shown.message : "",
-                shown != null && shown.declinable, deadMan, plain && !waitingFgs, paused, fvTasks, lines, title, holdingRuns);
+                shown != null && shown.declinable, deadMan, plain && !waitingFgs, paused, fvTasks, lines, title, holdingRuns,
+                shown != null && shown.phone);
         out.task = shown != null ? shown.task : "";
         return out;
     }

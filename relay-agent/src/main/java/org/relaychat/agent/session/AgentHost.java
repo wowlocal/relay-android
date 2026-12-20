@@ -585,6 +585,14 @@ public final class AgentHost {
         ConsentPrompt askConsent(String botName, String host, AgentLanguage language, ConsentListener listener);
 
         /**
+         * The phone's permission question (docs/relay/AGENT-PHONE.md): the same alert, worded for the other apps on the
+         * person's phone. Hosts without a phone question ask the browser's.
+         */
+        default ConsentPrompt askPhoneConsent(String botName, AgentLanguage language, ConsentListener listener) {
+            return askConsent(botName, "", language, listener);
+        }
+
+        /**
          * Shows the code sheet ("Let <bot> run code on this page?"): the site ({@code origin}), the bot's purpose, the
          * code and what such code can do; {@code world} is where it will really run. Null when nothing can be
          * presented now (counts as Don't Allow).
@@ -775,6 +783,23 @@ public final class AgentHost {
      */
     public interface Control {
         AgentResult run(AgentCommand command);
+    }
+
+    /**
+     * Phone control (docs/relay/AGENT-PHONE.md): the {@code phone_*} verbs act on the other apps of the person's phone
+     * through the accessibility service. Blocking; never on the main thread. A host that sets one lists the device
+     * feature {@code phone} in its acks.
+     */
+    public interface Phone {
+        /** The device the phone verbs command (the accessibility service, or the tests' fake). */
+        org.relaychat.agent.phone.PhoneDevice device();
+
+        /**
+         * The accessibility service is off: asks the person (Relay's alert with Open Settings / Cancel), opens the
+         * system's accessibility settings and waits up to {@code timeoutMs} while they turn Relay on; true when the
+         * service is on now.
+         */
+        boolean requestAccessibility(String botName, AgentLanguage language, long timeoutMs);
     }
 
     /** The app's state, for what may be claimed now. */
