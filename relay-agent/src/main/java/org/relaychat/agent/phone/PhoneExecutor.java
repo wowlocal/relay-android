@@ -21,8 +21,9 @@ import java.util.TreeSet;
  */
 public final class PhoneExecutor {
     public static final Set<String> ACTIONS = new TreeSet<String>(Arrays.asList(
-            "phone_apps", "phone_open", "phone_snapshot", "phone_click", "phone_tap_at", "phone_type", "phone_scroll",
-            "phone_back", "phone_home", "phone_recents", "phone_wait", "phone_screenshot", "phone_status", "phone_close"));
+            "phone_apps", "phone_open", "phone_snapshot", "phone_click", "phone_hold", "phone_tap_at", "phone_type",
+            "phone_scroll", "phone_back", "phone_home", "phone_recents", "phone_wait", "phone_screenshot",
+            "phone_status", "phone_close"));
     static final Set<String> DIRECTIONS = new TreeSet<String>(Arrays.asList("down", "up", "left", "right"));
     /**
      * Common names people (and so the bot, in their words) use for the system apps, Russian and English, to what the
@@ -139,6 +140,34 @@ public final class PhoneExecutor {
                 }
                 settle();
                 result = AgentResult.ok("tapped " + e.humanLabel() + " [" + index + "]");
+                compareDigest = true;
+                break;
+            }
+            case "phone_hold": {
+                Integer index = command.integer("index");
+                if (index == null) {
+                    return AgentResult.failure("bad_args", "phone_hold needs index (from your latest phone_snapshot)");
+                }
+                PhoneScreen.Element e = shown.get(index);
+                if (e == null) {
+                    return AgentResult.failure("unknown_element", "index " + index + " is not in your latest observation of this screen; call phone_snapshot and use an index from it");
+                }
+                if (e.risky() && !Boolean.TRUE.equals(command.bool("confirm"))) {
+                    AgentResult r = AgentResult.failure("needs_approval", "long-pressing " + e.humanLabel() + " [" + index + "] may spend, send, call or delete: ask the person in the chat to confirm, then call phone_hold again with confirm: true");
+                    r.extra.addProperty("index", index);
+                    r.extra.addProperty("label", e.label);
+                    return r;
+                }
+                if (!e.enabled) {
+                    return AgentResult.failure("disabled", "element [" + index + "] (" + e.humanLabel() + ") is disabled: nothing pressed");
+                }
+                Integer msArg = command.integer("ms");
+                long ms = msArg != null ? Math.min(Math.max(msArg, 400), 5_000) : 700;
+                if (!device.longPress(e.centerX(), e.centerY(), ms)) {
+                    return AgentResult.failure("gesture_failed", "the phone did not accept the long press on " + e.humanLabel() + " [" + index + "]");
+                }
+                settle();
+                result = AgentResult.ok("long-pressed " + e.humanLabel() + " [" + index + "]");
                 compareDigest = true;
                 break;
             }

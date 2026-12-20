@@ -120,6 +120,36 @@ public class PhoneExecutorTest {
     }
 
     @Test
+    public void holdLongPressesTheIndexedElement() {
+        FakePhoneDevice d = device();
+        d.tapHandler = new FakePhoneDevice.TapHandler() {
+            @Override
+            public boolean onTap(FakePhoneDevice dev, float x, float y) {
+                dev.screen(CLOCK, text("Alarm options", 0, 300, 500, 360));
+                return true;
+            }
+        };
+        PhoneExecutor ex = new PhoneExecutor(clock, d);
+        ex.execute(cmd("phone_snapshot", "{}"));
+        AgentResult r = ex.execute(cmd("phone_hold", "{\"index\":0,\"ms\":900}"));
+        assertTrue(r.outcome, r.ok);
+        assertEquals(Arrays.asList("135,60"), d.taps);
+        assertTrue(r.outcome, r.outcome.contains("long-pressed “Alarm” tab [0]"));
+        assertTrue(r.observation, r.observation.contains("Alarm options"));
+        AgentResult missing = ex.execute(cmd("phone_hold", "{}"));
+        assertEquals("bad_args", missing.error);
+        AgentResult stale = ex.execute(cmd("phone_hold", "{\"index\":5}"));
+        assertEquals("unknown_element", stale.error);
+        // A dangerous label still asks the person first.
+        d.screen(SETTINGS, node("Pay", "button", "Pay now", 0, 2000, 1080, 2180, true, false));
+        d.foreground = SETTINGS;
+        ex.execute(cmd("phone_snapshot", "{}"));
+        AgentResult risky = ex.execute(cmd("phone_hold", "{\"index\":0}"));
+        assertEquals("needs_approval", risky.error);
+        assertTrue(ex.execute(cmd("phone_hold", "{\"index\":0,\"confirm\":true}")).ok);
+    }
+
+    @Test
     public void clickOnStaleIndexIsRefused() {
         FakePhoneDevice d = device();
         PhoneExecutor ex = new PhoneExecutor(clock, d);
