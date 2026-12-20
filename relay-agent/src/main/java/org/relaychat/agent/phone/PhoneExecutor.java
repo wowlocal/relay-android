@@ -186,7 +186,7 @@ public final class PhoneExecutor {
                     if (!device.tap(e.centerX(), e.centerY())) {
                         return AgentResult.failure("gesture_failed", "the phone did not accept the tap on " + e.humanLabel() + " [" + index + "]");
                     }
-                    if (!e.editable) settleQuiet(600, 1_200);
+                    if (!e.editable) settleQuiet(600, 2_000);
                 }
                 if (!device.setText(text)) {
                     return AgentResult.failure("no_field", (index != null
@@ -427,9 +427,10 @@ public final class PhoneExecutor {
 
     private void settleQuiet(long quiet, long max) {
         long start = clock.elapsedMs();
-        // A little beat first: a keyboard or a new screen takes a moment to start (its first event then restarts the
-        // quiet window below, so an observation is not taken of a half-moved layout).
-        sleep(Math.min(220, quiet));
+        // A beat first: a soft keyboard takes a few hundred milliseconds to appear after a field is tapped, and until
+        // it does the screen's layout does not move yet; an observation taken before it shows the old bounds and the
+        // next tap lands where the dialog used to be. Its events restart the quiet window below anyway.
+        sleep(Math.min(500, quiet));
         while (clock.elapsedMs() - start < max) {
             long since = clock.elapsedMs() - device.lastChangeMs();
             if (since >= quiet) return;
