@@ -545,6 +545,16 @@ final class RelayAgentUi implements AgentHost.Ui {
         }
     }
 
+    /**
+     * The height of Telegram's web-tabs strip (the person's minimized pages) drawn over the bottom of the activity's
+     * sheets, as it is now (it animates in and out); 0 for a page in its own dialog window, which covers the strip.
+     */
+    static int webTabsHeight(ArticleViewer viewer) {
+        if (viewer == null || viewer.sheet == null || viewer.sheet.dialog != null || viewer.sheet.fragment == null) return 0;
+        org.telegram.ui.ActionBar.INavigationLayout layout = viewer.sheet.fragment.getParentLayout();
+        return layout != null ? Math.max(0, layout.getBottomTabsHeight(true)) : 0;
+    }
+
     /** The session's bar actions block on its thread: never on the main thread. */
     private static void runOff(final AgentHost.BarActions a, final String what, final boolean forget) {
         new Thread(new Runnable() {
@@ -595,7 +605,10 @@ final class RelayAgentUi implements AgentHost.Ui {
                 int windowHeight = parent.getRootView().getHeight();
                 // The dock's bottom: above the navigation bar, or right on the keyboard's top while one is up, measured
                 // from the window's bottom (the window view may have shrunk with the keyboard already: adjustResize).
-                int bottom = Math.min(parentBottom, windowHeight - Math.max(nav, ime));
+                // BROW-076: above Telegram's web-tabs strip too, as Telegram stacks a minimized web app under an open
+                // sheet: the strip stays at the bottom and the sheet (here, its dock) ends on its top.
+                int tabs = ime > 0 ? 0 : webTabsHeight(viewer);
+                int bottom = Math.min(parentBottom, windowHeight - Math.max(nav + tabs, ime));
                 int margin = Math.max(0, parentBottom - bottom);
                 if (margin != barMargin) {
                     barMargin = margin;
