@@ -70,10 +70,6 @@ public final class PhoneExecutor {
         return lastApp;
     }
 
-    public boolean isShown(int index) {
-        return shown.containsKey(index);
-    }
-
     public AgentResult execute(AgentCommand command) {
         String action = command.action;
         if (!ACTIONS.contains(action)) {

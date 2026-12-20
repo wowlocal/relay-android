@@ -20,9 +20,9 @@ Clock (будильник), Calendar, Settings, a calculator, a bank or shop app
   through `org.relaychat.browser`; the plugin only adds a device feature: the ack lists `phone`, and a device without
   it (an older Relay) is refused the claim instead of answering `unknown_action`. Nothing about the browser page
   changes.
-- **Verbs** (the rest of this doc): `phone_apps`, `phone_open`, `phone_snapshot`, `phone_click`, `phone_tap_at`,
-  `phone_type`, `phone_scroll`, `phone_back`, `phone_home`, `phone_recents`, `phone_wait`, `phone_screenshot`,
-  `phone_hand_over`, `phone_status`, `phone_close`.
+- **Verbs** (the rest of this doc): `phone_apps`, `phone_open`, `phone_snapshot`, `phone_click`, `phone_hold`,
+  `phone_tap_at`, `phone_type`, `phone_scroll`, `phone_back`, `phone_home`, `phone_recents`, `phone_wait`,
+  `phone_screenshot`, `phone_hand_over`, `phone_status`, `phone_close`.
 
 ## 2. Where the code is
 
@@ -50,6 +50,7 @@ Clock (будильник), Calendar, Settings, a calculator, a bank or shop app
 | `phone_open` | `app` | Opens an app by package or label (or a common name: «Часы», «будильник», «Clock» → Clock; «Настройки» → Settings). Ambiguous → `ambiguous_app` with the packages; none → `app_not_found`. Waits for the package to be in front, settles, observes. |
 | `phone_snapshot` | — | The screen as `APP: Label (package) — Window`, numbered `ELEMENTS`, `VISIBLE TEXT`. |
 | `phone_click` | `index`, `confirm?` | Taps the centre of element `[index]` from the last observation; a label matching the risky rule (pay, buy, order, transfer, send, delete, call, confirm…, Russian forms) answers `needs_approval` until `confirm: true`. |
+| `phone_hold` | `index`, `ms?`, `confirm?` | Long press (400…5000 ms, default 700) on element `[index]`'s centre: a context menu, moving an icon, deleting a list item; risky labels ask first like `phone_click`. |
 | `phone_tap_at` | `x`, `y`, `confirm?` | Taps a pixel of the latest `phone_screenshot` (scaled to the device's screen); `stale_screenshot` without a fresh screenshot. |
 | `phone_type` | `text`, `index?`, `submit?` | Replaces the text of the field `[index]` (focused first) or of the focused field; `submit: true` presses Enter/Go/Search (Android 11+ `ACTION_IME_ENTER`). `text: ""` clears. |
 | `phone_scroll` | `direction`, `index?` | Swipes inside the screen (or element `[index]`): down, up, left, right. |
@@ -130,13 +131,16 @@ The phone run (the executor with the last observation's elements and the active 
 
 ## 7. Tests (as built, 2026-12-20)
 
-- **JVM:** `relay-agent` `./gradlew test --tests 'org.relaychat.agent.phone.*'` — 13 tests over the fake device:
-  observation and numbering, tap by index and its fresh screen, the risky-tap gate, stale index, typing into a
-  field and submitting, no focused field, opening by name/package/ambiguity/packages, the Russian and English
-  names of the system apps, `phone_apps` and its query, screenshot → `phone_tap_at` pixel scaling and staleness,
-  scroll, back/home/recents, wait, the `accessibility_off` answers, status, close and unknown actions.
-- **Android build:** `:TMessagesProj_App:assembleAfatRelease` (x86_64, minify off on the test build) on the
-  `relay-local` emulator (Android 11, x86_64).
+- **JVM:** `relay-agent` `./gradlew test` — 849 tests, 0 failures (1 skipped: the live relevance test); the phone
+  ones (`--tests 'org.relaychat.agent.phone.*'`, 14 tests) over the fake device:
+  observation and numbering, tap by index and its fresh screen, long press (`phone_hold`), the risky-tap gate,
+  stale index, typing into a field and submitting, no focused field, opening by name/package/ambiguity/packages,
+  the Russian and English names of the system apps, `phone_apps` and its query, screenshot → `phone_tap_at` pixel
+  scaling and staleness, scroll, back/home/recents, wait, the `accessibility_off` answers, status, close and unknown
+  actions.
+- **Android build:** `:TMessagesProj_App:assembleAfatRelease` (x86_64) on the `relay-local` emulator (Android 11,
+  x86_64): the test builds with minify off; the release build with R8 minification is checked too (see the QA table
+  in docs/relay-agent-phone.md).
 - **Emulator, through the real server plugin and the Hermes bot (relay-lab):** see the QA table in
   docs/relay-agent-phone.md (relay plugin repo); the same commands were also run with `botcmd`/`pcmd` against the
   debug device path.
