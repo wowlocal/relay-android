@@ -8,6 +8,8 @@ import org.relaychat.agent.browserkit.AgentStepPhrase;
 import org.relaychat.agent.browserkit.AgentStrings;
 import org.relaychat.agent.browserkit.StartPageModel;
 import org.relaychat.agent.page.AgentPage;
+import org.relaychat.agent.phone.PhoneDevice;
+import org.relaychat.agent.phone.PhoneExecutor;
 import org.relaychat.agent.page.PageRuntime;
 import org.relaychat.agent.observe.PageSnapshot;
 import org.relaychat.agent.policy.AgentText;
@@ -128,6 +130,17 @@ public final class AgentSession implements PluginEvents.Listener {
      */
     public static final Set<String> CONTROL = new HashSet<String>(Arrays.asList("ui_settings_list", "ui_settings_get",
             "ui_settings_set", "ui_navigate", "ui_screen"));
+    /**
+     * Phone control (docs/relay/AGENT-PHONE.md): the other apps on the person's phone, through the accessibility
+     * service. Claimed in the background while the bot's keep-awake run is up (the app the bot works in is in front,
+     * never Relay); no task page; the phone lane runs them one at a time, after the person's yes for that bot.
+     */
+    public static final Set<String> PHONE = new HashSet<String>(Arrays.asList("phone_apps", "phone_open", "phone_snapshot",
+            "phone_click", "phone_hold", "phone_tap_at", "phone_type", "phone_scroll", "phone_back", "phone_home",
+            "phone_recents", "phone_wait", "phone_screenshot", "phone_hand_over", "phone_status", "phone_close",
+            "phone_do"));
+    /** The device feature in the ack (the plugin refuses phone_* to a device that does not list it). */
+    public static final String FEATURE_PHONE = "phone";
     /** Offscreen snapshots (docs/relay-widget-snapshot.md): claimed at once, no task page, no queue, nothing shown. */
     static final Set<String> SNAPSHOTS = new HashSet<String>(Arrays.asList("widget_snapshot", "app_snapshot", "chat_widget_snapshot",
             "relevance_explain", "relevance_snapshot", "app_log", "app_browse_debug"));
@@ -163,6 +176,16 @@ public final class AgentSession implements PluginEvents.Listener {
     private volatile AgentHost.Control control;
     /** Agent control's commands, one at a time (one toast per turn, in order), beside the queue. */
     private final ExecutorService controlLane;
+    /** Phone control (docs/relay/AGENT-PHONE.md); null: phone_* are never claimed and the ack has no phone feature. */
+    private volatile AgentHost.Phone phone;
+    /** The phone's commands: one at a time on the one phone, beside the queue. */
+    private final ExecutorService phoneLane;
+    /** Bots the person allowed to act on the phone's other apps this session (Allow, or Always Allow). */
+    private final Set<String> phoneAllowedBots = new HashSet<String>();
+    /** The phone's live state per task key: its executor (the last observation's elements) and an active hand-over. */
+    private final Map<String, PhoneRun> phoneRuns = new HashMap<String, PhoneRun>();
+    /** The phone's permission question per bot: the commands waiting on it share one alert (like {@link #consents}). */
+    private final Map<String, PhoneConsent> phoneConsents = new HashMap<String, PhoneConsent>();
     /**
      * Offscreen (docs/relay/AGENT-OFFSCREEN.md §3.9, §4): a bot's commands go to its task's own agent page on the stage,
      * never to the person's browser. The app store's {@code agent_offscreen}: on by default since O4; "0" (the debug
@@ -373,6 +396,33 @@ public final class AgentSession implements PluginEvents.Listener {
         }
     }
 
+    /** One task's phone control: the executor (its observation's elements) and the hand-over the person has now. */
+    static final class PhoneRun {
+        final PhoneExecutor executor;
+        String handoverId;
+        String handoverBot;
+        String handoverMessage;
+        boolean handoverDeclinable;
+        long handoverSince;
+
+        PhoneRun(PhoneExecutor executor) {
+            this.executor = executor;
+        }
+    }
+
+    /** The phone's permission question of one bot and the commands waiting on it. */
+    final class PhoneConsent {
+        final String bot;
+        AgentHost.ConsentPrompt prompt;
+        int waiters;
+        final CountDownLatch answered = new CountDownLatch(1);
+        AgentHost.ConsentAnswer answer;
+
+        PhoneConsent(String bot) {
+            this.bot = bot;
+        }
+    }
+
     public AgentSession(PluginTransport transport, AgentHost.Screens screens, AgentHost.Ui ui, AgentHost.AppState app,
                         KeyValueStore accountStore, KeyValueStore appStore, Clock clock, Timing timing, Log log, String name) {
         this.transport = transport;
@@ -394,6 +444,7 @@ public final class AgentSession implements PluginEvents.Listener {
         this.awakeTimer = Executors.newSingleThreadScheduledExecutor(factory("agent-awake-" + name, false));
         this.textLane = Executors.newCachedThreadPool(factory("agent-text-" + name, false));
         this.controlLane = Executors.newSingleThreadExecutor(factory("agent-control-" + name, false));
+        this.phoneLane = Executors.newSingleThreadExecutor(factory("agent-phone-" + name, false));
     }
 
     private ThreadFactory factory(final String name, final boolean isSession) {
@@ -468,6 +519,7 @@ public final class AgentSession implements PluginEvents.Listener {
         awakeTimer.shutdownNow();
         textLane.shutdownNow();
         controlLane.shutdownNow();
+        phoneLane.shutdownNow();
     }
 
     public String deviceId() {
@@ -482,6 +534,11 @@ public final class AgentSession implements PluginEvents.Listener {
     /** Agent control (docs/relay-agent-control.md): the app's {@code ui_*} commands; the ack then lists app_control. */
     public void setControl(AgentHost.Control control) {
         this.control = control;
+    }
+
+    /** Phone control (docs/relay/AGENT-PHONE.md); null: phone_* are not claimed. */
+    public void setPhone(AgentHost.Phone phone) {
+        this.phone = phone;
     }
 
     /** Offscreen O3: the process's keep-awake (§6) and this session's account in it. Before {@link #start()}. */
@@ -1042,7 +1099,9 @@ public final class AgentSession implements PluginEvents.Listener {
             return;
         }
         if (!app.isForeground() && !BACKGROUND.contains(command.action)) {
-            if (!claimsInBackground(command)) {
+            // Phone control: the app the bot works in is in front, not Relay; the bot's keep-awake run keeps it claimable.
+            boolean phoneBackground = PHONE.contains(command.action) && awake.claimsInBackground(awakeAccount, command.botUserId);
+            if (!claimsInBackground(command) && !phoneBackground) {
                 // The bot gets client_unavailable after the ack window; Relay's presence on resume wakes it (§4.10, §7).
                 note("not claimed (background): " + command);
                 return;
@@ -1057,7 +1116,7 @@ public final class AgentSession implements PluginEvents.Listener {
         // Never for page_text and status (they need no task page: the person's browser, the task list).
         final boolean defer = !command.task.isEmpty() && !command.action.equals("open") && !command.action.equals("navigate")
                 && !command.action.equals("page_text") && !command.action.equals("status") && !SNAPSHOTS.contains(command.action)
-                && !CONTROL.contains(command.action) && !holdsPage(command.taskKey());
+                && !CONTROL.contains(command.action) && !PHONE.contains(command.action) && !holdsPage(command.taskKey());
         claimsInFlight++;
         try {
             ackLane.execute(new Runnable() {
@@ -1442,6 +1501,10 @@ public final class AgentSession implements PluginEvents.Listener {
             // Agent control (plugin 0.19.0 refuses ui_* to a device that does not list it).
             features.add(org.relaychat.agent.control.AgentControl.FEATURE);
         }
+        if (phone != null) {
+            // Phone control (docs/relay/AGENT-PHONE.md): the plugin refuses phone_* to a device that does not list it.
+            features.add(FEATURE_PHONE);
+        }
         body.add("features", features);
         byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
         long started = clock.elapsedMs();
@@ -1575,6 +1638,10 @@ public final class AgentSession implements PluginEvents.Listener {
             }
             return;
         }
+        if (PHONE.contains(command.action)) {
+            queuePhoneClaimed(command, cancelRequested);
+            return;
+        }
         if (SNAPSHOTS.contains(command.action)) {
             // A bot's offscreen look at its app or widgets: no prompt, no queue, no task page; on its own lane.
             store.setPhase(CommandStore.Phase.EXECUTING, command);
@@ -1630,6 +1697,415 @@ public final class AgentSession implements PluginEvents.Listener {
         t.queue.addLast(command);
         t.runNext();
     }
+    // MARK: Phone control (docs/relay/AGENT-PHONE.md)
+
+    /**
+     * A claimed phone command: the phone lane runs it (one phone, one command at a time), then its result is delivered
+     * from the session thread like any other. Consent, the accessibility service and the hand-over are checked there.
+     */
+    private void queuePhoneClaimed(final AgentCommand command, boolean cancelRequested) {
+        claimsInFlight = Math.max(0, claimsInFlight - 1);
+        if (cancelRequested) cancelledIds.add(command.id);
+        if (resolvedIds.contains(command.id)) return;
+        if (cancelledIds.contains(command.id)) {
+            deliver(AgentResult.failure("cancelled", "the bot cancelled this command before it ran"), command);
+            return;
+        }
+        final AgentHost.Phone host = phone;
+        if (host == null) {
+            deliver(AgentResult.failure("unsupported", "this Relay has no phone control: it cannot act on other apps"), command);
+            return;
+        }
+        store.setPhase(CommandStore.Phase.EXECUTING, command);
+        try {
+            phoneLane.execute(new Runnable() {
+                @Override
+                public void run() {
+                    AgentResult r;
+                    try {
+                        r = runPhoneCommand(host, command);
+                    } catch (Throwable t) {
+                        r = AgentResult.failure("action_failed", "the device failed to run " + command.action + ": " + t);
+                    }
+                    final AgentResult result = r;
+                    post(new Runnable() {
+                        @Override
+                        public void run() {
+                            note(command.action + " " + command.botUsername + ": " + (result.ok ? result.outcome : result.error));
+                            deliver(result, command);
+                        }
+                    });
+                }
+            });
+        } catch (RuntimeException ignore) {
+            // shut down
+        }
+    }
+
+    /** Phone lane, blocking: the person's yes (once per bot), the accessibility service, the hand-over, keep-awake. */
+    private AgentResult runPhoneCommand(final AgentHost.Phone host, final AgentCommand command) {
+        String early = onSession(new Callable<String>() {
+            @Override
+            public String call() {
+                if (clock.elapsedMs() > command.deadlineMs()) return "timeout";
+                if (cancelledIds.contains(command.id)) return "cancelled";
+                if (resolvedIds.contains(command.id)) return "resolved";
+                return null;
+            }
+        });
+        if ("timeout".equals(early)) return AgentResult.failure("timeout", "the command expired before the device could run it");
+        if ("cancelled".equals(early)) return AgentResult.failure("cancelled", "the bot cancelled this command before it ran");
+        if ("resolved".equals(early)) return AgentResult.failure("timeout", "the bot stopped waiting");
+        final String action = command.action;
+        final String key = command.taskKey();
+        if (action.equals("phone_close")) {
+            final PhoneRun closing = onSession(new Callable<PhoneRun>() {
+                @Override
+                public PhoneRun call() {
+                    return phoneRuns.remove(key);
+                }
+            });
+            if (closing != null) {
+                onSessionRun(new Runnable() {
+                    @Override
+                    public void run() {
+                        endPhoneHandover(key, closing, "closed");
+                    }
+                });
+            }
+            return AgentResult.ok("closed phone control; the phone stays as it is");
+        }
+        if (!action.equals("phone_status")) {
+            AgentResult asked = phoneConsent(command);
+            if (asked != null) return asked;
+        }
+        final PhoneDevice device = host.device();
+        if (!action.equals("phone_status") && !device.ready()) {
+            long left = command.deadlineMs() - clock.elapsedMs();
+            boolean on = host.requestAccessibility(command.botName(), phoneLanguage(command), Math.max(1_000, Math.min(left, 120_000)));
+            if (!on) {
+                return AgentResult.failure("accessibility_off", "Relay's accessibility service is off, so it cannot see or act on this phone's apps, and the person did not turn it on (Relay opened Settings > Accessibility for them). Nothing was done; ask them to turn Relay on there and try again.");
+            }
+        }
+        if (action.equals("phone_status")) {
+            // A look at the phone: no task, no keep-awake, no consent.
+            return new PhoneExecutor(clock, device).execute(command);
+        }
+        final PhoneRun run = onSession(new Callable<PhoneRun>() {
+            @Override
+            public PhoneRun call() {
+                PhoneRun r = phoneRuns.get(key);
+                if (r == null) {
+                    r = new PhoneRun(new PhoneExecutor(clock, device));
+                    phoneRuns.put(key, r);
+                }
+                return r;
+            }
+        });
+        if (run == null) return AgentResult.failure("stopped", "this Relay's agent stopped");
+        final String activeHandover = onSession(new Callable<String>() {
+            @Override
+            public String call() {
+                return run.handoverId;
+            }
+        });
+        if (activeHandover != null) {
+            AgentResult busy = AgentResult.failure("person_in_control", "the person has the phone now: until they tap Done (or stop you) your commands answer person_in_control");
+            busy.extra.addProperty("handover_id", activeHandover);
+            busy.extra.addProperty("handover_kind", "hand_over");
+            return busy;
+        }
+        if (action.equals("phone_hand_over")) {
+            String reason = command.string("reason");
+            String message = command.string("message");
+            final String shown = message != null && !message.trim().isEmpty() ? message.trim()
+                    : (reason != null && !reason.trim().isEmpty() ? reason.trim() : "The agent needs you to do something in the app.");
+            onSessionRun(new Runnable() {
+                @Override
+                public void run() {
+                    run.handoverId = command.id;
+                    run.handoverBot = command.botUserId;
+                    run.handoverMessage = shown;
+                    run.handoverDeclinable = command.handOverDeclinable();
+                    run.handoverSince = clock.elapsedMs();
+                    store.addPersonWait(new CommandStore.PersonWait(command.id, "hand_over", command.botUserId, command.channelId, command.handOverDeclinable(), key));
+                    awake.handOver(awakeAccount, key, shown, command.handOverDeclinable());
+                    updatePresence();
+                    note("phone hand-over for " + command.botUsername + " (" + key + ")");
+                }
+            });
+            AgentResult r = AgentResult.ok("handed the phone to the person: they see your message in the notification (Needs you, with Done"
+                    + (command.handOverDeclinable() ? " and I can't" : "") + ") and can act in the app meanwhile. Until they finish, your commands answer person_in_control. When they tap Done (or stop you) a message comes in this chat: end your turn now and wait for it.");
+            r.extra.addProperty("handover_id", command.id);
+            r.extra.addProperty("handover_kind", "hand_over");
+            return r;
+        }
+        final PhoneExecutor executor = run.executor;
+        onSessionRun(new Runnable() {
+            @Override
+            public void run() {
+                if (run.handoverId == null) {
+                    // Keep-awake: the app is in front, not Relay; the run's service keeps the bot's next phone commands
+                    // claimable in the background (as the browser's page does) and its notification says what it uses.
+                    awake.commandStarted(awakeAccount, key, command.botUserId, command.botName(), command.taskTitle, executor.lastApp(), command.deadlineMs(), true);
+                }
+            }
+        });
+        AgentResult result;
+        try {
+            result = executor.execute(command);
+        } finally {
+            final String app = executor.lastApp();
+            if (app != null && !app.isEmpty()) awake.hostChanged(awakeAccount, key, app);
+            onSessionRun(new Runnable() {
+                @Override
+                public void run() {
+                    if (run.handoverId == null) awake.commandEnded(awakeAccount, key, executor.lastApp());
+                }
+            });
+        }
+        return result;
+    }
+
+    /** The language of the phone's question: the command's {@code lang}, else the conversation's remembered one. */
+    private AgentLanguage phoneLanguage(AgentCommand command) {
+        AgentLanguage l = AgentLanguage.fromCode(command.string("lang"));
+        if (l != null) return l;
+        AgentLanguage remembered = rememberedLanguage;
+        if (remembered != null) return remembered;
+        return appLanguageNow();
+    }
+
+    /**
+     * The person's yes for the bot to act on the phone's other apps (docs/relay/AGENT-PHONE.md): null when it is given
+     * (already allowed, or the alert's Allow / Always Allow), else the refusal (denied, cancelled, the deadline). Phone lane.
+     */
+    private AgentResult phoneConsent(final AgentCommand command) {
+        final String bot = command.botUserId;
+        Boolean allowed = onSession(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                if (phoneAllowedBots.contains(bot)) return Boolean.TRUE;
+                if (permissions.phoneAlwaysAllowed.contains(bot) && !permissions.phoneAskNextTime.contains(bot)) {
+                    phoneAllowedBots.add(bot);
+                    return Boolean.TRUE;
+                }
+                return Boolean.FALSE;
+            }
+        });
+        if (Boolean.TRUE.equals(allowed)) return null;
+        onSessionRun(new Runnable() {
+            @Override
+            public void run() {
+                store.setPhase(CommandStore.Phase.CONSENT, command);
+            }
+        });
+        final PhoneConsent[] made = {null};
+        final PhoneConsent group = onSession(new Callable<PhoneConsent>() {
+            @Override
+            public PhoneConsent call() {
+                PhoneConsent g = phoneConsents.get(bot);
+                if (g == null) {
+                    g = new PhoneConsent(bot);
+                    phoneConsents.put(bot, g);
+                    made[0] = g;
+                }
+                g.waiters++;
+                note("phone consent " + (made[0] != null ? "asked" : "joined") + " for " + command.botUsername);
+                return g;
+            }
+        });
+        if (made[0] != null) {
+            final AgentHost.ConsentListener listener = new AgentHost.ConsentListener() {
+                @Override
+                public void onAnswer(AgentHost.ConsentAnswer a) {
+                    group.answer = a;
+                    group.answered.countDown();
+                }
+            };
+            final AgentHost.ConsentPrompt prompt = ui.askPhoneConsent(AgentText.clean(command.botName(), 60), phoneLanguage(command), listener);
+            onSessionRun(new Runnable() {
+                @Override
+                public void run() {
+                    group.prompt = prompt;
+                    if (prompt == null) {
+                        group.answer = AgentHost.ConsentAnswer.DENY;
+                        group.answered.countDown();
+                    }
+                }
+            });
+        }
+        boolean gotAnswer = false;
+        String left = null;
+        try {
+            while (true) {
+                if (group.answered.await(200, TimeUnit.MILLISECONDS)) {
+                    gotAnswer = true;
+                    break;
+                }
+                left = onSession(new Callable<String>() {
+                    @Override
+                    public String call() {
+                        if (cancelledIds.contains(command.id)) return "cancelled";
+                        if (resolvedIds.contains(command.id)) return "resolved";
+                        return null;
+                    }
+                });
+                if (left != null) break;
+                if (clock.elapsedMs() >= command.deadlineMs()) {
+                    left = "deadline";
+                    break;
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            left = "interrupted";
+        }
+        final boolean answered = gotAnswer;
+        final String why = left;
+        onSessionRun(new Runnable() {
+            @Override
+            public void run() {
+                group.waiters--;
+                if (!answered && group.waiters <= 0 && group.answer == null) {
+                    if (group.prompt != null) group.prompt.answer(AgentHost.ConsentAnswer.DENY);
+                }
+                if (group.waiters <= 0 && phoneConsents.get(group.bot) == group) phoneConsents.remove(group.bot);
+                if (answered && phoneConsents.get(group.bot) == group) phoneConsents.remove(group.bot);
+                note("phone consent " + (answered && group.answer != null ? group.answer.name().toLowerCase() : "left (" + why + ")") + " for " + command.botUsername);
+            }
+        });
+        if (!answered) {
+            if ("cancelled".equals(why)) return AgentResult.failure("cancelled", "the bot cancelled this command while the person was asked");
+            if ("deadline".equals(why)) {
+                return AgentResult.failure("denied", "nobody answered the permission question on the person's phone before the command's deadline, so " + command.botName() + " may not use the phone's other apps");
+            }
+            return AgentResult.failure("denied", "the person did not allow " + command.botName() + " to use the phone's other apps");
+        }
+        AgentHost.ConsentAnswer answer = group.answer != null ? group.answer : AgentHost.ConsentAnswer.DENY;
+        if (answer == AgentHost.ConsentAnswer.DENY) {
+            return AgentResult.failure("denied", "the person did not allow " + command.botName() + " to use apps on their phone");
+        }
+        onSessionRun(new Runnable() {
+            @Override
+            public void run() {
+                phoneAllowedBots.add(bot);
+                if (group.answer == AgentHost.ConsentAnswer.ALWAYS) {
+                    Permissions updated = permissions.copy();
+                    if (!updated.phoneAlwaysAllowed.contains(bot)) updated.phoneAlwaysAllowed.add(bot);
+                    updated.phoneAskNextTime.remove(bot);
+                    savePermissions(updated);
+                } else if (permissions.phoneAskNextTime.contains(bot)) {
+                    Permissions updated = permissions.copy();
+                    updated.phoneAskNextTime.remove(bot);
+                    savePermissions(updated);
+                }
+            }
+        });
+        return null;
+    }
+
+    /** Session thread: the phone's hand-over of the task ended (done, declined, stopped, closed, app_lost). */
+    private void endPhoneHandover(final String key, final PhoneRun run, final String state) {
+        if (run.handoverId == null) {
+            if ("closed".equals(state) || "stopped".equals(state)) awake.end(awakeAccount, key, "phone_" + state);
+            return;
+        }
+        if ("done".equals(state)) {
+            awake.handOverDone(awakeAccount, key);
+        } else {
+            awake.end(awakeAccount, key, "handover_" + state);
+        }
+        CommandStore.PersonWait wait = store.takePersonWait(run.handoverId);
+        if (wait != null) {
+            endPersonWait(wait, "declined".equals(state) && !(wait.declinable && "hand_over".equals(wait.kind)) ? "done" : state);
+        }
+        note("phone hand-over " + prefix(run.handoverId, 8) + " > " + state + " (" + key + ")");
+        run.handoverId = null;
+        run.handoverBot = null;
+        run.handoverMessage = null;
+        run.handoverDeclinable = false;
+        run.handoverSince = 0;
+        updatePresence();
+    }
+
+    /** Done on a phone hand-over (the notification's Done, the debug remote): the plugin is told, the run goes on. Any thread. */
+    public boolean finishPhoneHandOver(final String key) {
+        Boolean done = onSession(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                return endPhoneHandOverHere(key, "done");
+            }
+        });
+        return done != null && done;
+    }
+
+    /** I can't on a phone hand-over: only when its command carried {@code handover_declined}. Any thread. */
+    public boolean declinePhoneHandOver(final String key) {
+        Boolean done = onSession(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                return endPhoneHandOverHere(key, "declined");
+            }
+        });
+        return done != null && done;
+    }
+
+    /** Session thread: ends the phone hand-over of {@code key} (null or empty: the oldest). */
+    private boolean endPhoneHandOverHere(final String key, final String state) {
+        String k = key;
+        if (k == null || k.isEmpty()) {
+            PhoneRun best = null;
+            for (Map.Entry<String, PhoneRun> e : phoneRuns.entrySet()) {
+                PhoneRun r = e.getValue();
+                if (r.handoverId != null && (best == null || r.handoverSince < best.handoverSince)) {
+                    best = r;
+                    k = e.getKey();
+                }
+            }
+            if (best == null) return false;
+        }
+        PhoneRun run = phoneRuns.get(k);
+        if (run == null || run.handoverId == null) return false;
+        if ("declined".equals(state) && !run.handoverDeclinable) return false;
+        endPhoneHandover(k, run, state);
+        return true;
+    }
+
+    /** Debug remote: one phone command as if a bot sent it (no plugin, consent granted): its result JSON. Any thread. */
+    public String debugPhone(final String action, final String argsJson) {
+        final AgentHost.Phone host = phone;
+        if (host == null) return "{\"ok\":false,\"error\":\"unsupported\",\"outcome\":\"no phone control\"}";
+        if (action == null || !PHONE.contains(action)) {
+            return "{\"ok\":false,\"error\":\"bad_args\",\"outcome\":\"unknown phone action\"}";
+        }
+        JsonObject args = new JsonObject();
+        if (argsJson != null && !argsJson.trim().isEmpty()) {
+            try {
+                args = com.google.gson.JsonParser.parseString(argsJson).getAsJsonObject();
+            } catch (RuntimeException e) {
+                return "{\"ok\":false,\"error\":\"bad_args\",\"outcome\":\"args is not a JSON object\"}";
+            }
+        }
+        final AgentCommand c = new AgentCommand("dbg-" + UUID.randomUUID(), action, args, "debug-bot", "debug-bot", "Debug", "debug",
+                clock.elapsedMs() + 120_000, 2, null);
+        onSessionRun(new Runnable() {
+            @Override
+            public void run() {
+                phoneAllowedBots.add(c.botUserId);
+            }
+        });
+        AgentResult r = runPhoneCommand(host, c);
+        final String id = c.id;
+        post(new Runnable() {
+            @Override
+            public void run() {
+                store.clearPhase(id);
+            }
+        });
+        return r.toJson().toString();
+    }
+
     /**
      * Posts the result: again while the network or the server fails, until the command's deadline (the plugin keeps
      * the first; the same bytes again are fine). Its saved phase goes once it is delivered or refused.
@@ -1942,13 +2418,17 @@ public final class AgentSession implements PluginEvents.Listener {
             public void run() {
                 Set<String> bots = new HashSet<String>(allowedBots);
                 for (Task t : tasks.values()) bots.add(t.botKey);
+                bots.addAll(phoneAllowedBots);
                 Permissions updated = permissions.copy();
                 if (forget) {
                     updated.alwaysAllowed.removeAll(bots);
                     updated.askNextTime.removeAll(bots);
+                    updated.phoneAlwaysAllowed.removeAll(bots);
+                    updated.phoneAskNextTime.removeAll(bots);
                 } else {
                     for (String bot : bots) {
                         if (updated.alwaysAllowed.contains(bot) && !updated.askNextTime.contains(bot)) updated.askNextTime.add(bot);
+                        if (updated.phoneAlwaysAllowed.contains(bot) && !updated.phoneAskNextTime.contains(bot)) updated.phoneAskNextTime.add(bot);
                     }
                 }
                 savePermissions(updated);
@@ -1962,6 +2442,16 @@ public final class AgentSession implements PluginEvents.Listener {
                 for (ConsentGroup g : new ArrayList<ConsentGroup>(consents.values())) {
                     if (g.prompt != null) g.prompt.answer(AgentHost.ConsentAnswer.DENY);
                 }
+                for (PhoneConsent g : new ArrayList<PhoneConsent>(phoneConsents.values())) {
+                    if (g.prompt != null) g.prompt.answer(AgentHost.ConsentAnswer.DENY);
+                }
+                for (Map.Entry<String, PhoneRun> e : new ArrayList<Map.Entry<String, PhoneRun>>(phoneRuns.entrySet())) {
+                    PhoneRun run = e.getValue();
+                    if (run.handoverId != null) endPhoneHandover(e.getKey(), run, "stopped");
+                    else awake.end(awakeAccount, e.getKey(), "phone_stop");
+                }
+                phoneRuns.clear();
+                phoneAllowedBots.clear();
                 for (Task t : new ArrayList<Task>(tasks.values())) t.stopHere("stop");
                 updatePresence();
                 note("stopped by the person (all tasks)" + (forget ? " (forget)" : ""));
@@ -1985,11 +2475,15 @@ public final class AgentSession implements PluginEvents.Listener {
                     return;
                 }
                 String bot = t.botKey;
+                stopPhoneTask(key, bot, forget);
                 if (forget) {
                     Permissions updated = permissions.copy();
                     updated.alwaysAllowed.remove(bot);
                     updated.askNextTime.remove(bot);
+                    updated.phoneAlwaysAllowed.remove(bot);
+                    updated.phoneAskNextTime.remove(bot);
                     savePermissions(updated);
+                    phoneAllowedBots.remove(bot);
                     for (Task x : new ArrayList<Task>(tasks.values())) if (x.botKey.equals(bot)) x.stopHere("stop");
                     allowedBots.remove(bot);
                     askAgain.remove(bot);
@@ -1999,11 +2493,13 @@ public final class AgentSession implements PluginEvents.Listener {
                     askAgain.add(bot);
                     // Persisted at once (not only with the bot's last task): a process death while its other tasks run
                     // would lose askAgain, and an always-allowed bot would open again without a card (review 5).
-                    if (!permissions.askNextTime.contains(bot)) {
+                    if (!permissions.askNextTime.contains(bot) || (phoneAllowedBots.contains(bot) && !permissions.phoneAskNextTime.contains(bot))) {
                         Permissions updated = permissions.copy();
                         updated.askNextTime.add(bot);
+                        if (phoneAllowedBots.contains(bot)) updated.phoneAskNextTime.add(bot);
                         savePermissions(updated);
                     }
+                    if (phoneAllowedBots.remove(bot)) note("phone permission of " + prefix(bot, 8) + " asks again");
                     t.stopHere("stop");
                     note("stopped " + t.key + "; its bot asks before any new page");
                     releaseBotIfIdle(bot, null);
@@ -2014,6 +2510,18 @@ public final class AgentSession implements PluginEvents.Listener {
                 updatePresence();
             }
         });
+    }
+
+    /** Session thread: the task's phone control stops with the task (its hand-over ends, its keep-awake ends). */
+    private void stopPhoneTask(final String key, final String bot, final boolean forget) {
+        PhoneRun run = phoneRuns.remove(key);
+        if (run != null) {
+            if (run.handoverId != null) endPhoneHandover(key, run, "stopped");
+            else awake.end(awakeAccount, key, "phone_stop");
+        }
+        for (PhoneConsent g : new ArrayList<PhoneConsent>(phoneConsents.values())) {
+            if (g.bot.equals(bot) && g.prompt != null && g.waiters <= 0) g.prompt.answer(AgentHost.ConsentAnswer.DENY);
+        }
     }
 
     /**
@@ -2034,6 +2542,14 @@ public final class AgentSession implements PluginEvents.Listener {
                 for (ConsentGroup g : new ArrayList<ConsentGroup>(consents.values())) {
                     if (g.prompt != null) g.prompt.answer(AgentHost.ConsentAnswer.DENY);
                 }
+                for (PhoneConsent g : new ArrayList<PhoneConsent>(phoneConsents.values())) {
+                    if (g.prompt != null) g.prompt.answer(AgentHost.ConsentAnswer.DENY);
+                }
+                for (Map.Entry<String, PhoneRun> e : new ArrayList<Map.Entry<String, PhoneRun>>(phoneRuns.entrySet())) {
+                    if (e.getValue().handoverId != null) endPhoneHandover(e.getKey(), e.getValue(), "app_lost");
+                }
+                phoneRuns.clear();
+                phoneAllowedBots.clear();
                 for (Task t : new ArrayList<Task>(tasks.values())) t.browsersGone();
                 awake.end(awakeAccount, "activity_destroyed");
                 updatePresence();
@@ -2370,7 +2886,8 @@ public final class AgentSession implements PluginEvents.Listener {
                 return taskOrFront(key);
             }
         });
-        return t != null && t.finishHandOver();
+        if (t != null && t.handOverId != null && t.finishHandOver()) return true;
+        return finishPhoneHandOver(key);
     }
 
     public boolean finishHandOver() {
@@ -2389,7 +2906,8 @@ public final class AgentSession implements PluginEvents.Listener {
                 return taskOrFront(key);
             }
         });
-        return t != null && t.declineHandOver();
+        if (t != null && t.handOverId != null && t.declineHandOver()) return true;
+        return declinePhoneHandOver(key);
     }
 
     public boolean declineHandOver() {
@@ -2809,6 +3327,9 @@ public final class AgentSession implements PluginEvents.Listener {
         permissions = value;
         value.save(accountStore);
         for (Task t : tasks.values()) t.updateBar();
+        // Always Allow / a fresh consent changes the cloud's allowed_bots list at once: the plugin settles its
+        // ask-next marks for the bots the phone now allows (no consent card on the next page after Always Allow).
+        checkAllowedBots();
     }
 
     // MARK: Answers from outside the sheets (debug remote)
@@ -3076,6 +3597,7 @@ public final class AgentSession implements PluginEvents.Listener {
                 for (String bot : bots) {
                     if (askAgain.add(bot)) note("ask next time: " + prefix(bot, 8) + " (stopped in the cloud)");
                 }
+                checkAllowedBots();
             }
         });
     }
@@ -3311,13 +3833,14 @@ public final class AgentSession implements PluginEvents.Listener {
 
     /** The host's side of the allowed-bots set (sent to {@code PUT /v2/cloud/allowed-bots} when it changes). */
     public interface CloudAllowedBotsListener {
-        /** {@code allowed_bots} and {@code continue_tasks} changed. */
-        void allowedBotsChanged(List<String> bots, List<String> continueTasks);
+        /** {@code allowed_bots}, {@code continue_tasks} and {@code trusted} changed. */
+        void allowedBotsChanged(List<String> bots, List<String> continueTasks, List<String> trustedBots);
     }
 
     private volatile CloudAllowedBotsListener allowedBotsListener;
     private List<String> lastAllowedBots;
     private List<String> lastContinueTasks;
+    private List<String> lastTrustedBots;
 
     /**
      * The host's side of a task page the bot closes: called on the command's thread before the page closes and before the
@@ -3340,6 +3863,7 @@ public final class AgentSession implements PluginEvents.Listener {
             public void run() {
                 lastAllowedBots = null;
                 lastContinueTasks = null;
+                lastTrustedBots = null;
                 checkAllowedBots();
             }
         });
@@ -3368,17 +3892,32 @@ public final class AgentSession implements PluginEvents.Listener {
         return new ArrayList<String>(out);
     }
 
+    /**
+     * Session thread: {@code trusted}: the bots the person Always Allows (not stopped/ask-next) — the bots whose
+     * eval the cloud may run without asking even after a commit the plugin makes without a phone commit.
+     */
+    private List<String> cloudTrustedBotsNow() {
+        Permissions p = permissions != null ? permissions : Permissions.empty();
+        java.util.TreeSet<String> out = new java.util.TreeSet<String>();
+        for (String bot : p.alwaysAllowed) {
+            if (!p.askNextTime.contains(bot) && !askAgain.contains(bot)) out.add(bot);
+        }
+        return new ArrayList<String>(out);
+    }
+
     /** Session thread: tells the host when the set changed. */
     private void checkAllowedBots() {
         CloudAllowedBotsListener l = allowedBotsListener;
         if (l == null || permissions == null) return;
         List<String> now = cloudAllowedBotsNow();
         List<String> tasksNow = cloudContinueTasksNow();
-        if (now.equals(lastAllowedBots) && tasksNow.equals(lastContinueTasks)) return;
+        List<String> trustedNow = cloudTrustedBotsNow();
+        if (now.equals(lastAllowedBots) && tasksNow.equals(lastContinueTasks) && trustedNow.equals(lastTrustedBots)) return;
         lastAllowedBots = now;
         lastContinueTasks = tasksNow;
+        lastTrustedBots = trustedNow;
         try {
-            l.allowedBotsChanged(now, tasksNow);
+            l.allowedBotsChanged(now, tasksNow, trustedNow);
         } catch (RuntimeException e) {
             note("allowed bots listener: " + e);
         }
@@ -4028,6 +4567,7 @@ public final class AgentSession implements PluginEvents.Listener {
                     @Override
                     public void run() {
                         allowedBots.add(bot);
+                        checkAllowedBots();
                     }
                 });
             }

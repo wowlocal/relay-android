@@ -52,10 +52,16 @@ public final class CloudWire {
     }
 
     public static JsonObject allowedBotsRequest(String deviceId, List<String> bots, List<String> tasks) {
+        return allowedBotsRequest(deviceId, bots, tasks, null);
+    }
+
+    /** As above with {@code trusted}: the bots the person Always Allows (the cloud's trusted eval grant). */
+    public static JsonObject allowedBotsRequest(String deviceId, List<String> bots, List<String> tasks, List<String> trusted) {
         JsonObject o = new JsonObject();
         o.addProperty("device_id", deviceId);
         o.add("bots", CloudJson.array(bots));
         if (tasks != null) o.add("tasks", CloudJson.array(tasks));
+        if (trusted != null) o.add("trusted", CloudJson.array(trusted));
         return o;
     }
 

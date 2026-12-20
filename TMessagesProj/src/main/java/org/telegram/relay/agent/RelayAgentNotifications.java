@@ -170,11 +170,12 @@ final class RelayAgentNotifications {
                     .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                     .setPublicVersion(new NotificationCompat.Builder(c, CH_NEEDS_YOU).setSmallIcon(R.drawable.notification)
                             .setContentTitle(LocaleController.getString(R.string.RelayAgentAnAgentNeedsYou)).build());
+            if (h.phone) b.addAction(0, LocaleController.getString(R.string.RelayAgentDone), serviceIntent(c, RelayAgentService.ACTION_DONE, 4));
             if (h.declinable) b.addAction(0, LocaleController.getString(R.string.RelayAgentICant), serviceIntent(c, RelayAgentService.ACTION_CANT, 2));
             b.addAction(0, LocaleController.getString(R.string.RelayAgentStop), serviceIntent(c, RelayAgentService.ACTION_STOP, 1));
         } else {
-            // D2: always "<bot> is browsing <host>" with Stop.
-            b.setContentTitle(LocaleController.formatString(R.string.RelayAgentIsBrowsing, bot, host))
+            // D2: always "<bot> is browsing <host>" with Stop; a phone run says "is using <app>".
+            b.setContentTitle(LocaleController.formatString(h.phone ? R.string.RelayAgentIsUsing : R.string.RelayAgentIsBrowsing, bot, host))
                     .setContentText(LocaleController.getString(R.string.RelayAgentTapToWatch))
                     .setOnlyAlertOnce(true)
                     .setCategory(NotificationCompat.CATEGORY_PROGRESS)

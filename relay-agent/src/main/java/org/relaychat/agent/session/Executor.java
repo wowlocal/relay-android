@@ -50,6 +50,8 @@ public final class Executor {
      */
     static final Set<String> WITHOUT_RECEIPT = new TreeSet<String>(Arrays.asList("snapshot", "status", "screenshot", "extract"));
     static final Set<String> SCROLL_DIRECTIONS = new TreeSet<String>(Arrays.asList("down", "up", "top", "bottom", "left", "right"));
+    private static final Set<String> STRUCTURED_ACTIONS = new HashSet<String>(Arrays.asList(
+            "open", "navigate", "snapshot", "status", "click", "type", "select", "scroll", "back", "forward", "reload"));
     private static final Pattern ERROR_WORDS = Pattern.compile("\\b(required|invalid|incorrect|try again|error|must be|not match|wrong)\\b");
 
     private final ExecutorHost host;
@@ -122,6 +124,7 @@ public final class Executor {
 
     private AgentResult run(AgentCommand command, final PageRuntime runtime, String openUrl) {
         final AgentPage page = new AgentPage(runtime, clock);
+        final boolean structured = Boolean.TRUE.equals(command.bool("structured")) && STRUCTURED_ACTIONS.contains(command.action);
         // A load behind an HTTP sign-in dialog never finishes by itself: stop waiting as soon as one shows.
         page.stopWaiting = new AgentPage.StopWaiting() {
             @Override
@@ -197,11 +200,13 @@ public final class Executor {
                 Integer index = command.integer("index");
                 if (index == null) return AgentResult.failure("bad_args", "click needs index");
                 String line = step("click", index, "", runtime, "Tapping " + label(index));
-                page.reveal(index);
-                page.highlight(index, line);
+                if (!structured) {
+                    page.reveal(index);
+                    page.highlight(index, line);
+                }
                 AgentResult stopped = stoppedBeforeActing(command, page);
                 if (stopped != null) return stopped;
-                AgentPage.ActionResult r = tap(page, runtime, index, before);
+                AgentPage.ActionResult r = tap(page, runtime, index, structured);
                 ok = r.ok;
                 outcome = r.ok ? "clicked " + label(index) + "." + navigatedNote(runtime, urlBefore) : "click failed: " + nz(r.error);
                 break;
@@ -461,7 +466,7 @@ public final class Executor {
         if (keepRing) {
             // O4: the ring stays on the page while the person has it (it was cleared here at once before: never seen).
             handOverRing = true;
-        } else {
+        } else if (!structured || !includeObservation) {
             page.clearHighlight();
         }
         AgentResult result = new AgentResult(ok, outcome, ok ? null : "action_failed");
@@ -470,7 +475,7 @@ public final class Executor {
         result.imageJpeg = image;
         result.extra = extra;
         if (includeObservation) {
-            PageSnapshot after = observe(page, fullObservation, result);
+            PageSnapshot after = observe(page, fullObservation, result, structured);
             if (runtime.isGone()) {
                 return closedItself(command, ok, outcome, extra);
             }
@@ -491,9 +496,17 @@ public final class Executor {
      * A tap on element {@code index}: synthetic events, or a real MotionEvent when the target needs activation, and
      * once more as a real MotionEvent when the synthetic tap changed nothing on the page (AUTO).
      */
-    private AgentPage.ActionResult tap(AgentPage page, PageRuntime runtime, int index, PageSnapshot before) {
-        JsonObject info = page.tapInfo(index);
+    private AgentPage.ActionResult tap(AgentPage page, PageRuntime runtime, int index, boolean structured) {
+        JsonObject info;
+        if (structured) {
+            AgentPage.ActionResult prepared = page.prepareTap(index);
+            if (!prepared.ok) return prepared;
+            info = prepared.raw;
+        } else {
+            info = page.tapInfo(index);
+        }
         boolean canNative = info != null && AgentPage.isTrue(info.get("onScreen")) && runtime.isOnScreen();
+        if (info != null && AgentPage.isTrue(info.get("contextual"))) canNative = false;
         if (canNative && AgentPage.isTrue(info.get("picker")) && (runtime.isHeadless() || runtime.isAgentPage())) {
             // Review B5: a trusted tap on a staged page would open Chromium's own picker (select, date, colour, file)
             // where nobody sees it; only plain elements get native taps offscreen. Never on an agent's page, watched
@@ -510,16 +523,16 @@ public final class Executor {
                 return new AgentPage.ActionResult(true, "", null, info);
             }
         }
-        int changesBefore = page.changes();
+        int changesBefore = structured ? (info != null && info.has("changes") ? info.get("changes").getAsInt() : -1) : page.changes();
         String urlBefore = nz(runtime.url());
-        AgentPage.ActionResult r = page.click(index);
+        AgentPage.ActionResult r = page.click(index, structured);
         lastInput = "synthetic";
         if (!r.ok) {
             return r;
         }
         page.waitForSettle();
         boolean retryable = info != null && AgentPage.isTrue(info.get("retryable"));
-        if (mode == InputMode.AUTO && canNative && retryable && !page.isFrozen() && !runtime.isGone()) {
+        if (mode == InputMode.AUTO && canNative && retryable && changesBefore >= 0 && !page.isFrozen() && !runtime.isGone()) {
             int changesAfter = page.changes();
             if (changesBefore >= 0 && changesAfter == changesBefore && nz(runtime.url()).equals(urlBefore) && !runtime.isLoading()) {
                 // Nothing on the page reacted (a handler that wants a trusted event): a real finger.
@@ -593,13 +606,21 @@ public final class Executor {
 
     /** Observes the page into {@code result} (observation, blockers) and remembers its elements. */
     private PageSnapshot observe(AgentPage page, boolean full, AgentResult result) {
-        PageSnapshot after = page.observe(full, true);
-        String observation = after.modelDescription(full ? 6000 : 1500, full ? 150 : 60, previousRefs);
-        String sideways = page.sidewaysNote(after.elements.size());
+        return observe(page, full, result, false);
+    }
+
+    private PageSnapshot observe(AgentPage page, boolean full, AgentResult result, boolean structured) {
+        PageSnapshot after = page.observe(full, true, structured);
+        int textLimit = full ? 6000 : 1500;
+        int elementLimit = full ? 150 : 60;
+        String observation = after.modelDescription(textLimit, elementLimit, previousRefs);
+        String sideways = after.sideways == null ? page.sidewaysNote(after.elements.size())
+                : after.sideways.size() == 0 ? null : AgentPage.sidewaysLine(after.sideways);
         if (sideways != null) {
             observation += "\n" + sideways;
         }
         result.observation = observation;
+        if (structured) result.extra.add("observation_data", after.modelData(full, textLimit, elementLimit, sideways, previousRefs));
         if (!full && after.mark != null) {
             // The mark taken in the same call as the walk; the next action compares the page with it.
             lastSeenMark = after.mark;
@@ -616,7 +637,7 @@ public final class Executor {
         }
         previousRefs = refs;
         shownElements = shown;
-        result.blockers = page.blockers();
+        result.blockers = after.blockers == null ? page.blockers() : AgentPage.blockerNames(after.blockers);
         String authHost = host.pendingHttpAuth();
         if (authHost != null) {
             // The dialog is native, not on the page: the observation alone would never show it.

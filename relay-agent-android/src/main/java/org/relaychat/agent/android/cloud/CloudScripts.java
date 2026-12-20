@@ -16,6 +16,7 @@ public final class CloudScripts {
     private static String transfer;
     private static String hooks;
     private static String signals;
+    private static String fingerprint;
 
     private CloudScripts() {
     }
@@ -26,6 +27,7 @@ public final class CloudScripts {
         transfer = asset(context, "relay-agent/cloud-transfer.js");
         hooks = asset(context, "relay-agent/cloud-hooks.js");
         signals = asset(context, "relay-agent/cloud-signals.js");
+        fingerprint = asset(context, "relay-agent/cloud-fingerprint.js");
     }
 
     public static synchronized boolean configured() {
@@ -43,6 +45,14 @@ public final class CloudScripts {
      */
     public static synchronized String signals() {
         return signals != null ? signals : "return __relayT.pageSignature();";
+    }
+
+    /**
+     * The phone WebView's browser profile (UA, UA-CH, languages, screen/DPR, CPU/memory, touch, WebGL adapter, worker
+     * navigator), as an async function body returning the profile object; null when the asset is missing.
+     */
+    public static synchronized String fingerprint() {
+        return fingerprint != null ? fingerprint : "return null;";
     }
 
     /** The sync hooks under {@code name}. */

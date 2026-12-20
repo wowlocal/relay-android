@@ -151,6 +151,7 @@ public final class RelayAgentCoordinator {
         this.apps = new RelayApps(this, relayAccount.session.userId, transport, clock);
         this.session.setApps(apps);
         this.session.setControl(new RelayAgentControlHost(account)); // agent control (docs/relay-agent-control.md)
+        this.session.setPhone(RelayPhoneHost.instance()); // phone control (docs/relay/AGENT-PHONE.md): the accessibility driver
         this.hub = new org.telegram.relay.hub.RelayHub(account, relayAccount.session.userId, transport, clock); // nav §5
         this.hub.setRelevance(apps.relevance.hubProvider); // relevance: the Hub's WidgetRelevance (design P3/P4)
         this.hub.setRelevanceAccount(apps.relevance); // relevance P4: the composed Hub (pins, slots, scenes)

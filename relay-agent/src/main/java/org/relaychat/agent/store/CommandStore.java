@@ -277,6 +277,13 @@ public final class CommandStore {
         return all;
     }
 
+    /** One wait by id, removed (null when none): the phone's hand-over and the browser's end independently. */
+    public PersonWait takePersonWait(String id) {
+        PersonWait w = waits.remove(id);
+        if (w != null) saveWaits();
+        return w;
+    }
+
     /** The waits of one task ({@code <bot>/<task>}), removed from the store (the others stay). */
     public List<PersonWait> takePersonWaits(String task) {
         List<PersonWait> out = new ArrayList<PersonWait>();

@@ -120,6 +120,27 @@ public final class AgentStrings {
         return text;
     }
 
+    /** The permission question for the phone's other apps (docs/relay/AGENT-PHONE.md): the same alert form. */
+    public String phoneConsentTitle() { return t("Разрешить доступ к\u00A0приложениям?", "Allow Access to Phone Apps?"); }
+
+    /**
+     * The phone alert's text with the bot in bold markers: who asks, what it may do with other apps, where (this
+     * tablet / this phone), and the password promise.
+     */
+    public String phoneConsentText(String bot, boolean tablet) {
+        String name = "**" + markdownSafe(bot) + "**";
+        String where = tablet ? t("на этом планшете", "on this tablet") : t("на этом телефоне", "on this phone");
+        return t(name + " хочет открывать другие приложения " + where + " и действовать в них: смотреть экран, нажимать, листать и вводить текст.",
+                name + " wants to open other apps " + where + " and act in them: see the screen, tap, scroll and type.")
+                + " " + t("То, что вы вводите в поля паролей, он не видит.", "It doesn't see what you type in password fields.");
+    }
+
+    /** The alert when the accessibility service is off: what to turn on and where. */
+    public String phoneAccessibilityText(String bot) {
+        return t("Чтобы " + markdownSafe(bot) + " мог открывать приложения на этом телефоне и действовать в них, включите Relay в настройках: Специальные возможности \u2192 Relay.",
+                "To let " + markdownSafe(bot) + " open apps on this phone and act in them, turn Relay on in Settings \u2192 Accessibility.");
+    }
+
     /** A name or site inside the alert's text: Telegram's markers ({@code **} bold, {@code [} a link) are dropped. */
     static String markdownSafe(String text) {
         if (text == null) return "";

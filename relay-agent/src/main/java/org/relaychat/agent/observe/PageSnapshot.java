@@ -46,10 +46,11 @@ public final class PageSnapshot {
         public final boolean isFilled;
         /** For a field in a form, the label of the button Enter presses. Not shown to the model. */
         public final String submitLabel;
+        public final JsonObject context;
 
         public Element(int index, String ref, String kind, String tag, String text, String value, String inputType, String placeholder,
                        List<String> options, Boolean checked, String href, double x, double y, double w, double h, boolean inView,
-                       boolean isSecret, boolean isFilled, String submitLabel) {
+                       boolean isSecret, boolean isFilled, String submitLabel, JsonObject context) {
             // A password field is secret whoever built the element, and a secret's value is dropped here too.
             boolean secret = isSecret || (inputType != null && inputType.toLowerCase(Locale.ROOT).equals("password"));
             this.index = index;
@@ -71,6 +72,7 @@ public final class PageSnapshot {
             this.isSecret = secret;
             this.isFilled = isFilled || (value != null && !value.isEmpty());
             this.submitLabel = submitLabel;
+            this.context = context;
         }
 
         /** The one line the model reads for this element. */
@@ -162,9 +164,11 @@ public final class PageSnapshot {
     public final int mutations;
     /** Relay: the page's mark when this snapshot was taken (extras pageMark, in the same call), null from older scripts. */
     public String mark;
+    public final JsonArray blockers;
+    public final JsonArray sideways;
 
     public PageSnapshot(String url, String title, List<Element> elements, boolean truncated, double scrollY, double viewportHeight,
-                        double totalHeight, String text, String readyState, int mutations) {
+                        double totalHeight, String text, String readyState, int mutations, JsonArray blockers, JsonArray sideways) {
         this.url = url != null ? url : "";
         this.title = title != null ? title : "";
         this.elements = elements != null ? elements : Collections.<Element>emptyList();
@@ -175,10 +179,12 @@ public final class PageSnapshot {
         this.text = text != null ? text : "";
         this.readyState = readyState != null ? readyState : "";
         this.mutations = mutations;
+        this.blockers = blockers;
+        this.sideways = sideways;
     }
 
     public static PageSnapshot empty(String url, String title) {
-        return new PageSnapshot(url, title, null, false, 0, 0, 0, "", "complete", 0);
+        return new PageSnapshot(url, title, null, false, 0, 0, 0, "", "complete", 0, null, null);
     }
 
     public Element element(int index) {
@@ -258,6 +264,50 @@ public final class PageSnapshot {
         return join(lines, "\n");
     }
 
+    public JsonObject modelData(boolean full, int maxTextChars, int maxElements, String sidewaysNote, Set<String> previousRefs) {
+        JsonObject page = new JsonObject();
+        page.addProperty("version", 1);
+        page.addProperty("url", url);
+        page.addProperty("title", title);
+        page.addProperty("scroll", scrollDescription());
+        page.addProperty("full", full);
+        page.addProperty("more_elements", truncated || elements.size() > maxElements);
+        if (!readyState.isEmpty() && !readyState.equals("complete")) page.addProperty("loading", true);
+        if (sidewaysNote != null) page.addProperty("sideways", sidewaysNote);
+        page.addProperty("visible_text", length(text) > maxTextChars ? prefix(text, maxTextChars - 1) + "…" : text);
+        JsonArray rows = new JsonArray();
+        for (int i = 0; i < Math.min(maxElements, elements.size()); i++) {
+            Element e = elements.get(i);
+            JsonObject row = new JsonObject();
+            row.addProperty("index", e.index);
+            row.addProperty("kind", e.kind);
+            row.addProperty("label", e.text);
+            if (previousRefs != null && !previousRefs.contains(e.ref)) row.addProperty("new", true);
+            if (e.href != null) {
+                String href = Element.shortHref(e.href);
+                if (href != null) row.addProperty("href", href);
+            }
+            if (e.inputType != null && !e.inputType.isEmpty()) row.addProperty("input_type", e.inputType);
+            if (e.placeholder != null) row.addProperty("placeholder", e.placeholder);
+            if (e.isSecret) {
+                row.addProperty("secret", true);
+                row.addProperty("filled", e.isFilled);
+            } else if (e.value != null) {
+                row.addProperty("value", e.value);
+            }
+            if (e.checked != null) row.addProperty("checked", e.checked);
+            if (e.options != null) {
+                JsonArray options = new JsonArray();
+                for (String option : e.options) options.add(option);
+                row.add("options", options);
+            }
+            if (e.context != null && !e.isSecret) row.add("context", e.context);
+            rows.add(row);
+        }
+        page.add("elements", rows);
+        return page;
+    }
+
     // MARK: Decoding from the page script
 
     public static PageSnapshot fromJson(JsonElement json) {
@@ -284,15 +334,20 @@ public final class PageSnapshot {
                 elements.add(new Element(e.get("index").getAsInt(), str(e, "ref"), kind != null ? kind : "clickable",
                         orEmpty(str(e, "tag")), orEmpty(str(e, "text")), str(e, "value"), str(e, "inputType"), str(e, "placeholder"),
                         options, checked, str(e, "href"), num(box, "x"), num(box, "y"), num(box, "w"), num(box, "h"),
-                        bool(e, "inView", true), bool(e, "secret", false), bool(e, "filled", false), str(e, "submitLabel")));
+                        bool(e, "inView", true), bool(e, "secret", false), bool(e, "filled", false), str(e, "submitLabel"),
+                        e.has("context") && e.get("context").isJsonObject() ? e.getAsJsonObject("context") : null));
             }
         }
         JsonObject scroll = dict.has("scroll") && dict.get("scroll").isJsonObject() ? dict.getAsJsonObject("scroll") : new JsonObject();
         PageSnapshot snapshot = new PageSnapshot(orEmpty(str(dict, "url")), orEmpty(str(dict, "title")), elements, bool(dict, "truncated", false),
                 num(scroll, "y"), num(scroll, "viewport"), num(scroll, "total"), orEmpty(str(dict, "text")),
-                orEmpty(str(dict, "readyState")), (int) num(dict, "mutations"));
+                orEmpty(str(dict, "readyState")), (int) num(dict, "mutations"), array(dict, "blockers"), array(dict, "sideways"));
         snapshot.mark = str(dict, "mark");
         return snapshot;
+    }
+
+    private static JsonArray array(JsonObject dict, String name) {
+        return dict.has(name) && dict.get(name).isJsonArray() ? dict.getAsJsonArray(name) : null;
     }
 
     // MARK: Helpers
