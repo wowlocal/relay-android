@@ -246,7 +246,7 @@ public class CloudSessionTest {
         final List<List<String>> tasksSent = java.util.Collections.synchronizedList(new ArrayList<List<String>>());
         d.session.setCloudAllowedBotsListener(new AgentSession.CloudAllowedBotsListener() {
             @Override
-            public void allowedBotsChanged(List<String> bots, List<String> continueTasks) {
+            public void allowedBotsChanged(List<String> bots, List<String> continueTasks, List<String> trusted) {
                 sent.add(bots);
                 tasksSent.add(continueTasks);
             }

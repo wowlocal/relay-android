@@ -2809,6 +2809,9 @@ public final class AgentSession implements PluginEvents.Listener {
         permissions = value;
         value.save(accountStore);
         for (Task t : tasks.values()) t.updateBar();
+        // Always Allow / a fresh consent changes the cloud's allowed_bots list at once: the plugin settles its
+        // ask-next marks for the bots the phone now allows (no consent card on the next page after Always Allow).
+        checkAllowedBots();
     }
 
     // MARK: Answers from outside the sheets (debug remote)
@@ -3076,6 +3079,7 @@ public final class AgentSession implements PluginEvents.Listener {
                 for (String bot : bots) {
                     if (askAgain.add(bot)) note("ask next time: " + prefix(bot, 8) + " (stopped in the cloud)");
                 }
+                checkAllowedBots();
             }
         });
     }
@@ -3311,13 +3315,14 @@ public final class AgentSession implements PluginEvents.Listener {
 
     /** The host's side of the allowed-bots set (sent to {@code PUT /v2/cloud/allowed-bots} when it changes). */
     public interface CloudAllowedBotsListener {
-        /** {@code allowed_bots} and {@code continue_tasks} changed. */
-        void allowedBotsChanged(List<String> bots, List<String> continueTasks);
+        /** {@code allowed_bots}, {@code continue_tasks} and {@code trusted} changed. */
+        void allowedBotsChanged(List<String> bots, List<String> continueTasks, List<String> trustedBots);
     }
 
     private volatile CloudAllowedBotsListener allowedBotsListener;
     private List<String> lastAllowedBots;
     private List<String> lastContinueTasks;
+    private List<String> lastTrustedBots;
 
     /**
      * The host's side of a task page the bot closes: called on the command's thread before the page closes and before the
@@ -3340,6 +3345,7 @@ public final class AgentSession implements PluginEvents.Listener {
             public void run() {
                 lastAllowedBots = null;
                 lastContinueTasks = null;
+                lastTrustedBots = null;
                 checkAllowedBots();
             }
         });
@@ -3368,17 +3374,32 @@ public final class AgentSession implements PluginEvents.Listener {
         return new ArrayList<String>(out);
     }
 
+    /**
+     * Session thread: {@code trusted}: the bots the person Always Allows (not stopped/ask-next) — the bots whose
+     * eval the cloud may run without asking even after a commit the plugin makes without a phone commit.
+     */
+    private List<String> cloudTrustedBotsNow() {
+        Permissions p = permissions != null ? permissions : Permissions.empty();
+        java.util.TreeSet<String> out = new java.util.TreeSet<String>();
+        for (String bot : p.alwaysAllowed) {
+            if (!p.askNextTime.contains(bot) && !askAgain.contains(bot)) out.add(bot);
+        }
+        return new ArrayList<String>(out);
+    }
+
     /** Session thread: tells the host when the set changed. */
     private void checkAllowedBots() {
         CloudAllowedBotsListener l = allowedBotsListener;
         if (l == null || permissions == null) return;
         List<String> now = cloudAllowedBotsNow();
         List<String> tasksNow = cloudContinueTasksNow();
-        if (now.equals(lastAllowedBots) && tasksNow.equals(lastContinueTasks)) return;
+        List<String> trustedNow = cloudTrustedBotsNow();
+        if (now.equals(lastAllowedBots) && tasksNow.equals(lastContinueTasks) && trustedNow.equals(lastTrustedBots)) return;
         lastAllowedBots = now;
         lastContinueTasks = tasksNow;
+        lastTrustedBots = trustedNow;
         try {
-            l.allowedBotsChanged(now, tasksNow);
+            l.allowedBotsChanged(now, tasksNow, trustedNow);
         } catch (RuntimeException e) {
             note("allowed bots listener: " + e);
         }
@@ -4028,6 +4049,7 @@ public final class AgentSession implements PluginEvents.Listener {
                     @Override
                     public void run() {
                         allowedBots.add(bot);
+                        checkAllowedBots();
                     }
                 });
             }

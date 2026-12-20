@@ -74,9 +74,16 @@ final class Fakes {
                 case "snapshot":
                     snapshotOptions = args[0].getAsJsonObject();
                     snapshotCalls.add(snapshotOptions);
-                    return JsonParser.parseString("{\"url\":\"" + url + "\",\"title\":\"Shop\",\"elements\":[{\"index\":0,\"ref\":\"a-1\",\"kind\":\"button\",\"tag\":\"button\",\"text\":\"Buy\",\"box\":{\"x\":1,\"y\":2,\"w\":30,\"h\":20}}],"
-                            + "\"scroll\":{\"y\":0,\"viewport\":800,\"total\":800},\"text\":\"Welcome\",\"readyState\":\"complete\",\"mutations\":1"
-                            + (mark != null ? ",\"mark\":\"" + mark + "\"" : "") + "}");
+                    JsonObject snapshot = JsonParser.parseString("{\"url\":\"" + url + "\",\"title\":\"Shop\",\"elements\":[{\"index\":0,\"ref\":\"a-1\",\"kind\":\"button\",\"tag\":\"button\",\"text\":\"Buy\",\"box\":{\"x\":1,\"y\":2,\"w\":30,\"h\":20}}],"
+                            + "\"scroll\":{\"y\":0,\"viewport\":800,\"total\":800},\"text\":\"Welcome\",\"readyState\":\"complete\",\"mutations\":1}").getAsJsonObject();
+                    if (mark != null) snapshot.addProperty("mark", mark);
+                    if (snapshotOptions.has("structured")) {
+                        snapshot.add("blockers", new JsonArray());
+                        snapshot.add("sideways", new JsonArray());
+                        snapshot.getAsJsonArray("elements").get(0).getAsJsonObject().add("context",
+                                JsonParser.parseString("{\"title\":\"Oat milk\",\"text\":\"Oat milk $5\"}"));
+                    }
+                    return snapshot;
                 case "isSettled":
                     return JsonParser.parseString("true");
                 case "pageMark":
@@ -96,6 +103,7 @@ final class Fakes {
                     // v2 1.4: the page found the field and drew the spotlight.
                     return JsonParser.parseString("true");
                 case "tapInfo":
+                case "prepareTap":
                     return JsonParser.parseString(tapInfo);
                 case "click":
                     changes.incrementAndGet();

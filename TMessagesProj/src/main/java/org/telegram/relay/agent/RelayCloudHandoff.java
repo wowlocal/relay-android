@@ -248,8 +248,8 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
         });
         session.setCloudAllowedBotsListener(new AgentSession.CloudAllowedBotsListener() {
             @Override
-            public void allowedBotsChanged(List<String> bots, List<String> continueTasks) {
-                RelayCloudHandoff.this.allowedBotsChanged(bots, continueTasks);
+            public void allowedBotsChanged(List<String> bots, List<String> continueTasks, List<String> trustedBots) {
+                RelayCloudHandoff.this.allowedBotsChanged(bots, continueTasks, trustedBots);
             }
         });
         if (!ApplicationLoader.mainInterfacePaused) backgroundSince = -1;
@@ -404,6 +404,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
                     // Turned on (or still on): the plugin gets the current sets, whatever was sent before.
                     allowedBotsSent = null;
                     continueTasksSent = null;
+                    trustedBotsSent = null;
                     pushAllowedBots(true);
                 } else if (was) {
                     turnedOff();
@@ -543,12 +544,15 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
     private volatile List<String> continueTasksWanted;
     private List<String> allowedBotsSent;
     private List<String> continueTasksSent;
+    private List<String> trustedBotsSent;
+    private volatile List<String> trustedBotsWanted;
     private long allowedBotsTriedAt = -1;
 
     /** The session's sets changed (any thread). */
-    void allowedBotsChanged(List<String> bots, List<String> tasks) {
+    void allowedBotsChanged(List<String> bots, List<String> tasks, List<String> trusted) {
         allowedBotsWanted = new ArrayList<String>(bots);
         continueTasksWanted = new ArrayList<String>(tasks);
+        trustedBotsWanted = new ArrayList<String>(trusted);
         run("allowed bots", new Runnable() {
             @Override
             public void run() {
@@ -565,16 +569,18 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
     private void pushAllowedBots(boolean now) {
         List<String> bots = allowedBotsWanted;
         List<String> tasks = continueTasksWanted;
-        if (!isOn() || bots == null || tasks == null || !routes.isLoaded()) return;
-        if (bots.equals(allowedBotsSent) && tasks.equals(continueTasksSent)) return;
+        List<String> trusted = trustedBotsWanted;
+        if (!isOn() || bots == null || tasks == null || trusted == null || !routes.isLoaded()) return;
+        if (bots.equals(allowedBotsSent) && tasks.equals(continueTasksSent) && trusted.equals(trustedBotsSent)) return;
         long t = SystemClock.elapsedRealtime();
         if (!now && allowedBotsTriedAt >= 0 && t - allowedBotsTriedAt < 10_000) return;
         allowedBotsTriedAt = t;
-        byte[] body = CloudWire.allowedBotsRequest(deviceId, bots, tasks).toString().getBytes(StandardCharsets.UTF_8);
+        byte[] body = CloudWire.allowedBotsRequest(deviceId, bots, tasks, trusted).toString().getBytes(StandardCharsets.UTF_8);
         PluginTransport.Response r = transport.request(CloudWire.ALLOWED_BOTS_METHOD, CloudWire.ALLOWED_BOTS, body, 10_000);
         if (r != null && r.status < 300) {
             allowedBotsSent = new ArrayList<String>(bots);
             continueTasksSent = new ArrayList<String>(tasks);
+            trustedBotsSent = new ArrayList<String>(trusted);
         }
         note("allowed bots: " + bots.size() + " bot(s), " + tasks.size() + " task(s) → " + (r == null ? "no answer (again later)" : String.valueOf(r.status)));
     }
@@ -1617,6 +1623,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, CloudSy
                 x.add("away", CloudJson.array(cloudRoutes.keySet()));
                 x.add("allowedBotsSent", allowedBotsSent != null ? CloudJson.array(allowedBotsSent) : new JsonArray());
                 x.add("continueTasksSent", continueTasksSent != null ? CloudJson.array(continueTasksSent) : new JsonArray());
+                x.add("trustedBotsSent", trustedBotsSent != null ? CloudJson.array(trustedBotsSent) : new JsonArray());
                 x.add("uncertainCommits", CloudJson.array(uncertain.keySet()));
                 x.addProperty("commits", commits);
                 x.addProperty("bringBacks", bringBacks);

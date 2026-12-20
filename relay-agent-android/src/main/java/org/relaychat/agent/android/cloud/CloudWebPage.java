@@ -20,6 +20,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 
+import org.relaychat.agent.cloud.CloudFingerprint;
 import org.relaychat.agent.cloud.CloudJson;
 import org.relaychat.agent.cloud.CloudMerge;
 import org.relaychat.agent.cloud.CloudSignals;
@@ -72,6 +73,10 @@ public final class CloudWebPage {
     private volatile JsonObject lastSignals;
     private volatile long lastSignalsAt = -1;
     static final long SIGNALS_EVERY_MS = 10_000;
+    /** The page's browser profile (fingerprint) for the cloud engine; read rarely (it does not change in a WebView). */
+    private volatile JsonObject lastFingerprint;
+    private volatile long lastFingerprintAt = -1;
+    static final long FINGERPRINT_EVERY_MS = 60_000;
 
     private CloudWebPage(WebView webView) {
         this.ref = new WeakReference<WebView>(webView);
@@ -300,6 +305,17 @@ public final class CloudWebPage {
             }
             if (sig == null) sig = CloudSignals.phoneSignature(dump.get("signature"));
             s.misc.put("phoneSignature", sig != null ? sig : JsonNull.INSTANCE);
+            JsonObject fp = lastFingerprint;
+            long nowFp = SystemClock.elapsedRealtime();
+            if (fp == null || freshSignals || lastFingerprintAt < 0 || nowFp - lastFingerprintAt >= FINGERPRINT_EVERY_MS) {
+                JsonObject read = CloudFingerprint.collect(evalAsync(CloudScripts.fingerprint(), 4_000));
+                if (read != null) {
+                    fp = read;
+                    lastFingerprint = read;
+                    lastFingerprintAt = nowFp;
+                }
+            }
+            if (fp != null) s.misc.put("fingerprint", fp);
             JsonObject viewport = new JsonObject();
             viewport.addProperty("width", Integer.parseInt(urlAndHistory[1]));
             viewport.addProperty("height", Integer.parseInt(urlAndHistory[2]));

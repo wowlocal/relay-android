@@ -13,6 +13,7 @@
   // so an index from another page is never taken for an element of this one. Gepetto's own functions resolve
   // through NS.elementForIndex, so they follow this too.
   var agentRefs = null;
+  var agentContexts = null;
   NS.elementForIndex = function (index) {
     var ref = agentRefs ? agentRefs[index] : null;
     return ref ? NS.elementForRef(ref) : null;
@@ -68,6 +69,40 @@
       if (/^cc-/.test(ac[i]) || /^(one-time-code|new-password|current-password)$/.test(ac[i])) return true;
     }
     return /card|cvv|cvc|ssn|passcode|passw(or)?d|otp|pin\b/i.test((el.getAttribute('name') || '') + ' ' + (el.id || ''));
+  }
+
+  // Associate a cart control with its nearest small product container. Ambiguous groups have no context.
+  var CART_ACTION = /\badd\b.*\b(?:cart|basket)\b|в корзину/i;
+  function cartContext(el) {
+    var titleSelector = '[itemprop="name"],h2,h3,h4,[role="heading"]';
+    for (var n = flatParentElement(el), depth = 0; n && n !== el.ownerDocument.body && depth < 5; n = flatParentElement(n), depth++) {
+      var text = norm(n.innerText);
+      if (!text || text === norm(el.innerText)) continue;
+      if (text.length > 200 || n.querySelector('input,textarea,[contenteditable="true"]')) return null;
+      var controls = n.querySelectorAll('button,a[href],[role="button"]');
+      var count = 0;
+      for (var i = 0; i < controls.length; i++) {
+        if (CART_ACTION.test(label(controls[i])) && shown(controls[i]) && ++count > 1) return null;
+      }
+      if (!count) continue;
+      var names = n.querySelectorAll(titleSelector);
+      if (!names.length) names = n.querySelectorAll('a[href]');
+      var titles = new Set();
+      for (var j = 0; j < names.length; j++) {
+        var title = norm(names[j].innerText);
+        if (names[j] !== el && title && shown(names[j]) && !CART_ACTION.test(title)) titles.add(title);
+      }
+      if (titles.size > 1) return null;
+      if (titles.size === 1) return { title: titles.values().next().value, text: text };
+    }
+    return null;
+  }
+
+  function contextStillMatches(index, el) {
+    var expected = agentContexts && agentContexts[index];
+    if (!expected) return true;
+    var current = cartContext(el);
+    return current && current.title === expected.title && current.text === expected.text;
   }
 
   // Into view only when it is not wholly there already (page-agent's scrollIntoViewIfNeeded): a tap on a
@@ -370,9 +405,11 @@
   }
   var hoverRefCount = 0;
 
-  NS.click = function (target) {
+  NS.click = function (target, structured) {
     var el = resolve(target);
     if (!el) return { ok: false, error: 'no element for ' + target };
+    if (structured && agentContexts && agentContexts[target] && (!contextStillMatches(target, el) ||
+        !NS.tapInfo(target).onScreen)) return { ok: false, error: 'element context or visibility changed; read the page again' };
     var before = location.href, r;
     try { r = tap(el); } catch (e) { return { ok: false, error: String(e) }; }
     return { ok: true, text: label(el), urlBefore: before, handled: r.handled };
@@ -522,6 +559,7 @@
   // Gepetto lists a contenteditable element as a textarea but reads its value from .value, which it lacks:
   // report the text it holds as its value instead (never a secret's), and its label without that text.
   NS.snapshot = function (opts) {
+    if (opts && opts.clearHighlight) NS.clearHighlight();
     var snap = baseSnapshot(opts);
     // Elements that reveal something only on CSS :hover get an index too (kind "hoverable"), in reading order.
     try {
@@ -539,9 +577,24 @@
         for (var q = 0; q < snap.elements.length; q++) snap.elements[q].index = q;
       }
     } catch (e) {}
-    if (opts && opts.forAgent) agentRefs = snap.elements.map(function (e) { return e.ref; });
+    if (opts && opts.forAgent) {
+      agentRefs = snap.elements.map(function (e) { return e.ref; });
+      agentContexts = null;
+    }
     for (var i = 0; i < snap.elements.length; i++) {
       var entry = snap.elements[i];
+      if (opts && opts.structured && (entry.kind === 'button' || entry.kind === 'link') && CART_ACTION.test(entry.text)) {
+        var control = NS.elementForRef(entry.ref);
+        var context = null;
+        try { context = control && cartContext(control); } catch (e) {}
+        if (context) {
+          entry.context = context;
+          if (opts.forAgent) {
+            if (!agentContexts) agentContexts = [];
+            agentContexts[entry.index] = context;
+          }
+        }
+      }
       if (entry.kind !== 'textarea' || entry.tag === 'textarea') continue;
       var el = NS.elementForRef(entry.ref);
       if (!el || !el.isContentEditable) continue;
@@ -551,6 +604,10 @@
       if (!el.getAttribute('aria-label')) entry.text = '';
       var hint = el.getAttribute('data-placeholder') || el.getAttribute('placeholder') || el.getAttribute('aria-placeholder');
       if (hint) entry.placeholder = hint.slice(0, 60);
+    }
+    if (opts && opts.structured) {
+      try { snap.blockers = NS.blockers(); } catch (e) {}
+      try { snap.sideways = NS.sideways(snap.elements.length); } catch (e) {}
     }
     // The page's mark with this very walk (docs/relay-browser-speed.md): the next action compares the page with it.
     try { snap.mark = NS.pageMark(); } catch (e) {}
@@ -767,6 +824,19 @@
     return { ok: true, x: x, y: y, onScreen: x >= 0 && y >= 0 && x <= vw && y <= vh && !covered, covered: covered,
              activation: !!file, retryable: retryable, picker: picker, vvLeft: vv ? vv.offsetLeft : 0, vvTop: vv ? vv.offsetTop : 0, vvWidth: vv ? vv.width : vw,
              innerWidth: vw, tag: el.tagName.toLowerCase() };
+  };
+
+  NS.prepareTap = function (index) {
+    var el = resolve(index);
+    if (!el) return { ok: false, error: 'no element for ' + index };
+    if (!contextStillMatches(index, el)) return { ok: false, error: 'element context changed; read the page again' };
+    var info = NS.tapInfo(index);
+    if (info.ok) {
+      NS.highlight(index, '#2AABEE', '');
+      info.contextual = !!(agentContexts && agentContexts[index]);
+      if (info.retryable && !info.contextual) info.changes = NS.changes();
+    }
+    return info;
   };
 
   // Native typing on an agent's offscreen page (AGENT-OFFSCREEN §8): a plain field (input of a text kind, textarea)
