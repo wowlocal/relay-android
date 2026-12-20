@@ -139,8 +139,8 @@ The phone run (the executor with the last observation's elements and the active 
   scaling and staleness, scroll, back/home/recents, wait, the `accessibility_off` answers, status, close and unknown
   actions.
 - **Android build:** `:TMessagesProj_App:assembleAfatRelease` (x86_64) on the `relay-local` emulator (Android 11,
-  x86_64): the test builds with minify off; the release build with R8 minification is checked too (see the QA table
-  in docs/relay-agent-phone.md).
+  x86_64): test builds with minify off, and the release build with R8 (`minifyEnabled true`, `shrinkResources true`,
+  53 MB) built and smoke-checked on the emulator (service bound; `phone_status`, `phone_open`, `phone_hold` ok).
 - **Emulator, through the real server plugin and the Hermes bot (relay-lab):** see the QA table in
   docs/relay-agent-phone.md (relay plugin repo); the same commands were also run with `botcmd`/`pcmd` against the
   debug device path.
