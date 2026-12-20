@@ -75,12 +75,20 @@ public final class AgentPage {
 
     /** {@code forAgent}: this observation goes to the agent, so its element numbers become the ones actions resolve. */
     public PageSnapshot observe(boolean full, boolean forAgent) {
+        return observe(full, forAgent, false);
+    }
+
+    public PageSnapshot observe(boolean full, boolean forAgent, boolean structured) {
         JsonObject options = new JsonObject();
         options.addProperty("viewportOnly", !full);
         options.addProperty("maxElements", full ? 150 : 80);
         options.addProperty("textMax", full ? 8000 : 2000);
         options.addProperty("includeText", true);
         options.addProperty("forAgent", forAgent);
+        if (structured) {
+            options.addProperty("structured", true);
+            options.addProperty("clearHighlight", true);
+        }
         PageSnapshot snapshot = PageSnapshot.fromJson(call("snapshot", options));
         if (snapshot != null) {
             return snapshot;
@@ -89,11 +97,13 @@ public final class AgentPage {
     }
 
     public List<String> blockers() {
-        List<String> out = new ArrayList<String>();
         JsonElement r = call("blockers");
-        if (r.isJsonArray()) {
-            for (JsonElement e : r.getAsJsonArray()) out.add(e.getAsString());
-        }
+        return blockerNames(r.isJsonArray() ? r.getAsJsonArray() : new JsonArray());
+    }
+
+    public static List<String> blockerNames(JsonArray blockers) {
+        List<String> out = new ArrayList<String>();
+        for (JsonElement e : blockers) out.add(e.getAsString());
         return out;
     }
 
@@ -268,6 +278,14 @@ public final class AgentPage {
 
     public ActionResult click(int index) {
         return result(call("click", index), "text");
+    }
+
+    public ActionResult click(int index, boolean structured) {
+        return structured ? result(call("click", index, true), "text") : click(index);
+    }
+
+    public ActionResult prepareTap(int index) {
+        return result(call("prepareTap", index));
     }
 
     public ActionResult hover(int index) {
