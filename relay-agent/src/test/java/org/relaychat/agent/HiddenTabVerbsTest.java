@@ -51,6 +51,20 @@ public class HiddenTabVerbsTest {
             return log;
         }
 
+        volatile Boolean livePicture;
+
+        @Override
+        public AgentHost.Apps.LiveTiles appLiveState(String appId, boolean picture) {
+            livePicture = picture;
+            com.google.gson.JsonArray tiles = new com.google.gson.JsonArray();
+            JsonObject tile = new JsonObject();
+            tile.addProperty("widget", "progress");
+            tile.addProperty("shows", "picture");
+            tile.addProperty("picture_taken_ago_s", 140);
+            tiles.add(tile);
+            return new AgentHost.Apps.LiveTiles(tiles, picture ? new byte[] {(byte) 0xFF, (byte) 0xD8, 1, 2} : null);
+        }
+
         @Override
         public List<String> appsOf(String botUserId) {
             return FakePlugin.BOT.equals(botUserId) ? mine : new ArrayList<String>();
@@ -126,6 +140,24 @@ public class HiddenTabVerbsTest {
         JsonObject after = run(plugin, "app_log", "{\"app\":\"counter\"}");
         assertEquals(0, after.get("count").getAsInt());
         assertNull("nothing shown", apps.open);
+    }
+
+    /** {@code live: true}: the person's own tiles as they see them, and with {@code picture} one JPEG of the app's tile. */
+    @Test
+    public void appLogLiveAddsThePersonsTiles() {
+        FakePlugin plugin = new FakePlugin();
+        Apps apps = device(plugin);
+        JsonObject plain = run(plugin, "app_log", "{\"app\":\"counter\"}");
+        assertNull("no tiles without live", plain.get("tiles"));
+        assertNull(apps.livePicture);
+        JsonObject live = run(plugin, "app_log", "{\"app\":\"counter\",\"live\":true}");
+        assertEquals("picture", str(live.getAsJsonArray("tiles").get(0).getAsJsonObject(), "shows"));
+        assertFalse(apps.livePicture);
+        assertNull(live.get("image_base64"));
+        JsonObject picture = run(plugin, "app_log", "{\"app\":\"counter\",\"live\":true,\"picture\":true}");
+        assertTrue(apps.livePicture);
+        assertNotNull(str(picture, "image_base64"));
+        assertEquals("not_your_app", str(run(plugin, "app_log", "{\"app\":\"theirs\",\"live\":true}"), "error"));
     }
 
     @Test

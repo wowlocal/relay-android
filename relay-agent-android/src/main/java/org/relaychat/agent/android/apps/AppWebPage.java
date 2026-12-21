@@ -522,6 +522,77 @@ public final class AppWebPage {
         nativeHandler = handler;
     }
 
+    /**
+     * A snapshot page (a bot's look, a Hub card's run): its {@code localStorage} / {@code sessionStorage} writes go to an
+     * in-memory overlay that dies with the page; reads see the app's real storage (iOS
+     * {@code RelayAppPage.snapshotStorageScript}). The WebView storage is shared with the person's live pages, and a
+     * snapshot whose {@code relay.browse} was refused saved its "no connection" state over the last good data, which the
+     * live tile then showed (vitalik review 2026-12-21, «Прогресс»). Call before {@link #load()}. A live Hub card's run is
+     * the person's own refresh and is not sandboxed (as on iOS).
+     */
+    public void sandboxStorage() {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(webView, SNAPSHOT_STORAGE_SOURCE, APP_ORIGINS);
+        } else {
+            Log.w(TAG, "no document-start scripts: a snapshot's storage writes are not sandboxed");
+        }
+    }
+
+    /** The overlay script of {@link #sandboxStorage()} (the same source as iOS). */
+    public static final String SNAPSHOT_STORAGE_SOURCE = "(function () {\n"
+            + "  var hasOwn = Object.prototype.hasOwnProperty;\n"
+            + "  function overlay(real) {\n"
+            + "    var set = Object.create(null), gone = Object.create(null), cleared = false;\n"
+            + "    function realGet(k) { try { return real ? real.getItem(k) : null; } catch (e) { return null; } }\n"
+            + "    function get(k) { k = String(k); if (hasOwn.call(set, k)) return set[k]; if (cleared || gone[k]) return null; return realGet(k); }\n"
+            + "    function keys() {\n"
+            + "      var out = [], seen = Object.create(null), i, k;\n"
+            + "      if (!cleared && real) {\n"
+            + "        try { for (i = 0; i < real.length; i++) { k = real.key(i); if (k !== null && !gone[k]) { seen[k] = 1; out.push(k); } } } catch (e) {}\n"
+            + "      }\n"
+            + "      for (k in set) { if (!seen[k]) out.push(k); }\n"
+            + "      return out;\n"
+            + "    }\n"
+            + "    var api = {\n"
+            + "      getItem: get,\n"
+            + "      setItem: function (k, v) { k = String(k); set[k] = String(v); delete gone[k]; },\n"
+            + "      removeItem: function (k) { k = String(k); delete set[k]; gone[k] = 1; },\n"
+            + "      clear: function () { set = Object.create(null); gone = Object.create(null); cleared = true; },\n"
+            + "      key: function (i) { var ks = keys(); return i >= 0 && i < ks.length ? ks[i] : null; }\n"
+            + "    };\n"
+            + "    var proto = Object.create(typeof Storage === \"function\" ? Storage.prototype : Object.prototype);\n"
+            + "    // As a Storage: methods on the prototype, keys as properties (storage.key, storage[k], k in storage,\n"
+            + "    // Object.keys, for…in, delete, assignment).\n"
+            + "    return new Proxy(Object.create(proto), {\n"
+            + "      get: function (t, p) {\n"
+            + "        if (p === \"length\") return keys().length;\n"
+            + "        if (typeof p === \"symbol\") return undefined;\n"
+            + "        if (hasOwn.call(api, p)) return api[p];\n"
+            + "        var v = get(p);\n"
+            + "        return v === null ? undefined : v;\n"
+            + "      },\n"
+            + "      set: function (t, p, v) { if (typeof p !== \"symbol\") api.setItem(p, v); return true; },\n"
+            + "      has: function (t, p) { return typeof p !== \"symbol\" && (hasOwn.call(api, p) || p === \"length\" || get(p) !== null); },\n"
+            + "      deleteProperty: function (t, p) { if (typeof p !== \"symbol\") api.removeItem(p); return true; },\n"
+            + "      ownKeys: function () { return keys(); },\n"
+            + "      getOwnPropertyDescriptor: function (t, p) {\n"
+            + "        if (typeof p === \"symbol\") return undefined;\n"
+            + "        var v = get(p);\n"
+            + "        return v === null ? undefined : { value: v, writable: true, enumerable: true, configurable: true };\n"
+            + "      },\n"
+            + "      getPrototypeOf: function () { return proto; }\n"
+            + "    });\n"
+            + "  }\n"
+            + "  var on = true;\n"
+            + "  [\"localStorage\", \"sessionStorage\"].forEach(function (name) {\n"
+            + "    var real = null, made = null;\n"
+            + "    try { real = window[name]; } catch (e) {}\n"
+            + "    try { made = overlay(real); Object.defineProperty(window, name, { value: made, configurable: true, enumerable: true }); } catch (e) {}\n"
+            + "    try { if (window[name] !== made) on = false; } catch (e) { on = false; }\n"
+            + "  });\n"
+            + "  window.__relaySnapshotStorage = on;\n"
+            + "})();\n";
+
     /** Calls in flight (debug state). */
     public int nativeCalls() {
         synchronized (lock) {

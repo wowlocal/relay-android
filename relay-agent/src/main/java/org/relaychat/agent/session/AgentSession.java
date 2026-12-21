@@ -1297,6 +1297,16 @@ public final class AgentSession implements PluginEvents.Listener {
         r.extra.addProperty("app", appId);
         r.extra.add("entries", org.relaychat.agent.helpers.ActivityLog.json(entries));
         r.extra.addProperty("count", entries.size());
+        Boolean live = command.bool("live");
+        if (live != null && live && (clear == null || !clear)) {
+            // What the person sees of the app's own tiles now (WidgetHost.liveState).
+            Boolean picture = command.bool("picture");
+            AgentHost.Apps.LiveTiles tiles = a.appLiveState(appId, picture != null && picture);
+            if (tiles != null) {
+                r.extra.add("tiles", tiles.tiles);
+                if (tiles.jpeg != null) r.imageJpeg = tiles.jpeg;
+            }
+        }
         return r;
     }
 
