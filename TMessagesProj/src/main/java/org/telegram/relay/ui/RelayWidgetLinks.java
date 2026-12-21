@@ -11,7 +11,9 @@ import android.webkit.WebView;
 import org.relaychat.agent.links.LinkOpen;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
+import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.browser.Browser;
 import org.telegram.relay.RelayConfig;
 import org.telegram.ui.ActionBar.AlertDialog;
@@ -54,7 +56,8 @@ public final class RelayWidgetLinks {
     public static boolean open(Context context, LinkOpen.Target target) {
         Context ctx = context != null ? context : LaunchActivity.instance;
         if (ctx == null) ctx = ApplicationLoader.applicationContext;
-        String url = target.url != null ? target.url.trim() : null;
+        // A non-ASCII or spaced address is encoded rather than refused (iOS RelayLinkOpen.parse).
+        String url = LinkOpen.normalize(target.url);
         LinkOpen.Kind kind = LinkOpen.classify(url);
         LinkOpen.Action action = LinkOpen.decide(target.mode, kind, true);
         RelayConfig.log(TAG, target.mode.value + " " + kind + " -> " + action + " " + hostOf(url));
@@ -71,18 +74,72 @@ public final class RelayWidgetLinks {
                 if (openSystemBrowser(ctx, url)) return true;
                 return openInApp(ctx, url);
             case OTHER_APP: {
-                if (RelayLinks.interceptOpenUrl(ctx, Uri.parse(url))) return true;
+                if (relayRoutes(ctx, url)) return true;
                 if (Browser.openInExternalApp(ctx, url, false)) return true;
-                // No non-browser app took it: what the table says then (in-app).
+                // No non-browser app took it: what the table says then, the same way as an in-app link.
                 LinkOpen.Action then = LinkOpen.decide(target.mode, kind, false);
                 RelayConfig.log(TAG, "no app for " + hostOf(url) + " -> " + then);
-                return then == LinkOpen.Action.IN_APP_BROWSER && openInApp(ctx, url);
+                return then == LinkOpen.Action.IN_APP_BROWSER && openInAppUnlessThePersonChoseABrowser(ctx, url);
             }
             case IN_APP_BROWSER:
             default:
-                if (RelayLinks.interceptOpenUrl(ctx, Uri.parse(url))) return true;
-                return openInApp(ctx, url);
+                if (relayRoutes(ctx, url)) return true;
+                return openInAppUnlessThePersonChoseABrowser(ctx, url);
         }
+    }
+
+    /**
+     * Relay's own routing of a web link ({@link RelayLinks#interceptOpenUrl}: a signed-in server's Mattermost link opens
+     * its chat). A t.me link is not handed to it (it would go to the system browser): a widget's t.me link opens in
+     * Relay's browser as any other (iOS: openTelegramLink through the same opener).
+     */
+    private static boolean relayRoutes(Context ctx, String url) {
+        Uri uri = Uri.parse(url);
+        if (RelayLinks.isTelegramHost(uri.getHost())) return false;
+        return RelayLinks.interceptOpenUrl(ctx, uri);
+    }
+
+    /**
+     * The person's own Settings ▸ Chat Settings ▸ in-app browser choice wins over the bot's default: Relay's browser
+     * unless they turned it off (or made this site an external exception). Before the settings are known (Relay's stub
+     * answers in-app on), Relay's browser.
+     */
+    private static boolean openInAppUnlessThePersonChoseABrowser(Context ctx, String url) {
+        if (MessagesController.getInstance(UserConfig.selectedAccount).isWebBrowserOpenInExternalChosen(url)) {
+            RelayConfig.log(TAG, "external (the person's setting) " + hostOf(url));
+            return openSystemBrowser(ctx, url);
+        }
+        return openInApp(ctx, url);
+    }
+
+    // MARK: Asking first
+
+    private static boolean confirmShown;
+
+    /**
+     * A widget's link (sdk-v1 §5.2; a Telegram-format widget's openLink and openTelegramLink, an Apps-tab or drawer
+     * web widget's link): «Open link?» with the whole address without the relay-open marker, Cancel / Open; on Open,
+     * {@code opened} runs (the tap for relevance) and the link opens by its mode. One dialog at a time. Main thread.
+     */
+    public static void confirmAndOpen(String url, Runnable opened) {
+        if (url == null || url.trim().isEmpty() || confirmShown) return;
+        BaseFragment fragment = LaunchActivity.getSafeLastFragment();
+        if (fragment == null || fragment.getParentActivity() == null) return;
+        final Context context = fragment.getParentActivity();
+        final LinkOpen.Target target = LinkOpen.split(url.trim());
+        confirmShown = true;
+        AlertDialog dialog = new AlertDialog.Builder(context, fragment.getResourceProvider())
+                .setTitle(LocaleController.getString(R.string.WidgetOpenLinkTitle))
+                .setMessage(LocaleController.formatString(R.string.WidgetOpenLinkText, target.url))
+                .setPositiveButton(LocaleController.getString(R.string.Open), (d, w) -> {
+                    if (opened != null) opened.run();
+                    open(context, target);
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create();
+        dialog.setOnDismissListener(d -> confirmShown = false);
+        if (fragment.showDialog(dialog) == null) confirmShown = false;
+        RelayConfig.log(TAG, "asking: " + target.mode.value + " " + hostOf(target.url));
     }
 
     /** Telegram's in-app browser (the bottom-sheet web tabs), else the system browser when there is no screen for it. */

@@ -25417,6 +25417,11 @@ public class MessagesController extends BaseController implements NotificationCe
         return webBrowserSettings != null && url != null && !isWebBrowserOpenInExternal(webBrowserSettings, url);
     }
 
+    /** Relay: the person chose an external browser for {@code url} (false while the settings are not known yet). */
+    public boolean isWebBrowserOpenInExternalChosen(String url) {
+        return webBrowserSettings != null && url != null && isWebBrowserOpenInExternal(webBrowserSettings, url);
+    }
+
 
 
     private final Runnable loadWebConfigRunnable = this::loadWebBrowserConfig;

@@ -124,6 +124,56 @@ public final class LinkOpen {
         return new Target(t.url, Mode.parse(open), t.marked);
     }
 
+    // MARK: Writing
+
+    private static final String HEX = "0123456789ABCDEF";
+    /** ASCII that may stand unescaped after the authority: RFC 3986 unreserved, reserved and {@code %}. */
+    private static final String URL_ASCII = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%";
+
+    /**
+     * The URL as a client opens it: after the authority, non-ASCII characters (as UTF-8), spaces and other characters
+     * a URL cannot hold are percent-encoded, and a {@code %} that starts no escape becomes {@code %25}; an escape
+     * already there stays as it is, so the result encodes again to itself. The scheme and authority stay as written (a
+     * non-ASCII host is the browser's to convert). iOS: {@code RelayLinkOpen.parse}, which encodes such a URL rather
+     * than refusing it. Null stays null.
+     */
+    public static String normalize(String url) {
+        if (url == null) return null;
+        String u = url.trim();
+        int start = 0;
+        int sep = u.indexOf("://");
+        if (sep > 0 && scheme(u) != null && scheme(u).length() == sep) {
+            start = sep + 3;
+            while (start < u.length() && "/?#".indexOf(u.charAt(start)) < 0) start++;
+        } else if (scheme(u) != null) {
+            start = scheme(u).length() + 1;
+        }
+        StringBuilder out = null;
+        for (int i = start; i < u.length(); i++) {
+            char c = u.charAt(i);
+            boolean keep;
+            if (c < 0x80) {
+                keep = URL_ASCII.indexOf(c) >= 0 && (c != '%' || (i + 2 < u.length() && isHex(u.charAt(i + 1)) && isHex(u.charAt(i + 2))));
+            } else {
+                keep = false;
+            }
+            if (keep) {
+                if (out != null) out.append(c);
+                continue;
+            }
+            if (out == null) out = new StringBuilder(u.length() + 16).append(u, 0, i);
+            int cp = u.codePointAt(i);
+            if (Character.charCount(cp) == 2) i++;
+            byte[] bytes = new String(Character.toChars(cp)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            for (byte b : bytes) out.append('%').append(HEX.charAt((b >> 4) & 15)).append(HEX.charAt(b & 15));
+        }
+        return out != null ? out.toString() : u;
+    }
+
+    private static boolean isHex(char c) {
+        return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F';
+    }
+
     // MARK: Schemes
 
     public enum Kind {

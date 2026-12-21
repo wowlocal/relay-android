@@ -1200,10 +1200,6 @@ public final class AppWebPage {
             call = new NativeCall(this, op, m, body, rid, generation);
             calls.put(rid, call);
         }
-        if (op.equals("openLink")) {
-            openLink(call);
-            return;
-        }
         NativeHandler handler = nativeHandler;
         if (handler == null || destroyed) {
             JsonObject out = new JsonObject();
@@ -1224,37 +1220,6 @@ public final class AppWebPage {
             out.addProperty("message", String.valueOf(e));
             call.answer(out, null, null);
         }
-    }
-
-    /**
-     * {@code relay.openLink(url, {open})}: {@code open} ({@code in_app}, the default; {@code external}; {@code app})
-     * wins over a marker in the url, which never reaches the site; the host opens it ({@link Host#openExternal}). An
-     * empty or unparsable url, or a forbidden scheme (javascript:, data:, file:, about:, blob:, vbscript:, content:,
-     * intent:), is {@code invalid_url}.
-     */
-    private void openLink(NativeCall call) {
-        String url = Util.str(call.message, "url");
-        JsonObject out = new JsonObject();
-        if (url == null || !org.relaychat.agent.links.LinkOpen.openable(url.trim())) {
-            out.addProperty("ok", false);
-            out.addProperty("error", "invalid_url");
-            out.addProperty("message", "relay.openLink: " + (url == null || url.trim().isEmpty() ? "no url" : "this url cannot be opened"));
-            call.answer(out, null, null);
-            return;
-        }
-        Host h = hostCallbacks;
-        if (h == null || destroyed) {
-            out.addProperty("ok", false);
-            out.addProperty("error", "not_supported");
-            out.addProperty("message", "relay.openLink is not available on this page");
-            call.answer(out, null, null);
-            return;
-        }
-        org.relaychat.agent.links.LinkOpen.Target t = org.relaychat.agent.links.LinkOpen.resolve(url.trim(), Util.str(call.message, "open"));
-        appendConsole("info: relay.openLink " + t.mode.value);
-        h.openExternal(org.relaychat.agent.links.LinkOpen.withMarker(t.url, t.mode));
-        out.addProperty("ok", true);
-        call.answer(out, null, null);
     }
 
     /** Posts a call's answer to the page (main thread): the JSON, then the body as an ArrayBuffer [uint32 rid][bytes]. */
@@ -1362,18 +1327,17 @@ public final class AppWebPage {
                 appendConsole("error: navigation to another app refused: " + u);
                 return true;
             }
-            if (scheme.equals("http") || scheme.equals("https")) {
-                if (purpose == Purpose.WIDGET && !widgetSpec.opens) {
-                    // A widget's website link opens its app (WidgetHost); one that does not open its app does nothing.
-                    appendConsole("warn: " + NO_OPEN_WARNING + "; link to " + u + " not opened");
+            org.relaychat.agent.links.LinkOpen.Kind kind = org.relaychat.agent.links.LinkOpen.classify(u.toString());
+            if (kind == org.relaychat.agent.links.LinkOpen.Kind.WEB || kind == org.relaychat.agent.links.LinkOpen.Kind.OTHER) {
+                if (purpose == Purpose.WIDGET && !request.hasGesture()) {
+                    // A widget's link leaves only from the person's tap: code that navigates by itself (on load, on a
+                    // timer) opens nothing and asks nothing (docs/relay-inline-widgets.md, "Links").
+                    appendConsole("warn: a link out of the widget without a tap was not opened: " + scheme + ":");
                     return true;
                 }
-                // Links to websites open outside the app: in Relay's in-app browser (a relay-open marker says otherwise).
-                if (hostCallbacks != null) hostCallbacks.openExternal(u.toString());
-                return true;
-            }
-            if (purpose != Purpose.WIDGET && org.relaychat.agent.links.LinkOpen.classify(u.toString()) == org.relaychat.agent.links.LinkOpen.Kind.OTHER) {
-                // tel:, mailto:, geo:, an app's scheme: the system's, as in Telegram.
+                // Links out of the app (a link, location, window.open, relay.openLink): Relay's in-app browser unless the
+                // relay-open marker says otherwise; tel:, mailto:, an app's scheme: the system's, as in Telegram. A
+                // widget's host asks the person first, and only for a tile on screen (WidgetHost).
                 if (hostCallbacks != null) hostCallbacks.openExternal(u.toString());
                 return true;
             }

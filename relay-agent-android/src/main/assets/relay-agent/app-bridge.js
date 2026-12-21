@@ -306,13 +306,23 @@
     if (v instanceof Error) return String(v.message || v);
     try { const s = JSON.stringify(v); return s === undefined ? String(v) : s; } catch (e) { return String(v); }
   }).join(' ').slice(0, 500)}).then((m) => strip(m), () => ({ok: false}));
-  // relay.openLink(url, options): the link out of the app by its open mode (native checks the url and opens it).
-  relay.openLink = (url, options) => {
-    const o = options && typeof options === 'object' ? options : {};
-    const u = url instanceof URL ? url.href : (url == null ? '' : String(url));
-    const p = {url: u};
-    if (typeof o.open === 'string') p.open = o.open;
-    return requestNative('openLink', p).then((m) => strip(m), () => ({ok: false, error: 'bridge'}));
+  // relay.openLink(url, options) (docs/relay-inline-widgets.md, "Links"; iOS RelayAppPage): in Relay's browser by
+  // default; {open: 'external'} the system browser, {open: 'app'} another app. The mode rides in the URL's fragment as
+  // the navigation leaves the app (AppWebPage's shouldOverrideUrlLoading hands it to the host).
+  relay.openLink = async (url, opts) => {
+    let u;
+    try { u = new URL(String(url instanceof URL ? url.href : url), location.href); } catch (e) { return {ok: false, error: 'invalid_url'}; }
+    const scheme = u.protocol.slice(0, -1).toLowerCase();
+    if (['javascript', 'data', 'file', 'about', 'blob', 'vbscript', 'content', 'intent', 'ftp', 'ws', 'wss'].includes(scheme)) return {ok: false, error: 'invalid_url'};
+    const open = opts && opts.open;
+    // An earlier marker on the URL goes (the site never sees one), then this call's.
+    let href = u.href.replace(/([#&])relay-open=[^&#]*$/, '');
+    if (open === 'external' || open === 'app') {
+      const i = href.indexOf('#');
+      href += (i < 0 ? '#' : (i === href.length - 1 ? '' : '&')) + 'relay-open=' + open;
+    }
+    location.assign(href);
+    return {ok: true};
   };
   relay.log = (...args) => logLine('info', args);
   for (const level of ['debug', 'info', 'warn', 'error']) relay.log[level] = (...args) => logLine(level, args);

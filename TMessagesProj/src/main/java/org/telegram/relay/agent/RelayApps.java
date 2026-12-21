@@ -230,6 +230,12 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
             public int[] glassSize(AppManifest.Size size) {
                 return glassSizePx(size);
             }
+
+            @Override
+            public void openLink(org.relaychat.agent.apps.WidgetKey key, String url, Runnable opened) {
+                // The whole address first, as a Telegram-format widget's link (iOS RelayAppsGridView), then by its mode.
+                org.telegram.relay.ui.RelayWidgetLinks.confirmAndOpen(url, opened);
+            }
         });
         this.widgets.setEngagement(new org.relaychat.agent.android.apps.WidgetHost.Engagement() {
             @Override
