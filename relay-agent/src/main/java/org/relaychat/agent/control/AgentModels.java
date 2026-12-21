@@ -103,9 +103,10 @@ public final class AgentModels {
             List<String> parts = new ArrayList<String>();
             if (context > 0) parts.add(contextLabel(context) + (russian ? " контекст" : " context"));
             if (tools != null) parts.add(tools ? (russian ? "инструменты" : "tools") : (russian ? "без инструментов" : "no tools"));
+            // The price before the capabilities: a narrow row cuts the end off.
+            if (price != null) parts.add("free".equals(price) ? (russian ? "бесплатно" : "free") : price);
             if (reasoning) parts.add(russian ? "рассуждения" : "reasoning");
             if (vision) parts.add(russian ? "изображения" : "vision");
-            if (price != null) parts.add("free".equals(price) ? (russian ? "бесплатно" : "free") : price);
             StringBuilder b = new StringBuilder();
             for (String p : parts) {
                 if (b.length() > 0) b.append(" · ");

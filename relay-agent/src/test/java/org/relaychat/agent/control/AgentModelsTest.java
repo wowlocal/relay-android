@@ -56,7 +56,7 @@ public class AgentModelsTest {
         assertEquals("GigaChat-4-708B-A41", giga.displayTitle());
         assertEquals("1M контекст · инструменты · бесплатно", giga.subtitle(true));
         assertEquals("1M context · tools · free", giga.subtitle(false));
-        assertEquals("262K контекст · инструменты · рассуждения · $$", s.providers.get(1).models.get(1).subtitle(true));
+        assertEquals("262K контекст · инструменты · $$ · рассуждения", s.providers.get(1).models.get(1).subtitle(true));
         assertEquals("131K context · no tools · vision", s.providers.get(1).models.get(2).subtitle(false));
         assertEquals("GPT-6.2 Sol", s.providers.get(0).models.get(0).displayTitle());
         assertEquals("", s.providers.get(0).models.get(1).subtitle(true));
