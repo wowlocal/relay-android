@@ -97,6 +97,7 @@ public class RelayAgentModelActivity extends UniversalFragment {
             @Override
             public void done(JsonObject result, String err) {
                 loading = false;
+                if (isFinished) return;
                 if (result != null) {
                     AgentModels.Setting s = AgentModels.Setting.of(result);
                     if (s != null) {
@@ -122,6 +123,7 @@ public class RelayAgentModelActivity extends UniversalFragment {
         if (RelayAgentModelClient.UNAVAILABLE.equals(err)) return AgentModels.Texts.unavailable(ru);
         if (RelayAgentModelClient.FORBIDDEN.equals(err)) return AgentModels.Texts.forbidden(ru);
         if (RelayAgentModelClient.OLD_SERVER.equals(err)) return AgentModels.Texts.oldServer(ru);
+        if (RelayAgentModelClient.PENDING.equals(err)) return AgentModels.Texts.pending(ru);
         return AgentModels.Texts.failed(ru) + ": " + err;
     }
 
@@ -132,10 +134,13 @@ public class RelayAgentModelActivity extends UniversalFragment {
             items.add(UItem.asShadow(loading ? AgentModels.Texts.loading(ru) : errorText(error)));
             return;
         }
-        if (setting.chatAvailable) {
+        if (setting.chatAvailable || setting.chatUnavailable != null) {
             items.add(UItem.asHeader(AgentModels.Texts.scopeHeader(ru)));
             items.add(UItem.asRadio2(ID_SCOPE_DEFAULT, AgentModels.Texts.scopeDefault(ru), AgentModels.Texts.scopeDefaultSubtitle(ru)).setChecked(AgentModels.SCOPE_DEFAULT.equals(scope)));
-            items.add(UItem.asRadio2(ID_SCOPE_CHAT, AgentModels.Texts.scopeChat(ru), AgentModels.Texts.scopeChatSubtitle(ru)).setChecked(AgentModels.SCOPE_CHAT.equals(scope)));
+            items.add(UItem.asRadio2(ID_SCOPE_CHAT, AgentModels.Texts.scopeChat(ru), AgentModels.Texts.scopeChatSubtitle(ru)).setChecked(AgentModels.SCOPE_CHAT.equals(scope)).setEnabled(setting.chatAvailable));
+            if (!setting.chatAvailable) {
+                items.add(UItem.asShadow(AgentModels.Texts.chatUnavailable(ru)));
+            }
             if (AgentModels.SCOPE_CHAT.equals(scope) && setting.chatRoute != null) {
                 items.add(UItem.asButton(ID_RESET, AgentModels.Texts.resetChat(ru)).accent());
             }
@@ -163,6 +168,7 @@ public class RelayAgentModelActivity extends UniversalFragment {
     @Override
     protected void onClick(UItem item, View view, int position, float x, float y) {
         if (setting == null || applying) return;
+        if (item.id == ID_SCOPE_CHAT && !setting.chatAvailable) return;
         if (item.id == ID_SCOPE_DEFAULT || item.id == ID_SCOPE_CHAT) {
             scope = item.id == ID_SCOPE_CHAT ? AgentModels.SCOPE_CHAT : AgentModels.SCOPE_DEFAULT;
             update();
@@ -182,7 +188,7 @@ public class RelayAgentModelActivity extends UniversalFragment {
     /** One set: the radio moves at once, the agent applies it, the bulletin offers Undo; a refusal moves it back. */
     private void apply(final String applyScope, final AgentModels.Route value, String undoId, final boolean isUndo) {
         final AgentModels.Setting before = setting;
-        if (before == null) return;
+        if (before == null || applying) return;
         applying = true;
         setting = AgentModels.SCOPE_CHAT.equals(applyScope) ? before.withChat(value) : before.withDefault(value != null ? value : before.defaultRoute);
         update();
@@ -196,9 +202,12 @@ public class RelayAgentModelActivity extends UniversalFragment {
             @Override
             public void done(JsonObject result, String err) {
                 applying = false;
+                if (isFinished || getParentActivity() == null) return;
                 if (result == null) {
                     setting = before;
                     update();
+                    // What the agent has now decides (a slow answer may still have applied): read it again.
+                    load(false);
                     BulletinFactory.of(RelayAgentModelActivity.this).createSimpleBulletin(R.raw.error, errorText(err)).show();
                     return;
                 }

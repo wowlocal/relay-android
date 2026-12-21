@@ -153,13 +153,20 @@ public final class AgentModels {
         public final boolean chatAvailable;
         public final List<Provider> providers;
         public final String running;
+        /** Opened from a chat the agent has no conversation in yet ({@code no_session}): «Для этого чата» shown disabled. */
+        public final String chatUnavailable;
 
         public Setting(Route defaultRoute, Route chatRoute, boolean chatAvailable, List<Provider> providers, String running) {
+            this(defaultRoute, chatRoute, chatAvailable, providers, running, null);
+        }
+
+        public Setting(Route defaultRoute, Route chatRoute, boolean chatAvailable, List<Provider> providers, String running, String chatUnavailable) {
             this.defaultRoute = defaultRoute;
             this.chatRoute = chatRoute;
             this.chatAvailable = chatAvailable;
             this.providers = providers;
             this.running = running;
+            this.chatUnavailable = chatUnavailable;
         }
 
         /** From the {@code get} answer {@code {ok, settings: [{id: "agent.model", ...}]}}, or null. */
@@ -191,8 +198,10 @@ public final class AgentModels {
                     }
                 }
                 String running = str(s, "running");
+                String unavailable = str(s, "chat_unavailable");
                 return new Setting(Route.of(s.get("default")), Route.of(s.get("chat")), bool(s, "chat_available"),
-                        Collections.unmodifiableList(providers), running == null || running.isEmpty() ? null : running);
+                        Collections.unmodifiableList(providers), running == null || running.isEmpty() ? null : running,
+                        unavailable == null || unavailable.isEmpty() ? null : unavailable);
             }
             return null;
         }
@@ -207,11 +216,11 @@ public final class AgentModels {
         }
 
         public Setting withDefault(Route route) {
-            return new Setting(route, chatRoute, chatAvailable, providers, running);
+            return new Setting(route, chatRoute, chatAvailable, providers, running, chatUnavailable);
         }
 
         public Setting withChat(Route route) {
-            return new Setting(defaultRoute, route, chatAvailable, providers, running);
+            return new Setting(defaultRoute, route, chatAvailable, providers, running, chatUnavailable);
         }
 
         public Model model(Route route) {
@@ -259,6 +268,9 @@ public final class AgentModels {
         public static String scopeChat(boolean ru) { return ru ? "Для этого чата" : "This Chat"; }
         public static String scopeChatSubtitle(boolean ru) { return ru ? "Только в этой теме" : "Only in this topic"; }
         public static String resetChat(boolean ru) { return ru ? "Как по умолчанию" : "Use Default"; }
+        public static String chatUnavailable(boolean ru) {
+            return ru ? "Чтобы выбрать модель только для этого чата, сначала напишите агенту здесь." : "To pick a model for this chat only, write to the agent here first.";
+        }
         public static String footer(boolean ru) {
             return ru ? "Агент переключится на выбранную модель со следующего сообщения. Список — из провайдеров, настроенных у агента."
                     : "The agent switches to the chosen model from your next message. The list comes from the providers set up for the agent.";
@@ -275,6 +287,9 @@ public final class AgentModels {
             return ru ? "Сервер ещё не умеет менять модель агента: нужен плагин Relay 0.27 или новее." : "The server cannot change the agent's model yet: it needs the Relay plugin 0.27 or later.";
         }
         public static String failed(boolean ru) { return ru ? "Не удалось сменить модель" : "Could not change the model"; }
+        public static String pending(boolean ru) {
+            return ru ? "Агент ещё не ответил: модель может смениться чуть позже." : "The agent has not answered yet: the model may still change in a moment.";
+        }
         public static String toast(boolean ru, String label, boolean chat) {
             return ru ? (chat ? "Модель в этом чате: " : "Модель агента: ") + label : (chat ? "Model in this chat: " : "Agent model: ") + label;
         }

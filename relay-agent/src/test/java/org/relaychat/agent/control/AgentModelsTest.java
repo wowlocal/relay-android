@@ -70,6 +70,17 @@ public class AgentModelsTest {
     }
 
     @Test
+    public void chatUnavailableAndCopies() {
+        AgentModels.Setting s = AgentModels.Setting.parse("{\"ok\": true, \"settings\": [{\"id\": \"agent.model\", \"default\": {\"provider\": \"p\", \"model\": \"m\"}, \"chat_available\": false, \"chat_unavailable\": \"no_session\", \"providers\": []}]}");
+        assertEquals("no_session", s.chatUnavailable);
+        assertFalse(s.chatAvailable);
+        AgentModels.Setting moved = s.withChat(new AgentModels.Route("p", "x", null));
+        assertEquals("x", moved.chatRoute.model);
+        assertEquals("no_session", moved.chatUnavailable);
+        assertNull(moved.withDefault(null).defaultRoute);
+    }
+
+    @Test
     public void rejectsOtherAnswers() {
         assertNull(AgentModels.Setting.parse("{\"ok\": true, \"settings\": [{\"id\": \"agent.voice\"}]}"));
         assertNull(AgentModels.Setting.parse("{\"ok\": false, \"error\": \"forbidden\"}"));

@@ -24,6 +24,8 @@ public final class RelayAgentModelClient {
     public static final String UNAVAILABLE = "agent_unavailable";
     public static final String FORBIDDEN = "forbidden";
     public static final String OLD_SERVER = "old_server";
+    /** The agent had not answered when Relay stopped waiting: it may still apply. */
+    public static final String PENDING = "pending";
 
     public interface Done {
         /** Main thread: the worker's answer, or null and an error ({@link #UNAVAILABLE}, {@link #FORBIDDEN}, {@link #OLD_SERVER} or a detail). */
@@ -69,6 +71,10 @@ public final class RelayAgentModelClient {
             }
             if (r == null) {
                 error[0] = UNAVAILABLE;
+                return null;
+            }
+            if (r.statusCode == 202) {
+                error[0] = PENDING;
                 return null;
             }
             JsonObject answer = parse(r.body);
