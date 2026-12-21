@@ -92,9 +92,11 @@ import java.util.concurrent.Executors;
  * tab bar, at half height with the Apps tab's first 8 icons and first 2 widgets ("Suggested"), and grows to full height
  * with search, "All apps" and "More widgets". One fresh composition at open ({@link AppsComposition}, the tab's), frozen
  * while open. Widgets show pictures (the tab's saved snapshots, refreshed one at a time after the sheet settles); the
- * first {@link AppsDrawerModel#MAX_LIVE_WIDGETS} interactive ones in drawer order also get a live page of the drawer's
- * own once the sheet has settled (never the tab's pooled pages), shown over the tile's glass when ready: their taps go
- * to the page (a button works as on the Apps tab), the page's "open" opens the card. An icon opens by its open mode (a
+ * web-rendered ones also get a live page of the drawer's own once the sheet has settled (never the tab's pooled pages;
+ * interactive ones first, every web tile on screen up to 10, else 4: {@link AppsDrawerModel#liveLimit}), shown over the
+ * tile's glass when ready. An interactive widget's taps go to its page (a button works as on the Apps tab), the page's
+ * "open" opens the card; any other widget's page is only looked at (2026-12-21: a picture of the owner's watch read
+ * 19:05 at 21:00), its tile keeps the tap and opens it. A saved picture older than 120 s is made again. An icon opens by its open mode (a
  * card over the drawer, or full screen with the morph, the drawer removed when the app covers it), a widget's picture
  * opens its card over the drawer. Back: the card, then the drawer (closed, no half step), then the Hub. Detents and
  * sections are the shared pure halves ({@link AppsDrawerDetents}, {@link AppsDrawerModel}). Main thread.
@@ -1916,6 +1918,21 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             return liveIn != null && liveIn.ready && liveIn.page != null && !liveIn.page.isDestroyed() && liveIn.page.webView().getParent() == this;
         }
 
+        /**
+         * A page only looked at is not in the accessibility tree (the web view's own nodes ignore its importance): the
+         * tile is the one button, as on iOS.
+         */
+        @Override
+        public void addChildrenForAccessibility(java.util.ArrayList<View> outChildren) {
+            if (liveIn != null && liveIn.page != null && liveIn.page.webView().getParent() == this && !liveTakesTouches()) return;
+            super.addChildrenForAccessibility(outChildren);
+        }
+
+        /** The live page shows here and takes the touches (an interactive widget's). */
+        boolean liveTakesTouches() {
+            return liveShown() && liveIn.takesTouches();
+        }
+
         /** The page's readiness or place changed: the picture or the page. */
         void liveChanged() {
             if (liveIn != null && liveIn.page != null && liveIn.page.webView().getParent() == this) {
@@ -1923,8 +1940,12 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             } else {
                 liveIn = null;
             }
-            // A live interactive widget's controls are reachable; a picture is one button.
-            setImportantForAccessibility(liveShown() ? IMPORTANT_FOR_ACCESSIBILITY_AUTO : IMPORTANT_FOR_ACCESSIBILITY_YES);
+            // A live interactive widget's controls are reachable; a picture, or a page only looked at, is one button.
+            boolean touchable = liveTakesTouches();
+            setImportantForAccessibility(touchable ? IMPORTANT_FOR_ACCESSIBILITY_AUTO : IMPORTANT_FOR_ACCESSIBILITY_YES);
+            if (liveIn != null && liveIn.page != null && liveIn.page.webView().getParent() == this) {
+                liveIn.page.webView().setImportantForAccessibility(touchable ? IMPORTANT_FOR_ACCESSIBILITY_AUTO : IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            }
             invalidate();
         }
 
@@ -1952,7 +1973,8 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 final AppsDrawerModel.Item touched = item;
                 post(() -> promoteLive(touched));
             }
-            return !shown || frozen || closing;
+            // A page only looked at (a widget that is not interactive) leaves the touch to the tile: a tap opens it.
+            return !shown || !liveIn.takesTouches() || frozen || closing;
         }
 
         /**
@@ -2241,6 +2263,15 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         AppWebPage page;
         boolean ready;
 
+        /**
+         * Its page takes touches (an interactive widget's controls). Any other web widget's page is only looked at
+         * (live so time does not stand still in it): its tile keeps the touch and TalkBack, and a tap opens it as its
+         * picture did.
+         */
+        boolean takesTouches() {
+            return spec != null && spec.interactive;
+        }
+
         Live(String key, GridItem item, AppManifest.Widget spec, int width, int height) {
             this.key = key;
             this.item = item;
@@ -2258,8 +2289,9 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     /**
      * After every settle (never during the opening animation), as iOS: the widgets shown at the detent (the top widgets
-     * at half; the top and More widgets at full) pick up to {@link AppsDrawerModel#MAX_LIVE_WIDGETS} live pages of the
-     * drawer's own ({@link AppsDrawerModel#liveWidgets}: interactive, web-rendered, the touched ones first;
+     * at half; the top and More widgets at full) pick up to {@link AppsDrawerModel#liveLimit} live pages of the
+     * drawer's own ({@link AppsDrawerModel#liveWidgets}: web-rendered, the touched ones first, then those on screen,
+     * interactive ones first in each;
      * {@link WidgetHost#createPage}, never the tab's pooled pages) at the tile's size and the current widget theme.
      * Pages no longer picked go (back at half, the More ones). The tile shows its picture until its page is ready.
      */
@@ -2278,11 +2310,19 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             }
         }
         LayoutState layout = apps.sync.layout();
-        Set<String> capable = new HashSet<>();
+        // Every web widget may be live (2026-12-21: a picture of the owner's watch read 19:05 at 21:00), interactive
+        // ones first; every web tile on screen gets one, up to 10 (AppsDrawerModel.liveLimit).
+        Set<String> web = new HashSet<>();
+        Set<String> interactive = new HashSet<>();
         for (AppsDrawerModel.Item i : order) {
-            if (liveCapable(i, layout)) capable.add(i.key);
+            if (!webRendered(i, layout)) continue;
+            web.add(i.key);
+            if (liveCapable(i, layout)) interactive.add(i.key);
         }
-        List<String> want = AppsDrawerModel.liveWidgets(order, capable, promotedLive, onScreenWidgets());
+        Set<String> onScreen = onScreenWidgets();
+        int webOnScreen = 0;
+        for (String k : onScreen) if (web.contains(k)) webOnScreen++;
+        List<String> want = AppsDrawerModel.liveWidgets(order, web, interactive, promotedLive, onScreen, AppsDrawerModel.liveLimit(webOnScreen));
         // Pages no longer picked go first (the cap holds while new ones are made).
         for (java.util.Iterator<Map.Entry<String, Live>> it = live.entrySet().iterator(); it.hasNext(); ) {
             Live l = it.next().getValue();
@@ -2344,10 +2384,17 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     /** Interactive and rendered by a web page (a picture tap cannot reach its controls). */
     private boolean liveCapable(AppsDrawerModel.Item i, LayoutState layout) {
+        if (!webRendered(i, layout)) return false;
+        GridItem g = (GridItem) i.tag;
+        return layout.widget(g.app, g.widget).interactive;
+    }
+
+    /** Rendered by a web page (it can have a live page in the drawer, so time moves in it: a clock, a countdown). */
+    private boolean webRendered(AppsDrawerModel.Item i, LayoutState layout) {
         if (i == null || i.kind != AppsDrawerModel.Kind.WIDGET || !(i.tag instanceof GridItem)) return false;
         GridItem g = (GridItem) i.tag;
         AppManifest.Widget spec = layout != null ? layout.widget(g.app, g.widget) : null;
-        return spec != null && spec.interactive && spec.entry != null && !spec.entry.isEmpty() && apps.sync.app(g.app) != null;
+        return spec != null && spec.entry != null && !spec.entry.isEmpty() && apps.sync.app(g.app) != null;
     }
 
     /**
@@ -2436,13 +2483,13 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         return out;
     }
 
-    /** The list came to rest: an interactive tile on screen that still shows its picture gets a page now. */
+    /** The list came to rest: a web tile on screen that still shows its picture gets a page now. */
     private void listSettled() {
         LayoutState layout = apps.sync.layout();
         for (String key : onScreenWidgets()) {
             if (live.containsKey(key)) continue;
             WidgetView v = widgetViewOf(key);
-            if (v != null && v.item != null && liveCapable(v.item, layout)) {
+            if (v != null && v.item != null && webRendered(v.item, layout)) {
                 syncLive();
                 return;
             }

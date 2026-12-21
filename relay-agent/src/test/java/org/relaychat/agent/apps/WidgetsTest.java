@@ -47,6 +47,27 @@ public class WidgetsTest {
         assertTrue(WidgetReports.SnapshotMeta.fromJson(old).densityDiffers(2.625f));
     }
 
+    /**
+     * A picture older than 120 s is stale with the same head and data (iOS DrawerLiveWidgetTests.testOldPictureIsStale):
+     * a clock moves with time alone (the owner's watch read 19:05 in the drawer at 21:00, 2026-12-21).
+     */
+    @Test
+    public void anOldPictureIsStale() {
+        long now = 1_800_000_000_000L;
+        WidgetReports.SnapshotMeta fresh = new WidgetReports.SnapshotMeta("v1", "e", 459, 459, now - 30_000L, WidgetReports.SnapshotMeta.REVISION, true, 2f);
+        WidgetReports.SnapshotMeta old = new WidgetReports.SnapshotMeta("v1", "e", 459, 459, now - WidgetReports.SnapshotMeta.PICTURE_MAX_AGE_MS - 5_000L, WidgetReports.SnapshotMeta.REVISION, true, 2f);
+        WidgetReports.SnapshotMeta unknown = new WidgetReports.SnapshotMeta("v1", "e", 459, 459, 0L, WidgetReports.SnapshotMeta.REVISION, true, 2f);
+        assertEquals(120_000L, WidgetReports.SnapshotMeta.PICTURE_MAX_AGE_MS);
+        assertFalse(fresh.staleFor("v1", "e", now));
+        assertTrue(old.staleFor("v1", "e", now));
+        assertTrue(old.tooOld(now));
+        assertFalse("a picture of unknown age is judged by head and data only", unknown.staleFor("v1", "e", now));
+        assertTrue("a new head still counts", fresh.staleFor("v2", "e", now));
+        // The age survives the meta file.
+        WidgetReports.SnapshotMeta back = WidgetReports.SnapshotMeta.fromJson(JsonParser.parseString(old.toJson().toString()).getAsJsonObject());
+        assertTrue(back.tooOld(now));
+    }
+
     @Test
     public void aPictureInMemoryIsCurrentOnlyForTheAppsHeadAndData() {
         // 2026-12-08: the host's in-memory picture of the old head was handed to the launcher's peeks (and kept by the

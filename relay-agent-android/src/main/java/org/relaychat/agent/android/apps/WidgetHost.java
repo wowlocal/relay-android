@@ -1187,6 +1187,8 @@ public final class WidgetHost {
             if (image == null) return null;
             AppSummary app = summary(key.app);
             boolean stale = app != null && meta.staleFor(app.headVersion(), app.dataEtag != null ? app.dataEtag : "");
+            // Too old (a widget may change with time alone: the owner's watch read 19:05 in the drawer at 21:00).
+            if (meta.tooOld(System.currentTimeMillis())) stale = true;
             // A picture of another size (the tiles' proportions changed) is shown until it is re-rendered, never kept.
             int[] px = env.glassSize(key.size);
             if (px != null && meta.sizeDiffers(px[0], px[1])) stale = true;
@@ -1674,6 +1676,8 @@ public final class WidgetHost {
      */
     public Bitmap snapshot(WidgetKey key) {
         Entry e = entries.get(key);
+        // Also too old a picture (a surface of pictures only: the launcher's peek; a clock moves with time alone).
+        if (e != null && e.snapshotMeta != null && e.snapshotMeta.tooOld(System.currentTimeMillis())) return null;
         return snapshotCurrent(e) ? e.snapshot : null;
     }
 

@@ -30,10 +30,22 @@ public final class AppsDrawerModel {
      * counts, hidden and relevance-hidden ones do not). */
     public static final int SEARCH_MIN_APPS = 17;
     /**
-     * At most this many interactive widgets get a live page of the drawer's own (2026-12-07: a widget's button did
-     * nothing in the drawer, which showed pictures only); the rest stay pictures.
+     * At most this many widgets get a live page of the drawer's own (2026-12-07: a widget's button did nothing in the
+     * drawer, which showed pictures only; 2026-12-21: any web widget, a clock's picture stood still), unless more tiles
+     * are on screen ({@link #liveLimit}); the rest stay pictures.
      */
     public static final int MAX_LIVE_WIDGETS = 4;
+    /**
+     * The widget tiles on screen at once can be more than {@link #MAX_LIVE_WIDGETS} (a full drawer of S squares): each of
+     * them gets a page, up to this many, so none on screen stands still in time (iOS {@code maxOnScreen}, 2026-12-21: 10,
+     * the iPhone Air's full drawer shows 9 tiles, some in part).
+     */
+    public static final int MAX_LIVE_ON_SCREEN = 10;
+
+    /** The live cap for {@code onScreen} web tiles on screen: every one of them, up to 10; at least 4 overall. */
+    public static int liveLimit(int onScreen) {
+        return Math.max(MAX_LIVE_WIDGETS, Math.min(onScreen, MAX_LIVE_ON_SCREEN));
+    }
 
     public enum Kind { APP, WIDGET, BROWSER }
 
@@ -236,29 +248,43 @@ public final class AppsDrawerModel {
      * scrolled to showed its picture, and the first tap on its button did nothing).
      */
     public static List<String> liveWidgets(List<Item> widgets, java.util.Set<String> liveCapable, List<String> promoted, java.util.Set<String> onScreen) {
+        return liveWidgets(widgets, liveCapable, liveCapable, promoted, onScreen, MAX_LIVE_WIDGETS);
+    }
+
+    /**
+     * The owner's single-hand watch read 19:05 in the drawer at 21:00 (2026-12-21; iOS
+     * {@code RelayAppsDrawerLiveWidgets.liveKeys}): a picture is a moment, so every widget drawn by a web page
+     * ({@code web}) may get a live page, not only the interactive ones. Order: {@code promoted}, then the tiles
+     * {@code onScreen}, then the rest in drawer order; within each of the last two, {@code interactive} ones first (a
+     * picture of them does nothing at a tap). At most {@code limit} ({@link #liveLimit}). Keys in order, each once.
+     */
+    public static List<String> liveWidgets(List<Item> widgets, java.util.Set<String> web, java.util.Set<String> interactive,
+                                           List<String> promoted, java.util.Set<String> onScreen, int limit) {
         List<String> out = new ArrayList<String>();
-        if (widgets == null || liveCapable == null) return out;
+        if (widgets == null || web == null) return out;
         java.util.Set<String> shown = new java.util.HashSet<String>();
         for (Item it : widgets) {
-            if (it != null && it.kind == Kind.WIDGET && liveCapable.contains(it.key)) shown.add(it.key);
+            if (it != null && it.kind == Kind.WIDGET && web.contains(it.key)) shown.add(it.key);
         }
         if (promoted != null) {
             for (String key : promoted) {
-                if (out.size() >= MAX_LIVE_WIDGETS) break;
+                if (out.size() >= limit) break;
                 if (key != null && shown.contains(key) && !out.contains(key)) out.add(key);
             }
         }
-        if (onScreen != null) {
+        // On screen (interactive, then the others), then the rest (interactive, then the others).
+        for (int pass = 0; pass < 4; pass++) {
+            boolean visiblePass = pass < 2;
+            boolean interactivePass = pass % 2 == 0;
+            if (visiblePass && onScreen == null) continue;
             for (Item it : widgets) {
-                if (out.size() >= MAX_LIVE_WIDGETS) break;
-                if (it == null || !shown.contains(it.key) || out.contains(it.key) || !onScreen.contains(it.key)) continue;
+                if (out.size() >= limit) break;
+                if (it == null || !shown.contains(it.key) || out.contains(it.key)) continue;
+                if (visiblePass && !onScreen.contains(it.key)) continue;
+                boolean isInteractive = interactive != null && interactive.contains(it.key);
+                if (isInteractive != interactivePass) continue;
                 out.add(it.key);
             }
-        }
-        for (Item it : widgets) {
-            if (out.size() >= MAX_LIVE_WIDGETS) break;
-            if (it == null || !shown.contains(it.key) || out.contains(it.key)) continue;
-            out.add(it.key);
         }
         return out;
     }

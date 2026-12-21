@@ -52,6 +52,52 @@ public class AppsDrawerTest {
         return b.toString();
     }
 
+    private static List<String> keys(String... apps) {
+        List<String> out = new ArrayList<String>();
+        for (String a : apps) out.add("widget:" + a + "/w");
+        return out;
+    }
+
+    private static java.util.Set<String> set(String... apps) {
+        return new java.util.HashSet<String>(keys(apps));
+    }
+
+    /**
+     * 2026-12-21 (iOS DrawerLiveWidgetTests.testWebWidgetsInteractiveFirstInOrderUpToTheCap, the same cases): every web
+     * widget may be live, not only the interactive ones (the owner's single-hand watch read 19:05 in the drawer at 21:00:
+     * a picture stands still in time); interactive ones first, the tiles on screen before the rest; repeats once; a
+     * widget not drawn by a web page never.
+     */
+    @Test
+    public void webWidgetsInteractiveFirstInOrderUpToTheCap() {
+        List<AppsDrawerModel.Item> shown = new ArrayList<AppsDrawerModel.Item>();
+        for (String a : new String[]{"price", "cart", "native", "a", "cart", "b", "c", "d"}) shown.add(widget(a, "w", a, a));
+        java.util.Set<String> web = set("price", "cart", "a", "b", "c", "d");
+        java.util.Set<String> interactive = set("cart", "native", "a", "b", "c", "d");
+        int cap = AppsDrawerModel.MAX_LIVE_WIDGETS;
+        assertEquals(keys("cart", "a", "b", "c"), AppsDrawerModel.liveWidgets(shown, web, interactive, null, null, cap));
+        assertEquals(keys("cart"), AppsDrawerModel.liveWidgets(shown, web, interactive, null, null, 1));
+        // QA 2026-12-14: the tiles on screen get the pages first (the person scrolled to the last one).
+        assertEquals(keys("c", "cart"), AppsDrawerModel.liveWidgets(shown, web, interactive, null, set("c"), 2));
+        // A web widget that is not interactive gets a page too, after the interactive ones.
+        assertEquals(keys("price"), AppsDrawerModel.liveWidgets(shown.subList(0, 1), web, interactive, null, null, cap));
+        assertEquals(keys("cart", "a", "b", "c", "d"), AppsDrawerModel.liveWidgets(shown, web, interactive, null, null, 5));
+        assertEquals(keys("c", "price", "cart"), AppsDrawerModel.liveWidgets(shown, web, interactive, null, set("price", "c"), 3));
+        assertEquals(4, AppsDrawerModel.MAX_LIVE_WIDGETS);
+        // Every tile on screen is live, up to 10 (the iPhone Air's full drawer shows 9); at least 4.
+        assertEquals(4, AppsDrawerModel.liveLimit(2));
+        assertEquals(6, AppsDrawerModel.liveLimit(6));
+        assertEquals(9, AppsDrawerModel.liveLimit(9));
+        assertEquals(10, AppsDrawerModel.liveLimit(11));
+        // Touched while it showed its picture (past the cap): first, the last of the others goes.
+        assertEquals(keys("d", "cart", "a", "b"), AppsDrawerModel.liveWidgets(shown, web, interactive, keys("d"), null, cap));
+        // A promoted key that cannot be live changes nothing.
+        assertEquals(keys("cart", "a", "b", "c"), AppsDrawerModel.liveWidgets(shown, web, interactive, keys("native"), null, cap));
+        // The rule before (interactive web widgets only) is the same selection with web = interactive.
+        assertEquals(AppsDrawerModel.liveWidgets(shown, set("cart", "a", "b", "c", "d")),
+                AppsDrawerModel.liveWidgets(shown, set("cart", "a", "b", "c", "d"), set("cart", "a", "b", "c", "d"), null, null, cap));
+    }
+
     @Test
     public void liveWidgetsAreTheFirstFourInteractiveOnesInDrawerOrder() {
         // 2026-12-07: an interactive widget's button did nothing in the drawer (pictures only). The first 4 interactive,
