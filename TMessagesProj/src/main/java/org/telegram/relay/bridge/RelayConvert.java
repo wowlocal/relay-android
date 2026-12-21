@@ -229,8 +229,10 @@ final class RelayConvert {
         if (post.isEdited()) {
             m.edit_date = (int) (post.editAt / 1000);
             m.flags |= TLObject.FLAG_15;
-            if (progress != null) {
-                m.edit_hide = true; // a progress post is edited all the time: that is how it shows the steps
+            // A progress post is edited all the time: that is how it shows the steps. A bot's widget card is updated the
+            // same way (its caption patched on a tap, GENU-210): Telegram shows no «edited» there.
+            if (org.telegram.relay.mattermost.widgets.EditedMark.hidden(forwarded == null && isBotAuthor(post, account), progress != null, post.props)) {
+                m.edit_hide = true;
             }
         }
         if (replyToId != 0) {
@@ -299,6 +301,12 @@ final class RelayConvert {
         org.telegram.relay.mattermost.model.User user = account != null ? account.cachedUser(post.userId) : null;
         boolean bot = user != null ? user.isBot : post.isFromBot();
         return bot ? AgentProgressBlock.parse(post.props.get(AgentProgressBlock.PROPS_KEY)) : null;
+    }
+
+    /** Whether a bot wrote the post: the author's account when it is known, the server's from_bot prop until then. */
+    static boolean isBotAuthor(Post post, RelayAccount account) {
+        org.telegram.relay.mattermost.model.User user = account != null ? account.cachedUser(post.userId) : null;
+        return user != null ? user.isBot : post.isFromBot();
     }
 
     /** Whether the person removes this (finished) progress post from the device (Settings › Agent progress). */
