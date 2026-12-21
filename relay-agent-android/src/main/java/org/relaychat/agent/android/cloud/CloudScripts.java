@@ -16,6 +16,7 @@ public final class CloudScripts {
     private static String transfer;
     private static String hooks;
     private static String signals;
+    private static String deviceProfile;
 
     private CloudScripts() {
     }
@@ -26,6 +27,7 @@ public final class CloudScripts {
         transfer = asset(context, "relay-agent/cloud-transfer.js");
         hooks = asset(context, "relay-agent/cloud-hooks.js");
         signals = asset(context, "relay-agent/cloud-signals.js");
+        deviceProfile = asset(context, "relay-agent/cloud-profile.js");
     }
 
     public static synchronized boolean configured() {
@@ -43,6 +45,14 @@ public final class CloudScripts {
      */
     public static synchronized String signals() {
         return signals != null ? signals : "return __relayT.pageSignature();";
+    }
+
+    /**
+     * The page's device profile for the cloud engine (User-Agent string, languages, timezone, screen, device pixel
+     * ratio: CloudDeviceProfile), as an async function body returning it; null when the asset is missing.
+     */
+    public static synchronized String deviceProfile() {
+        return deviceProfile != null ? deviceProfile : "return null;";
     }
 
     /** The sync hooks under {@code name}. */
