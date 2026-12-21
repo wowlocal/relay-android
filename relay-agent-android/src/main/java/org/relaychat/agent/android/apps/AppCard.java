@@ -163,7 +163,26 @@ public final class AppCard extends FrameLayout {
             }
         });
         addView(dim, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        card = new FrameLayout(context);
+        card = new FrameLayout(context) {
+            // Its children (the page) are laid out at the rest size only, never at the 1×1 it has before begin()
+            // (HUB-026): a page that commits at 1 px and is then widened is taken by Chromium for a rotation and keeps
+            // its 1 px zoom (an app ~4× too big, cut at the right). A fresh web view stays 0 × 0 until the rest
+            // layout; a prewarmed one keeps the rest size it was made at.
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                if (rest.isEmpty()) {
+                    setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec));
+                    return;
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            }
+
+            @Override
+            protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+                if (rest.isEmpty()) return;
+                super.onLayout(changed, left, top, right, bottom);
+            }
+        };
         card.setPivotX(0);
         card.setPivotY(0);
         card.setBackground(background);
