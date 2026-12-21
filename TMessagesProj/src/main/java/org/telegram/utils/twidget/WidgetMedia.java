@@ -1255,7 +1255,10 @@ public final class WidgetMedia {
 
     /**
      * A link the widget asked to open from a real tap: confirmed with the full URL, then the browser or
-     * the client's own t.me handling (docs/sdk-v1.md §5.2). One dialog at a time.
+     * the client's own t.me handling (docs/sdk-v1.md §5.2). One dialog at a time. Relay: the plugin's
+     * {@code relay-open} marker at the end of the fragment says how (Relay's in-app browser by default,
+     * {@code external} the system browser, {@code app} another app's link); the dialog and the site never
+     * see it ({@link org.telegram.relay.ui.RelayWidgetLinks}).
      */
     private static void openLink(String url, boolean telegram) {
         if (TextUtils.isEmpty(url) || linkDialogShown) return;
@@ -1266,11 +1269,18 @@ public final class WidgetMedia {
             Browser.openUrl(context, url);
             return;
         }
+        final org.relaychat.agent.links.LinkOpen.Target target = org.relaychat.agent.links.LinkOpen.split(url);
         linkDialogShown = true;
         AlertDialog dialog = new AlertDialog.Builder(context, fragment.getResourceProvider())
                 .setTitle(LocaleController.getString(R.string.WidgetOpenLinkTitle))
-                .setMessage(LocaleController.formatString(R.string.WidgetOpenLinkText, url))
-                .setPositiveButton(LocaleController.getString(R.string.Open), (d, w) -> Browser.openUrl(context, url, true, false))
+                .setMessage(LocaleController.formatString(R.string.WidgetOpenLinkText, target.url))
+                .setPositiveButton(LocaleController.getString(R.string.Open), (d, w) -> {
+                    if (org.telegram.relay.RelayConfig.ENABLED) {
+                        org.telegram.relay.ui.RelayWidgetLinks.open(context, target);
+                    } else {
+                        Browser.openUrl(context, target.url, true, false);
+                    }
+                })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .create();
         dialog.setOnDismissListener(d -> linkDialogShown = false);

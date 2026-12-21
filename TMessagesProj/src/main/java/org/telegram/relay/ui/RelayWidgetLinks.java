@@ -1,0 +1,150 @@
+package org.telegram.relay.ui;
+
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+
+import org.relaychat.agent.links.LinkOpen;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.R;
+import org.telegram.messenger.browser.Browser;
+import org.telegram.relay.RelayConfig;
+import org.telegram.ui.ActionBar.AlertDialog;
+import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.LaunchActivity;
+
+/**
+ * Opens a link a bot put in a widget (Telegram-format widgets in chats, Hub tiles, Home Screen widgets, bot apps) by its
+ * open mode ({@link LinkOpen}, the same rules as iOS): in Relay's in-app browser by default, never handed to an
+ * installed app that claims the host; {@code external}: the system browser; {@code app}: another app's link handler,
+ * else in-app. Other schemes ({@code tel:}, {@code mailto:}, an app's scheme) are the system's, as in Telegram, with
+ * Telegram's "no app" alert when nothing takes one. Mattermost links of a signed-in server keep Relay's own routing
+ * ({@link RelayLinks#interceptOpenUrl}) unless {@code external} asks for the browser.
+ *
+ * <p>Only widget, Hub, home and app links come here: Telegram's chat-message links keep {@code Browser.openUrl}.
+ */
+public final class RelayWidgetLinks {
+    private RelayWidgetLinks() {
+    }
+
+    private static final String TAG = "RelayWidgetLinks";
+
+    /** {@code url} by the marker in its fragment (none: in-app). Main thread. */
+    public static boolean open(Context context, String url) {
+        return open(context, url, null);
+    }
+
+    /**
+     * {@code url} by {@code open} ({@code in_app}, {@code external}, {@code app}; null or empty: the marker in the url's
+     * fragment, else in-app). The marker never reaches the site. False when nothing opened (refused or no handler).
+     * Main thread.
+     */
+    public static boolean open(Context context, String url, String open) {
+        return open(context, LinkOpen.resolve(url, open));
+    }
+
+    public static boolean open(Context context, LinkOpen.Target target) {
+        Context ctx = context != null ? context : LaunchActivity.instance;
+        if (ctx == null) ctx = ApplicationLoader.applicationContext;
+        String url = target.url != null ? target.url.trim() : null;
+        LinkOpen.Kind kind = LinkOpen.classify(url);
+        LinkOpen.Action action = LinkOpen.decide(target.mode, kind, true);
+        RelayConfig.log(TAG, target.mode.value + " " + kind + " -> " + action + " " + hostOf(url));
+        switch (action) {
+            case REFUSE:
+                return false;
+            case SYSTEM: {
+                Uri uri = Uri.parse(url);
+                // relay:, mattermost:, tg:, ton: stay Relay's (its own screens, or ignored).
+                if (RelayLinks.interceptOpenUrl(ctx, uri)) return true;
+                return openSystem(ctx, url);
+            }
+            case SYSTEM_BROWSER:
+                if (openSystemBrowser(ctx, url)) return true;
+                return openInApp(ctx, url);
+            case OTHER_APP: {
+                if (RelayLinks.interceptOpenUrl(ctx, Uri.parse(url))) return true;
+                if (Browser.openInExternalApp(ctx, url, false)) return true;
+                // No non-browser app took it: what the table says then (in-app).
+                LinkOpen.Action then = LinkOpen.decide(target.mode, kind, false);
+                RelayConfig.log(TAG, "no app for " + hostOf(url) + " -> " + then);
+                return then == LinkOpen.Action.IN_APP_BROWSER && openInApp(ctx, url);
+            }
+            case IN_APP_BROWSER:
+            default:
+                if (RelayLinks.interceptOpenUrl(ctx, Uri.parse(url))) return true;
+                return openInApp(ctx, url);
+        }
+    }
+
+    /** Telegram's in-app browser (the bottom-sheet web tabs), else the system browser when there is no screen for it. */
+    private static boolean openInApp(Context ctx, String url) {
+        if (Browser.openInTelegramBrowser(ctx, url, null)) return true;
+        RelayConfig.log(TAG, "no screen for the in-app browser: the system browser");
+        return openSystemBrowser(ctx, url);
+    }
+
+    /**
+     * The system's default browser: an ACTION_VIEW whose selector is a bare https: intent, so only browsers are
+     * candidates (the default one when set; else the chooser of browsers), never an app with an app link for the host.
+     */
+    static boolean openSystemBrowser(Context ctx, String url) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            Intent browsers = new Intent(Intent.ACTION_VIEW, Uri.parse("https:"));
+            browsers.addCategory(Intent.CATEGORY_BROWSABLE);
+            intent.setSelector(browsers);
+            intent.putExtra(android.provider.Browser.EXTRA_CREATE_NEW_TAB, true);
+            intent.putExtra(android.provider.Browser.EXTRA_APPLICATION_ID, ctx.getPackageName());
+            if (!(ctx instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException e) {
+            RelayConfig.log(TAG, "no browser by selector, plain ACTION_VIEW");
+        } catch (Exception e) {
+            RelayConfig.logError(TAG, "system browser", e);
+        }
+        return Browser.openInExternalBrowser(ctx, url, false);
+    }
+
+    /** A non-http(s) scheme: the system's handler; none: Telegram's "no app" alert. */
+    private static boolean openSystem(Context ctx, String url) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            if (!(ctx instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException e) {
+            RelayConfig.log(TAG, "no app for a " + LinkOpen.scheme(url) + ": link");
+        } catch (Exception e) {
+            RelayConfig.logError(TAG, "system handler", e);
+        }
+        noApp();
+        return false;
+    }
+
+    /** Telegram's own "no app for this link" alert (its payment deep-link text, EN and RU in the packs). */
+    private static void noApp() {
+        BaseFragment fragment = LaunchActivity.getSafeLastFragment();
+        if (fragment == null || fragment.getParentActivity() == null) return;
+        AlertDialog dialog = new AlertDialog.Builder(fragment.getParentActivity(), fragment.getResourceProvider())
+                .setMessage(LocaleController.getString(R.string.PaymentAppNotFoundForDeeplink))
+                .setPositiveButton(LocaleController.getString(R.string.OK), null)
+                .create();
+        fragment.showDialog(dialog);
+    }
+
+    private static String hostOf(String url) {
+        if (url == null) return "(none)";
+        try {
+            Uri u = Uri.parse(url);
+            return u.getScheme() + "://" + (u.getHost() != null ? u.getHost() : "");
+        } catch (Exception e) {
+            return "(unparsable)";
+        }
+    }
+}

@@ -12,7 +12,9 @@
 //   relay.background.{open, eval, media, status, close, on} (app-owned background tabs, docs relay-background-tabs.md),
 //   relay.agent.{tools, call, ask, tell, status} (docs/relay-agent-browser.md "Native helpers", "relay.agent";
 //   docs/relay/AGENT-BROWSER.md §13), relay.event(type, props), relay.state.{get, set, all, onChange},
-//   relay.widget.{relevance, onRelevance, snooze, dismiss, done} (relevance design §3.6).
+//   relay.widget.{relevance, onRelevance, snooze, dismiss, done} (relevance design §3.6),
+//   relay.openLink(url, {open}) -> {ok: true} | {ok: false, error: 'invalid_url'} (open: 'in_app', the default, Relay's
+//   in-app browser; 'external', the system browser; 'app', another app's link, else in-app; same as iOS).
 //
 // The native channel is the WebMessageListener `__relayNative` (origin-restricted to the app hosts, top frame only).
 // JSON strings: {type: console|error|reset, ...} one way; requests {op, rid, ...} answered {rid, ok, ...}; {op: cancel,
@@ -304,6 +306,14 @@
     if (v instanceof Error) return String(v.message || v);
     try { const s = JSON.stringify(v); return s === undefined ? String(v) : s; } catch (e) { return String(v); }
   }).join(' ').slice(0, 500)}).then((m) => strip(m), () => ({ok: false}));
+  // relay.openLink(url, options): the link out of the app by its open mode (native checks the url and opens it).
+  relay.openLink = (url, options) => {
+    const o = options && typeof options === 'object' ? options : {};
+    const u = url instanceof URL ? url.href : (url == null ? '' : String(url));
+    const p = {url: u};
+    if (typeof o.open === 'string') p.open = o.open;
+    return requestNative('openLink', p).then((m) => strip(m), () => ({ok: false, error: 'bridge'}));
+  };
   relay.log = (...args) => logLine('info', args);
   for (const level of ['debug', 'info', 'warn', 'error']) relay.log[level] = (...args) => logLine(level, args);
   // relay.agent (docs/relay-agent-browser.md, "relay.agent"): the app calls its bot through Relay.

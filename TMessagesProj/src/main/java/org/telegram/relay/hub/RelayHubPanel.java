@@ -800,8 +800,8 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
     }
 
     /**
-     * Opens what a card links to (a Hub widget, a Home Screen widget's tap): an app full screen, a URL, a post, else
-     * the bot's chat, {@code delayMs} after now.
+     * Opens what a card links to (a Hub widget, a Home Screen widget's tap): an app full screen, a URL (by its
+     * {@code open}, {@link org.telegram.relay.ui.RelayWidgetLinks}), a post, else the bot's chat, {@code delayMs} after now.
      */
     public static void openLink(final BaseFragment from, final int account, String bot, HubLink link, long delayMs) {
         String kind = link != null ? link.kind : "chat";
@@ -813,9 +813,11 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
                 return;
             }
             case "url": {
-                final String url = link.url;
+                // By link.open (else a relay-open marker in the url; neither: Relay's in-app browser, never an app that
+                // claims the host; external: the system browser; app: another app's link, else in-app).
+                final org.relaychat.agent.links.LinkOpen.Target target = link.target();
                 AndroidUtilities.runOnUIThread(() -> {
-                    if (LaunchActivity.instance != null) org.telegram.messenger.browser.Browser.openUrl(LaunchActivity.instance, url);
+                    if (LaunchActivity.instance != null) org.telegram.relay.ui.RelayWidgetLinks.open(LaunchActivity.instance, target);
                 }, delayMs);
                 return;
             }

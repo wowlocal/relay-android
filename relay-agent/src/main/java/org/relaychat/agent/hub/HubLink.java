@@ -8,7 +8,9 @@ import org.relaychat.agent.apps.Util;
 /**
  * What a tap on a Hub tile opens (docs relay-nav-activity-hub.md §5.2; {@code hubLink} in {@code server/hub.go}):
  * exactly one of {@code {chat: true}} (the bot's DM, the default), {@code {post: <id>}}, {@code {app: <id>, path?}}
- * (close the Hub, then open the app full screen), {@code {url}} (the in-app browser). Immutable.
+ * (close the Hub, then open the app full screen), {@code {url, open?}} (by {@code open}, {@link
+ * org.relaychat.agent.links.LinkOpen}: the in-app browser by default, {@code external} the system browser, {@code app}
+ * another app's link; a marker in the url's fragment when there is no {@code open}). Immutable.
  */
 public final class HubLink {
     public static final String CHAT = "chat";
@@ -26,27 +28,44 @@ public final class HubLink {
     public final String path;
     /** The address ({@link #URL}); null otherwise. */
     public final String url;
+    /**
+     * How the address opens ({@link #URL}): the server's {@code open} as it came ({@code in_app}, {@code external},
+     * {@code app}, or a value this client does not know), kept so the cached card round-trips; null when absent.
+     * {@link #target} reads it.
+     */
+    public final String open;
 
-    public static final HubLink DEFAULT = new HubLink(CHAT, null, null, null, null);
+    public static final HubLink DEFAULT = new HubLink(CHAT, null, null, null, null, null);
 
-    private HubLink(String kind, String post, String app, String path, String url) {
+    private HubLink(String kind, String post, String app, String path, String url, String open) {
         this.kind = kind;
         this.post = post;
         this.app = app;
         this.path = path;
         this.url = url;
+        this.open = open;
     }
 
     public static HubLink post(String id) {
-        return new HubLink(POST, id, null, null, null);
+        return new HubLink(POST, id, null, null, null, null);
     }
 
     public static HubLink app(String id, String path) {
-        return new HubLink(APP, null, id, nonEmpty(path), null);
+        return new HubLink(APP, null, id, nonEmpty(path), null, null);
     }
 
     public static HubLink url(String url) {
-        return new HubLink(URL, null, null, null, url);
+        return url(url, null);
+    }
+
+    /** {@code open}: {@code in_app}, {@code external}, {@code app} (others are kept and open in-app); null: none. */
+    public static HubLink url(String url, String open) {
+        return new HubLink(URL, null, null, null, url, nonEmpty(open));
+    }
+
+    /** What a {@link #URL} link opens and how: {@code open} wins over a marker in the url; neither is in-app. */
+    public org.relaychat.agent.links.LinkOpen.Target target() {
+        return org.relaychat.agent.links.LinkOpen.resolve(url, open);
     }
 
     /**
@@ -68,7 +87,7 @@ public final class HubLink {
         }
         String url = nonEmpty(Util.str(o, "url"));
         if (url != null) {
-            return url(url);
+            return url(url, Util.str(o, "open"));
         }
         return DEFAULT;
     }
@@ -82,6 +101,7 @@ public final class HubLink {
             if (path != null) o.addProperty("path", path);
         } else if (URL.equals(kind)) {
             o.addProperty("url", url);
+            if (open != null) o.addProperty("open", open);
         } else {
             o.addProperty("chat", true);
         }

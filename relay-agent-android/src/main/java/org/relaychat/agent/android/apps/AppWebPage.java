@@ -113,7 +113,11 @@ public final class AppWebPage {
 
     /** What the screen hosting the page does for it. */
     public interface Host {
-        /** An http(s) link the app opened: Relay's browser shows it. */
+        /**
+         * A link out of the app (a main-frame navigation to a website or another scheme, {@code relay.openLink}): the
+         * host opens it by its open mode, carried as the {@code relay-open} marker at the end of the url's fragment
+         * ({@link org.relaychat.agent.links.LinkOpen}; none: Relay's in-app browser). Main thread.
+         */
         void openExternal(String url);
 
         /** A load finished (the page's screen updates its capsule, the browsing context). */
@@ -1196,6 +1200,10 @@ public final class AppWebPage {
             call = new NativeCall(this, op, m, body, rid, generation);
             calls.put(rid, call);
         }
+        if (op.equals("openLink")) {
+            openLink(call);
+            return;
+        }
         NativeHandler handler = nativeHandler;
         if (handler == null || destroyed) {
             JsonObject out = new JsonObject();
@@ -1216,6 +1224,37 @@ public final class AppWebPage {
             out.addProperty("message", String.valueOf(e));
             call.answer(out, null, null);
         }
+    }
+
+    /**
+     * {@code relay.openLink(url, {open})}: {@code open} ({@code in_app}, the default; {@code external}; {@code app})
+     * wins over a marker in the url, which never reaches the site; the host opens it ({@link Host#openExternal}). An
+     * empty or unparsable url, or a forbidden scheme (javascript:, data:, file:, about:, blob:, vbscript:, content:,
+     * intent:), is {@code invalid_url}.
+     */
+    private void openLink(NativeCall call) {
+        String url = Util.str(call.message, "url");
+        JsonObject out = new JsonObject();
+        if (url == null || !org.relaychat.agent.links.LinkOpen.openable(url.trim())) {
+            out.addProperty("ok", false);
+            out.addProperty("error", "invalid_url");
+            out.addProperty("message", "relay.openLink: " + (url == null || url.trim().isEmpty() ? "no url" : "this url cannot be opened"));
+            call.answer(out, null, null);
+            return;
+        }
+        Host h = hostCallbacks;
+        if (h == null || destroyed) {
+            out.addProperty("ok", false);
+            out.addProperty("error", "not_supported");
+            out.addProperty("message", "relay.openLink is not available on this page");
+            call.answer(out, null, null);
+            return;
+        }
+        org.relaychat.agent.links.LinkOpen.Target t = org.relaychat.agent.links.LinkOpen.resolve(url.trim(), Util.str(call.message, "open"));
+        appendConsole("info: relay.openLink " + t.mode.value);
+        h.openExternal(org.relaychat.agent.links.LinkOpen.withMarker(t.url, t.mode));
+        out.addProperty("ok", true);
+        call.answer(out, null, null);
     }
 
     /** Posts a call's answer to the page (main thread): the JSON, then the body as an ArrayBuffer [uint32 rid][bytes]. */
@@ -1329,11 +1368,16 @@ public final class AppWebPage {
                     appendConsole("warn: " + NO_OPEN_WARNING + "; link to " + u + " not opened");
                     return true;
                 }
-                // Links to websites open outside the app: in Relay's browser.
+                // Links to websites open outside the app: in Relay's in-app browser (a relay-open marker says otherwise).
                 if (hostCallbacks != null) hostCallbacks.openExternal(u.toString());
                 return true;
             }
-            appendConsole("warn: navigation refused (" + scheme + ": links do not open from apps)");
+            if (purpose != Purpose.WIDGET && org.relaychat.agent.links.LinkOpen.classify(u.toString()) == org.relaychat.agent.links.LinkOpen.Kind.OTHER) {
+                // tel:, mailto:, geo:, an app's scheme: the system's, as in Telegram.
+                if (hostCallbacks != null) hostCallbacks.openExternal(u.toString());
+                return true;
+            }
+            appendConsole("warn: navigation refused (" + scheme + ": links do not open from " + (purpose == Purpose.WIDGET ? "widgets" : "apps") + ")");
             return true;
         }
 
