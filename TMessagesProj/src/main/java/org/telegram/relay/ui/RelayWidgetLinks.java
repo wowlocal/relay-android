@@ -5,6 +5,8 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.SystemClock;
+import android.webkit.WebView;
 
 import org.relaychat.agent.links.LinkOpen;
 import org.telegram.messenger.ApplicationLoader;
@@ -15,6 +17,9 @@ import org.telegram.relay.RelayConfig;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.LaunchActivity;
+
+import java.util.Map;
+import java.util.WeakHashMap;
 
 /**
  * Opens a link a bot put in a widget (Telegram-format widgets in chats, Hub tiles, Home Screen widgets, bot apps) by its
@@ -82,7 +87,10 @@ public final class RelayWidgetLinks {
 
     /** Telegram's in-app browser (the bottom-sheet web tabs), else the system browser when there is no screen for it. */
     private static boolean openInApp(Context ctx, String url) {
+        pendingInApp = url;
+        pendingUntil = SystemClock.elapsedRealtime() + PENDING_MS;
         if (Browser.openInTelegramBrowser(ctx, url, null)) return true;
+        pendingInApp = null;
         RelayConfig.log(TAG, "no screen for the in-app browser: the system browser");
         return openSystemBrowser(ctx, url);
     }
@@ -136,6 +144,49 @@ public final class RelayWidgetLinks {
                 .setPositiveButton(LocaleController.getString(R.string.OK), null)
                 .create();
         fragment.showDialog(dialog);
+    }
+
+    // MARK: The in-app page's first load
+
+    private static final long PENDING_MS = 15_000;
+    private static String pendingInApp;
+    private static long pendingUntil;
+    private static final Map<WebView, Boolean> keptInApp = new WeakHashMap<>();
+
+    /**
+     * Telegram's in-app browser hands every navigation to an app that claims its host first ({@code
+     * BotWebViewContainer.MyWebView.shouldOverrideUrlLoading}), redirects included: {@code www.youtube.com} redirecting
+     * to {@code m.youtube.com} went to the YouTube app. For a page opened here in-app, the navigations of its first load
+     * (redirects, before the page finished) stay in the page; afterwards a link the person taps is Telegram's as
+     * always. True: the WebView loads {@code url} itself. Main thread.
+     */
+    public static boolean keepInBrowser(WebView view, String url, boolean pageLoaded) {
+        if (view == null || url == null || LinkOpen.classify(url) != LinkOpen.Kind.WEB) return false;
+        if (pageLoaded) {
+            keptInApp.remove(view);
+            return false;
+        }
+        if (keptInApp.containsKey(view)) return true;
+        String pending = pendingInApp;
+        if (pending == null || SystemClock.elapsedRealtime() > pendingUntil) return false;
+        String current = view.getUrl();
+        if (current != null && !"about:blank".equals(current) && !sameHost(current, pending) && !sameHost(view.getOriginalUrl(), pending)) {
+            return false;
+        }
+        pendingInApp = null;
+        keptInApp.put(view, Boolean.TRUE);
+        RelayConfig.log(TAG, "the in-app page's first load stays in it: " + hostOf(url));
+        return true;
+    }
+
+    private static boolean sameHost(String a, String b) {
+        if (a == null || b == null) return false;
+        try {
+            String ha = Uri.parse(a).getHost(), hb = Uri.parse(b).getHost();
+            return ha != null && ha.equalsIgnoreCase(hb);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static String hostOf(String url) {

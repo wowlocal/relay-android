@@ -4319,6 +4319,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                     if (url == null) return false;
                     if (!bot && org.telegram.relay.agent.RelayAgentHooks.cloudOverride(view, url)) return true; // Relay: the lease page's Use here
                     if (!bot && org.telegram.relay.agent.RelayAgentHooks.headless(MyWebView.this)) return org.telegram.relay.agent.RelayAgentHooks.headlessUrl(MyWebView.this, url); // Relay: a staged page never opens another app (review B5)
+                    if (!bot && org.telegram.relay.ui.RelayWidgetLinks.keepInBrowser(MyWebView.this, url, isPageLoaded)) return false; // Relay: a bot's in-app link: its first load's redirects stay in the page
                     if (url.trim().startsWith("sms:")) {
                         return false;
                     }
