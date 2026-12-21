@@ -205,6 +205,12 @@ public final class PhoneExecutor {
                 if (px < 0 || py < 0 || px > dw || py > dh) {
                     return AgentResult.failure("bad_args", "(" + Math.round(x) + ", " + Math.round(y) + ") is outside the screenshot (" + shotWidth + "×" + shotHeight + ")");
                 }
+                PhoneScreen.Element under = riskyAt(px, py);
+                if (under != null && !Boolean.TRUE.equals(command.bool("confirm"))) {
+                    AgentResult r = AgentResult.failure("needs_approval", "the point is on " + under.humanLabel() + " [" + under.index + "], which may spend, send, call or delete: ask the person in the chat to confirm, then call phone_tap_at again with confirm: true");
+                    observe(r);
+                    return r;
+                }
                 if (!device.tap(px, py)) {
                     return AgentResult.failure("gesture_failed", "the phone did not accept the tap at that point");
                 }
@@ -385,7 +391,10 @@ public final class PhoneExecutor {
                 }
                 args.addProperty("index", res.index);
             }
-            if (confirm) args.addProperty("confirm", true);
+            // The person's yes covers the step it was asked for: the first step of this batch (the bot resends the steps
+            // from failed_step on), never the ones after it.
+            args.remove("confirm");
+            if (confirm && i == 0) args.addProperty("confirm", true);
             AgentCommand stepCommand = new AgentCommand(command.id + "#" + n, "phone_" + a, args, command.botUserId, command.botUsername,
                     command.botDisplayName, command.channelId, command.deadlineMs(), command.contractVersion, command.evalAllowedSites,
                     command.features, command.task, command.taskTitle);
@@ -464,6 +473,14 @@ public final class PhoneExecutor {
      * of one; an optional kind (button, item, field, switch, icon, tab, checkbox, radio) narrows the search. Two or
      * more matches are ambiguous (the bot passes kind or the [index]) rather than a guess.
      */
+    /** A risky element of the last screen whose bounds hold the point (device pixels), or null. */
+    private PhoneScreen.Element riskyAt(float x, float y) {
+        for (PhoneScreen.Element e : shown.values()) {
+            if (e.risky() && x >= e.left && x <= e.right && y >= e.top && y <= e.bottom) return e;
+        }
+        return null;
+    }
+
     private Resolution resolveLabel(String label, String kind) {
         String want = normLabel(label);
         Resolution res = new Resolution();

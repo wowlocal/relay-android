@@ -418,6 +418,54 @@ public class PhoneExecutorTest {
     }
 
     @Test
+    public void riskyLabelsAreMoneySendingCallingAndDeletingOnly() {
+        for (String l : new String[]{"Pay now", "Buy", "Place order", "Send", "Delete", "Call", "Оплатить", "Оплата 500 ₽",
+                "Купить", "Оформить заказ", "Перевести", "Отправить", "Удалить", "Позвонить", "Опубликовать", "Подписаться"}) {
+            assertTrue(l, PhoneScreen.risky(l));
+        }
+        for (String l : new String[]{"Confirm", "Подтвердить", "Orders", "Заказы", "Набор текста", "Remove from list",
+                "Сбросить фильтр", "Очистить поиск", "Add alarm", "Сохранить", "Готово", "Payments history"}) {
+            assertFalse(l, PhoneScreen.risky(l));
+        }
+    }
+
+    @Test
+    public void tapAtOnARiskyButtonAsksFirst() {
+        FakePhoneDevice d = device();
+        d.foreground = SETTINGS;
+        d.screenshot = new byte[]{1, 2, 3};
+        PhoneExecutor ex = new PhoneExecutor(clock, d);
+        ex.execute(cmd("phone_snapshot", "{}"));
+        assertTrue(ex.execute(cmd("phone_screenshot", "{}")).ok);
+        // (240, 940) in the 485×1024 shot → device (534, 2092): inside «Pay now» (0,2000)-(1080,2180).
+        AgentResult r = ex.execute(cmd("phone_tap_at", "{\"x\":240,\"y\":940}"));
+        assertEquals("needs_approval", r.error);
+        assertTrue(d.taps.isEmpty());
+        assertTrue(ex.execute(cmd("phone_screenshot", "{}")).ok);
+        assertTrue(ex.execute(cmd("phone_tap_at", "{\"x\":240,\"y\":940,\"confirm\":true}")).ok);
+        assertEquals(1, d.taps.size());
+        // a point on Wi‑Fi taps at once
+        assertTrue(ex.execute(cmd("phone_screenshot", "{}")).ok);
+        assertTrue(ex.execute(cmd("phone_tap_at", "{\"x\":240,\"y\":120}")).ok);
+    }
+
+    @Test
+    public void phoneDoConfirmCoversOnlyItsFirstStep() {
+        FakePhoneDevice d = device();
+        d.screen(SETTINGS, node("Pay", "button", "Pay now", 0, 2000, 1080, 2180, true, false),
+                node("Delete", "button", "Delete account", 0, 1800, 1080, 1980, true, false));
+        d.foreground = SETTINGS;
+        PhoneExecutor ex = new PhoneExecutor(clock, d);
+        ex.execute(cmd("phone_snapshot", "{}"));
+        AgentResult r = ex.execute(cmd("phone_do", "{\"confirm\":true,\"steps\":[{\"action\":\"click\",\"label\":\"Pay now\"},"
+                + "{\"action\":\"click\",\"label\":\"Delete account\",\"confirm\":true}]}"));
+        assertFalse(r.ok);
+        assertEquals("needs_approval", r.error);
+        assertEquals(2, r.extra.get("failed_step").getAsInt());
+        assertEquals(1, d.taps.size());
+    }
+
+    @Test
     public void phoneDoNamesUnknownAndAmbiguousLabelsAndTypesByLabel() {
         FakePhoneDevice d = device();
         d.screen(SETTINGS, node("AM", "item", "AM", 0, 100, 100, 200, true, false),

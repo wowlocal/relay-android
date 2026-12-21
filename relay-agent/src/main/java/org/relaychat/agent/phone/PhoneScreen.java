@@ -14,11 +14,17 @@ import java.util.regex.Pattern;
  * refers to elements by the index it saw last (renumbered on every observation), the way it does on a web page.
  */
 public final class PhoneScreen {
-    /** A button that spends, sends or deletes something: the bot's tap needs the person's yes first. */
+    /**
+     * A button that spends money, sends something to other people (a message, a post, a call) or deletes something:
+     * the bot's tap needs the person's yes first. Nothing else asks (rc-4: no friction beyond those): plain "Confirm",
+     * "Orders", "Remove from the list" or "Reset" do not. Russian stems start at a word boundary (UNICODE_CHARACTER_CLASS),
+     * so «Заказы» or «Набор текста» are not matched.
+     */
     static final Pattern RISKY = Pattern.compile(
-            "(?iu)\\b(pay|buy|purchase|order|checkout|check out|transfer|send|delete|remove|erase|uninstall|publish|"
-                    + "post|call|dial|subscribe|confirm|pay now|place order)\\b|"
-                    + "оплат|купи|заказ|отправ|удал|стира|очист|сброс|позвон|набор|вызов|публик|подписа|перевест|перевод|подтверд");
+            "(?iuU)\\b(pay|pay now|buy|buy now|purchase|checkout|check out|place order|order now|transfer|send|delete|erase|"
+                    + "uninstall|publish|post|call|dial|subscribe)\\b|"
+                    + "\\b(оплат\\w*|купить|оформить заказ|заказать|перевести|перевод\\w*|отправ\\w*|удалить|удали|удаление|стереть|"
+                    + "позвонить|набрать|вызвать|опубликова\\w*|подписаться)\\b");
 
     /** One element the bot may name by its index. */
     public static final class Element {
