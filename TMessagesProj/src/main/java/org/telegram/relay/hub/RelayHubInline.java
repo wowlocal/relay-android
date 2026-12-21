@@ -213,7 +213,7 @@ public class RelayHubInline extends ViewGroup implements RelayHub.Listener {
                 if (expanded) out.add(w);
                 else moreCount++;
             }
-            if (plan.smart) hiddenCount = plan.hidden.size();
+            hiddenCount = plan.hidden.size(); // Smart Hub off hides by the rules too (SPEC.md §4, "Smart Hub off")
         } else {
             for (HubLayout.Tile t : hub.store.tiles(now)) out.add(t.widget);
         }

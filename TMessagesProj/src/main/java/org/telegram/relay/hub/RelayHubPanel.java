@@ -587,6 +587,11 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         for (HubWidget w : hub.store.widgets()) {
             if (!w.muted && !w.expired(now)) live.put(w.id, w);
         }
+        // A shown tile whose verdict now hides it (its bot's rule over new data, a live card's own check) leaves the
+        // open panel for "Hidden for now", as a removed one does (SPEC.md §4, "Smart Hub off, and what a hide means").
+        java.util.Set<String> hiddenNow = new java.util.HashSet<>();
+        for (org.relaychat.agent.hub.HubComposer.Hidden h : current.hidden) hiddenNow.add(h.widget.id);
+        for (String id : hiddenNow) live.remove(id);
         java.util.Set<String> inFrozen = new java.util.HashSet<>();
         for (org.relaychat.agent.hub.HubComposer.Entry e : frozen.tiles) inFrozen.add(e.widget.id);
         for (org.relaychat.agent.hub.HubComposer.Entry e : frozen.more) inFrozen.add(e.widget.id);
@@ -628,9 +633,12 @@ public class RelayHubPanel extends FrameLayout implements RelayHub.Listener {
         }
         // "Hidden for now" (the current verdicts: reasons and return times are information, not layout)
         shownHidden.clear();
-        for (org.relaychat.agent.hub.HubComposer.Hidden h : current.hidden) if (live.containsKey(h.widget.id)) shownHidden.add(h);
+        for (org.relaychat.agent.hub.HubComposer.Hidden h : current.hidden) {
+            HubWidget w = hub.store.widget(h.widget.id);
+            if (w != null && !w.muted && !w.expired(now)) shownHidden.add(h);
+        }
         hiddenList.removeAllViews();
-        if (!shownHidden.isEmpty() && current.smart) {
+        if (!shownHidden.isEmpty()) {
             hiddenHeader.setText(LocaleController.formatPluralString("RelayHubHiddenForNow", shownHidden.size()) + (hiddenExpanded ? " ⌄" : " ›"));
             hiddenHeader.setVisibility(VISIBLE);
             if (hiddenExpanded) {

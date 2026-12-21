@@ -174,17 +174,22 @@ public class HubComposerTest {
     }
 
     @Test
-    public void smartOffShowsEveryWidgetInThePersonsOrder() {
+    /** Off is ranking off, not rules off (SPEC.md §4, "Smart Hub off"; owner report 2026-12-21, the rain card). */
+    public void smartOffIsThePersonsOrderAndABotsHideStillHides() {
         HubWidget a = add("v", "a", "s");
         HubWidget b = add("v", "b", "s");
-        verdict(a, hide("nope", null));
+        HubWidget c = add("v", "c", "s");
+        verdict(a, hide("Дождь не идет", null));
         verdict(b, show(99, "m", "urgent"));
+        verdict(c, show(10, null, null));
         layout.setSmart(false);
         HubComposer.Plan p = compose();
         assertFalse(p.smart);
-        assertEquals(Arrays.asList("b:s", "a:s"), slugs(p.tiles));
+        assertEquals(Arrays.asList("c:s", "b:s"), slugs(p.tiles));
         assertEquals("manual", p.tiles.get(0).section);
-        assertTrue(p.hidden.isEmpty());
+        assertEquals(1, p.hidden.size());
+        assertEquals("a", p.hidden.get(0).widget.slug);
+        assertEquals("Дождь не идет", p.hidden.get(0).reason);
         assertNull(p.hintLabel);
     }
 
