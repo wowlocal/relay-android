@@ -419,6 +419,9 @@ public class PhoneExecutorTest {
 
     @Test
     public void riskyLabelsAreMoneySendingCallingAndDeletingOnly() {
+        // Android's regex (ICU) throws on UNICODE_CHARACTER_CLASS: PhoneScreen's class init failed on the device
+        // (ExceptionInInitializerError on phone_open) while the JVM accepted it.
+        assertEquals(0, PhoneScreen.RISKY.flags() & java.util.regex.Pattern.UNICODE_CHARACTER_CLASS);
         for (String l : new String[]{"Pay now", "Buy", "Place order", "Send", "Delete", "Call", "Оплатить", "Оплата 500 ₽",
                 "Купить", "Оформить заказ", "Перевести", "Отправить", "Удалить", "Позвонить", "Опубликовать", "Подписаться"}) {
             assertTrue(l, PhoneScreen.risky(l));

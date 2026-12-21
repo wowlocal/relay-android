@@ -17,14 +17,16 @@ public final class PhoneScreen {
     /**
      * A button that spends money, sends something to other people (a message, a post, a call) or deletes something:
      * the bot's tap needs the person's yes first. Nothing else asks (rc-4: no friction beyond those): plain "Confirm",
-     * "Orders", "Remove from the list" or "Reset" do not. Russian stems start at a word boundary (UNICODE_CHARACTER_CLASS),
+     * "Orders", "Remove from the list" or "Reset" do not. Words and Russian stems start and end at a letter edge,
      * so «Заказы» or «Набор текста» are not matched.
      */
     static final Pattern RISKY = Pattern.compile(
-            "(?iuU)\\b(pay|pay now|buy|buy now|purchase|checkout|check out|place order|order now|transfer|send|delete|erase|"
-                    + "uninstall|publish|post|call|dial|subscribe)\\b|"
-                    + "\\b(оплат\\w*|купить|оформить заказ|заказать|перевести|перевод\\w*|отправ\\w*|удалить|удали|удаление|стереть|"
-                    + "позвонить|набрать|вызвать|опубликова\\w*|подписаться)\\b");
+            // word edges written out: Android's regex (ICU) refuses UNICODE_CHARACTER_CLASS, and a plain \\b there
+            // does not see Cyrillic letters as word characters on the JVM
+            "(?iu)(?<![\\p{L}\\p{N}])(pay|pay now|buy|buy now|purchase|checkout|check out|place order|order now|transfer|send|"
+                    + "delete|erase|uninstall|publish|post|call|dial|subscribe|оплат[\\p{L}]*|купить|оформить заказ|заказать|"
+                    + "перевести|перевод[\\p{L}]*|отправ[\\p{L}]*|удалить|удали|удаление|стереть|позвонить|набрать|вызвать|"
+                    + "опубликова[\\p{L}]*|подписаться)(?![\\p{L}\\p{N}])");
 
     /** One element the bot may name by its index. */
     public static final class Element {
