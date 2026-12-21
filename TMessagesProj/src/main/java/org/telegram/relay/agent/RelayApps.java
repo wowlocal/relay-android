@@ -153,6 +153,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
             }
         });
         relevance.engine.setForeground(true);
+        RelayLocationAsker.install(); // relay.location / navigator.geolocation: the system prompt from Relay's activity
         this.appNative = new org.relaychat.agent.android.apps.AppNative(new org.relaychat.agent.android.apps.AppNative.Host() {
             @Override
             public ViewGroup hostView() {

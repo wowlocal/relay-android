@@ -98,6 +98,18 @@ public final class HomeStore {
         }
         JsonObject q = Util.parseObject(files.read(dir + "/ops.json"));
         if (q != null) ops.addAll(HomeOps.listFromJson(q.get("ops")));
+        // The undos of the last row ops (kept with the ops: a 10-minute undo survives a process death).
+        JsonElement u = q != null ? q.get("undos") : null;
+        if (u != null && u.isJsonObject()) {
+            for (Map.Entry<String, JsonElement> e : u.getAsJsonObject().entrySet()) {
+                if (!e.getValue().isJsonObject()) continue;
+                JsonObject x = e.getValue().getAsJsonObject();
+                HomeRows.Value before = HomeRows.Value.fromJson(x.get("before"));
+                String row = Util.str(x, "row");
+                String key = Util.str(x, "key");
+                if (before != null && row != null && key != null) undos.put(e.getKey(), new Undo(row, key, before, Util.num(x, "at", 0)));
+            }
+        }
     }
 
     private void saveLocked() {
@@ -117,6 +129,16 @@ public final class HomeStore {
         if (closed) return;
         JsonObject o = new JsonObject();
         o.add("ops", HomeOps.toJson(ops));
+        JsonObject u = new JsonObject();
+        for (Map.Entry<String, Undo> e : undos.entrySet()) {
+            JsonObject x = new JsonObject();
+            x.addProperty("row", e.getValue().row);
+            x.addProperty("key", e.getValue().key);
+            x.add("before", e.getValue().before.toJson());
+            x.addProperty("at", e.getValue().at);
+            u.add(e.getKey(), x);
+        }
+        o.add("undos", u);
         files.write(dir + "/ops.json", Util.toBytes(o));
     }
 
@@ -156,9 +178,10 @@ public final class HomeStore {
     }
 
     private HomeCard withOpsLocked(HomeCard c) {
-        if (!c.isScoreboard()) return c;
+        if (!c.isScoreboard() && !"list".equals(c.template)) return c;
         List<HomeOps.Op> mine = HomeOps.of(ops, c.id);
         if (mine.isEmpty()) return c;
+        if ("list".equals(c.template)) return c.withFields(HomeOps.applyRows(mine, c.fields()), 0, 0);
         return c.withFields(HomeOps.apply(mine, c.fields()), 0, 0);
     }
 
@@ -342,6 +365,71 @@ public final class HomeStore {
         note("score " + id + " side " + side + " " + (delta > 0 ? "+" : "") + delta);
         changed();
         return shown;
+    }
+
+    // MARK: Row actions (docs/relay-location-widgets.md)
+
+    /** The last row op of a card, for its undo (10 min). */
+    public static final class Undo {
+        public final String row;
+        public final String key;
+        public final HomeRows.Value before;
+        public final long at;
+
+        Undo(String row, String key, HomeRows.Value before, long at) {
+            this.row = row;
+            this.key = key;
+            this.before = before;
+            this.at = at;
+        }
+    }
+
+    public static final long UNDO_MS = 10 * 60 * 1000L;
+    private final Map<String, Undo> undos = new java.util.HashMap<String, Undo>();
+
+    /**
+     * A row action's tap (a toggle or a counter, or its undo): queued with a fresh op id and drawn at once, as a score
+     * tap; the value before is kept for the undo (an undo tap clears it). The card as it now shows, or null when the card
+     * is not a bound list with that row and action key (nothing queued).
+     */
+    public HomeCard rowOp(String id, String row, String key, HomeRows.Value set, Long add, boolean undo) {
+        HomeCard shown;
+        synchronized (this) {
+            HomeCard c = cards.get(id);
+            if (c == null || !"list".equals(c.template) || row == null || key == null || (set == null && add == null)) return null;
+            HomeCard current = withOpsLocked(c);
+            HomeRows rows = HomeRows.parse(current.fields());
+            if (rows == null || rows.action == null || !rows.action.key.equals(key) || rows.row(row) == null) return null;
+            long now = clock.wallMs();
+            if (undo) {
+                undos.remove(id);
+            } else {
+                // The value before, as the action's type: a toggle's undo sets a bool back (an int would be refused,
+                // and the server's 400 drops the whole batch), a counter's a number.
+                HomeRows.Value before = rows.value(row, key);
+                HomeRows.Value back = rows.action.toggle ? HomeRows.Value.of(before != null && before.isOn())
+                        : HomeRows.Value.of(before != null ? before.asNumber() : 0);
+                undos.put(id, new Undo(row, key, back, now));
+            }
+            ops.add(new HomeOps.Op(UUID.randomUUID().toString(), id, row, key, set, add, now));
+            saveOpsLocked();
+            shown = withOpsLocked(c);
+        }
+        note("row " + id + " " + row + " " + key + (set != null ? " = " + set : " + " + add) + (undo ? " (undo)" : ""));
+        changed();
+        return shown;
+    }
+
+    /** The undo of the card's last row op while it lasts, or null. */
+    public synchronized Undo undo(String id) {
+        Undo u = undos.get(id);
+        if (u == null) return null;
+        if (clock.wallMs() - u.at > UNDO_MS) {
+            undos.remove(id);
+            saveOpsLocked();
+            return null;
+        }
+        return u;
     }
 
     /**

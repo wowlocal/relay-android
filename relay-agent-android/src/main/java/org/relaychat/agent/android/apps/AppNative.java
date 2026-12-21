@@ -282,6 +282,20 @@ public final class AppNative {
                     }
                 });
                 return true;
+            case "location": {
+                // relay.location / navigator.geolocation (docs/relay-location-widgets.md): the OS prompt only for a page
+                // the person sees (an app screen, a widget on screen while Relay is in front); a snapshot or a card run
+                // gets a fix only when the permission is already there.
+                String origin = call.origin();
+                boolean mayAsk = (NativeHelpers.ORIGIN_APP.equals(origin) || NativeHelpers.ORIGIN_WIDGET.equals(origin)) && host.isForeground();
+                AppLocation.get(host.context()).request(call.message, mayAsk, new AppLocation.Callback() {
+                    @Override
+                    public void answer(JsonObject head) {
+                        call.answer(head, null, null);
+                    }
+                });
+                return true;
+            }
             case "browse.close":
                 pool.execute(new Runnable() {
                     @Override

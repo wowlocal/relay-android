@@ -37,6 +37,10 @@ import org.telegram.ui.LaunchActivity;
 public final class RelayHomeUi {
     static final String TAG = "RelayHomeUi";
     public static final String ACTION_OPEN = "org.relaychat.home.OPEN";
+    /** A bound list's row link (docs/relay-location-widgets.md). */
+    public static final String ACTION_ROW_OPEN = "org.relaychat.home.ROW_OPEN";
+    /** A widget that needs the location: Relay asks for it (the system's prompt), or opens its settings. */
+    public static final String ACTION_LOCATION = "org.relaychat.home.LOCATION";
     private static final long WAIT_MS = 60_000;
 
     private RelayHomeUi() {
@@ -58,15 +62,49 @@ public final class RelayHomeUi {
         return PendingIntent.getActivity(ctx, widgetId * 16, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
+    static PendingIntent rowIntent(Context ctx, int widgetId, RelayHome home, HomeCard card, String row, int slot) {
+        Intent i = new Intent(ctx, LaunchActivity.class);
+        i.setAction(ACTION_ROW_OPEN);
+        i.setData(Uri.parse("relay-home://row-open/" + widgetId + "/" + slot));
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        i.putExtra(RelayHomeWidgetProvider.EXTRA_USER, home.userId);
+        i.putExtra(RelayHomeWidgetProvider.EXTRA_SERVER, home.serverUrl);
+        i.putExtra(RelayHomeWidgetProvider.EXTRA_CARD, card.id);
+        i.putExtra(RelayHomeWidgetProvider.EXTRA_ROW, row);
+        return PendingIntent.getActivity(ctx, widgetId * 16 + 10, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    static PendingIntent locationIntent(Context ctx, int widgetId) {
+        Intent i = new Intent(ctx, LaunchActivity.class);
+        i.setAction(ACTION_LOCATION);
+        i.setData(Uri.parse("relay-home://location/" + widgetId));
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        return PendingIntent.getActivity(ctx, widgetId * 16 + 11, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
     private static int pendingAccount = -1;
     private static String pendingCard;
+    /** The row whose link a tap waits to open (null: the card's link). */
+    private static String pendingRow;
+    /** A location tap waits (for the passcode, the screen). */
+    private static boolean pendingLocation;
     private static long pendingUntil;
     private static boolean polling;
     static volatile String last = "";
 
     /** {@code LaunchActivity.handleIntent}: true when it was a widget's tap (handled after the passcode). */
     public static boolean onIntent(Intent intent) {
-        if (intent == null || !ACTION_OPEN.equals(intent.getAction())) return false;
+        if (intent != null && ACTION_LOCATION.equals(intent.getAction())) {
+            intent.setAction(null);
+            last = "tap location";
+            pendingLocation = true;
+            pendingUntil = SystemClock.elapsedRealtime() + WAIT_MS;
+            poll();
+            return true;
+        }
+        boolean rowOpen = intent != null && ACTION_ROW_OPEN.equals(intent.getAction());
+        if (intent == null || !(ACTION_OPEN.equals(intent.getAction()) || rowOpen)) return false;
+        pendingRow = rowOpen ? intent.getStringExtra(RelayHomeWidgetProvider.EXTRA_ROW) : null;
         String user = intent.getStringExtra(RelayHomeWidgetProvider.EXTRA_USER);
         String server = intent.getStringExtra(RelayHomeWidgetProvider.EXTRA_SERVER);
         String card = intent.getStringExtra(RelayHomeWidgetProvider.EXTRA_CARD);
@@ -89,7 +127,8 @@ public final class RelayHomeUi {
 
     /** LaunchActivity.onResume (after the passcode, too): a waiting tap goes now. */
     public static void resumed() {
-        if (pendingAccount >= 0) poll();
+        if (pendingAccount >= 0 || pendingLocation) poll();
+        if (ApplicationLoader.applicationContext != null) RelayHomeLocation.refresh(ApplicationLoader.applicationContext, "foreground", false);
     }
 
     private static boolean blocked() {
@@ -103,15 +142,21 @@ public final class RelayHomeUi {
         polling = true;
         AndroidUtilities.runOnUIThread(() -> {
             polling = false;
-            if (pendingAccount < 0) return;
+            if (pendingAccount < 0 && !pendingLocation) return;
             if (SystemClock.elapsedRealtime() > pendingUntil) {
                 last = "gave up (passcode or no screen)";
                 pendingAccount = -1;
+                pendingLocation = false;
                 return;
             }
             if (blocked()) {
                 poll();
                 return;
+            }
+            if (pendingLocation) {
+                pendingLocation = false;
+                askLocation();
+                if (pendingAccount < 0) return;
             }
             int account = pendingAccount;
             String cardId = pendingCard;
@@ -130,9 +175,75 @@ public final class RelayHomeUi {
         HomeCard card = home != null ? home.store.card(cardId) : null;
         String[] parts = HomeCard.splitId(cardId);
         if (parts == null) return;
+        String row = pendingRow;
+        pendingRow = null;
+        if (row != null && card != null) {
+            org.relaychat.agent.home.HomeRows rows = org.relaychat.agent.home.HomeRows.parse(card.fields());
+            org.relaychat.agent.home.HomeRows.Row r = rows != null ? rows.row(row) : null;
+            if (r != null && r.link != null) {
+                last = "open " + cardId + " row " + row + " " + r.link.open + " " + r.link.url;
+                openRowLink(activity, r.link);
+                return;
+            }
+        }
         last = "open " + cardId + " link " + (card != null ? card.link.kind : "chat (card gone)");
         // A removed card still opens its bot's chat (the bot can make it again).
         RelayHubPanel.openLink(LaunchActivity.getSafeLastFragment(), account, parts[0], card != null ? card.link : null, UserConfig.selectedAccount != account ? 400 : 120);
+    }
+
+    /**
+     * A row's own link: {@code in_app} in Relay's browser, {@code external} in the system's default app, {@code app} the
+     * app that claims it (an https app link, or the app's own scheme), else its {@code fallback} (or the page itself)
+     * in Relay's browser.
+     */
+    static void openRowLink(Activity activity, org.relaychat.agent.home.HomeRows.Link link) {
+        Uri uri = Uri.parse(link.url);
+        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(java.util.Locale.ROOT) : "";
+        boolean web = scheme.equals("http") || scheme.equals("https");
+        String fallback = link.fallback != null ? link.fallback : (web ? link.url : null);
+        if ("external".equals(link.open) || ("app".equals(link.open)) || !web) {
+            Intent view = new Intent(Intent.ACTION_VIEW, uri);
+            view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if ("app".equals(link.open) && web && Build.VERSION.SDK_INT >= 30) {
+                view.addFlags(Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER);
+            }
+            try {
+                activity.startActivity(view);
+                return;
+            } catch (android.content.ActivityNotFoundException e) {
+                last = "row link: no app for " + link.url;
+            } catch (RuntimeException e) {
+                Log.w(TAG, "row link " + link.url, e);
+            }
+            if ("external".equals(link.open) && web) fallback = link.url;
+        }
+        if (fallback != null) org.telegram.messenger.browser.Browser.openUrl(activity, fallback);
+    }
+
+    /** The widget's location tap: the system prompt (once it was never refused for good), else Relay's settings page. */
+    private static void askLocation() {
+        final Activity activity = LaunchActivity.instance;
+        if (activity == null) return;
+        org.relaychat.agent.android.apps.AppLocation location = org.relaychat.agent.android.apps.AppLocation.get(activity);
+        if (location.granted()) {
+            RelayHomeLocation.refresh(activity, "allowed", true);
+            return;
+        }
+        boolean refusedForGood = RelayHomeLocation.askedBefore(activity) && Build.VERSION.SDK_INT >= 23
+                && !activity.shouldShowRequestPermissionRationale(android.Manifest.permission.ACCESS_FINE_LOCATION);
+        if (refusedForGood) {
+            try {
+                Intent intent = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.parse("package:" + activity.getPackageName()));
+                activity.startActivity(intent);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "location settings", e);
+            }
+            return;
+        }
+        RelayHomeLocation.markAsked(activity);
+        org.telegram.relay.agent.RelayLocationAsker.install();
+        org.relaychat.agent.android.apps.AppLocation.askNow(() -> RelayHomeLocation.refresh(activity, "asked", true));
     }
 
     // MARK: Add to Home Screen

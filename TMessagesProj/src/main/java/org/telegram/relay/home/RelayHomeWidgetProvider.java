@@ -43,6 +43,14 @@ public class RelayHomeWidgetProvider extends AppWidgetProvider {
     public static final String ACTION_PINNED = "org.relaychat.home.PINNED";
     /** The stamp's own change (midnight, the stale moment) or the auto-lock moment: redraw (an inexact alarm). */
     public static final String ACTION_REDRAW = "org.relaychat.home.REDRAW";
+    /** A bound list's row action or its undo (docs/relay-location-widgets.md). */
+    public static final String ACTION_ROW = "org.relaychat.home.ROW";
+    static final String EXTRA_ROW = "relay_home_row";
+    static final String EXTRA_KEY = "relay_home_key";
+    /** 0: add, 1: set a bool, 2: set a number. */
+    static final String EXTRA_KIND = "relay_home_kind";
+    static final String EXTRA_VALUE = "relay_home_value";
+    static final String EXTRA_UNDO = "relay_home_undo";
     static final String EXTRA_USER = "relay_home_user";
     static final String EXTRA_SERVER = "relay_home_server";
     static final String EXTRA_CARD = "relay_home_card";
@@ -97,7 +105,7 @@ public class RelayHomeWidgetProvider extends AppWidgetProvider {
     @Override
     public void onReceive(Context context, Intent intent) {
         String action = intent != null ? intent.getAction() : null;
-        if (ACTION_SCORE.equals(action) || ACTION_REFRESH.equals(action)) {
+        if (ACTION_SCORE.equals(action) || ACTION_REFRESH.equals(action) || ACTION_ROW.equals(action)) {
             handleTap(context.getApplicationContext(), intent, goAsync());
             return;
         }
@@ -130,12 +138,25 @@ public class RelayHomeWidgetProvider extends AppWidgetProvider {
             return;
         }
         final boolean score = ACTION_SCORE.equals(intent.getAction());
+        final boolean rowOp = ACTION_ROW.equals(intent.getAction());
+        final String row = intent.getStringExtra(EXTRA_ROW);
+        final String key = intent.getStringExtra(EXTRA_KEY);
+        final int kind = intent.getIntExtra(EXTRA_KIND, 0);
+        final long value = intent.getLongExtra(EXTRA_VALUE, 0);
+        final boolean undo = intent.getBooleanExtra(EXTRA_UNDO, false);
         final String card = intent.getStringExtra(EXTRA_CARD);
         final int side = intent.getIntExtra(EXTRA_SIDE, -1);
         final int delta = intent.getIntExtra(EXTRA_DELTA, 0);
         new Thread(() -> {
             try {
-                if (score) {
+                if (rowOp) {
+                    // As a score tap: queued and drawn at once (no network), then sent with the rest on the lane.
+                    org.relaychat.agent.home.HomeRows.Value set = kind == 1 ? org.relaychat.agent.home.HomeRows.Value.of(value != 0)
+                            : kind == 2 ? org.relaychat.agent.home.HomeRows.Value.of(value) : null;
+                    home.store.rowOp(card, row, key, set, kind == 0 ? Long.valueOf(value) : null, undo);
+                    updateAll(ctx, "row action");
+                    home.runAndWait(home.store::drainOps, 7000);
+                } else if (score) {
                     // Queued and drawn at once on this thread (score() is synchronized and does no network, so a pull
                     // or a send holding the lane cannot delay or lose the tap), then sent on the lane with the rest.
                     home.store.score(card, side, delta);
@@ -241,6 +262,7 @@ public class RelayHomeWidgetProvider extends AppWidgetProvider {
             shown.put(id, model.state + (model.card != null ? " " + model.card.id + " «" + model.card.content().line() + "»" : "") + " " + dims);
             long next = model.card != null && model.state == HomeWidgetRules.State.CARD
                     ? org.relaychat.agent.home.HomeStamp.nextChange(model.card.dataTime(), model.card.staleAfterSec, model.now, java.util.TimeZone.getDefault()) : 0;
+            if (model.undoUntil > 0 && (next == 0 || model.undoUntil < next)) next = model.undoUntil;
             long lock = RelayHome.lockAt();
             if (lock > 0 && (next == 0 || lock < next)) next = lock;
             return next;
@@ -275,6 +297,9 @@ public class RelayHomeWidgetProvider extends AppWidgetProvider {
         if (locked) card = null;
         m.chosenTitle = cfg != null ? cfg.title : null;
         m.open = RelayHomeUi.openIntent(ctx, id, cfg, card);
+        if (card != null && home != null && "list".equals(card.template)) {
+            bindRows(ctx, id, m, home, card);
+        }
         if (card != null && home != null) {
             m.refresh = broadcast(ctx, id, 1, ACTION_REFRESH, home, card, -1, 0);
             if (card.isScoreboard()) {
@@ -287,6 +312,72 @@ public class RelayHomeWidgetProvider extends AppWidgetProvider {
             }
         }
         return m;
+    }
+
+    /**
+     * A bound list (docs/relay-location-widgets.md): its rows ordered from the last fix the phone has (Relay keeps it
+     * fresh while it runs and in the widget job; it never leaves the phone), each row's link and action taps, the undo.
+     */
+    private static void bindRows(Context ctx, int id, RelayHomeWidgetViews.Model m, RelayHome home, HomeCard card) {
+        org.relaychat.agent.home.HomeRows rows = org.relaychat.agent.home.HomeRows.parse(card.fields());
+        if (rows == null) return;
+        m.rows = rows;
+        double[] fix = null;
+        if (rows.needsLocation()) {
+            org.relaychat.agent.android.apps.AppLocation location = org.relaychat.agent.android.apps.AppLocation.get(ctx);
+            if (!location.granted()) {
+                m.locationBlocked = RelayHomeLocation.askedBefore(ctx) ? "denied" : "ask";
+                m.askLocation = RelayHomeUi.locationIntent(ctx, id);
+                return;
+            }
+            double[] last = org.relaychat.agent.android.apps.AppLocation.lastFix(ctx);
+            if (last != null) {
+                fix = new double[] {last[0], last[1]};
+                if (m.now - (long) last[3] > 10 * 60 * 1000L) m.fixAt = (long) last[3];
+            }
+        }
+        m.drawn = rows.drawn(fix, 6);
+        int n = m.drawn.size();
+        m.rowOpen = new PendingIntent[n];
+        m.rowAction = new PendingIntent[n];
+        for (int i = 0; i < n; i++) {
+            org.relaychat.agent.home.HomeRows.Row r = m.drawn.get(i).row;
+            if (r.link != null) m.rowOpen[i] = RelayHomeUi.rowIntent(ctx, id, home, card, r.id, i);
+            if (rows.action != null) {
+                org.relaychat.agent.home.HomeRows.Op op = org.relaychat.agent.home.HomeRows.Op.tap(rows.action, r.id, rows.value(r.id, rows.action.key));
+                m.rowAction[i] = rowBroadcast(ctx, id, "a" + i, home, card, op, false);
+            }
+        }
+        // A small widget has room for one row: a tap anywhere opens its link.
+        if (n > 0 && m.rowOpen[0] != null) m.open = m.rowOpen[0];
+        org.relaychat.agent.home.HomeStore.Undo u = home.store.undo(card.id);
+        if (u != null && rows.row(u.row) != null) {
+            m.undo = rowBroadcast(ctx, id, "u", home, card, org.relaychat.agent.home.HomeRows.Op.undo(u.row, u.key, u.before), true);
+            m.undoLabel = rows.row(u.row).label;
+            m.undoUntil = u.at + org.relaychat.agent.home.HomeStore.UNDO_MS + 1000;
+        }
+    }
+
+    private static PendingIntent rowBroadcast(Context ctx, int widgetId, String slot, RelayHome home, HomeCard card, org.relaychat.agent.home.HomeRows.Op op, boolean undo) {
+        Intent i = new Intent(ctx, RelayHomeWidgetProvider.class);
+        i.setAction(ACTION_ROW);
+        // A data URI per widget and slot: PendingIntents differing only in extras would be one.
+        i.setData(android.net.Uri.parse("relay-home://row/" + widgetId + "/" + slot));
+        i.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId);
+        i.putExtra(EXTRA_USER, home.userId);
+        i.putExtra(EXTRA_SERVER, home.serverUrl);
+        i.putExtra(EXTRA_CARD, card.id);
+        i.putExtra(EXTRA_ROW, op.row);
+        i.putExtra(EXTRA_KEY, op.key);
+        if (op.set != null) {
+            i.putExtra(EXTRA_KIND, op.set.isBool ? 1 : 2);
+            i.putExtra(EXTRA_VALUE, op.set.isBool ? (op.set.bool ? 1L : 0L) : op.set.number);
+        } else {
+            i.putExtra(EXTRA_KIND, 0);
+            i.putExtra(EXTRA_VALUE, op.add != null ? op.add : 0L);
+        }
+        i.putExtra(EXTRA_UNDO, undo);
+        return PendingIntent.getBroadcast(ctx, widgetId * 16 + 9, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
     private static int anySignedIn() {

@@ -15,6 +15,7 @@
 //   relay.widget.{relevance, onRelevance, snooze, dismiss, done} (relevance design §3.6),
 //   relay.openLink(url, {open}) -> {ok: true} | {ok: false, error: 'invalid_url'} (open: 'in_app', the default, Relay's
 //   in-app browser; 'external', the system browser; 'app', another app's link, else in-app; same as iOS).
+//   relay.location(opts), relay.location.watch(fn, opts) / .clear(id) and navigator.geolocation over them.
 //
 // The native channel is the WebMessageListener `__relayNative` (origin-restricted to the app hosts, top frame only).
 // JSON strings: {type: console|error|reset, ...} one way; requests {op, rid, ...} answered {rid, ok, ...}; {op: cancel,
@@ -69,7 +70,7 @@
   Object.defineProperty(window, '__relaySetRequestHook', {value: (fn) => { requestHook = typeof fn === 'function' ? fn : null; }});
   const request = (op, payload, body, signal) => {
     const p = requestNative(op, payload, body, signal);
-    if (requestHook && op !== 'agent' && op !== 'log') { try { requestHook(p); } catch (e) {} }
+    if (requestHook && op !== 'agent' && op !== 'log' && op !== 'location') { try { requestHook(p); } catch (e) {} }
     return p;
   };
   // One request to native: resolves with the answer ({ok, ...}, `__bytes` for a body); an AbortSignal rejects at once
@@ -327,6 +328,76 @@
   };
   relay.log = (...args) => logLine('info', args);
   for (const level of ['debug', 'info', 'warn', 'error']) relay.log[level] = (...args) => logLine(level, args);
+  // relay.location (docs/relay-location-widgets.md; as iOS): the device location through Relay (LocationManager; the
+  // Android permission prompt on first use), and navigator.geolocation over it, the same in every Relay app.
+  const geoCodes = {PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3};
+  const geoError = (code, message) => {
+    const e = Object.create((typeof GeolocationPositionError === 'function' && GeolocationPositionError.prototype) || Object.prototype);
+    Object.defineProperties(e, {code: {value: code, enumerable: true}, message: {value: message || '', enumerable: true}});
+    for (const k in geoCodes) Object.defineProperty(e, k, {value: geoCodes[k]});
+    return e;
+  };
+  const geoRequest = async (opts) => {
+    opts = opts || {};
+    const body = {enableHighAccuracy: !!(opts.enableHighAccuracy || opts.accuracy === 'high'),
+      maximumAge: (() => { const a = Number(opts.maximumAge != null ? opts.maximumAge : (opts.maxAge != null ? opts.maxAge : 0)); return a === Infinity ? 1e12 : (a > 0 ? a : 0); })(),
+      timeout: (opts.timeout == null || opts.timeout === Infinity) ? 20000 : Math.max(0, Number(opts.timeout) || 0)};
+    let out;
+    try { out = strip(await request('location', body)); }
+    catch (e) { out = {ok: false, code: 2, error: 'unavailable', message: String(e && e.message || e)}; }
+    if (!out || !out.ok) throw geoError((out && out.code) || 2, (out && out.message) || 'Position unavailable');
+    return out;
+  };
+  const toPosition = (o) => {
+    const coords = {latitude: o.latitude, longitude: o.longitude, accuracy: o.accuracy, altitude: o.altitude, altitudeAccuracy: o.altitudeAccuracy, heading: o.heading, speed: o.speed};
+    coords.toJSON = () => Object.assign({}, coords, {toJSON: undefined});
+    const position = {coords: coords, timestamp: o.timestamp};
+    position.toJSON = () => ({coords: coords.toJSON(), timestamp: o.timestamp});
+    return position;
+  };
+  relay.location = async (opts) => {
+    try {
+      const o = await geoRequest(opts);
+      return {lat: o.latitude, lon: o.longitude, accuracy: o.accuracy, at: o.timestamp, altitude: o.altitude, heading: o.heading, speed: o.speed};
+    } catch (g) {
+      const e = new Error('relay.location: ' + g.message);
+      e.name = 'RelayLocationError';
+      e.code = g.code === 1 ? 'denied' : g.code === 3 ? 'timeout' : 'unavailable';
+      e.geoCode = g.code;
+      throw e;
+    }
+  };
+  const watches = new Map();
+  let watchSeq = 0;
+  const startWatch = (onFix, onError, opts) => {
+    const id = ++watchSeq;
+    const every = Math.max(5000, Number(opts && opts.interval) || 15000);
+    const tick = async () => {
+      if (!watches.has(id)) return;
+      if (document.visibilityState !== 'hidden') {
+        try { const o = await geoRequest(Object.assign({}, opts, {maximumAge: Math.min(every, opts && opts.maximumAge != null ? Number(opts.maximumAge) || 0 : every)})); if (watches.has(id)) onFix(o); }
+        catch (e) { if (watches.has(id) && onError) onError(e); if (e && e.code === 1) { watches.delete(id); return; } }
+      }
+      if (watches.has(id)) watches.set(id, setTimeout(tick, every));
+    };
+    watches.set(id, 0);
+    tick();
+    return id;
+  };
+  const stopWatch = (id) => { const t = watches.get(id); if (t) clearTimeout(t); watches.delete(id); };
+  relay.location.watch = (fn, opts) => startWatch((o) => fn({lat: o.latitude, lon: o.longitude, accuracy: o.accuracy, at: o.timestamp}), opts && opts.onError, opts);
+  relay.location.clear = stopWatch;
+  const geolocation = {
+    getCurrentPosition: (success, error, options) => {
+      geoRequest(options).then((o) => { try { success(toPosition(o)); } catch (e) { console.error(e); } },
+        (e) => { if (typeof error === 'function') { try { error(e); } catch (x) { console.error(x); } } });
+    },
+    watchPosition: (success, error, options) => startWatch((o) => { try { success(toPosition(o)); } catch (e) { console.error(e); } },
+      (e) => { if (typeof error === 'function') { try { error(e); } catch (x) { console.error(x); } } }, options),
+    clearWatch: (id) => stopWatch(id)
+  };
+  try { Object.defineProperty(Navigator.prototype, 'geolocation', {get: () => geolocation, configurable: true}); } catch (e) {}
+  try { Object.defineProperty(navigator, 'geolocation', {get: () => geolocation, configurable: true}); } catch (e) {}
   // relay.agent (docs/relay-agent-browser.md, "relay.agent"): the app calls its bot through Relay.
   class RelayAgentError extends Error {
     constructor(out) {

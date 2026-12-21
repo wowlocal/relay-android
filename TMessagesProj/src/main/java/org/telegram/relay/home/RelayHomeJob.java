@@ -69,6 +69,9 @@ public class RelayHomeJob extends JobService {
                 }
                 for (RelayHome h : homes) h.runAndWait(() -> h.pull("job"), 25_000);
                 RelayHomeWidgetProvider.updateAll(ctx, "job");
+                // Lists drawn by distance: the newest fix the phone allows a background job (Android may give none
+                // without background location, which Relay does not ask for; the fix then comes when Relay runs).
+                org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> RelayHomeLocation.refresh(ctx, "job", true));
             } catch (Throwable e) {
                 Log.w(RelayHome.TAG, "home job run: " + e);
             } finally {

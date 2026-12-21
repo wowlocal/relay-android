@@ -100,7 +100,8 @@ final class FakeHomePlugin implements PluginTransport {
             if (method.equals("POST") && parts.length == 3 && parts[2].equals("action")) {
                 if (actionStatus != 0) return json(actionStatus, new JsonObject());
                 if (card == null) return json(404, new JsonObject());
-                if (!"scoreboard".equals(Util.str(card, "template"))) return json(409, new JsonObject());
+                boolean list = "list".equals(Util.str(card, "template"));
+                if (!"scoreboard".equals(Util.str(card, "template")) && !list) return json(409, new JsonObject());
                 JsonObject in = JsonParser.parseString(new String(body, StandardCharsets.UTF_8)).getAsJsonObject();
                 int count = in.getAsJsonArray("ops").size();
                 // home.go: more than 50 ops in one request is refused whole; more than 50 per card in 10 s is a 429.
@@ -121,6 +122,20 @@ final class FakeHomePlugin implements PluginTransport {
                     String opId = op.get("op_id").getAsString();
                     if (!seenOps.add(opId)) {
                         duplicate.add(opId);
+                        continue;
+                    }
+                    if (list) {
+                        // home.go's row ops: {op_id, row, key, set | add} into fields.row_state (add clamped at 0).
+                        if (!op.has("row") || !op.has("key")) return json(400, new JsonObject());
+                        if (!fields.has("row_state")) fields.add("row_state", new JsonObject());
+                        JsonObject all = fields.getAsJsonObject("row_state");
+                        String row = op.get("row").getAsString();
+                        if (!all.has(row)) all.add(row, new JsonObject());
+                        JsonObject values = all.getAsJsonObject(row);
+                        String key = op.get("key").getAsString();
+                        if (op.has("set")) values.add(key, op.get("set"));
+                        else values.addProperty(key, Math.max(0, (values.has(key) ? values.get(key).getAsLong() : 0) + op.get("add").getAsLong()));
+                        applied.add(opId);
                         continue;
                     }
                     JsonObject side = fields.getAsJsonArray("sides").get(op.get("side").getAsInt()).getAsJsonObject();
