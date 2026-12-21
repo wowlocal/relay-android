@@ -2897,7 +2897,7 @@ public final class WidgetHost {
                         @Override
                         public void onReceiveValue(String value) {
                             try {
-                                String text = value != null ? new com.google.gson.JsonParser().parse(value).getAsString() : "";
+                                String text = value != null ? com.google.gson.JsonParser.parseString(value).getAsString() : "";
                                 item.addProperty("text", text.length() > 2000 ? text.substring(0, 2000) : text);
                             } catch (RuntimeException ignored) {
                             }
