@@ -280,6 +280,7 @@ public final class AgentModels {
             return ru ? "В остальных чатах — модель по умолчанию: " + defaultLabel + "." : "Other chats use the default: " + defaultLabel + ".";
         }
         public static String loading(boolean ru) { return ru ? "Загрузка…" : "Loading…"; }
+        public static String noDetails(boolean ru) { return ru ? "Нет сведений о модели" : "No details"; }
         public static String unavailable(boolean ru) {
             return ru ? "Агент сейчас недоступен: его компьютер выключен или спит. Попробуйте позже." : "The agent is not reachable right now: its computer is off or asleep. Try again later.";
         }

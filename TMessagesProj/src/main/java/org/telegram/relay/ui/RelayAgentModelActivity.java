@@ -154,9 +154,9 @@ public class RelayAgentModelActivity extends UniversalFragment {
                 rows.add(route);
                 boolean on = checked != null && checked.model.equals(model.id) && (checked.provider.isEmpty() || checked.provider.equals(provider.id));
                 String subtitle = model.subtitle(ru);
-                // RadioButtonCell needs a value: a model without metadata is a one-line radio row.
+                // Every row is a two-line radio (one radio side for the whole list); RadioButtonCell needs a value.
                 int id = ID_MODEL_BASE + rows.size() - 1;
-                items.add((subtitle.isEmpty() ? UItem.asRadio(id, model.displayTitle()) : UItem.asRadio2(id, model.displayTitle(), subtitle)).setChecked(on));
+                items.add(UItem.asRadio2(id, model.displayTitle(), subtitle.isEmpty() ? AgentModels.Texts.noDetails(ru) : subtitle).setChecked(on));
             }
             if (provider.total > provider.models.size()) {
                 items.add(UItem.asShadow(AgentModels.Texts.more(ru, provider.total - provider.models.size())));
