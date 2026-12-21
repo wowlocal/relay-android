@@ -742,7 +742,7 @@
     <string name="RelayAgentPage">Агент</string>
     <string name="RelayAgentPageHeader">Кто отвечает с любого экрана</string>
     <string name="RelayAgentAutomatic">Автоматически</string>
-    <string name="RelayAgentPageInfo">Круглая кнопка слева от панели вкладок и «Спросить» в меню сообщения открывают разговор с этим агентом поверх текущего экрана. Автоматически — бот, с которым вы работали последним.</string>
+    <string name="RelayAgentPageInfo">Плавающая выдра и «Спросить» в меню сообщения открывают разговор с этим агентом поверх текущего экрана. Автоматически — бот, с которым вы работали последним.</string>
     <string name="RelayAgentPageNow">Сейчас: %1$s</string>
     <!-- Relay: плавающая выдра (docs/relay-otter.md) -->
     <string name="RelayOtterSetting">Плавающая выдра</string>

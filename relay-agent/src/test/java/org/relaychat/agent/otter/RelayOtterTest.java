@@ -154,6 +154,18 @@ public class RelayOtterTest {
 
     /** The bottom limit reads only what is under the window's side. */
     @Test
+    public void topLimitClearsTheSearchFieldAndFolderTabs() {
+        Rect search = new Rect(11, 110, 388, 39);
+        Rect tabs = new Rect(0, 155, 411, 44);
+        float[] right = RelayOtterGeometry.span(false, 96, new Size(411, 914), 0, 0);
+        assertEquals(199f, RelayOtterGeometry.topLimit(right[0], right[1], Arrays.asList(search, tabs), 108, 457), 0f);
+        // Scrolled away under the action bar, beside the window, or down the page: the action bar's limit stays.
+        assertEquals(108f, RelayOtterGeometry.topLimit(right[0], right[1],
+                Arrays.asList(new Rect(11, 60, 388, 39), new Rect(0, 155, 200, 44), new Rect(0, 600, 411, 44)), 108, 457), 0f);
+        assertEquals(108f, RelayOtterGeometry.topLimit(right[0], right[1], Collections.<Rect>emptyList(), 108, 457), 0f);
+    }
+
+    @Test
     public void bottomLimitPerSpan() {
         Rect tabBar = new Rect(20, 790, 362, 64);
         Rect composer = new Rect(420, 1200, 600, 60);

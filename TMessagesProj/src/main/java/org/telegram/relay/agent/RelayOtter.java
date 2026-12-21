@@ -414,6 +414,7 @@ public final class RelayOtter {
         }
         float screenBottom = h - bottomInset;
         lastObstructions.clear();
+        TOP_CONTROLS.clear();
         collect(root, root, lastObstructions, 0);
         if (ime > 0) lastObstructions.add(new RelayOtterGeometry.Rect(0, h - ime, w, ime));
         Size full = new Size(w, h);
@@ -421,6 +422,12 @@ public final class RelayOtter {
         float[] rs = RelayOtterGeometry.span(false, size.width, full, left, right);
         float bl = RelayOtterGeometry.bottomLimit(ls[0], ls[1], lastObstructions, screenBottom);
         float br = RelayOtterGeometry.bottomLimit(rs[0], rs[1], lastObstructions, screenBottom);
+        // OTTE-019: a top-corner otter keeps below the chat list's search field and folder tabs (they scroll away under
+        // the action bar, and it goes up with them).
+        if (p.corner.isTop()) {
+            float[] s = p.corner.isLeft() ? ls : rs;
+            top = RelayOtterGeometry.topLimit(s[0], s[1], TOP_CONTROLS, top, h / 2f);
+        }
         return new Bounds(full, top, left, right, bl, br);
     }
 
@@ -447,6 +454,17 @@ public final class RelayOtter {
         out.add(new RelayOtterGeometry.Rect(x / d, y / d, v.getWidth() / d, v.getHeight() / d));
     }
 
+    /** Under the action bar, for a top-corner otter (OTTE-019): search fields and folder tabs, filled by {@link #collect}. */
+    private static final List<RelayOtterGeometry.Rect> TOP_CONTROLS = new java.util.ArrayList<>();
+
+    /** The part of {@code v} on screen, in dp in the overlay's coordinates. */
+    private static void addVisible(View root, View v, List<RelayOtterGeometry.Rect> out) {
+        if (!v.isShown() || !v.getGlobalVisibleRect(TMP)) return;
+        root.getLocationInWindow(ROOT_AT);
+        float d = density();
+        out.add(new RelayOtterGeometry.Rect((TMP.left - ROOT_AT[0]) / d, (TMP.top - ROOT_AT[1]) / d, TMP.width() / d, TMP.height() / d));
+    }
+
     /**
      * What must not be covered, visible in the activity's window: each chat's composer ({@link ChatActivityEnterView}),
      * the bottom tabs ({@code RelayNavBar}: the tab bar with the agent and Apps buttons), Telegram's minimized bar
@@ -465,6 +483,10 @@ public final class RelayOtter {
         }
         if (v.getVisibility() != View.VISIBLE || v.getAlpha() < 0.05f) return;
         if (v instanceof PresenceLayer) return;
+        if (v instanceof org.telegram.ui.Components.FragmentSearchField || v instanceof org.telegram.ui.Components.FilterTabsView) {
+            addVisible(root, v, TOP_CONTROLS);
+            return;
+        }
         boolean wanted = v instanceof ChatActivityEnterView || v instanceof org.telegram.relay.nav.RelayNavBar;
         // rc-3 BROW-073: the agent's dock under a watched page (its ⌄, ✋ and ■ are in thumb reach): the otter keeps above it.
         if (v instanceof org.relaychat.agent.android.ui.AgentBar) wanted = ((org.relaychat.agent.android.ui.AgentBar) v).isDocked();
@@ -473,11 +495,7 @@ public final class RelayOtter {
             wanted = !tabs.getTabs().isEmpty() && tabs.getHeight(true) > 0;
         }
         if (wanted) {
-            if (v.isShown() && v.getGlobalVisibleRect(TMP)) {
-                root.getLocationInWindow(ROOT_AT);
-                float d = density();
-                out.add(new RelayOtterGeometry.Rect((TMP.left - ROOT_AT[0]) / d, (TMP.top - ROOT_AT[1]) / d, TMP.width() / d, TMP.height() / d));
-            }
+            addVisible(root, v, out);
             return;
         }
         if (v instanceof RecyclerView || v instanceof WebView || !(v instanceof ViewGroup)) return;

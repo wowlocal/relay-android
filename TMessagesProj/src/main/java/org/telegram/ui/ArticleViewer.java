@@ -15998,6 +15998,7 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
         public BottomSheetTabs.WebTabData saveState() {
             BottomSheetTabs.WebTabData tab = new BottomSheetTabs.WebTabData();
             tab.title = actionBar.getTitle();
+            if (org.telegram.relay.agent.RelayBrowserV2.showsStartPage(ArticleViewer.this)) tab.title = getString(R.string.RelayBrowserNewTab); // Relay (BROW-083): a minimized start page is a new tab, not «Webpage»
             tab.articleViewer = ArticleViewer.this;
             tab.actionBarColor = pages[0] != null && SharedConfig.adaptableColorInBrowser ? pages[0].getActionBarColor() : getThemedColor(Theme.key_iv_background);
             tab.backgroundColor = pages[0] != null && SharedConfig.adaptableColorInBrowser ? pages[0].getBackgroundColor() : getThemedColor(Theme.key_iv_background);

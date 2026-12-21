@@ -429,6 +429,20 @@ public final class RelayOtterGeometry {
         return limit;
     }
 
+    /**
+     * The highest a top-corner window's top may be over {@code [spanFrom, spanTo]} (OTTE-019): the bottom of the lowest
+     * control that overlaps it (the chat list's search field, its folder tabs), else {@code top}. Controls that start at
+     * or below {@code maxY} are not the header's and are ignored, as are empty ones.
+     */
+    public static float topLimit(float spanFrom, float spanTo, List<Rect> controls, float top, float maxY) {
+        float limit = top;
+        for (Rect rect : controls) {
+            if (rect == null || rect.width <= 0.5f || rect.height <= 0.5f || rect.minY() >= maxY) continue;
+            if (rect.maxX() > spanFrom && rect.minX() < spanTo) limit = Math.max(limit, rect.maxY());
+        }
+        return limit;
+    }
+
     // MARK: - In a chat (OTTE-015)
 
     /**
