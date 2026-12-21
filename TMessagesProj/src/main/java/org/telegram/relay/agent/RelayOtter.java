@@ -83,6 +83,8 @@ public final class RelayOtter {
     private static RelayOtterView view;
     private static LaunchActivity viewActivity;
     private static ViewTreeObserver.OnGlobalLayoutListener layoutListener;
+    /** rc-4 OTTE-016: a window in front (a chat's ⋮ menu, a dialog) takes the focus; re-read at once, not on the tick. */
+    private static ViewTreeObserver.OnWindowFocusChangeListener focusListener;
 
     private static Place place;
     private static float scale = -1f;
@@ -308,6 +310,16 @@ public final class RelayOtter {
             }
         };
         a.frameLayout.getViewTreeObserver().addOnGlobalLayoutListener(layoutListener);
+        // rc-4 OTTE-016: the chat's ⋮ menu is a popup window that grows from the top right corner, where the otter
+        // sits during a chat visit; waiting for the 4 Hz re-read (and then the fade) left the otter on screen while the
+        // menu grew over it. A window that takes the activity's focus is in front: re-read right away.
+        focusListener = new ViewTreeObserver.OnWindowFocusChangeListener() {
+            @Override
+            public void onWindowFocusChanged(boolean hasFocus) {
+                update();
+            }
+        };
+        a.frameLayout.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
         keepOrder(a.frameLayout);
         return v;
     }
@@ -327,6 +339,9 @@ public final class RelayOtter {
             if (viewActivity != null && viewActivity.frameLayout != null && layoutListener != null) {
                 viewActivity.frameLayout.getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
             }
+            if (viewActivity != null && viewActivity.frameLayout != null && focusListener != null) {
+                viewActivity.frameLayout.getViewTreeObserver().removeOnWindowFocusChangeListener(focusListener);
+            }
             AndroidUtilities.removeFromParent(view);
         }
         if (springX != null) springX.cancel();
@@ -335,6 +350,7 @@ public final class RelayOtter {
         view = null;
         viewActivity = null;
         layoutListener = null;
+        focusListener = null;
         shown = false;
     }
 
@@ -601,6 +617,9 @@ public final class RelayOtter {
             if (view != null && !leaving) setShown(false, false);
             return;
         }
+        // rc-4 OTTE-016: the 4 Hz re-read stops while the otter is off (TICK); turned on again it must start again, or
+        // only layout changes and input update it, and a menu in a window of its own (a chat's ⋮) never hides it.
+        if (resumed) startTicking();
         lookupBot();
         RelayOtterView v = ensureView(a);
         if (a.frameLayout.getWidth() <= 0) return;
