@@ -264,6 +264,24 @@ public final class WidgetReports {
             return this.density <= 0f || Math.abs(this.density - density) > 0.01f;
         }
 
+        /**
+         * How old a picture may be before a surface that shows only pictures (the Apps drawer, the launcher's peek)
+         * renders it again: a clock's hands, a countdown, «2 мин назад» move with time alone, with no new head or data
+         * (the owner's single-hand watch read 19:05 in the drawer at 21:00, 2026-12-21; iOS
+         * {@code RelayWidgetHost.pictureMaxAge}).
+         */
+        public static final long PICTURE_MAX_AGE_MS = 120_000L;
+
+        /** Taken more than {@link #PICTURE_MAX_AGE_MS} before {@code nowMs} (a picture of unknown age is never too old). */
+        public boolean tooOld(long nowMs) {
+            return takenAt > 0 && nowMs - takenAt > PICTURE_MAX_AGE_MS;
+        }
+
+        /** {@link #staleFor(String, String)}, or {@link #tooOld} at {@code nowMs}. */
+        public boolean staleFor(String headVersion, String dataEtag, long nowMs) {
+            return staleFor(headVersion, dataEtag) || tooOld(nowMs);
+        }
+
         /** It no longer shows the head or the data. */
         public boolean staleFor(String headVersion, String dataEtag) {
             return (headVersion != null && !headVersion.equals(version)) || (dataEtag != null && !dataEtag.equals(this.dataEtag));
