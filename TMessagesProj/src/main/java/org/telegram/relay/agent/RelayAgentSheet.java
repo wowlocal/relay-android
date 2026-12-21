@@ -337,6 +337,15 @@ public final class RelayAgentSheet {
 
     /** «Показать выдру» in the sheet's ⋯ menu while the otter is hidden (ChatActivity's menu hands the id here). */
     public static final int MENU_SHOW_OTTER = 0x52a7a12;
+    /** The sheet's ⋯ «Модель агента» (docs/relay-agent-models.md). */
+    public static final int MENU_AGENT_MODEL = 0x52a7a13;
+    private static ChatActivity modelAddedTo;
+
+    private static void addAgentModelItem(ChatActivity chat) {
+        if (modelAddedTo == chat || chat.getHeaderItem() == null) return;
+        chat.getHeaderItem().lazilyAddSubItem(MENU_AGENT_MODEL, R.drawable.msg_settings, org.relaychat.agent.control.AgentModels.Texts.title("ru".equals(RelayOtter.lang())));
+        modelAddedTo = chat;
+    }
     private static ChatActivity showOtterAddedTo;
 
     private static void addShowOtterItem(ChatActivity chat) {
@@ -346,7 +355,25 @@ public final class RelayAgentSheet {
     }
 
     /** ChatActivity's menu: true when the id was the sheet's «Показать выдру». */
-    public static boolean handleMenuItem(ChatActivity chat, int id) {
+    public static boolean handleMenuItem(final ChatActivity chat, int id) {
+        if (id == MENU_AGENT_MODEL) {
+            final int account = chat.getCurrentAccount();
+            final long dialogId = chat.getDialogId();
+            final long topicId = chat.getThreadId();
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    final RelayAgentModelClient.SheetTarget target = RelayAgentModelClient.sheetTarget(account, dialogId, topicId);
+                    RelayMain.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (target != null) chat.presentFragment(new org.telegram.relay.ui.RelayAgentModelActivity(target.bot, target.root));
+                        }
+                    });
+                }
+            }, "relay-agent-model").start();
+            return true;
+        }
         if (id != MENU_SHOW_OTTER) return false;
         RelayOtter.setEnabled(true);
         return true;
@@ -389,6 +416,7 @@ public final class RelayAgentSheet {
             if (!RelayOtter.isEnabled()) {
                 addShowOtterItem(chat);
             }
+            addAgentModelItem(chat);
             item.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
