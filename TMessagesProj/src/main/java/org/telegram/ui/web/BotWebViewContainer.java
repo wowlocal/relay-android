@@ -4314,12 +4314,41 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                     super.onReceivedHttpAuthRequest(view, handler, host, realm);
                 }
 
+                /** Relay: the navigation being decided comes from the person's tap (WebResourceRequest.hasGesture). */
+                private boolean relayGesture;
+
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, android.webkit.WebResourceRequest request) {
+                    // Relay (browser stays, owner 2026-12-21): the String variant below decides; it needs to know whether
+                    // the person's tap started this navigation (a page's own redirect to an app is not followed).
+                    boolean was = relayGesture;
+                    relayGesture = request != null && request.hasGesture();
+                    try {
+                        return shouldOverrideUrlLoading(view, request != null && request.getUrl() != null ? request.getUrl().toString() : null);
+                    } finally {
+                        relayGesture = was;
+                    }
+                }
+
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, String url) {
                     if (url == null) return false;
                     if (!bot && org.telegram.relay.agent.RelayAgentHooks.cloudOverride(view, url)) return true; // Relay: the lease page's Use here
                     if (!bot && org.telegram.relay.agent.RelayAgentHooks.headless(MyWebView.this)) return org.telegram.relay.agent.RelayAgentHooks.headlessUrl(MyWebView.this, url); // Relay: a staged page never opens another app (review B5)
                     if (!bot && org.telegram.relay.ui.RelayWidgetLinks.keepInBrowser(MyWebView.this, url, isPageLoaded)) return false; // Relay: a bot's in-app link: its first load's redirects stay in the page
+                    // Relay (owner, 2026-12-21: «не выкидывало в натив»; iOS RelayBrowserStay): a web address loads here even
+                    // when an app claims its domain; a page's own jump to an app scheme or intent is not followed (an
+                    // intent's web fallback loads here); the person's tap on an app link, and mail/phone/SMS, leave.
+                    org.relaychat.agent.browserkit.RelayBrowserStay.Decision stay = bot ? null : org.relaychat.agent.browserkit.RelayBrowserStay.decide(url, relayGesture);
+                    if (stay != null && stay.kind == org.relaychat.agent.browserkit.RelayBrowserStay.Kind.FALLBACK) {
+                        d("shouldOverrideUrlLoading("+url+") = true (relay: a page's intent, its web fallback here)");
+                        loadUrl(stay.url);
+                        return true;
+                    }
+                    if (stay != null && stay.kind == org.relaychat.agent.browserkit.RelayBrowserStay.Kind.DROP) {
+                        org.telegram.relay.RelayConfig.log("RelayBrowser", "a page's jump to " + Uri.parse(url).getScheme() + ": was not followed (stays in the browser)");
+                        return true;
+                    }
                     if (url.trim().startsWith("sms:")) {
                         return false;
                     }
@@ -4337,7 +4366,8 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                     }
                     Uri uriNew = Uri.parse(url);
                     if (!bot) {
-                        if (Browser.openInExternalApp(context, url, true)) {
+                        // Relay: only a navigation that may leave asks other apps (never an http(s) address).
+                        if ((stay == null || stay.kind == org.relaychat.agent.browserkit.RelayBrowserStay.Kind.LEAVE) && Browser.openInExternalApp(context, url, true)) {
                             d("shouldOverrideUrlLoading("+url+") = true (openInExternalBrowser)");
                             if (!isPageLoaded && !canGoBack()) {
                                 if (botWebViewContainer.delegate != null) {
