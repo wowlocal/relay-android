@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A bound list (docs/relay-location-widgets.md): the lead row, then compact rows, then the undo line. Rows are
+     relay_home_rows_lead / relay_home_rows_row; the location state is relay_home_body_message. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/relay_home_body_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:id="@+id/relay_home_rows"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="vertical" />
+
+    <LinearLayout
+        android:id="@+id/relay_home_undo_line"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/relay_home_undo_label"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:textColor="@color/relay_home_secondary"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/relay_home_undo"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:background="@drawable/relay_home_undo_bg"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="center"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:singleLine="true"
+            android:textColor="@color/relay_home_secondary"
+            android:textSize="13sp" />
+    </LinearLayout>
+</LinearLayout>

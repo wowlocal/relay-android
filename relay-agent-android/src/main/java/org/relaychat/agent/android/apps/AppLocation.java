@@ -51,6 +51,16 @@ public final class AppLocation {
         asker = a;
     }
 
+    /** Shows the system prompt now (a widget's location tap in Relay); {@code done} runs once answered. Main thread. */
+    public static void askNow(Runnable done) {
+        Asker a = asker;
+        if (a == null) {
+            done.run();
+            return;
+        }
+        a.ask(done);
+    }
+
     public static synchronized AppLocation get(Context context) {
         if (shared == null) shared = new AppLocation(context.getApplicationContext());
         return shared;

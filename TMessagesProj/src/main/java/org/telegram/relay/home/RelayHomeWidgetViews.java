@@ -57,6 +57,24 @@ final class RelayHomeWidgetViews {
         boolean preview;
         /** The widget's width (dp, portrait), for the spark's aspect; 0: unknown. */
         int widthDp;
+        /** A bound list (docs/relay-location-widgets.md): its rows as the phone orders them, or null. */
+        org.relaychat.agent.home.HomeRows rows;
+        /** The rows to draw (at most the large size's 6), nearest first when the card sorts by distance. */
+        java.util.List<org.relaychat.agent.home.HomeRows.Drawn> drawn;
+        /** The card needs the location and has none: null (fine), "ask" (never asked) or "denied". */
+        String locationBlocked;
+        /** The location's time when old (ms), else 0. */
+        long fixAt;
+        /** Per drawn row: its link's tap and its action's tap (null: none). */
+        PendingIntent[] rowOpen;
+        PendingIntent[] rowAction;
+        /** The undo of the card's last row op, and the row's label (null: none). */
+        PendingIntent undo;
+        String undoLabel;
+        /** When the undo goes (wall ms), else 0. */
+        long undoUntil;
+        /** The location state's tap: Relay asks for it. */
+        PendingIntent askLocation;
     }
 
     private RelayHomeWidgetViews() {
@@ -109,6 +127,7 @@ final class RelayHomeWidgetViews {
             return rv;
         }
 
+        if (m.rows != null) return rows(ctx, rv, m, size);
         HomeContent c = m.card.content();
         header(rv, c.title, c.icon, c.tone);
         HomeStamp stamp = HomeStamp.make(m.card.dataTime(), m.card.staleAfterSec, m.now, s.russian, TimeZone.getDefault(), formats(ctx));
@@ -153,6 +172,150 @@ final class RelayHomeWidgetViews {
         rv.setContentDescription(android.R.id.background, spoken);
         rv.setTextViewTextSize(R.id.relay_home_title, TypedValue.COMPLEX_UNIT_SP, large ? 14 : 13);
         return rv;
+    }
+
+    // MARK: bound lists (docs/relay-location-widgets.md)
+
+    private static RemoteViews rows(Context ctx, RemoteViews rv, Model m, HomeWidgetRules.Size size) {
+        String pkg = ctx.getPackageName();
+        RelayHomeStrings s = m.strings;
+        boolean small = size == HomeWidgetRules.Size.SMALL;
+        boolean large = size == HomeWidgetRules.Size.LARGE;
+        org.relaychat.agent.home.HomeRows rows = m.rows;
+        HomeContent c = m.card.content();
+        header(rv, rows.title != null ? rows.title : m.card.title, c.icon, c.tone);
+        rv.setTextViewTextSize(R.id.relay_home_title, TypedValue.COMPLEX_UNIT_SP, large ? 14 : 13);
+        rv.setViewVisibility(R.id.relay_home_refresh, View.GONE);
+        rv.setViewVisibility(R.id.relay_home_stamp_stale, View.GONE);
+        if (m.locationBlocked != null) {
+            String text = "ask".equals(m.locationBlocked) ? s.s("Нажмите, чтобы разрешить геопозицию", "Tap to allow location")
+                    : s.s("Геопозиция для Relay выключена · Нажмите, чтобы открыть настройки", "Location is off for Relay · Tap to open Settings");
+            RemoteViews b = message(pkg, text, null, small ? 13 : 15);
+            rv.addView(R.id.relay_home_body, b);
+            if (m.askLocation != null) rv.setOnClickPendingIntent(android.R.id.background, m.askLocation);
+            rv.setViewVisibility(R.id.relay_home_footer, View.GONE);
+            rv.setContentDescription(android.R.id.background, (rows.title != null ? rows.title : m.card.title) + ", " + text);
+            return rv;
+        }
+        RemoteViews body = new RemoteViews(pkg, R.layout.relay_home_body_rows);
+        body.removeAllViews(R.id.relay_home_rows);
+        int cap = small ? 1 : large ? 6 : 2;
+        java.util.List<org.relaychat.agent.home.HomeRows.Drawn> drawn = m.drawn != null ? m.drawn : java.util.Collections.<org.relaychat.agent.home.HomeRows.Drawn>emptyList();
+        int n = Math.min(cap, drawn.size());
+        StringBuilder spoken = new StringBuilder(rows.title != null ? rows.title : m.card.title);
+        if (n == 0) {
+            String text = rows.hiddenCount() > 0 ? s.s("Всё отмечено", "All done") : s.s("Пусто", "Empty");
+            body.addView(R.id.relay_home_rows, message(pkg, text, null, 15));
+            spoken.append(", ").append(text);
+        }
+        for (int i = 0; i < n; i++) {
+            org.relaychat.agent.home.HomeRows.Drawn d = drawn.get(i);
+            String measure = measure(rows, d, s.russian);
+            String action = actionTitle(rows, d.row, i > 0);
+            if (i == 0) {
+                RemoteViews lead = new RemoteViews(pkg, R.layout.relay_home_rows_lead);
+                lead.setTextViewText(R.id.relay_home_lead_label, d.row.label);
+                lead.setTextViewTextSize(R.id.relay_home_lead_label, TypedValue.COMPLEX_UNIT_SP, small ? 15 : 17);
+                lead.setViewVisibility(R.id.relay_home_lead_measure, measure != null ? View.VISIBLE : View.GONE);
+                if (measure != null) lead.setTextViewText(R.id.relay_home_lead_measure, (d.meters != null ? "🚶 " : "") + measure);
+                boolean detail = !small && d.row.detail != null;
+                lead.setViewVisibility(R.id.relay_home_lead_detail, detail ? View.VISIBLE : View.GONE);
+                if (detail) lead.setTextViewText(R.id.relay_home_lead_detail, d.row.detail);
+                boolean act = !small && action != null && m.rowAction != null && m.rowAction[i] != null;
+                lead.setViewVisibility(R.id.relay_home_lead_action, act ? View.VISIBLE : View.GONE);
+                if (act) {
+                    lead.setTextViewText(R.id.relay_home_lead_action, action);
+                    lead.setOnClickPendingIntent(R.id.relay_home_lead_action, m.rowAction[i]);
+                    lead.setContentDescription(R.id.relay_home_lead_action, d.row.label + ": " + rows.action.label);
+                }
+                if (m.rowOpen != null && m.rowOpen[i] != null) lead.setOnClickPendingIntent(R.id.relay_home_lead_text, m.rowOpen[i]);
+                body.addView(R.id.relay_home_rows, lead);
+            } else {
+                RemoteViews row = new RemoteViews(pkg, R.layout.relay_home_rows_row);
+                row.setTextViewText(R.id.relay_home_row_label, d.row.label);
+                String right = d.meters != null && rows.needsLocation() ? org.relaychat.agent.home.HomeRows.Walk.minutesText((long) d.walk()[1], s.russian) : d.row.value;
+                row.setViewVisibility(R.id.relay_home_row_value, right != null ? View.VISIBLE : View.GONE);
+                if (right != null) row.setTextViewText(R.id.relay_home_row_value, right);
+                boolean act = large && action != null && m.rowAction != null && m.rowAction[i] != null;
+                row.setViewVisibility(R.id.relay_home_row_action, act ? View.VISIBLE : View.GONE);
+                if (act) {
+                    row.setTextViewText(R.id.relay_home_row_action, action);
+                    row.setOnClickPendingIntent(R.id.relay_home_row_action, m.rowAction[i]);
+                    row.setContentDescription(R.id.relay_home_row_action, d.row.label + ": " + rows.action.label);
+                }
+                if (m.rowOpen != null && m.rowOpen[i] != null) row.setOnClickPendingIntent(R.id.relay_home_row_text, m.rowOpen[i]);
+                body.addView(R.id.relay_home_rows, row);
+            }
+            spoken.append(", ").append(d.row.label).append(measure != null ? " " + measure : "");
+        }
+        boolean undo = !small && m.undo != null && m.undoLabel != null;
+        body.setViewVisibility(R.id.relay_home_undo_line, undo ? View.VISIBLE : View.GONE);
+        if (undo) {
+            body.setTextViewText(R.id.relay_home_undo_label, m.undoLabel);
+            body.setTextViewText(R.id.relay_home_undo, "↩ " + s.s("Вернуть", "Undo"));
+            body.setOnClickPendingIntent(R.id.relay_home_undo, m.undo);
+            body.setContentDescription(R.id.relay_home_undo, s.s("Вернуть: ", "Undo: ") + m.undoLabel);
+        }
+        rv.addView(R.id.relay_home_body, body);
+        // The footer: the action's tally («Уже есть: 3 из 10», «Всего: 12») or the caption; an old fix's time.
+        String tally = tally(rows, s);
+        if (tally == null) tally = rows.caption;
+        if (!small && m.fixAt > 0) {
+            String time = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(m.fixAt));
+            tally = (tally != null ? tally + " · " : "") + s.s("Геопозиция в ", "Location at ") + time;
+        }
+        rv.setViewVisibility(R.id.relay_home_footer, tally != null ? View.VISIBLE : View.GONE);
+        rv.setViewVisibility(R.id.relay_home_stamp, View.VISIBLE);
+        rv.setTextViewText(R.id.relay_home_stamp, tally != null ? tally : "");
+        rv.setTextViewTextSize(R.id.relay_home_stamp, TypedValue.COMPLEX_UNIT_SP, small ? 11 : 12);
+        if (tally != null) spoken.append(", ").append(tally);
+        rv.setContentDescription(android.R.id.background, spoken.toString());
+        return rv;
+    }
+
+    /** The measure under a row's label: the walk (and distance) when the card shows it, else the row's value. */
+    static String measure(org.relaychat.agent.home.HomeRows rows, org.relaychat.agent.home.HomeRows.Drawn d, boolean russian) {
+        if ((rows.showWalk || rows.showDistance || rows.sortByDistance) && d.meters != null) {
+            double[] w = d.walk();
+            if (rows.showWalk || !rows.showDistance) {
+                return org.relaychat.agent.home.HomeRows.Walk.minutesText((long) w[1], russian) + " · " + org.relaychat.agent.home.HomeRows.Walk.distanceText(w[0], russian);
+            }
+            return org.relaychat.agent.home.HomeRows.Walk.distanceText(w[0], russian);
+        }
+        return d.row.value;
+    }
+
+    /** The action's button text for a row (null: no action); compact: the counter's number or a check. */
+    static String actionTitle(org.relaychat.agent.home.HomeRows rows, org.relaychat.agent.home.HomeRows.Row row, boolean compact) {
+        org.relaychat.agent.home.HomeRows.Action a = rows.action;
+        if (a == null) return null;
+        org.relaychat.agent.home.HomeRows.Value v = rows.value(row.id, a.key);
+        if (a.toggle) {
+            boolean on = v != null && v.isOn();
+            if (compact) return "✓";
+            return on ? (a.onLabel != null ? a.onLabel : "✓ " + a.label) : a.label;
+        }
+        long count = v != null ? v.asNumber() : 0;
+        return compact ? String.valueOf(count) : a.label + " · " + count;
+    }
+
+    static String tally(org.relaychat.agent.home.HomeRows rows, RelayHomeStrings s) {
+        org.relaychat.agent.home.HomeRows.Action a = rows.action;
+        if (a == null) return null;
+        if (a.toggle) {
+            int on = 0;
+            for (org.relaychat.agent.home.HomeRows.Row r : rows.rows) {
+                org.relaychat.agent.home.HomeRows.Value v = rows.value(r.id, a.key);
+                if (v != null && v.isOn()) on++;
+            }
+            return a.label + ": " + on + s.s(" из ", " of ") + rows.rows.size();
+        }
+        long sum = 0;
+        for (org.relaychat.agent.home.HomeRows.Row r : rows.rows) {
+            org.relaychat.agent.home.HomeRows.Value v = rows.value(r.id, a.key);
+            if (v != null) sum += v.asNumber();
+        }
+        return s.s("Всего: ", "Total: ") + sum;
     }
 
     private static void header(RemoteViews rv, String title, String icon, HomeContent.Tone tone) {
