@@ -4436,6 +4436,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                 @Override
                 public void onPageFinished(WebView view, String url) {
                     isPageLoaded = true;
+                    if (!bot) org.telegram.relay.ui.RelayWidgetLinks.pageFinished(MyWebView.this); // Relay: a bot's in-app link's first load is over
                     boolean animated = true;
                     if (MyWebView.this.whenPageLoaded != null) {
                         Runnable callback = MyWebView.this.whenPageLoaded;

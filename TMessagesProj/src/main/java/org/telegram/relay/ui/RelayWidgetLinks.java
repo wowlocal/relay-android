@@ -137,8 +137,10 @@ public final class RelayWidgetLinks {
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .create();
+        // BaseFragment.showDialog installs its own dismiss listener (ours would be replaced, and no link would ask again
+        // until a restart): it gets ours to call; the direct one stays for a host that shows it another way.
         dialog.setOnDismissListener(d -> confirmShown = false);
-        if (fragment.showDialog(dialog) == null) confirmShown = false;
+        if (fragment.showDialog(dialog, d -> confirmShown = false) == null) confirmShown = false;
         RelayConfig.log(TAG, "asking: " + target.mode.value + " " + hostOf(target.url));
     }
 
@@ -180,6 +182,8 @@ public final class RelayWidgetLinks {
     private static boolean openSystem(Context ctx, String url) {
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            // Only activities that take links from the web (as a browser hands a page's link to an app).
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
             if (!(ctx instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             ctx.startActivity(intent);
             return true;
@@ -220,20 +224,34 @@ public final class RelayWidgetLinks {
     public static boolean keepInBrowser(WebView view, String url, boolean pageLoaded) {
         if (view == null || url == null || LinkOpen.classify(url) != LinkOpen.Kind.WEB) return false;
         if (pageLoaded) {
-            keptInApp.remove(view);
+            pageFinished(view);
             return false;
         }
         if (keptInApp.containsKey(view)) return true;
         String pending = pendingInApp;
         if (pending == null || SystemClock.elapsedRealtime() > pendingUntil) return false;
-        String current = view.getUrl();
-        if (current != null && !"about:blank".equals(current) && !sameHost(current, pending) && !sameHost(view.getOriginalUrl(), pending)) {
+        // Only the tab that loads the armed address (a chat-message link's tab opened meanwhile keeps Telegram's way).
+        if (!sameHost(view.getUrl(), pending) && !sameHost(view.getOriginalUrl(), pending)) {
+            RelayConfig.log(TAG, "first-load hold not taken by another page (" + hostOf(view.getUrl()) + ", " + hostOf(view.getOriginalUrl()) + ")");
             return false;
         }
         pendingInApp = null;
         keptInApp.put(view, Boolean.TRUE);
         RelayConfig.log(TAG, "the in-app page's first load stays in it: " + hostOf(url));
         return true;
+    }
+
+    /**
+     * A page finished loading ({@code BotWebViewContainer.MyWebView}'s onPageFinished): its first load is over, and the
+     * address armed for it (when it loaded without a redirect) is no longer waiting for another page to claim it.
+     */
+    public static void pageFinished(WebView view) {
+        if (view == null) return;
+        keptInApp.remove(view);
+        String pending = pendingInApp;
+        if (pending != null && (sameHost(view.getUrl(), pending) || sameHost(view.getOriginalUrl(), pending))) {
+            pendingInApp = null;
+        }
     }
 
     private static boolean sameHost(String a, String b) {

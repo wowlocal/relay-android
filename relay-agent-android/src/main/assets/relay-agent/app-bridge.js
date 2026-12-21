@@ -315,8 +315,9 @@
     const scheme = u.protocol.slice(0, -1).toLowerCase();
     if (['javascript', 'data', 'file', 'about', 'blob', 'vbscript', 'content', 'intent', 'ftp', 'ws', 'wss'].includes(scheme)) return {ok: false, error: 'invalid_url'};
     const open = opts && opts.open;
-    // An earlier marker on the URL goes (the site never sees one), then this call's.
-    let href = u.href.replace(/([#&])relay-open=[^&#]*$/, '');
+    // With an open of its own, an earlier marker at the end of the fragment goes (never one in the query), then this
+    // call's; without one, a marker the URL carries keeps its mode.
+    let href = u.href; const h = href.indexOf('#'); if (h >= 0 && open) { href = href.slice(0, h) + href.slice(h).replace(/([#&])relay-open=[^&#]*$/, ''); }
     if (open === 'external' || open === 'app') {
       const i = href.indexOf('#');
       href += (i < 0 ? '#' : (i === href.length - 1 ? '' : '&')) + 'relay-open=' + open;

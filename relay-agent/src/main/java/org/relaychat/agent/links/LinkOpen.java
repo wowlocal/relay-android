@@ -18,7 +18,8 @@ import java.util.Locale;
  * </ul>
  * A scheme other than http(s) ({@code tel:}, {@code mailto:}, {@code geo:}, an app's own scheme) is the system's,
  * whatever the mode, as in Telegram; {@code javascript:}, {@code data:}, {@code file:}, {@code about:},
- * {@code blob:}, {@code vbscript:}, {@code content:} and {@code intent:} never open.
+ * {@code blob:}, {@code vbscript:}, {@code content:}, {@code intent:}, {@code ftp:}, {@code ws:} and {@code wss:} never
+ * open (as iOS, the server and the plugin refuse them).
  *
  * <p>The mode travels as {@code {url, open}} (Hub tiles, Home Screen widgets, {@code relay.openLink}) or, where only a
  * URL goes through (Telegram-format widgets), as a marker at the end of the URL's fragment: {@code #relay-open=<mode>}
@@ -181,14 +182,17 @@ public final class LinkOpen {
         WEB,
         /** Another scheme: the system's (an ACTION_VIEW). */
         OTHER,
-        /** javascript:, data:, file:, about:, blob:, vbscript:, content:, intent: never open (the plugin's list). */
+        /** javascript:, data:, file:, about:, blob:, vbscript:, content:, intent:, ftp:, ws:, wss: never open. */
         FORBIDDEN,
         /** Empty, no scheme, or an http(s) URL without a host. */
         INVALID
     }
 
-    /** As the Hermes plugin's {@code links.FORBIDDEN_SCHEMES}: they run code or read local data in the client. */
-    private static final String[] FORBIDDEN_SCHEMES = {"javascript", "data", "file", "about", "blob", "vbscript", "content", "intent"};
+    /**
+     * As iOS, the server and the Hermes plugin ({@code links.FORBIDDEN_SCHEMES}): they run code or read local data in the
+     * client, or are no page to open (ftp, web sockets).
+     */
+    private static final String[] FORBIDDEN_SCHEMES = {"javascript", "data", "file", "about", "blob", "vbscript", "content", "intent", "ftp", "ws", "wss"};
 
     /** The URL's scheme, lowercase ({@code ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"}), or null. */
     public static String scheme(String url) {
