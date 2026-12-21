@@ -17,7 +17,8 @@ public final class RelayLocationAsker implements AppLocation.Asker, Notification
     static final int REQUEST_CODE = 4711;
 
     private static boolean installed;
-    private Runnable pending;
+    /** Every ask's callback while the one prompt is up (a second ask waits for the same answer). */
+    private final java.util.List<Runnable> pending = new java.util.ArrayList<>();
 
     public static void install() {
         if (installed) return;
@@ -32,9 +33,10 @@ public final class RelayLocationAsker implements AppLocation.Asker, Notification
             done.run();
             return;
         }
-        Runnable previous = pending;
-        pending = done;
-        if (previous != null) previous.run();
+        boolean first = pending.isEmpty();
+        pending.add(done);
+        if (!first) return;
+        AppLocation.noteAsked(activity);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.activityPermissionsGranted);
         activity.requestPermissions(new String[] {Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, REQUEST_CODE);
     }
@@ -45,8 +47,8 @@ public final class RelayLocationAsker implements AppLocation.Asker, Notification
             return;
         }
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.activityPermissionsGranted);
-        Runnable done = pending;
-        pending = null;
-        if (done != null) done.run();
+        java.util.List<Runnable> waiting = new java.util.ArrayList<>(pending);
+        pending.clear();
+        for (Runnable r : waiting) r.run();
     }
 }

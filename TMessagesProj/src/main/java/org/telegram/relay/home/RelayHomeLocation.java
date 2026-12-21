@@ -1,7 +1,6 @@
 package org.telegram.relay.home;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.os.SystemClock;
 
 import org.relaychat.agent.android.apps.AppLocation;
@@ -20,13 +19,13 @@ final class RelayHomeLocation {
     private RelayHomeLocation() {
     }
 
+    /** The system prompt was shown before (from a widget's tap or an app page: AppLocation keeps the one flag). */
     static boolean askedBefore(Context ctx) {
-        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("asked", false);
+        return AppLocation.askedBefore(ctx) || ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("asked", false);
     }
 
     static void markAsked(Context ctx) {
-        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        p.edit().putBoolean("asked", true).apply();
+        AppLocation.noteAsked(ctx);
     }
 
     /** A placed widget's card needs the location. */

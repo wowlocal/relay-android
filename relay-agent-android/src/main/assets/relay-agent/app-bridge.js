@@ -319,7 +319,7 @@
   const geoRequest = async (opts) => {
     opts = opts || {};
     const body = {enableHighAccuracy: !!(opts.enableHighAccuracy || opts.accuracy === 'high'),
-      maximumAge: Number(opts.maximumAge != null ? opts.maximumAge : (opts.maxAge != null ? opts.maxAge : 0)) || 0,
+      maximumAge: (() => { const a = Number(opts.maximumAge != null ? opts.maximumAge : (opts.maxAge != null ? opts.maxAge : 0)); return a === Infinity ? 1e12 : (a > 0 ? a : 0); })(),
       timeout: (opts.timeout == null || opts.timeout === Infinity) ? 20000 : Math.max(0, Number(opts.timeout) || 0)};
     let out;
     try { out = strip(await request('location', body)); }
@@ -354,7 +354,7 @@
     const tick = async () => {
       if (!watches.has(id)) return;
       if (document.visibilityState !== 'hidden') {
-        try { const o = await geoRequest(Object.assign({}, opts, {maximumAge: Math.min(every, Number(opts && opts.maximumAge) || every)})); if (watches.has(id)) onFix(o); }
+        try { const o = await geoRequest(Object.assign({}, opts, {maximumAge: Math.min(every, opts && opts.maximumAge != null ? Number(opts.maximumAge) || 0 : every)})); if (watches.has(id)) onFix(o); }
         catch (e) { if (watches.has(id) && onError) onError(e); if (e && e.code === 1) { watches.delete(id); return; } }
       }
       if (watches.has(id)) watches.set(id, setTimeout(tick, every));

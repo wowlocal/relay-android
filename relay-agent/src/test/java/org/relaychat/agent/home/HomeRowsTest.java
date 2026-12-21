@@ -158,4 +158,26 @@ public class HomeRowsTest {
         clock.advanceWall(HomeStore.UNDO_MS + 1);
         assertNull(store.undo("b1.near"));
     }
+
+    /** Review fixes: a toggle's undo sets a bool back (the state held an int), it survives a relaunch, a counter stops at 9999. */
+    @Test
+    public void undoIsTypedAndSurvivesARelaunchCounterClamps() {
+        FakeHomePlugin plugin = new FakeHomePlugin();
+        JsonObject f = fields();
+        f.getAsJsonObject("row_state").add("gum", JsonParser.parseString("{\"done\":0}"));
+        plugin.put(FakeHomePlugin.view("b1", "near", "Печати", "list", f, 1000));
+        ManualClock clock = new ManualClock(1_765_800_000_000L);
+        FileStore.Memory files = new FileStore.Memory();
+        HomeStore store = new HomeStore(plugin, files, "user-1", clock, new AtomicInteger()::incrementAndGet);
+        store.refresh("first");
+        store.rowOp("b1.near", "gum", "done", HomeRows.Value.of(true), null, false);
+        assertEquals(HomeRows.Value.of(false), store.undo("b1.near").before);
+        HomeStore again = new HomeStore(plugin, files, "user-1", clock, new AtomicInteger()::incrementAndGet);
+        assertNotNull(again.undo("b1.near"));
+        assertEquals(HomeRows.Value.of(false), again.undo("b1.near").before);
+        assertEquals("gum", again.undo("b1.near").row);
+        JsonObject c = JsonParser.parseString("{\"rows\":[{\"id\":\"w\",\"label\":\"Вода\"}],\"action\":{\"type\":\"counter\",\"key\":\"n\",\"label\":\"+1\"},\"row_state\":{\"w\":{\"n\":9998}}}").getAsJsonObject();
+        HomeOps.Op plus = new HomeOps.Op("p", "b1.c", "w", "n", null, 5L, 1);
+        assertEquals(HomeRows.Value.of(9999), HomeRows.parse(HomeOps.applyRows(Arrays.asList(plus), c)).value("w", "n"));
+    }
 }

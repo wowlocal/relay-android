@@ -61,6 +61,15 @@ public final class AppLocation {
         a.ask(done);
     }
 
+    /** The system prompt was shown once (a page or a widget asked): a later refusal is for good when Android says so. */
+    public static void noteAsked(Context context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("asked", true).apply();
+    }
+
+    public static boolean askedBefore(Context context) {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("asked", false);
+    }
+
     public static synchronized AppLocation get(Context context) {
         if (shared == null) shared = new AppLocation(context.getApplicationContext());
         return shared;
@@ -155,7 +164,8 @@ public final class AppLocation {
             }
         }
         if (providers.isEmpty()) {
-            cb.answer(failure(2));
+            // Location Services off: denied, as iOS answers (only the person's settings can change it).
+            cb.answer(failure(1));
             return;
         }
         Location best = null;

@@ -25,6 +25,8 @@ import java.util.Set;
  */
 public final class HomeRows {
     public static final int MAX_ROWS = 30;
+    /** A counter without a max stops here (the server's clamp). */
+    public static final long MAX_COUNT = 9999;
 
     /** A row's state value: a toggle's bool or a counter's whole number. */
     public static final class Value {
@@ -406,7 +408,8 @@ public final class HomeRows {
             Value cur = Value.fromJson(values.get(key));
             long next = (cur != null ? cur.asNumber() : 0) + add;
             next = Math.max(action != null ? action.min : 0, next);
-            if (action != null && action.max != null) next = Math.min(action.max, next);
+            // The server's cap: an action's max, else 9999 (as a scoreboard's).
+            next = Math.min(action != null && action.max != null ? action.max : MAX_COUNT, next);
             values.addProperty(key, next);
         }
         return out;

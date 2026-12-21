@@ -98,6 +98,18 @@ public final class HomeStore {
         }
         JsonObject q = Util.parseObject(files.read(dir + "/ops.json"));
         if (q != null) ops.addAll(HomeOps.listFromJson(q.get("ops")));
+        // The undos of the last row ops (kept with the ops: a 10-minute undo survives a process death).
+        JsonElement u = q != null ? q.get("undos") : null;
+        if (u != null && u.isJsonObject()) {
+            for (Map.Entry<String, JsonElement> e : u.getAsJsonObject().entrySet()) {
+                if (!e.getValue().isJsonObject()) continue;
+                JsonObject x = e.getValue().getAsJsonObject();
+                HomeRows.Value before = HomeRows.Value.fromJson(x.get("before"));
+                String row = Util.str(x, "row");
+                String key = Util.str(x, "key");
+                if (before != null && row != null && key != null) undos.put(e.getKey(), new Undo(row, key, before, Util.num(x, "at", 0)));
+            }
+        }
     }
 
     private void saveLocked() {
@@ -117,6 +129,16 @@ public final class HomeStore {
         if (closed) return;
         JsonObject o = new JsonObject();
         o.add("ops", HomeOps.toJson(ops));
+        JsonObject u = new JsonObject();
+        for (Map.Entry<String, Undo> e : undos.entrySet()) {
+            JsonObject x = new JsonObject();
+            x.addProperty("row", e.getValue().row);
+            x.addProperty("key", e.getValue().key);
+            x.add("before", e.getValue().before.toJson());
+            x.addProperty("at", e.getValue().at);
+            u.add(e.getKey(), x);
+        }
+        o.add("undos", u);
         files.write(dir + "/ops.json", Util.toBytes(o));
     }
 
@@ -382,8 +404,12 @@ public final class HomeStore {
             if (undo) {
                 undos.remove(id);
             } else {
+                // The value before, as the action's type: a toggle's undo sets a bool back (an int would be refused,
+                // and the server's 400 drops the whole batch), a counter's a number.
                 HomeRows.Value before = rows.value(row, key);
-                undos.put(id, new Undo(row, key, before != null ? before : (add != null ? HomeRows.Value.of(0) : HomeRows.Value.of(false)), now));
+                HomeRows.Value back = rows.action.toggle ? HomeRows.Value.of(before != null && before.isOn())
+                        : HomeRows.Value.of(before != null ? before.asNumber() : 0);
+                undos.put(id, new Undo(row, key, back, now));
             }
             ops.add(new HomeOps.Op(UUID.randomUUID().toString(), id, row, key, set, add, now));
             saveOpsLocked();
@@ -400,6 +426,7 @@ public final class HomeStore {
         if (u == null) return null;
         if (clock.wallMs() - u.at > UNDO_MS) {
             undos.remove(id);
+            saveOpsLocked();
             return null;
         }
         return u;
