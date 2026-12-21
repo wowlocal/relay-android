@@ -23,8 +23,9 @@ import org.telegram.ui.Components.LayoutHelper;
  * The round agent button left of the main tab bar (docs/relay-agent-control.md, "(c)", option A's root entry; iOS
  * {@code RelayTabBarLeadingAccessory}): the person's agent's avatar in a 56 dp glass circle, mirroring the Apps circle on
  * the right ({@code RelayNavBar} lays the three out as one group). A tap opens the agent's sheet over the current
- * screen; a touch and hold opens it too (recording at once is deferred, as on iOS v1). Hidden while the person has no
- * bot DM. The glass background is set by {@code MainTabsActivity} (the bar's glass factory).
+ * screen. rc-4 (one agent entry at a time, the owner: «кнопка в таббаре с агентом дублирует функцию floating
+ * кнопки»): shown only while the floating otter is off; then it is the way to the sheet, and a touch and hold brings
+ * the otter back (and the button goes). The otter's menu has «Сказать голосом». Hidden while the person has no bot DM. The glass background is set by {@code MainTabsActivity} (the bar's glass factory).
  */
 @SuppressLint("ViewConstructor")
 public class RelayAgentButton extends FrameLayout implements NotificationCenter.NotificationCenterDelegate {
@@ -73,8 +74,7 @@ public class RelayAgentButton extends FrameLayout implements NotificationCenter.
             public void bot(AgentChats.Chat found) {
                 bot = found;
                 if (found == null) {
-                    setVisibility(GONE);
-                    requestLayout();
+                    applyVisibility(false);
                     return;
                 }
                 TLRPC.User user = found.dialogId > 0 ? MessagesController.getInstance(account).getUser(found.dialogId) : null;
@@ -86,10 +86,7 @@ public class RelayAgentButton extends FrameLayout implements NotificationCenter.
                     avatar.setImageDrawable(avatarDrawable);
                 }
                 setContentDescription(LocaleController.formatString(R.string.RelayAgentAsk, found.title));
-                if (getVisibility() != VISIBLE && shownWithBar) {
-                    setVisibility(VISIBLE);
-                    requestLayout();
-                }
+                applyVisibility(false);
             }
         });
     }
@@ -100,15 +97,34 @@ public class RelayAgentButton extends FrameLayout implements NotificationCenter.
     public void setShownWithBar(boolean shown, float alpha) {
         shownWithBar = shown;
         setAlpha(alpha);
-        int want = shown && bot != null ? VISIBLE : GONE;
-        if (getVisibility() != want) setVisibility(want);
+        applyVisibility(false);
         setEnabled(alpha >= 1);
+    }
+
+    private static final java.util.Set<RelayAgentButton> LIVE = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<RelayAgentButton, Boolean>());
+
+    /** RelayOtter.setEnabled: the button and the otter swap (the bar's group moves with one transition, no jump). */
+    static void otterChanged() {
+        for (RelayAgentButton b : new java.util.ArrayList<>(LIVE)) {
+            b.applyVisibility(true);
+        }
+    }
+
+    private void applyVisibility(boolean animated) {
+        int want = shownWithBar && bot != null && !RelayOtter.isEnabled() ? VISIBLE : GONE;
+        if (getVisibility() == want) return;
+        if (animated && getParent() instanceof android.view.ViewGroup && isAttachedToWindow()) {
+            android.transition.TransitionManager.beginDelayedTransition((android.view.ViewGroup) getParent(), new android.transition.AutoTransition().setDuration(250));
+        }
+        setVisibility(want);
+        requestLayout();
     }
 
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.relayAgentChanged);
+        LIVE.add(this);
         refresh();
     }
 
@@ -116,6 +132,7 @@ public class RelayAgentButton extends FrameLayout implements NotificationCenter.
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.relayAgentChanged);
+        LIVE.remove(this);
     }
 
     @Override

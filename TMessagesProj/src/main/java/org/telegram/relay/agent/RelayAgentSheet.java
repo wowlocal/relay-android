@@ -410,6 +410,15 @@ public final class RelayAgentSheet {
         open(account, quoted, null);
     }
 
+    /** rc-4: the next sheet that opens starts the voice recorder, locked (the otter's «Сказать голосом»). */
+    private static boolean recordOnOpen;
+
+    /** The otter's «Сказать голосом» (rc-4; it was the tab bar's agent button's hold): the sheet, recording. */
+    public static void openRecording(final int account) {
+        recordOnOpen = true;
+        open(account, null, null);
+    }
+
     /** {@code prefill}: text put in the sheet's composer, ready to send (the otter's «Спросить про этот экран»). */
     public static void open(final int account, final MessageObject quoted, final String prefill) {
         new Thread(new Runnable() {
@@ -477,6 +486,12 @@ public final class RelayAgentSheet {
                 addCollapseButton(chat);
                 if (!TextUtils.isEmpty(prefill) && chat.getChatActivityEnterView() != null) {
                     chat.getChatActivityEnterView().setFieldText(prefill);
+                }
+                if (recordOnOpen) {
+                    recordOnOpen = false;
+                    if (chat.getChatActivityEnterView() != null) {
+                        chat.getChatActivityEnterView().relayStartLockedVoiceRecording();
+                    }
                 }
             }
         };
@@ -577,6 +592,14 @@ public final class RelayAgentSheet {
 
     /** The bot whose name the menu shows, cached off the main thread (the menu is built synchronously). */
     private static volatile String cachedBotTitle;
+    /** The person's DMs with agent bots (dialog ids), as of the last bot lookup (rc-4: the otter hides in them). */
+    private static volatile java.util.Set<Long> agentDialogs = java.util.Collections.emptySet();
+    private static volatile int agentDialogsAccount = -1;
+
+    /** Whether the dialog is a DM with an agent bot (its topics and threads share the dialog id). */
+    static boolean isAgentDialog(int account, long dialogId) {
+        return account == agentDialogsAccount && dialogId != 0 && agentDialogs.contains(dialogId);
+    }
     private static volatile int cachedBotAccount = -1;
 
     /** Keeps the menu's bot name fresh (called when the chat list or a chat shows). */
@@ -632,6 +655,12 @@ public final class RelayAgentSheet {
                 final AgentChats.Chat bot = agentBot(account);
                 cachedBotTitle = bot != null ? bot.title : null;
                 cachedBotAccount = account;
+                java.util.HashSet<Long> dialogs = new java.util.HashSet<>();
+                for (AgentChats.Chat c : AgentChats.bots(chats(account))) {
+                    if (c.dialogId != 0) dialogs.add(c.dialogId);
+                }
+                agentDialogs = dialogs;
+                agentDialogsAccount = account;
                 RelayMain.post(new Runnable() {
                     @Override
                     public void run() {

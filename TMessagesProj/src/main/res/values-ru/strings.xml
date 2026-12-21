@@ -737,6 +737,7 @@
     <string name="RelayOtterSettingInfo">%1$s в маленьком окне на любом экране: нажмите, чтобы поговорить, удерживайте для меню, перетащите в угол или за край.</string>
     <string name="RelayOtterAskScreen">Спросить про этот экран</string>
     <string name="RelayOtterWhatsHere">Что на этом экране?</string>
+    <string name="RelayOtterSpeak">Сказать голосом</string>
     <string name="RelayOtterHide">Скрыть выдру</string>
     <string name="RelayOtterShow">Показать выдру</string>
     <string name="RelayOtterSettings">Настройки</string>

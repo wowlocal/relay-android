@@ -12152,6 +12152,7 @@
     <string name="RelayOtterSettingInfo">%1$s\'s face in a small window on every screen: tap to talk, hold for the menu, drag it to a corner or off the side.</string>
     <string name="RelayOtterAskScreen">Ask About This Screen</string>
     <string name="RelayOtterWhatsHere">What\'s on this screen?</string>
+    <string name="RelayOtterSpeak">Speak</string>
     <string name="RelayOtterHide">Hide Otter</string>
     <string name="RelayOtterShow">Show Otter</string>
     <string name="RelayOtterSettings">Settings</string>

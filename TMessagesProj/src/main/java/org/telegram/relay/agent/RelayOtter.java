@@ -144,6 +144,7 @@ public final class RelayOtter {
             @Override
             public void run() {
                 update();
+                RelayAgentButton.otterChanged();   // rc-4: one agent entry at a time
                 RelayAgentSheet.otterSettingChanged();
                 RelayAgentNavigation.refreshOpenSettings();
             }
@@ -535,6 +536,10 @@ public final class RelayOtter {
         return new float[]{left, right, header};
     }
 
+    private static boolean isAgentChat(ChatActivity chat) {
+        return chat != null && RelayAgentSheet.isAgentDialog(UserConfig.selectedAccount, chat.getDialogId());
+    }
+
     /** A window of the app above the activity's (a dialog, a popup menu, the media viewer, the agent's sheet, a call). */
     private static boolean windowInFront(LaunchActivity a) {
         List<View> all = AndroidUtilities.allGlobalViews();
@@ -580,6 +585,10 @@ public final class RelayOtter {
         if (!resumed) return "paused";
         if (leaving) return "leaving";
         if (RelayAgentSheet.isInFront()) return "sheet";
+        // rc-4 (the owner: «когда мы зашли в виталика нет смысла показывать floating кнопку»): inside an agent's chat
+        // (its DM, a topic or thread of it; on a tablet the chat in the right column) the chat shows what the agent
+        // does. The otter fades out where it is and back in when the person leaves.
+        if (isAgentChat(frontChat(a))) return "agent chat";
         if (PhotoViewer.hasInstance() && PhotoViewer.getInstance().isVisible()) return "media viewer";
         BaseFragment top = LaunchActivity.getSafeLastFragment();
         if (top != null && top.getLastStoryViewer() != null && top.getLastStoryViewer().isShown()) return "stories";
@@ -632,6 +641,7 @@ public final class RelayOtter {
             v.setLayoutParams(lp);
         }
         ChatActivity chat = frontChat(a);
+        if (isAgentChat(chat)) chat = null;   // rc-4: no visit to an agent's chat (hidden there, it stays in its corner)
         CHAT_VISIT.onScreen(chat != null ? (Object) chat.getClassGuid() : null);
         chatArea = chat != null ? measureChat(a.frameLayout, chat) : null;
         Place p = placed();
@@ -984,6 +994,13 @@ public final class RelayOtter {
                 openSheet(LocaleController.getString(R.string.RelayOtterWhatsHere));
             }
         });
+        // rc-4: the tab bar's agent button shows only while the otter is off; its «hold to speak» lives here now.
+        o.add(R.drawable.msg_voice_unmuted, LocaleController.getString(R.string.RelayOtterSpeak), new Runnable() {
+            @Override
+            public void run() {
+                speak();
+            }
+        });
         o.add(R.drawable.msg_archive_hide, LocaleController.getString(R.string.RelayOtterHide), new Runnable() {
             @Override
             public void run() {
@@ -1005,6 +1022,11 @@ public final class RelayOtter {
         });
         o.setDimAlpha(0x50);
         o.show();
+    }
+
+    /** «Сказать голосом» (rc-4): the agent's sheet with the voice recorder running, locked. */
+    static void speak() {
+        RelayAgentSheet.openRecording(UserConfig.selectedAccount);
     }
 
     /** «Настройки»: Settings › Agent with the otter's row flashing. */

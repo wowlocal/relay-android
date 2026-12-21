@@ -6276,6 +6276,27 @@ public class ChatActivityEnterView extends FrameLayout implements
         return recordTimerView != null && recordTimerView.isRunning ? recordTimerView.startTime : 0;
     }
 
+    /**
+     * Relay (rc-4, the floating otter's «Сказать голосом»): a voice recording started without a finger on the mic and
+     * locked at once, as after Telegram's slide up; the person sends or cancels with the recorder's own controls.
+     */
+    public void relayStartLockedVoiceRecording() {
+        if (destroyed || recordingAudioVideo || delegate == null || parentActivity == null) {
+            return;
+        }
+        if (isInVideoMode) {
+            isInVideoMode = false;
+            if (audioVideoSendButton != null) {
+                audioVideoSendButton.setState(ChatActivityEnterViewAnimatedIconView.State.VOICE, false);
+            }
+        }
+        recordAudioVideoRunnable.run();
+        if (recordingAudioVideo) {
+            sendButtonVisible = true;
+            startLockTransition();
+        }
+    }
+
     /** Shows a voice recording that kept running while the input view was recreated, in the locked state. */
     public void restoreVoiceRecording(boolean once, long timerStartTime) {
         final MediaController mediaController = MediaController.getInstance();
