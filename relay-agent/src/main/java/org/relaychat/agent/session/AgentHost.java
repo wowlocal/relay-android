@@ -727,6 +727,26 @@ public final class AgentHost {
             return widgetSnapshot(appId, widget, size, darks, face, timeoutMs);
         }
 
+        /**
+         * {@code app_log … live: true}: what the person sees of the app's tiles ({@code tiles}: widget, size, on_screen,
+         * shows live/picture/nothing, picture_taken_ago_s, version, ready, text, errors, console) and, with
+         * {@code picture}, one JPEG of the first tile; null when this host cannot tell.
+         */
+        default LiveTiles appLiveState(String appId, boolean picture) {
+            return null;
+        }
+
+        /** {@link #appLiveState}'s answer. */
+        final class LiveTiles {
+            public final com.google.gson.JsonArray tiles;
+            public final byte[] jpeg;
+
+            public LiveTiles(com.google.gson.JsonArray tiles, byte[] jpeg) {
+                this.tiles = tiles;
+                this.jpeg = jpeg;
+            }
+        }
+
         /** The apps' activity log ({@code app_log}: native-helper outcomes and relay.log lines); null when this host keeps none. */
         default org.relaychat.agent.helpers.ActivityLog activityLog() {
             return null;

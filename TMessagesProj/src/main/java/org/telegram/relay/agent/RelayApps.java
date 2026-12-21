@@ -228,6 +228,14 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
             }
 
             @Override
+            public void snapshotSkip(String app, String url) {
+                org.relaychat.agent.helpers.ActivityLog.Entry entry = new org.relaychat.agent.helpers.ActivityLog.Entry(System.currentTimeMillis(),
+                        "browse", "snapshot", "snapshot").url(url);
+                entry.message = "skip: snapshot (offscreen render): relay.browse does not run here, the live tile runs it";
+                appNative.helpers.activityLog().append(app, entry);
+            }
+
+            @Override
             public int[] glassSize(AppManifest.Size size) {
                 return glassSizePx(size);
             }
@@ -1143,6 +1151,12 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
     @Override
     public org.relaychat.agent.helpers.ActivityLog activityLog() {
         return appNative.helpers.activityLog();
+    }
+
+    @Override
+    public org.relaychat.agent.session.AgentHost.Apps.LiveTiles appLiveState(String appId, boolean picture) {
+        org.relaychat.agent.android.apps.WidgetHost.LiveState state = widgets.liveState(appId, picture);
+        return new org.relaychat.agent.session.AgentHost.Apps.LiveTiles(state.tiles, state.jpeg);
     }
 
     @Override

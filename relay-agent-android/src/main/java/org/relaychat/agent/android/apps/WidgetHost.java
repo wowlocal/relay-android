@@ -118,6 +118,13 @@ public final class WidgetHost {
         /** relay.fetch / relay.browse / relay.agent for widget pages. */
         AppWebPage.NativeHandler nativeHandler();
 
+        /**
+         * A snapshot page asked for {@code relay.browse} and was refused: the app's activity log says so (kind browse,
+         * code snapshot, «skip: snapshot (offscreen render)»). Default: nothing.
+         */
+        default void snapshotSkip(String app, String url) {
+        }
+
         /** A widget's glass size (px) at {@code size} on this screen. */
         int[] glassSize(AppManifest.Size size);
     }
@@ -2100,6 +2107,10 @@ public final class WidgetHost {
                     out.addProperty("ok", false);
                     out.addProperty("error", "snapshot");
                     String what = call.op.equals("agent") ? "relay.agent" : "relay.browse";
+                    if (call.op.equals("browse")) {
+                        // In the app's activity log, as the skip it is (a refusal nobody saw read as a failed fetch).
+                        env.snapshotSkip(call.appId, browseUrl(call.message));
+                    }
                     out.addProperty("message", what + " does not run in a snapshot (a bot's offscreen look at the app)");
                     out.addProperty("detail", what + " does not run in a snapshot");
                     call.answer(out, null, null);
@@ -2108,6 +2119,12 @@ public final class WidgetHost {
                 if (inner != null) inner.request(call);
             }
         };
+    }
+
+    /** The URL a relay.browse call asks for (its request's {@code url}), or null. */
+    static String browseUrl(JsonObject message) {
+        JsonObject request = message != null && message.has("request") && message.get("request").isJsonObject() ? message.getAsJsonObject("request") : message;
+        return request != null ? Util.str(request, "url") : null;
     }
 
     static boolean refusedInSnapshot(String op, JsonObject message) {
@@ -2178,6 +2195,7 @@ public final class WidgetHost {
                     }
                 });
                 p.setNativeHandler(snapshotHandler(relevance, calls));
+                p.sandboxStorage();
                 blockFocus(p.webView());
                 h.addView(p.webView(), new FrameLayout.LayoutParams(px[0], px[1]));
                 made.set(p);
@@ -2578,6 +2596,7 @@ public final class WidgetHost {
                 size[1] = Math.max(1, host.getHeight());
                 AppWebPage p = AppWebPage.create(env.context(), app, env.account(), source, dark, AppWebPage.Purpose.SHOW, null);
                 p.setNativeHandler(snapshotHandler(null, calls));
+                p.sandboxStorage();
                 p.setStartPath(path);
                 blockFocus(p.webView());
                 h.addView(p.webView(), new FrameLayout.LayoutParams(size[0], size[1]));
@@ -2797,6 +2816,107 @@ public final class WidgetHost {
     }
 
     // MARK: Debug
+
+    /** {@link #liveState}'s answer: the tiles, and one JPEG of the first (or null). */
+    public static final class LiveState {
+        public final JsonArray tiles = new JsonArray();
+        public byte[] jpeg;
+    }
+
+    /**
+     * What the person sees of {@code app}'s tiles now, for its bot ({@code app_log … live: true}; iOS
+     * {@code RelayWidgetHost.liveState}): on screen, live or a picture (and how old), the live page's rendered text,
+     * errors and console. Only the app's own tiles, never the rest of the screen; nothing runs or reloads to answer.
+     * {@code picture}: a JPEG of the first tile (the live page drawn, or the picture the tile shows). Not on main.
+     */
+    public LiveState liveState(final String app, final boolean picture) {
+        final LiveState out = new LiveState();
+        final List<Entry> mine = new ArrayList<Entry>();
+        final java.util.concurrent.CountDownLatch texts = onMain(new Callable<java.util.concurrent.CountDownLatch>() {
+            @Override
+            public java.util.concurrent.CountDownLatch call() {
+                for (Entry e : entries.values()) if (e.key.app.equals(app)) mine.add(e);
+                Collections.sort(mine, new Comparator<Entry>() {
+                    @Override
+                    public int compare(Entry a, Entry b) {
+                        boolean aOn = a.tile != null && a.tile.isAttachedToWindow(), bOn = b.tile != null && b.tile.isAttachedToWindow();
+                        return aOn != bOn ? (aOn ? -1 : 1) : a.key.toString().compareTo(b.key.toString());
+                    }
+                });
+                final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(mine.size());
+                long now = System.currentTimeMillis();
+                for (Entry e : mine) {
+                    final JsonObject item = new JsonObject();
+                    boolean onScreen = e.tile != null && e.tile.isAttachedToWindow();
+                    boolean live = e.page != null && e.ready != null && onScreen && e.tile.liveShown();
+                    item.addProperty("widget", e.key.widget);
+                    item.addProperty("size", e.key.size.wire);
+                    item.addProperty("on_screen", onScreen);
+                    item.addProperty("shows", live ? "live" : (e.snapshot != null ? "picture" : "nothing"));
+                    if (e.snapshotMeta != null) {
+                        item.addProperty("picture_taken_ago_s", Math.max(0, (now - e.snapshotMeta.takenAt) / 1000));
+                        item.addProperty("picture_version", e.snapshotMeta.version);
+                    }
+                    if (e.stale) item.addProperty("picture_stale", true);
+                    if (picture && out.jpeg == null) {
+                        Bitmap image = null;
+                        if (live) {
+                            android.view.View v = e.page.webView();
+                            if (v.getWidth() > 0 && v.getHeight() > 0) {
+                                image = Bitmap.createBitmap(v.getWidth(), v.getHeight(), Bitmap.Config.ARGB_8888);
+                                v.draw(new android.graphics.Canvas(image));
+                            }
+                        }
+                        if (image == null) image = e.snapshot;
+                        if (image != null) {
+                            java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+                            image.compress(Bitmap.CompressFormat.JPEG, 80, buffer);
+                            out.jpeg = buffer.toByteArray();
+                            item.addProperty("picture", live ? "the live page" : "the picture the tile shows");
+                        }
+                    }
+                    out.tiles.add(item);
+                    if (e.page == null) {
+                        item.addProperty("page", "none (the tile shows its last picture; its code is not running)");
+                        latch.countDown();
+                        continue;
+                    }
+                    item.addProperty("version", e.page.pinnedVersion() != null ? e.page.pinnedVersion() : "");
+                    item.addProperty("ready", e.ready != null ? e.ready.how : "not ready");
+                    JsonArray console = new JsonArray(), errors = new JsonArray();
+                    String[] lines = e.page.consoleLines();
+                    for (int i = Math.max(0, lines.length - 12); i < lines.length; i++) console.add(lines[i]);
+                    for (String line : lines) if (line != null && line.toLowerCase(java.util.Locale.ROOT).contains("error")) errors.add(line);
+                    item.add("console", console);
+                    item.add("errors", errors);
+                    if (e.ready == null) {
+                        latch.countDown();
+                        continue;
+                    }
+                    e.page.webView().evaluateJavascript("(document.body && document.body.innerText) || ''", new android.webkit.ValueCallback<String>() {
+                        @Override
+                        public void onReceiveValue(String value) {
+                            try {
+                                String text = value != null ? new com.google.gson.JsonParser().parse(value).getAsString() : "";
+                                item.addProperty("text", text.length() > 2000 ? text.substring(0, 2000) : text);
+                            } catch (RuntimeException ignored) {
+                            }
+                            latch.countDown();
+                        }
+                    });
+                }
+                return latch;
+            }
+        }, null, 5_000);
+        if (texts != null) {
+            try {
+                texts.await(2_000, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        return out;
+    }
 
     public JsonObject debugState() {
         JsonObject o = new JsonObject();
