@@ -2844,6 +2844,9 @@ public final class AgentSession implements PluginEvents.Listener {
         permissions = value;
         value.save(accountStore);
         for (Task t : tasks.values()) t.updateBar();
+        // Always Allow / a fresh consent changes the cloud's allowed_bots list at once: the plugin settles its
+        // ask-next marks for the bots the phone now allows (no consent card on the next page after Always Allow).
+        checkAllowedBots();
     }
 
     // MARK: Answers from outside the sheets (debug remote)
@@ -3111,6 +3114,7 @@ public final class AgentSession implements PluginEvents.Listener {
                 for (String bot : bots) {
                     if (askAgain.add(bot)) note("ask next time: " + prefix(bot, 8) + " (stopped in the cloud)");
                 }
+                checkAllowedBots();
             }
         });
     }
