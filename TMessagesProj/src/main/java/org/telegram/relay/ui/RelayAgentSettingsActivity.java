@@ -24,11 +24,15 @@ import java.util.List;
 public class RelayAgentSettingsActivity extends UniversalFragment {
     private static final int ID_AUTO = 1;
     private static final int ID_OTTER = 2;
+    private static final int ID_MODEL = 3;
     private static final int ID_BOT_BASE = 100;
 
     private List<AgentChats.Chat> bots = new ArrayList<AgentChats.Chat>();
     private String chosen;
     private String current;
+    /** «Модель агента»'s value: the agent's default model, read from its Hermes (docs/relay-agent-models.md). */
+    private String modelLabel = "";
+    private String modelLabelFor;
 
     @Override
     protected boolean useSimpleActionBar() {
@@ -67,6 +71,30 @@ public class RelayAgentSettingsActivity extends UniversalFragment {
     public void onResume() {
         super.onResume();
         if (listView != null) listView.adapter.update(true); // the otter's switch after a change elsewhere
+        modelLabelFor = null; // back from «Модель агента»: read the agent's model again
+        loadModelLabel();
+    }
+
+    private AgentChats.Chat agent() {
+        String id = current != null ? current : chosen;
+        for (AgentChats.Chat bot : bots) if (bot.botUserId.equals(id)) return bot;
+        return null;
+    }
+
+    private void loadModelLabel() {
+        final AgentChats.Chat bot = agent();
+        if (bot == null || bot.botUserId.equals(modelLabelFor)) return;
+        modelLabelFor = bot.botUserId;
+        org.telegram.relay.agent.RelayAgentModelClient.call(currentAccount, bot, "get", new com.google.gson.JsonObject(), new org.telegram.relay.agent.RelayAgentModelClient.Done() {
+            @Override
+            public void done(com.google.gson.JsonObject result, String error) {
+                org.relaychat.agent.control.AgentModels.Setting s = result != null ? org.relaychat.agent.control.AgentModels.Setting.of(result) : null;
+                AgentChats.Chat now = agent();
+                if (s == null || now == null || !now.botUserId.equals(bot.botUserId)) return;
+                modelLabel = s.label(s.defaultRoute);
+                if (listView != null) listView.adapter.update(true);
+            }
+        });
     }
 
     /** The «Floating Otter» row's view while it is laid out on screen (the otter keeps below it: OTTE-010), else null. */
@@ -106,6 +134,7 @@ public class RelayAgentSettingsActivity extends UniversalFragment {
             chosen = chosenBot;
             current = currentBot;
             if (listView != null) listView.adapter.update(true);
+            loadModelLabel();
         });
     }
 
@@ -135,6 +164,10 @@ public class RelayAgentSettingsActivity extends UniversalFragment {
             AgentChats.Chat bot = bots.get(i);
             items.add(UItem.asRadio(ID_BOT_BASE + i, bot.title).setChecked(bot.botUserId.equals(chosen)));
         }
+        if (agent() != null) {
+            // The agent's own model and provider (docs/relay-agent-models.md).
+            items.add(UItem.asButton(ID_MODEL, org.relaychat.agent.control.AgentModels.Texts.title("ru".equals(org.telegram.relay.agent.RelayOtter.lang())), modelLabel));
+        }
         String info = getString(R.string.RelayAgentPageInfo);
         if (chosen == null && current != null) {
             for (AgentChats.Chat bot : bots) {
@@ -150,6 +183,11 @@ public class RelayAgentSettingsActivity extends UniversalFragment {
             boolean on = !org.telegram.relay.agent.RelayOtter.isEnabled();
             org.telegram.relay.agent.RelayOtter.setEnabled(on);
             if (view instanceof org.telegram.ui.Cells.TextCheckCell) ((org.telegram.ui.Cells.TextCheckCell) view).setChecked(on);
+            return;
+        }
+        if (item.id == ID_MODEL) {
+            AgentChats.Chat bot = agent();
+            if (bot != null) presentFragment(new RelayAgentModelActivity(bot, null));
             return;
         }
         if (item.id == ID_AUTO) {
