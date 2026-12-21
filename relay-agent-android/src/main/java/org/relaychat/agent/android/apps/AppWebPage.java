@@ -113,7 +113,11 @@ public final class AppWebPage {
 
     /** What the screen hosting the page does for it. */
     public interface Host {
-        /** An http(s) link the app opened: Relay's browser shows it. */
+        /**
+         * A link out of the app (a main-frame navigation to a website or another scheme, {@code relay.openLink}): the
+         * host opens it by its open mode, carried as the {@code relay-open} marker at the end of the url's fragment
+         * ({@link org.relaychat.agent.links.LinkOpen}; none: Relay's in-app browser). Main thread.
+         */
         void openExternal(String url);
 
         /** A load finished (the page's screen updates its capsule, the browsing context). */
@@ -1323,17 +1327,21 @@ public final class AppWebPage {
                 appendConsole("error: navigation to another app refused: " + u);
                 return true;
             }
-            if (scheme.equals("http") || scheme.equals("https")) {
-                if (purpose == Purpose.WIDGET && !widgetSpec.opens) {
-                    // A widget's website link opens its app (WidgetHost); one that does not open its app does nothing.
-                    appendConsole("warn: " + NO_OPEN_WARNING + "; link to " + u + " not opened");
+            org.relaychat.agent.links.LinkOpen.Kind kind = org.relaychat.agent.links.LinkOpen.classify(u.toString());
+            if (kind == org.relaychat.agent.links.LinkOpen.Kind.WEB || kind == org.relaychat.agent.links.LinkOpen.Kind.OTHER) {
+                if (purpose == Purpose.WIDGET && !request.hasGesture()) {
+                    // A widget's link leaves only from the person's tap: code that navigates by itself (on load, on a
+                    // timer) opens nothing and asks nothing (docs/relay-inline-widgets.md, "Links").
+                    appendConsole("warn: a link out of the widget without a tap was not opened: " + scheme + ":");
                     return true;
                 }
-                // Links to websites open outside the app: in Relay's browser.
+                // Links out of the app (a link, location, window.open, relay.openLink): Relay's in-app browser unless the
+                // relay-open marker says otherwise; tel:, mailto:, an app's scheme: the system's, as in Telegram. A
+                // widget's host asks the person first, and only for a tile on screen (WidgetHost).
                 if (hostCallbacks != null) hostCallbacks.openExternal(u.toString());
                 return true;
             }
-            appendConsole("warn: navigation refused (" + scheme + ": links do not open from apps)");
+            appendConsole("warn: navigation refused (" + scheme + ": links do not open from " + (purpose == Purpose.WIDGET ? "widgets" : "apps") + ")");
             return true;
         }
 

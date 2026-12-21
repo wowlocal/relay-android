@@ -191,7 +191,8 @@ final class RelayAppCard implements AppCard.Host {
                 RelayMain.post(new Runnable() {
                     @Override
                     public void run() {
-                        if (owner.fragment().getParentActivity() != null) org.telegram.messenger.browser.Browser.openUrl(owner.fragment().getParentActivity(), url);
+                        // By its relay-open marker (relay.openLink's mode): Relay's in-app browser by default.
+                        if (owner.fragment().getParentActivity() != null) org.telegram.relay.ui.RelayWidgetLinks.open(owner.fragment().getParentActivity(), url);
                     }
                 });
             }

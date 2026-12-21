@@ -107,6 +107,14 @@ public final class WidgetHost {
         /** The person used an interactive widget's control (counts as using the app). */
         void used(String app);
 
+        /**
+         * A link out of the app from a widget tile on screen (a tapped link, location, window.open, relay.openLink; the
+         * relay-open marker in the fragment says how): Relay asks the person first with the whole address, and on Open
+         * runs {@code opened} (the tap, for relevance) and opens it (docs/relay-inline-widgets.md, "Links").
+         */
+        default void openLink(WidgetKey key, String url, Runnable opened) {
+        }
+
         /** relay.fetch / relay.browse / relay.agent for widget pages. */
         AppWebPage.NativeHandler nativeHandler();
 
@@ -417,9 +425,19 @@ public final class WidgetHost {
         AppWebPage page = AppWebPage.createWidget(env.context(), key.app, env.account(), source, e.spec, key.size, theme, new AppWebPage.Host() {
             @Override
             public void openExternal(String url) {
-                // A widget's links to websites open the app instead (it decides what to show); not one that opens nothing.
-                if (!e.spec.opens) return;
-                env.openApp(key, e.spec.open);
+                // Only a widget the person sees may ask: a page parked off screen (in the holder, a tile out of the
+                // window) never puts a link in front of them (iOS RelayWidgetHost).
+                Entry now = entries.get(key);
+                if (now == null || now.page != made[0] || !isOnScreen(now)) {
+                    count("linkDropped");
+                    note(key + ": a link from a widget not on screen, dropped");
+                    return;
+                }
+                count("link");
+                env.openLink(key, url, () -> {
+                    Engagement g = engagement;
+                    if (g != null) g.used(key.app, key.widget, "tap");
+                });
             }
 
             @Override
@@ -519,6 +537,13 @@ public final class WidgetHost {
         /** The widget asked to open its app at {@code path} (only for a widget that opens its app). */
         void onOpen(String path);
 
+        /**
+         * A link out of the app (a tapped link, location, window.open, relay.openLink): the surface forwards it only
+         * while it shows the page, and Relay asks the person first (docs/relay-inline-widgets.md, "Links").
+         */
+        default void onLink(String url) {
+        }
+
         /** The renderer went away: the page shows again in {@code replacement} (put where the old one was). */
         void onReplaced(WebView replacement);
 
@@ -574,8 +599,8 @@ public final class WidgetHost {
         AppWebPage page = AppWebPage.createWidget(env.context(), key.app, env.account(), source, spec, key.size, theme, new AppWebPage.Host() {
             @Override
             public void openExternal(String url) {
-                // As a tile's: a link opens the app instead (it decides what to show); not one that opens nothing.
-                if (spec.opens) listener.onOpen(spec.open);
+                // As a tile's: the surface decides whether the page is shown, then Relay asks first.
+                listener.onLink(url);
             }
 
             @Override

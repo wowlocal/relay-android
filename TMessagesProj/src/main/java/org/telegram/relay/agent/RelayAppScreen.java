@@ -365,8 +365,9 @@ public final class RelayAppScreen extends BaseFragment {
                 RelayMain.post(new Runnable() {
                     @Override
                     public void run() {
+                        // By its relay-open marker (relay.openLink's mode): Relay's in-app browser by default.
                         if (getParentActivity() != null) {
-                            org.telegram.messenger.browser.Browser.openUrl(getParentActivity(), url);
+                            org.telegram.relay.ui.RelayWidgetLinks.open(getParentActivity(), url);
                         }
                     }
                 });

@@ -12,7 +12,9 @@
 //   relay.background.{open, eval, media, status, close, on} (app-owned background tabs, docs relay-background-tabs.md),
 //   relay.agent.{tools, call, ask, tell, status} (docs/relay-agent-browser.md "Native helpers", "relay.agent";
 //   docs/relay/AGENT-BROWSER.md §13), relay.event(type, props), relay.state.{get, set, all, onChange},
-//   relay.widget.{relevance, onRelevance, snooze, dismiss, done} (relevance design §3.6).
+//   relay.widget.{relevance, onRelevance, snooze, dismiss, done} (relevance design §3.6),
+//   relay.openLink(url, {open}) -> {ok: true} | {ok: false, error: 'invalid_url'} (open: 'in_app', the default, Relay's
+//   in-app browser; 'external', the system browser; 'app', another app's link, else in-app; same as iOS).
 //
 // The native channel is the WebMessageListener `__relayNative` (origin-restricted to the app hosts, top frame only).
 // JSON strings: {type: console|error|reset, ...} one way; requests {op, rid, ...} answered {rid, ok, ...}; {op: cancel,
@@ -304,6 +306,25 @@
     if (v instanceof Error) return String(v.message || v);
     try { const s = JSON.stringify(v); return s === undefined ? String(v) : s; } catch (e) { return String(v); }
   }).join(' ').slice(0, 500)}).then((m) => strip(m), () => ({ok: false}));
+  // relay.openLink(url, options) (docs/relay-inline-widgets.md, "Links"; iOS RelayAppPage): in Relay's browser by
+  // default; {open: 'external'} the system browser, {open: 'app'} another app. The mode rides in the URL's fragment as
+  // the navigation leaves the app (AppWebPage's shouldOverrideUrlLoading hands it to the host).
+  relay.openLink = async (url, opts) => {
+    let u;
+    try { u = new URL(String(url instanceof URL ? url.href : url), location.href); } catch (e) { return {ok: false, error: 'invalid_url'}; }
+    const scheme = u.protocol.slice(0, -1).toLowerCase();
+    if (['javascript', 'data', 'file', 'about', 'blob', 'vbscript', 'content', 'intent', 'ftp', 'ws', 'wss'].includes(scheme)) return {ok: false, error: 'invalid_url'};
+    const open = opts && opts.open;
+    // With an open of its own, an earlier marker at the end of the fragment goes (never one in the query), then this
+    // call's; without one, a marker the URL carries keeps its mode.
+    let href = u.href; const h = href.indexOf('#'); if (h >= 0 && open) { href = href.slice(0, h) + href.slice(h).replace(/([#&])relay-open=[^&#]*$/, ''); }
+    if (open === 'external' || open === 'app') {
+      const i = href.indexOf('#');
+      href += (i < 0 ? '#' : (i === href.length - 1 ? '' : '&')) + 'relay-open=' + open;
+    }
+    location.assign(href);
+    return {ok: true};
+  };
   relay.log = (...args) => logLine('info', args);
   for (const level of ['debug', 'info', 'warn', 'error']) relay.log[level] = (...args) => logLine(level, args);
   // relay.agent (docs/relay-agent-browser.md, "relay.agent"): the app calls its bot through Relay.

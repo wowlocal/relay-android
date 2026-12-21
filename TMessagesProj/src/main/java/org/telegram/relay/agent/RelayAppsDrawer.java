@@ -2315,6 +2315,11 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
                 }
 
                 @Override
+                public void onLink(String url) {
+                    liveLink(l, url);
+                }
+
+                @Override
                 public void onReplaced(android.webkit.WebView replacement) {
                     // The page put the new web view where the old one was; it shows the picture until ready again.
                     liveNotReady(l);
@@ -2393,6 +2398,21 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         if (apps.sync.app(l.item.app) == null || !apps.sync.hasPage(l.item.app)) return;
         AndroidUtilities.hideKeyboard(search);
         openCard(l.item, path != null && !path.isEmpty() ? path : l.spec.open);
+    }
+
+    /**
+     * A live page's link out of its app (iOS RelayAppsDrawerLiveWidgets.onLink): only from a page its tile shows (never
+     * one still loading, parked in the holder, or while the drawer closes); the whole address first, and on Open the
+     * drawer goes and the link opens by its mode (Relay's browser by default).
+     */
+    private void liveLink(Live l, String url) {
+        WidgetView v = widgetViewOf(l.key);
+        if (closing || frozen || live.get(l.key) != l || v == null || !v.liveShown() || !v.isShown()) {
+            note("live link dropped " + l.key + " (not shown)");
+            return;
+        }
+        note("live link " + l.key);
+        org.telegram.relay.ui.RelayWidgetLinks.confirmAndOpen(url, () -> removeNow("link"));
     }
 
     /** All live pages go (the drawer closes or is removed). */
