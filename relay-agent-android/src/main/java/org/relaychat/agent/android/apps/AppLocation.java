@@ -33,6 +33,8 @@ import java.util.List;
 public final class AppLocation {
     private static final String TAG = "RelayLocation";
     public static final String PREFS = "relay_location";
+    /** The longest wait for the person's answer to the system prompt; the page's own timeout starts after it. */
+    static final long PROMPT_WAIT_MS = 90_000;
 
     /** Asks Android for the location permission; {@code done} runs (main thread) once the person answered. */
     public interface Asker {
@@ -105,10 +107,13 @@ public final class AppLocation {
                     cb.answer(failure(1));
                     return;
                 }
-                // The person answers the prompt in their own time: the page's timeout starts after it (as in Chrome).
+                // The person answers the prompt in their own time: the page's timeout starts after it (as on iOS,
+                // as in Chrome), the prompt itself waited for at most PROMPT_WAIT_MS.
+                final long askedAt = android.os.SystemClock.elapsedRealtime();
                 ask(new Runnable() {
                     @Override
                     public void run() {
+                        Log.i(TAG, "prompt answered after " + (android.os.SystemClock.elapsedRealtime() - askedAt) + " ms: " + (granted() ? "granted" : "denied") + "; the page's " + timeout + " ms start now");
                         if (granted()) {
                             locate(high, maxAge, timeout, cb);
                         } else {
@@ -143,8 +148,8 @@ public final class AppLocation {
             Log.w(TAG, "ask", e);
             finish.run();
         }
-        // Never hang on a prompt that never answers (the activity went away).
-        main.postDelayed(finish, 120000);
+        // Never hang on a prompt that never answers (the activity went away): at most 90 s, as iOS.
+        main.postDelayed(finish, PROMPT_WAIT_MS);
     }
 
     @SuppressLint("MissingPermission")
@@ -156,7 +161,12 @@ public final class AppLocation {
         }
         List<String> providers = new ArrayList<String>();
         boolean fine = context.checkPermission(Manifest.permission.ACCESS_FINE_LOCATION, Process.myPid(), Process.myUid()) == PackageManager.PERMISSION_GRANTED;
-        for (String p : new String[] {LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER}) {
+        List<String> candidates = new ArrayList<String>();
+        if (android.os.Build.VERSION.SDK_INT >= 31) candidates.add("fused"); // LocationManager.FUSED_PROVIDER
+        candidates.add(LocationManager.GPS_PROVIDER);
+        candidates.add(LocationManager.NETWORK_PROVIDER);
+        candidates.add(LocationManager.PASSIVE_PROVIDER);
+        for (String p : candidates) {
             if (LocationManager.GPS_PROVIDER.equals(p) && !fine) continue;
             try {
                 if (lm.isProviderEnabled(p)) providers.add(p);
@@ -217,9 +227,10 @@ public final class AppLocation {
             public void onProviderDisabled(String provider) {
             }
         };
+        // Every active provider at once, the first fix wins: GPS alone can take minutes indoors, and a phone or an
+        // emulator may have no network provider (the QA emulator's tile timed out on network alone).
         for (String p : providers) {
             if (LocationManager.PASSIVE_PROVIDER.equals(p)) continue;
-            if (!high && LocationManager.GPS_PROVIDER.equals(p) && providers.contains(LocationManager.NETWORK_PROVIDER)) continue;
             try {
                 lm.requestLocationUpdates(p, 0L, 0f, listener, Looper.getMainLooper());
                 if (!listeners.contains(listener)) listeners.add(listener);
@@ -237,13 +248,24 @@ public final class AppLocation {
             }
             return;
         }
+        final Location known = best;
+        Log.i(TAG, "locating: providers " + providers + ", timeout " + timeout + " ms, last known " + (known != null ? (System.currentTimeMillis() - known.getTime()) + " ms old" : "none"));
         main.postDelayed(new Runnable() {
             @Override
             public void run() {
                 if (done[0]) return;
                 done[0] = true;
                 stop.run();
-                cb.answer(failure(3));
+                // No new fix in time: the newest one the phone has (its own timestamp tells its age), as CoreLocation
+                // answers on iOS at once; a timeout only when the phone never had one.
+                if (known != null) {
+                    Log.i(TAG, "no new fix in " + timeout + " ms: the last known one");
+                    keep(known);
+                    cb.answer(success(known));
+                } else {
+                    Log.i(TAG, "no fix in " + timeout + " ms: timeout");
+                    cb.answer(failure(3));
+                }
             }
         }, timeout);
     }
