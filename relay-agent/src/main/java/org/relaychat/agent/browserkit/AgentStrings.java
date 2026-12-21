@@ -27,6 +27,27 @@ public final class AgentStrings {
     public String onPhone() { return t("на телефоне", "on your phone"); }
     public String inCloud() { return t("в облаке", "in the cloud"); }
 
+    // Cloud-first (docs/relay-cloud-first.md in the iOS repo; iOS AgentStrings, the same words)
+
+    /** The toast when a page goes back to the cloud after the person's part: «Виталик продолжает в облаке». */
+    public String continuesInCloud(String bot) { return t(bot + " продолжает в облаке", bot + " continues in the cloud"); }
+    /** The toast when the agent took the page back (take_back). */
+    public String takenToCloud(String bot) { return t(bot + " забрал страницу в облако", bot + " took the page back to the cloud"); }
+    /** The cloud task's menu: the page comes here in Take over. */
+    public String cloudTakeOver() { return t("Взять управление", "Take Over"); }
+    /** The cloud task's menu: keep this site's agent pages on the phone from now on. */
+    public String keepOnPhone(String site) {
+        return site == null || site.isEmpty() ? t("Оставлять на телефоне", "Keep on Phone") : t("Оставлять " + site + " на телефоне", "Keep " + site + " on Phone");
+    }
+    /** A task row's second line when its page runs on the phone although the cloud browser is on. */
+    public String cloudFallback(String code) {
+        if ("refused".equals(code)) return t("сайт не работает в облаке · на телефоне", "the site won't run in the cloud · on your phone");
+        if ("kept_on_phone".equals(code)) return t("оставлено на телефоне", "kept on your phone");
+        if ("site_on_phone".equals(code)) return t("сайт открыт на телефоне", "the site is open on your phone");
+        if ("cloud_full".equals(code)) return t("облако занято · на телефоне", "the cloud is full · on your phone");
+        return t("облако недоступно · на телефоне", "the cloud is unreachable · on your phone");
+    }
+
     // The dock (Phase 1: the bar and the request card, docked under the page)
 
     /** The headline while a command runs and no step is known yet. */

@@ -123,7 +123,9 @@ public final class AgentSession implements PluginEvents.Listener {
     /** Commands that only read the page: a minimized browser stays minimized for them. */
     static final Set<String> READ_ONLY = new HashSet<String>(Arrays.asList("snapshot", "status", "extract", "screenshot", "console", "page_text", "close"));
     /** What a device in the background (or not showing this account) still claims (§8.9). */
-    static final Set<String> BACKGROUND = new HashSet<String>(Arrays.asList("page_text", "app_report"));
+    // take_back (cloud-first): the agent returns a hand-over's page to the cloud whatever Relay's state (Android restores
+    // a give-back in the background; the page goes back from there too).
+    static final Set<String> BACKGROUND = new HashSet<String>(Arrays.asList("page_text", "app_report", "take_back"));
     /**
      * Agent control (docs/relay-agent-control.md): the app's settings, screen and navigation. Claimed only while Relay is
      * in front for this account (never in the background, whatever runs there); no consent, no task page, no queue.
@@ -1444,6 +1446,8 @@ public final class AgentSession implements PluginEvents.Listener {
             // Agent control (plugin 0.19.0 refuses ui_* to a device that does not list it).
             features.add(org.relaychat.agent.control.AgentControl.FEATURE);
         }
+        // Cloud-first (plugin 0.22.0): the agent's take_back of a page the person has.
+        features.add(org.relaychat.agent.cloud.CloudWire.FEATURE_TAKE_BACK);
         body.add("features", features);
         byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
         long started = clock.elapsedMs();
@@ -1610,9 +1614,22 @@ public final class AgentSession implements PluginEvents.Listener {
             deliver(AgentResult.failure("cancelled", "the bot cancelled this command before it ran"), command);
             return;
         }
+        if (command.action.equals("take_back")) {
+            // Cloud-first: the agent takes the page the person has back to the cloud (also while they have it).
+            store.setPhase(CommandStore.Phase.EXECUTING, command);
+            takeBack(command);
+            return;
+        }
         // The command's task (made when it has none): its own queue, run concurrently with the other tasks.
         Task t = task(command);
         t.noteLanguage(command);
+        if (command.cloudFirst) {
+            // Here only for the person's consent: after it, the page returns to the cloud.
+            t.returnAfterConsent = true;
+        }
+        if (command.cloudFallback != null) {
+            t.cloudFallback = command.cloudFallback;
+        }
         if (t.personHasPage()) {
             if (t.pausedByTouch) {
                 // A tap paused the agent: the command waits a little for «Продолжить» (docs/relay-browser-v2.md,
@@ -1880,16 +1897,32 @@ public final class AgentSession implements PluginEvents.Listener {
      * 400; a 401, 403 or 404 never becomes done).
      */
     private void endPersonWait(final CommandStore.PersonWait wait, final String state) {
+        endPersonWait(wait, state, null);
+    }
+
+    /** {@code auto} (cloud-first): the hand-over ended without the person's tap ({@code done_url}, {@code agent}). */
+    private void endPersonWait(final CommandStore.PersonWait wait, final String state, final String auto) {
         JsonObject body = new JsonObject();
         body.addProperty("state", state);
         body.addProperty("kind", wait.kind);
         body.addProperty("bot_user_id", wait.bot);
         body.addProperty("channel_id", wait.channel);
+        if (auto != null) body.addProperty("auto", auto);
         final byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
         note("hand-over " + prefix(wait.id, 12) + " → " + state);
         final long started = clock.elapsedMs();
         handoverLane.execute(new Runnable() {
             long delay = timing.handoverFirstDelayMs;
+
+            /** The end was sent (or given up): a wait still in the store (cloud-first's ending ones) leaves it. */
+            void forget() {
+                post(new Runnable() {
+                    @Override
+                    public void run() {
+                        store.removePersonWait(wait.id);
+                    }
+                });
+            }
 
             @Override
             public void run() {
@@ -1902,16 +1935,18 @@ public final class AgentSession implements PluginEvents.Listener {
                             @Override
                             public void run() {
                                 note("hand-over " + prefix(wait.id, 12) + ": declined refused (400, plugin before 0.8.2): ended done instead");
-                                endPersonWait(wait, "done");
+                                endPersonWait(wait, "done", auto);
                             }
                         });
                         return;
                     }
                 }
                 if (response != null && response.status < 500) {
+                    forget();
                     return;
                 }
                 if (clock.elapsedMs() - started > timing.handoverEndForMs || stopped) {
+                    if (!stopped) forget();
                     return;
                 }
                 long w = delay;
@@ -3123,6 +3158,10 @@ public final class AgentSession implements PluginEvents.Listener {
         public long idleMs;
         /** The page (for the host's WebView lookups), or null. */
         public AgentHost.BrowserPage page;
+        /** Cloud-first: the active hand-over's {@code done_url} (null: none, or no hand-over). */
+        public String doneUrl;
+        /** The page is going back to the cloud now (cloud-first). */
+        public boolean returning;
     }
 
     /** The offscreen task pages now (any thread but the session's and the main one). */
@@ -3153,6 +3192,8 @@ public final class AgentSession implements PluginEvents.Listener {
                     f.busy = t.running != null || t.executing || !t.queue.isEmpty();
                     f.idleMs = t.lastActivity() < 0 ? -1 : now - t.lastActivity();
                     f.page = t.browser;
+                    f.doneUrl = t.handOverId != null ? t.doneUrl : null;
+                    f.returning = t.returningToCloud;
                     list.add(f);
                 }
                 return list;
@@ -3397,6 +3438,30 @@ public final class AgentSession implements PluginEvents.Listener {
         return out != null ? out : new ArrayList<String>();
     }
 
+    /**
+     * Cloud-first's page report: the eval grant of each bot that may start tasks now ({@code allowed_bots}): trusted
+     * (Always Allow for code) and the origins the person allowed it, the same values a commit's task {@code eval}
+     * carries; only bots with something to grant. Any thread but the session's.
+     */
+    public Map<String, org.relaychat.agent.cloud.CloudWire.EvalGrant> cloudGrants() {
+        Map<String, org.relaychat.agent.cloud.CloudWire.EvalGrant> out = onSession(new Callable<Map<String, org.relaychat.agent.cloud.CloudWire.EvalGrant>>() {
+            @Override
+            public Map<String, org.relaychat.agent.cloud.CloudWire.EvalGrant> call() {
+                Map<String, org.relaychat.agent.cloud.CloudWire.EvalGrant> m = new java.util.TreeMap<String, org.relaychat.agent.cloud.CloudWire.EvalGrant>();
+                if (permissions == null) return m;
+                for (String bot : cloudAllowedBotsNow()) {
+                    boolean trusted = EvalGrants.isTrusted(bot, allowedBots, effectivePermissions());
+                    List<String> origins = evalGrants.sites(bot);
+                    if (trusted || (origins != null && !origins.isEmpty())) {
+                        m.put(bot, new org.relaychat.agent.cloud.CloudWire.EvalGrant(trusted, origins));
+                    }
+                }
+                return m;
+            }
+        });
+        return out != null ? out : new HashMap<String, org.relaychat.agent.cloud.CloudWire.EvalGrant>();
+    }
+
     /** Any thread: the set now (the host's debug state). */
     public List<String> cloudAllowedBots() {
         List<String> out = onSession(new Callable<List<String>>() {
@@ -3474,6 +3539,7 @@ public final class AgentSession implements PluginEvents.Listener {
                 if (t == null || t.browser == null) return;
                 note("cloud: " + key + " is in the cloud: its phone page closes");
                 t.cloudFenced = false;
+                t.cloudFallback = null; // it runs in the cloud again: no «на телефоне» note
                 t.cloudSkipped.clear(); // the plugin re-targets them to the cloud
                 List<AgentCommand> waiting = new ArrayList<AgentCommand>(t.queue);
                 t.queue.clear();
@@ -3485,6 +3551,179 @@ public final class AgentSession implements PluginEvents.Listener {
                 updatePresence();
             }
         });
+    }
+
+    // MARK: Cloud-first (docs/relay-cloud-first.md in the iOS repo, plugin 0.22.0)
+
+    /** Whether a page goes back to the cloud, and the return itself (Relay: {@code RelayCloudHandoff}). */
+    public interface CloudReturn {
+        /** Quick, any thread (the session's): the person's cloud browser runs cloud-first on this device. */
+        boolean cloudFirst();
+
+        /**
+         * Quick, the session thread: the page of {@code key} (last seen at {@code url}) goes back to the cloud now that the
+         * person's part is over: cloud-first, a website page of a site neither kept on the phone nor refused lately, and
+         * no other return running.
+         */
+        boolean shouldReturn(String key, String url);
+
+        /**
+         * Any thread (never blocks): the site of {@code key}'s page is committed to the cloud now ({@code immediate}):
+         * fenced, its final delta sent (synced, up to 3 s), {@code POST /v2/cloud/commit} with {@code note} for the
+         * agent; on success the toast ({@code byAgent}: the agent's take_back) in {@code lang}. {@code done} once, on any
+         * thread, after the plugin answered.
+         */
+        void returnToCloud(String key, String note, boolean byAgent, AgentLanguage lang, ReturnOutcome done);
+    }
+
+    /** The return's outcome. */
+    public interface ReturnOutcome {
+        /** Committed: the page closes when the cloud has it. */
+        int LANDED = 1;
+        /** Not committed (refused, unreachable, no answer yet): the page goes on here, with the row's note. */
+        int FAILED = 0;
+        /** Nothing was tried (the site stays on the phone, no page): nothing changes. */
+        int NOT_RETURNED = -1;
+
+        /**
+         * {@code why} (FAILED): the row's note code ({@code kept_on_phone}, {@code refused}, {@code cloud_full}; null:
+         * cloud_unavailable). A commit that got no answer is not answered here until the routes settle it (the page stays
+         * fenced and the hand-over open meanwhile).
+         */
+        void done(int outcome, String why);
+    }
+
+    /** Session-thread callback of a return (true: committed). */
+    interface ReturnDone {
+        void done(boolean landed);
+    }
+
+    private volatile CloudReturn cloudReturn;
+
+    public void setCloudReturn(CloudReturn r) {
+        cloudReturn = r;
+    }
+
+    /**
+     * Session thread: the agent's {@code take_back} (plugin feature {@code cloud_take_back}): the page the person has
+     * goes back to the cloud; answered once the commit is answered: {@code ok} with {@code moved_to: cloud}, else
+     * {@code not_moved} (or {@code person_in_control} when the person took the page over themselves).
+     */
+    private void takeBack(final AgentCommand command) {
+        final String key = command.taskKey();
+        for (org.relaychat.agent.cloud.CloudRoutes.RemoteTask r : remoteTasksNow()) {
+            if (!r.key.equals(key)) continue;
+            AgentResult ok = AgentResult.ok("the page already runs in the person's cloud browser (" + r.site + ")");
+            ok.extra.addProperty("moved_to", "cloud");
+            ok.extra.addProperty("moved", false);
+            deliver(ok, command);
+            return;
+        }
+        final Task t = tasks.get(key);
+        if (t == null || t.browser == null || !t.browser.isAlive()) {
+            deliver(AgentResult.failure("not_moved", "this phone has no page of the task"), command);
+            return;
+        }
+        CloudReturn cr = cloudReturn;
+        if (cr == null || !cr.cloudFirst()) {
+            deliver(AgentResult.failure("not_moved", "the person's cloud browser is off: the page stays on their phone"), command);
+            return;
+        }
+        if (t.takenOverSince >= 0 && t.handOverId == null) {
+            deliver(AgentResult.failure("person_in_control", "the person took the page over themselves; wait for them to give it back"), command);
+            return;
+        }
+        if (!t.shouldReturnNow()) {
+            deliver(AgentResult.failure("not_moved", "this page stays on the person's phone (the site is kept there or refused the cloud)"), command);
+            return;
+        }
+        final boolean[] answered = {false};
+        ReturnDone answer = new ReturnDone() {
+            @Override
+            public void done(boolean landed) {
+                if (answered[0]) return;
+                answered[0] = true;
+                if (landed) {
+                    AgentResult ok = AgentResult.ok("the page went back to the person's cloud browser; read it again before acting");
+                    ok.extra.addProperty("moved_to", "cloud");
+                    ok.extra.addProperty("moved", true);
+                    deliver(ok, command);
+                } else {
+                    deliver(AgentResult.failure("not_moved", "the cloud browser could not take the page just now; it stays with the person"), command);
+                }
+            }
+        };
+        note("cloud: take_back of " + key + (t.handOverId != null ? " (ends the hand-over)" : ""));
+        if (t.handOverId != null) {
+            t.endAuto = "agent";
+            t.pendingTakeBack = answer;
+            if (!t.finishHandOver()) {
+                t.pendingTakeBack = null;
+                t.endAuto = null;
+                answer.done(false);
+            }
+        } else {
+            t.startReturn(null, true, answer);
+        }
+    }
+
+    /**
+     * The page of {@code key} reached {@code url} after a finished main-frame load (the host's watch of a hand-over's
+     * {@code done_url}): the hand-over ends for the person ({@code auto: done_url}) and the page returns. Any thread.
+     */
+    public void cloudDoneUrlReached(final String key, final String url) {
+        post(new Runnable() {
+            @Override
+            public void run() {
+                Task t = tasks.get(key);
+                if (t == null || t.handOverId == null || t.doneUrl == null || !org.relaychat.agent.cloud.CloudDoneUrl.matches(t.doneUrl, url)) return;
+                if (sameAddress(url, t.doneUrlFrom)) {
+                    // The page the hand-over began on (the restore's own load): the person has not got anywhere yet.
+                    note("cloud: done_url on " + key + ": the hand-over's own page, not an end");
+                    return;
+                }
+                note("cloud: done_url reached on " + key);
+                if (url != null) t.pageUrlCached = url;
+                t.endAuto = "done_url";
+                if (!t.finishHandOver()) t.endAuto = null;
+            }
+        });
+    }
+
+    static boolean sameAddress(String a, String b) {
+        if (a == null || b == null) return false;
+        String x = a.endsWith("/") ? a.substring(0, a.length() - 1) : a;
+        String y = b.endsWith("/") ? b.substring(0, b.length() - 1) : b;
+        return x.equals(y);
+    }
+
+    /**
+     * «Взять управление» on a task the cloud had, its page brought back here: the page in Take over, on screen (the
+     * agent waits); «Вернуть» returns it. Not on the session or the main thread. True when the person has the page.
+     */
+    public boolean cloudTakeOver(final String key) {
+        Boolean has = onSession(new Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                Task t = tasks.get(key);
+                return t != null && (t.handOverId != null || t.takenOverSince >= 0);
+            }
+        });
+        if (has != null && has) {
+            watchTask(key);
+            return true;
+        }
+        if (!watchTask(key)) return false;
+        // A page brought back from the cloud has run no command here yet: its bar (Take over's home) is not up. It goes
+        // up now, with the bot's name from the route (CLOU-006).
+        onSessionRun(new Runnable() {
+            @Override
+            public void run() {
+                Task t = taskOrFront(key);
+                if (t != null && !t.barShown && t.browser != null && t.browser.isAlive()) t.showBar();
+            }
+        });
+        return takeOver(key);
     }
 
     /** A remote task's Stop went to the plugin: the bot asks again before its next page (as a per-task Stop). */
@@ -3499,6 +3738,18 @@ public final class AgentSession implements PluginEvents.Listener {
      * (which also clears it from the route). Any thread but the session's. False when the task has no page here.
      */
     public boolean cloudHandOver(final String key, final String handoverId, final String botName, final String channel, final String message) {
+        return cloudHandOver(key, handoverId, botName, channel, message, null);
+    }
+
+    /** As above, with the hand-over's {@code done_url} (cloud-first; null: none). */
+    public boolean cloudHandOver(final String key, final String handoverId, final String botName, final String channel, final String message,
+                                 final String doneUrl) {
+        return cloudHandOver(key, handoverId, botName, channel, message, doneUrl, null);
+    }
+
+    /** As above; {@code restoredUrl}: the address the restore loaded (its own load never ends the hand-over). */
+    public boolean cloudHandOver(final String key, final String handoverId, final String botName, final String channel, final String message,
+                                 final String doneUrl, final String restoredUrl) {
         Boolean ok = onSession(new Callable<Boolean>() {
             @Override
             public Boolean call() {
@@ -3509,6 +3760,8 @@ public final class AgentSession implements PluginEvents.Listener {
                 String ch = channel != null && !channel.isEmpty() ? channel : t.channelId;
                 // Plugin 0.16.0 knows "declined" (I can't), as every plugin since 0.8.2.
                 t.startHandOver(handoverId, t.botKey, name, "handed the page over in the cloud", null, message, true, null);
+                t.doneUrl = doneUrl != null && !doneUrl.trim().isEmpty() ? doneUrl.trim() : null;
+                t.doneUrlFrom = restoredUrl != null ? restoredUrl : t.pageUrlCached;
                 store.addPersonWait(new CommandStore.PersonWait(handoverId, "hand_over", t.botKey, ch, true, key));
                 note("cloud: " + key + " handed over in the cloud: the request card on the restored page (" + prefix(handoverId, 12) + ")");
                 return true;
@@ -3721,6 +3974,27 @@ public final class AgentSession implements PluginEvents.Listener {
         final List<AgentCommand> cloudSkipped = new ArrayList<AgentCommand>();
         /** The cloud's state is being applied to this page: its commands wait until then (bounded), -1 when not. */
         long cloudRestoringUntil = -1;
+        // Cloud-first (docs/relay-cloud-first.md in the iOS repo).
+        /** The hand-over's {@code done_url}: the page reaching it ends the hand-over for the person. */
+        String doneUrl;
+        /** The page's address when the hand-over began (a restore's own load): never a done_url match. */
+        String doneUrlFrom;
+        /** The page is going back to the cloud: no command runs here meanwhile (they go as released in the commit). */
+        volatile boolean returningToCloud;
+        /**
+         * The ends of the person's time with the page wait for the return's commit (so the bot's next command is held for
+         * the cloud, never run here).
+         */
+        boolean deferPersonWaits;
+        final List<Object[]> deferredWaits = new ArrayList<Object[]>();
+        /** The agent's take_back of this hand-over waits for the return's outcome. */
+        ReturnDone pendingTakeBack;
+        /** How the hand-over ended without the person's tap ({@code done_url}, {@code agent}), told to the plugin. */
+        String endAuto;
+        /** The plugin sent this task's command here only for the person's consent: after it, the page returns. */
+        boolean returnAfterConsent;
+        /** Why this task's page runs on the phone although the person's cloud browser is on (the row's second line). */
+        volatile String cloudFallback;
 
         Task(String bot, String taskId) {
             this.botKey = bot;
@@ -3731,7 +4005,7 @@ public final class AgentSession implements PluginEvents.Listener {
         }
 
         private void runNext() {
-            if (running != null || queue.isEmpty() || personHasPage()) {
+            if (running != null || queue.isEmpty() || personHasPage() || returningToCloud) {
                 return;
             }
             if (cloudRestoringUntil >= 0) {
@@ -3859,8 +4133,110 @@ public final class AgentSession implements PluginEvents.Listener {
                 }
             }
             updatePresence();
+            if (returnAfterConsent && result.ok && handOverId == null && takenOverSince < 0 && browser != null) {
+                CloudReturn cr = cloudReturn;
+                if (cr != null && cr.shouldReturn(key, pageUrlCached)) {
+                    // Cloud-first: the person allowed the bot; its page goes to the cloud now (the rest runs there).
+                    returnAfterConsent = false;
+                    note("cloud: " + key + " returns to the cloud after the person's consent");
+                    startReturn(null, false, null);
+                }
+            }
             runNext();
             dropIfEmpty();
+        }
+
+        // MARK: Cloud-first: the return (docs/relay-cloud-first.md in the iOS repo, "Return to the cloud")
+
+        /** Whether the page goes back to the cloud now that the person's part is over (session thread). */
+        boolean shouldReturnNow() {
+            CloudReturn cr = cloudReturn;
+            if (cr == null || returningToCloud || browser == null || browser.appId() != null || !cr.shouldReturn(key, pageUrlCached)) return false;
+            // One holder per site: while another live page of the site is the person's, this one stays too.
+            String site = org.relaychat.agent.cloud.CloudSite.siteOfUrl(pageUrlCached);
+            if (site == null) return true;
+            for (Task o : tasks.values()) {
+                if (o == this || o.browser == null || o.browser.appId() != null || (o.handOverId == null && o.takenOverSince < 0)) continue;
+                if (site.equals(org.relaychat.agent.cloud.CloudSite.siteOfUrl(o.pageUrlCached))) return false;
+            }
+            return true;
+        }
+
+        /**
+         * Session thread: the page's site goes back to the cloud now ({@code immediate}, with {@code note} for the agent's
+         * first cloud result); {@code after} once the plugin answered (true: committed). Meanwhile no command runs here.
+         * Not committed: the page goes on here, with the row's note.
+         */
+        void startReturn(String note, boolean byAgent, final ReturnDone after) {
+            final CloudReturn cr = cloudReturn;
+            if (cr == null) {
+                if (after != null) after.done(false);
+                runNext();
+                return;
+            }
+            returningToCloud = true;
+            updatePresence();
+            final boolean[] once = {false};
+            try {
+                cr.returnToCloud(key, note, byAgent, language(), new ReturnOutcome() {
+                    @Override
+                    public void done(final int outcome, final String why) {
+                        post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (once[0]) return;
+                                once[0] = true;
+                                returningToCloud = false;
+                                if (outcome == ReturnOutcome.FAILED) cloudFallback = why != null ? why : "cloud_unavailable";
+                                else if (outcome == ReturnOutcome.LANDED) cloudFallback = null;
+                                note("cloud: " + key + " return: " + (outcome == ReturnOutcome.LANDED ? "committed" : outcome == ReturnOutcome.FAILED ? "not committed: the page goes on here" : "not returned"));
+                                if (after != null) after.done(outcome == ReturnOutcome.LANDED);
+                                if (outcome != ReturnOutcome.LANDED) runNext();
+                                updatePresence();
+                            }
+                        });
+                    }
+                });
+            } catch (RuntimeException e) {
+                returningToCloud = false;
+                note("cloud: " + key + " return failed: " + e);
+                if (after != null) after.done(false);
+                runNext();
+            }
+        }
+
+        /**
+         * Session thread, after the person's part (Готово, Не могу, Вернуть, done_url, the agent's take_back): the page
+         * returns to the cloud and the hand-over's ends go to the plugin once the commit is answered; without cloud-first
+         * they go at once and the queue runs here.
+         */
+        void finishPersonPart() {
+            final List<Object[]> waits = new ArrayList<Object[]>(deferredWaits);
+            deferredWaits.clear();
+            final String auto = endAuto;
+            endAuto = null;
+            final ReturnDone pending = pendingTakeBack;
+            pendingTakeBack = null;
+            if (!shouldReturnNow()) {
+                endDeferredWaits(waits, auto);
+                if (pending != null) pending.done(false);
+                runNext();
+                return;
+            }
+            String note = giveBackNote != null ? prefix(giveBackNote, 400) : null;
+            startReturn(note, "agent".equals(auto), new ReturnDone() {
+                @Override
+                public void done(boolean landed) {
+                    // The cloud's first result says what the person did; the phone's own note would never be read.
+                    if (landed) giveBackNote = null;
+                    endDeferredWaits(waits, auto);
+                    if (pending != null) pending.done(landed);
+                }
+            });
+        }
+
+        private void endDeferredWaits(List<Object[]> waits, String auto) {
+            for (Object[] w : waits) endPersonWait((CommandStore.PersonWait) w[0], (String) w[1], auto);
         }
 
         private AgentResult runOnRunner(final AgentCommand command) {
@@ -4643,6 +5019,9 @@ public final class AgentSession implements PluginEvents.Listener {
                         return false;
                     }
                     startHandOver(command.id, command.botUserId, command.botName(), reason, command.string("reason"), message, command.handOverDeclinable(), ringTop);
+                    String doneUrlArg = command.string("done_url");
+                    doneUrl = doneUrlArg != null && !doneUrlArg.trim().isEmpty() ? doneUrlArg.trim() : null;
+                    doneUrlFrom = pageUrlCached;
                     store.addPersonWait(new CommandStore.PersonWait(command.id, "hand_over", command.botUserId, command.channelId, command.handOverDeclinable(), key));
                     return true;
                 }
@@ -5100,7 +5479,8 @@ public final class AgentSession implements PluginEvents.Listener {
         }
 
         private AgentHost.BarState barState() {
-            String name = activeBot != null ? activeBot.botName() + (title.isEmpty() ? "" : " · " + title) : "Agent";
+            String name = activeBot != null ? activeBot.botName() + (title.isEmpty() ? "" : " · " + title)
+                    : cloudBotName != null && !cloudBotName.isEmpty() ? cloudBotName + (title.isEmpty() ? "" : " · " + title) : "Agent";
             boolean forgettable = activeBot != null && permissions != null && permissions.alwaysAllowed.contains(activeBot.botUserId);
             AgentStrings strings = strings();
             // The headline: the step with "…" while it runs, the last step between commands, else "" (the dock: thinking).
@@ -5257,7 +5637,10 @@ public final class AgentSession implements PluginEvents.Listener {
                     }
                     int seconds = (int) Math.round((clock.elapsedMs() - takenOverSince) / 1000.0);
                     List<AgentCommand> waited = takeAllHeld();
+                    boolean returning = shouldReturnNow();
+                    deferPersonWaits = returning;
                     endPersonControl("done");
+                    deferPersonWaits = false;
                     giveBackNote = "The person took the page for " + seconds + "s and gave it back; the page may have changed.";
                     giveBackSeconds = seconds;
                     barMode = "driving";
@@ -5266,7 +5649,12 @@ public final class AgentSession implements PluginEvents.Listener {
                     updateBar();
                     updateCover();
                     updatePresence();
-                    runNext();
+                    if (returning) {
+                        // Cloud-first: the page goes back to the cloud first (the queue goes with the commit, released).
+                        finishPersonPart();
+                    } else {
+                        runNext();
+                    }
                     return true;
                 }
             });
@@ -5281,16 +5669,37 @@ public final class AgentSession implements PluginEvents.Listener {
                         return false;
                     }
                     int seconds = (int) Math.round((clock.elapsedMs() - handOverSince) / 1000.0);
+                    boolean returning = shouldReturnNow();
                     // Keep-awake: back to WORKING (the gap starts now), before the hand-over's state is cleared.
                     awake.handOverDone(awakeAccount, key);
+                    deferPersonWaits = returning;
                     endPersonControl("done");
-                    giveBackNote = "The person had the page for " + seconds + "s and tapped Done; the page may have changed.";
+                    deferPersonWaits = false;
+                    if ("done_url".equals(endAuto)) {
+                        giveBackNote = "The person had the page for " + seconds + "s and it reached the address you gave (done_url).";
+                    } else if ("agent".equals(endAuto)) {
+                        giveBackNote = "The person had the page for " + seconds + "s; you took it back (take_back).";
+                    } else {
+                        giveBackNote = "The person had the page for " + seconds + "s and tapped Done; the page may have changed.";
+                    }
                     giveBackSeconds = seconds;
                     barMode = "driving";
                     updateBar();
                     updateCover();
                     updatePresence();
-                    runNext();
+                    if (returning) {
+                        // Cloud-first: the page returns to the cloud, then the plugin hears of the end.
+                        finishPersonPart();
+                    } else {
+                        // Without the return the ends went at once; an auto end without cloud-first is told as is.
+                        endAuto = null;
+                        if (pendingTakeBack != null) {
+                            ReturnDone pending = pendingTakeBack;
+                            pendingTakeBack = null;
+                            pending.done(false);
+                        }
+                        runNext();
+                    }
                     return true;
                 }
             });
@@ -5309,15 +5718,23 @@ public final class AgentSession implements PluginEvents.Listener {
                         return false;
                     }
                     int seconds = (int) Math.round((clock.elapsedMs() - handOverSince) / 1000.0);
+                    boolean returning = shouldReturnNow();
                     awake.end(awakeAccount, key, "declined");
+                    deferPersonWaits = returning;
                     endPersonControl("declined");
+                    deferPersonWaits = false;
                     giveBackNote = "The person tapped I can't after " + seconds + "s; ask them in the chat what went wrong, and do not retry the same thing.";
                     giveBackSeconds = seconds;
                     barMode = "driving";
                     updateBar();
                     updateCover();
                     updatePresence();
-                    runNext();
+                    if (returning) {
+                        // Cloud-first: «Не могу» also returns the page (the person's part is over either way).
+                        finishPersonPart();
+                    } else {
+                        runNext();
+                    }
                     return true;
                 }
             });
@@ -5384,10 +5801,20 @@ public final class AgentSession implements PluginEvents.Listener {
             }
             barMode = "driving";
             personHeldUnwatchedSince = -1;
-            for (CommandStore.PersonWait wait : store.takePersonWaits(key)) {
+            // Cloud-first: the waits whose end is told once the page's return is committed (finishPersonPart) stay in the
+            // store, marked ending, so a relaunch meanwhile still ends them app_lost.
+            List<CommandStore.PersonWait> waitsNow = deferPersonWaits ? store.endingPersonWaits(key) : store.takePersonWaits(key);
+            for (CommandStore.PersonWait wait : waitsNow) {
                 // declined only where the hand-over command said the plugin knows it; a take-over record is ended done.
-                endPersonWait(wait, "declined".equals(state) && !(wait.declinable && "hand_over".equals(wait.kind)) ? "done" : state);
+                String ended = "declined".equals(state) && !(wait.declinable && "hand_over".equals(wait.kind)) ? "done" : state;
+                if (deferPersonWaits) {
+                    deferredWaits.add(new Object[]{wait, ended});
+                } else {
+                    endPersonWait(wait, ended, endAuto);
+                }
             }
+            doneUrl = null;
+            doneUrlFrom = null;
         }
 
         private void startPersonTimer() {
@@ -5721,6 +6148,8 @@ public final class AgentSession implements PluginEvents.Listener {
             p.key = key;
             p.title = title;
             p.lang = language();
+            // Cloud-first: why the page runs on the phone although the cloud browser is on (the row's second line).
+            p.cloudNote = cloudFallback;
             return p;
         }
 

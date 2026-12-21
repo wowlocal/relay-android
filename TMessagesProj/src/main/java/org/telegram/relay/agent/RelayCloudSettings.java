@@ -23,6 +23,8 @@ public final class RelayCloudSettings {
         public String tier = "auto";
         public String status = org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.RelayCloudStatusOff);
         public List<String> keptOnPhone = new ArrayList<String>();
+        /** Cloud-first (plugin 0.22.0): the server opens agent pages in the cloud (the screen's copy says so). */
+        public boolean cloudFirst;
     }
 
     public static State state(int account) {
@@ -40,6 +42,8 @@ public final class RelayCloudSettings {
         if (!available) s.note = org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.RelayCloudNotAvailable);
         else if (!allowed) s.note = org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.RelayCloudNotAllowed);
         else if (c.settings.adminOn && !c.settings.setByPerson) s.note = org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.RelayCloudAdminOn);
+        else if (c.settings.defaultOn && !c.settings.setByPerson && c.settings.enabled) s.note = org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.RelayCloudOnByDefault);
+        s.cloudFirst = c.settings.cloudFirst || (c.config != null && c.config.cloudFirst);
         s.tier = c.settings.tier;
         s.status = h.statusLineShown();
         s.keptOnPhone = new ArrayList<String>(c.settings.keptOnPhone);

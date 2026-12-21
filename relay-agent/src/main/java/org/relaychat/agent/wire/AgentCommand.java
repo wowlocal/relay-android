@@ -54,6 +54,14 @@ public final class AgentCommand {
      */
     public final String task;
     public final String taskTitle;
+    /**
+     * Cloud-first (plugin 0.22.0, docs/relay-cloud-first.md in the iOS repo): the plugin sent this command to the phone
+     * only for the person's consent ({@code cloud_first}: after it, the phone returns the page to the cloud), or because
+     * the cloud could not take the page ({@code cloud_fallback}: cloud_unavailable, cloud_full, refused, kept_on_phone,
+     * site_on_phone; null: none). Carried by every {@code with…} copy.
+     */
+    public boolean cloudFirst;
+    public String cloudFallback;
 
     public AgentCommand(String id, String action, JsonObject args, String botUserId, String botUsername, String botDisplayName,
                         String channelId, long deadlineMs, int contractVersion, List<String> evalAllowedSites) {
@@ -85,12 +93,18 @@ public final class AgentCommand {
 
     /** The same command with another deadline (the device's own clock), every field kept (review Important 8). */
     public AgentCommand withDeadline(long deadline) {
-        return new AgentCommand(id, action, args, botUserId, botUsername, botDisplayName, channelId, deadline, contractVersion, evalAllowedSites, features, task, taskTitle);
+        return carry(new AgentCommand(id, action, args, botUserId, botUsername, botDisplayName, channelId, deadline, contractVersion, evalAllowedSites, features, task, taskTitle));
     }
 
     /** The same command in task {@code task} with {@code title} (tests, the debug remote). */
     public AgentCommand withTask(String task, String title) {
-        return new AgentCommand(id, action, args, botUserId, botUsername, botDisplayName, channelId, deadlineMs, contractVersion, evalAllowedSites, features, task, title);
+        return carry(new AgentCommand(id, action, args, botUserId, botUsername, botDisplayName, channelId, deadlineMs, contractVersion, evalAllowedSites, features, task, title));
+    }
+
+    private AgentCommand carry(AgentCommand copy) {
+        copy.cloudFirst = cloudFirst;
+        copy.cloudFallback = cloudFallback;
+        return copy;
     }
 
     /** The task's key: {@code <bot user id>/<task id>} (the default task: {@code <bot>/}). */
@@ -139,7 +153,7 @@ public final class AgentCommand {
     public AgentCommand withFeature(String feature) {
         Set<String> f = new LinkedHashSet<String>(features);
         f.add(feature);
-        return new AgentCommand(id, action, args, botUserId, botUsername, botDisplayName, channelId, deadlineMs, contractVersion, evalAllowedSites, f, task, taskTitle);
+        return carry(new AgentCommand(id, action, args, botUserId, botUsername, botDisplayName, channelId, deadlineMs, contractVersion, evalAllowedSites, f, task, taskTitle));
     }
 
     /** The plugin knows the hand-over end state {@code declined} (I can't). */
@@ -208,8 +222,13 @@ public final class AgentCommand {
         if (display == null) {
             display = username != null ? username : "Agent";
         }
-        return new AgentCommand(id, action, args, bot, username, display, channel, deadline, version, sites, features,
+        AgentCommand command = new AgentCommand(id, action, args, bot, username, display, channel, deadline, version, sites, features,
                 string(data, "task"), string(data, "task_title"));
+        JsonElement cf = data.get("cloud_first");
+        command.cloudFirst = cf != null && cf.isJsonPrimitive() && cf.getAsJsonPrimitive().isBoolean() && cf.getAsBoolean();
+        String fallback = string(data, "cloud_fallback");
+        command.cloudFallback = fallback == null || fallback.isEmpty() ? null : (fallback.length() > 40 ? fallback.substring(0, 40) : fallback);
+        return command;
     }
 
     /** {@code browser_resolved} and {@code browser_cancel}: the command's id. */

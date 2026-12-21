@@ -19,9 +19,10 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * The person's side of the cloud hand-off (docs relay-cloud-handoff.md, "What the person sees"): a remote task's row
- * menu (Watch, Bring back to phone, Keep on phone, Stop), Watch (the cloud's last frame, read-only, refreshed every
- * 2 s, with Bring back and Stop), and the lease page of the person's browser. Main thread unless noted.
+ * The person's side of the cloud hand-off (docs relay-cloud-handoff.md, "What the person sees"; cloud-first:
+ * docs/relay-cloud-first.md): a remote task's row menu (Watch, Take Over, Keep &lt;site&gt; on Phone, Stop), Watch (the
+ * cloud's frames, read-only, one at a time every second while Relay is in front, with Take Over and Stop), and the lease
+ * page of the person's browser. Main thread unless noted.
  */
 final class RelayCloudUi {
     private RelayCloudUi() {
@@ -54,7 +55,10 @@ final class RelayCloudUi {
 
     // MARK: A remote task's menu
 
-    /** The row (or the pill) of a remote task: Watch, Bring back to phone, Keep on phone, Stop. */
+    /**
+     * The row (or the pill) of a remote task (cloud-first, docs/relay-cloud-first.md): «Смотреть», «Взять управление»
+     * (the page comes to the phone in Take over and returns on «Вернуть»), «Оставлять &lt;site&gt; на телефоне», «Стоп».
+     */
     static void rowMenu(final int account, final AgentHost.Presence row, View anchor, final Runnable closeList) {
         final RelayCloudHandoff c = RelayCloudHandoff.of(account);
         if (c == null || row == null) return;
@@ -70,20 +74,16 @@ final class RelayCloudUi {
                 watch(account, key);
             }
         });
-        titles.add(org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.RelayCloudBringBackToPhone));
+        titles.add(org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.RelayCloudTakeOver));
         picks.add(new Runnable() {
             @Override
             public void run() {
                 if (closeList != null) closeList.run();
-                c.later("bring back", new Runnable() {
-                    @Override
-                    public void run() {
-                        c.bringBack(site, "person");
-                    }
-                });
+                c.takeOverRemote(key);
             }
         });
-        titles.add(org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.RelayCloudKeepOnPhone));
+        titles.add(TextUtils.isEmpty(site) ? org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.RelayCloudKeepOnPhone)
+                : org.telegram.messenger.LocaleController.formatString(org.telegram.messenger.R.string.RelayCloudKeepSiteOnPhone, site));
         picks.add(new Runnable() {
             @Override
             public void run() {
@@ -96,7 +96,7 @@ final class RelayCloudUi {
                 });
             }
         });
-        titles.add(org.telegram.messenger.LocaleController.formatString(org.telegram.messenger.R.string.RelayCloudStopWho, row.who()));
+        titles.add(org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.RelayCloudStopShort));
         picks.add(new Runnable() {
             @Override
             public void run() {
@@ -116,8 +116,13 @@ final class RelayCloudUi {
     // MARK: Watch
 
     private static AlertDialog watching;
+    /** Watch's frame rate (the cloud's CSS-pixel JPEG; one request at a time). */
+    static final long FRAME_EVERY_MS = 1_000;
 
-    /** The cloud's frames of a remote task's page, read-only, with Bring back and Stop. */
+    /**
+     * The cloud's frames of a remote task's page, read-only, with «Взять управление» (the main button), «Стоп» and
+     * «Закрыть». One frame at a time (never overlapping requests), only while Relay is in front and the sheet shows.
+     */
     static void watch(final int account, final String key) {
         final RelayCloudHandoff c = RelayCloudHandoff.of(account);
         Activity activity = LaunchActivity.instance;
@@ -139,18 +144,13 @@ final class RelayCloudUi {
         b.setTitle(org.telegram.messenger.LocaleController.formatString(org.telegram.messenger.R.string.RelayCloudWatchTitle, t.label()));
         b.setMessage(t.site + (t.handover != null && !TextUtils.isEmpty(t.handover.message) ? "\n" + org.telegram.messenger.LocaleController.formatString(org.telegram.messenger.R.string.RelayCloudNeedsYou, t.handover.message) : ""));
         b.setView(image);
-        b.setPositiveButton(org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.RelayCloudBringBack), new AlertDialog.OnButtonClickListener() {
+        b.setPositiveButton(org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.RelayCloudTakeOver), new AlertDialog.OnButtonClickListener() {
             @Override
             public void onClick(AlertDialog dialog, int which) {
-                c.later("bring back", new Runnable() {
-                    @Override
-                    public void run() {
-                        c.bringBack(t.site, "person");
-                    }
-                });
+                c.takeOverRemote(key);
             }
         });
-        b.setNeutralButton(org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.RelayCloudStop), new AlertDialog.OnButtonClickListener() {
+        b.setNeutralButton(org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.RelayCloudStopShort), new AlertDialog.OnButtonClickListener() {
             @Override
             public void onClick(AlertDialog dialog, int which) {
                 c.later("stop", new Runnable() {
@@ -165,25 +165,27 @@ final class RelayCloudUi {
         final AlertDialog dialog = b.create();
         watching = dialog;
         dialog.show();
-        // Frames every 2 s while the dialog shows.
+        // One frame at a time (this loop waits for each), only while the dialog shows and Relay is in front.
         Thread frames = new Thread(new Runnable() {
             @Override
             public void run() {
                 while (watching == dialog && dialog.isShowing()) {
-                    byte[] jpeg = c.frame(key);
-                    if (jpeg != null) {
-                        final Bitmap bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
-                        if (bitmap != null) {
-                            RelayMain.post(new Runnable() {
-                                @Override
-                                public void run() {
-                                    image.setImageBitmap(bitmap);
-                                }
-                            });
+                    if (!org.telegram.messenger.ApplicationLoader.mainInterfacePaused) {
+                        byte[] jpeg = c.frame(key);
+                        if (jpeg != null && watching == dialog && dialog.isShowing()) {
+                            final Bitmap bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+                            if (bitmap != null) {
+                                RelayMain.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        image.setImageBitmap(bitmap);
+                                    }
+                                });
+                            }
                         }
                     }
                     try {
-                        Thread.sleep(2_000);
+                        Thread.sleep(FRAME_EVERY_MS);
                     } catch (InterruptedException e) {
                         return;
                     }

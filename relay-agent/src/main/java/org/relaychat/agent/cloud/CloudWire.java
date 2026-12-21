@@ -52,12 +52,163 @@ public final class CloudWire {
     }
 
     public static JsonObject allowedBotsRequest(String deviceId, List<String> bots, List<String> tasks) {
+        return allowedBotsRequest(deviceId, bots, tasks, null);
+    }
+
+    /** As above, with the device's page report (cloud-first; null: left out). */
+    public static JsonObject allowedBotsRequest(String deviceId, List<String> bots, List<String> tasks, PageReport report) {
         JsonObject o = new JsonObject();
         o.addProperty("device_id", deviceId);
         o.add("bots", CloudJson.array(bots));
         if (tasks != null) o.add("tasks", CloudJson.array(tasks));
+        if (report != null) report.addTo(o, true);
         return o;
     }
+
+    // MARK: Cloud-first (docs/relay-cloud-first.md in the iOS repo, plugin 0.22.0)
+
+    /** One task page on this device and the site it is on. */
+    public static final class ReportedPage implements Comparable<ReportedPage> {
+        public final String bot;
+        public final String task;
+        public final String site;
+
+        public ReportedPage(String bot, String task, String site) {
+            this.bot = bot != null ? bot : "";
+            this.task = task != null ? task : "";
+            this.site = site != null ? site : "";
+        }
+
+        @Override
+        public int compareTo(ReportedPage o) {
+            int c = bot.compareTo(o.bot);
+            if (c != 0) return c;
+            c = task.compareTo(o.task);
+            return c != 0 ? c : site.compareTo(o.site);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (!(other instanceof ReportedPage)) return false;
+            ReportedPage o = (ReportedPage) other;
+            return bot.equals(o.bot) && task.equals(o.task) && site.equals(o.site);
+        }
+
+        @Override
+        public int hashCode() {
+            return (bot.hashCode() * 31 + task.hashCode()) * 31 + site.hashCode();
+        }
+    }
+
+    /**
+     * What the device tells the plugin of its pages (cloud-first, review #2, #7, #10): the truth of "a task's page is on
+     * a phone", the sites a cloud-first start must leave to the phone (the person's own page on screen), and that this
+     * build knows cloud-first. Sorted and without repeats, so a change is a change of the sets. On the commit and on
+     * {@code PUT /v2/cloud/allowed-bots}.
+     */
+    public static final class PageReport {
+        public static final List<String> FEATURES = java.util.Collections.unmodifiableList(java.util.Arrays.asList("cloud_first", "cloud_take_back", "handover_done_url"));
+        public final List<ReportedPage> pages;
+        public final List<String> visibleSites;
+        public final List<String> features;
+        /**
+         * The eval grant of each bot that may start tasks (Always Allow for code, its site grants), as a commit's task
+         * {@code eval} carries them: a task that starts in the cloud runs code as here. Only bots with something to
+         * grant; sorted by bot. Sent on {@code PUT /v2/cloud/allowed-bots}, not on the commit (its tasks carry their own).
+         */
+        public final Map<String, EvalGrant> grants;
+
+        public PageReport(List<ReportedPage> pages, List<String> visibleSites) {
+            this(pages, visibleSites, FEATURES);
+        }
+
+        public PageReport(List<ReportedPage> pages, List<String> visibleSites, List<String> features) {
+            this(pages, visibleSites, features, null);
+        }
+
+        public PageReport(List<ReportedPage> pages, List<String> visibleSites, List<String> features, Map<String, EvalGrant> grants) {
+            java.util.TreeMap<String, EvalGrant> g = new java.util.TreeMap<String, EvalGrant>();
+            if (grants != null) {
+                for (Map.Entry<String, EvalGrant> e : grants.entrySet()) {
+                    EvalGrant v = e.getValue();
+                    if (e.getKey() == null || e.getKey().isEmpty() || v == null || (!v.trusted && v.origins.isEmpty())) continue;
+                    List<String> origins = new ArrayList<String>(new java.util.TreeSet<String>(v.origins));
+                    g.put(e.getKey(), new EvalGrant(v.trusted, origins));
+                }
+            }
+            this.grants = java.util.Collections.unmodifiableMap(g);
+            java.util.TreeSet<ReportedPage> p = new java.util.TreeSet<ReportedPage>();
+            if (pages != null) p.addAll(pages);
+            this.pages = java.util.Collections.unmodifiableList(new ArrayList<ReportedPage>(p));
+            java.util.TreeSet<String> v = new java.util.TreeSet<String>();
+            if (visibleSites != null) for (String s : visibleSites) if (s != null && !s.isEmpty()) v.add(s);
+            this.visibleSites = java.util.Collections.unmodifiableList(new ArrayList<String>(v));
+            this.features = java.util.Collections.unmodifiableList(new ArrayList<String>(features != null ? features : FEATURES));
+        }
+
+        /** The pages without {@code keys} ({@code <bot>/<task>}: a commit's pages, the cloud's from then on). */
+        public PageReport excluding(java.util.Collection<String> keys) {
+            List<ReportedPage> left = new ArrayList<ReportedPage>();
+            for (ReportedPage p : pages) if (keys == null || !keys.contains(p.bot + "/" + p.task)) left.add(p);
+            return new PageReport(left, visibleSites, features, grants);
+        }
+
+        void addTo(JsonObject o) {
+            addTo(o, false);
+        }
+
+        void addTo(JsonObject o, boolean withGrants) {
+            JsonArray a = new JsonArray();
+            for (ReportedPage p : pages) {
+                JsonObject j = new JsonObject();
+                j.addProperty("bot", p.bot);
+                j.addProperty("task", p.task);
+                j.addProperty("site", p.site);
+                a.add(j);
+            }
+            o.add("pages", a);
+            o.add("visible_sites", CloudJson.array(visibleSites));
+            o.add("features", CloudJson.array(features));
+            if (withGrants && !grants.isEmpty()) {
+                JsonObject g = new JsonObject();
+                for (Map.Entry<String, EvalGrant> e : grants.entrySet()) g.add(e.getKey(), e.getValue().encode());
+                o.add("grants", g);
+            }
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (!(other instanceof PageReport)) return false;
+            PageReport o = (PageReport) other;
+            return pages.equals(o.pages) && visibleSites.equals(o.visibleSites) && features.equals(o.features) && grants.equals(o.grants);
+        }
+
+        @Override
+        public int hashCode() {
+            return (pages.hashCode() * 31 + visibleSites.hashCode()) * 31 + features.hashCode();
+        }
+    }
+
+    /**
+     * {@code POST {service}/v1/seed/{site}} (cloud-first, with the device ticket): this device's cookies of a site the
+     * plugin started in the cloud, and the jar generation of the last mailbox it applied for the site (the jar rule).
+     */
+    public static String seedPath(String site) {
+        return "v1/seed/" + enc(site);
+    }
+
+    public static JsonObject seedRequest(long epoch, java.util.Collection<JsonObject> cookies, long appliedGen) {
+        JsonObject o = new JsonObject();
+        o.addProperty("epoch", epoch);
+        JsonArray a = new JsonArray();
+        if (cookies != null) for (JsonObject c : cookies) a.add(c);
+        o.add("cookies", a);
+        o.addProperty("applied_gen", appliedGen);
+        return o;
+    }
+
+    /** The plugin's feature (on the command ack) for the agent's {@code take_back}. */
+    public static final String FEATURE_TAKE_BACK = "cloud_take_back";
 
     /** {@code custom_org.relaychat.browser_cloud_route}: {@code {"route": {…}}} on every route change. */
     public static final String ROUTE_EVENT = "custom_org.relaychat.browser_cloud_route";
@@ -85,6 +236,9 @@ public final class CloudWire {
         public boolean autoOn;
         public List<String> tiers = new ArrayList<String>();
         public boolean standardRunsCommands;
+        /** Cloud-first (plugin 0.22.0): new agent pages open in the cloud; {@code defaultOn}: on unless the person turns it off. */
+        public boolean cloudFirst;
+        public boolean defaultOn;
 
         public static Config decode(JsonObject o) {
             Config c = new Config();
@@ -94,6 +248,8 @@ public final class CloudWire {
             c.autoOn = CloudJson.bool(o, "auto_on", false);
             c.tiers = CloudJson.strings(CloudJson.arr(o, "tiers"));
             c.standardRunsCommands = CloudJson.bool(o, "standard_runs_commands", false);
+            c.cloudFirst = CloudJson.bool(o, "cloud_first", false);
+            c.defaultOn = CloudJson.bool(o, "default_on", false);
             return c;
         }
 
@@ -111,6 +267,8 @@ public final class CloudWire {
             o.addProperty("auto_on", autoOn);
             o.add("tiers", CloudJson.array(tiers));
             o.addProperty("standard_runs_commands", standardRunsCommands);
+            o.addProperty("cloud_first", cloudFirst);
+            o.addProperty("default_on", defaultOn);
             return o;
         }
     }
@@ -127,6 +285,9 @@ public final class CloudWire {
         public Boolean allowed;
         public Boolean active;
         public String resolvedTier;
+        /** Cloud-first (plugin 0.22.0). */
+        public boolean cloudFirst;
+        public boolean defaultOn;
 
         public static Settings decode(JsonObject o) {
             Settings s = new Settings();
@@ -141,6 +302,8 @@ public final class CloudWire {
             s.allowed = o.has("allowed") ? CloudJson.bool(o, "allowed", false) : null;
             s.active = o.has("active") ? CloudJson.bool(o, "active", false) : null;
             s.resolvedTier = CloudJson.optStr(o, "resolved_tier");
+            s.cloudFirst = CloudJson.bool(o, "cloud_first", false);
+            s.defaultOn = CloudJson.bool(o, "default_on", false);
             return s;
         }
 
@@ -151,6 +314,8 @@ public final class CloudWire {
             o.add("kept_on_phone", CloudJson.array(keptOnPhone));
             o.addProperty("admin_on", adminOn);
             o.addProperty("set_by_person", setByPerson);
+            o.addProperty("cloud_first", cloudFirst);
+            o.addProperty("default_on", defaultOn);
             return o;
         }
     }
@@ -177,6 +342,11 @@ public final class CloudWire {
         /** The feature runs on this device: the server offers it, the person may use it, and the setting is on. */
         public boolean isOn() {
             return config != null && config.available && config.allowed && settings.enabled;
+        }
+
+        /** Cloud-first (docs/relay-cloud-first.md): on, and the server opens new agent pages in the cloud. */
+        public boolean isCloudFirst() {
+            return isOn() && (settings.cloudFirst || config.cloudFirst);
         }
 
         public String encode() {
@@ -303,6 +473,8 @@ public final class CloudWire {
         public String id = "";
         public String message;
         public Integer index;
+        /** Cloud-first: the hand-over's {@code done_url} (the page the person should end on). */
+        public String doneUrl;
 
         static Handover decode(JsonObject o) {
             if (o == null) return null;
@@ -311,6 +483,7 @@ public final class CloudWire {
             h.message = CloudJson.optStr(o, "message");
             Long i = CloudJson.optNum(o, "index");
             h.index = i != null ? (int) (long) i : null;
+            h.doneUrl = CloudJson.optStr(o, "done_url");
             return h;
         }
     }
@@ -375,6 +548,14 @@ public final class CloudWire {
          * {@link #ADOPTED}.
          */
         public boolean pendingTakeback;
+        /**
+         * Cloud-first (docs/relay-cloud-first.md): the plugin committed it in the cloud-first model; {@code origin} is what
+         * committed it ({@code start}, {@code return}, {@code away}, {@code hide}); {@code seed}: a start that wants this
+         * device's cookies of the site.
+         */
+        public boolean cloudFirst;
+        public String origin;
+        public boolean seed;
 
         public static Route decode(JsonObject o) {
             Route r = new Route();
@@ -393,6 +574,9 @@ public final class CloudWire {
             r.reason = CloudJson.optStr(o, "reason");
             r.failed = CloudJson.optStr(o, "failed");
             r.pendingTakeback = CloudJson.bool(o, "pending_takeback", false);
+            r.cloudFirst = CloudJson.bool(o, "cloud_first", false);
+            r.origin = CloudJson.optStr(o, "origin");
+            r.seed = CloudJson.bool(o, "seed", false);
             return r;
         }
 
@@ -413,6 +597,8 @@ public final class CloudWire {
             o.addProperty("epoch", epoch);
             if (since != null) o.addProperty("since", since);
             if (tier != null) o.addProperty("tier", tier);
+            if (cloudFirst) o.addProperty("cloud_first", true);
+            if (origin != null) o.addProperty("origin", origin);
             JsonArray ts = new JsonArray();
             for (RouteTask t : tasks) {
                 JsonObject j = new JsonObject();
@@ -426,6 +612,7 @@ public final class CloudWire {
                     JsonObject h = new JsonObject();
                     h.addProperty("id", t.handover.id);
                     if (t.handover.message != null) h.addProperty("message", t.handover.message);
+                    if (t.handover.doneUrl != null) h.addProperty("done_url", t.handover.doneUrl);
                     j.add("handover", h);
                 }
                 ts.add(j);
@@ -442,6 +629,16 @@ public final class CloudWire {
         /** The cloud holds the site, or is taking it over. */
         public boolean inCloud() {
             return state == RouteState.MOVING || state == RouteState.CLOUD;
+        }
+
+        /** Cloud-first: a start, a return or an away commit is the cloud's from the commit: the phone never un-fences it. */
+        public boolean committedToCloud() {
+            return state == RouteState.COMMITTED && cloudFirst && ("start".equals(origin) || "return".equals(origin) || "away".equals(origin));
+        }
+
+        /** The task list shows its tasks as remote ones: in the cloud, or committed to it (cloud-first, review #15). */
+        public boolean showsRemote() {
+            return inCloud() || committedToCloud();
         }
     }
 
@@ -497,6 +694,18 @@ public final class CloudWire {
             o.add("origins", CloudJson.array(origins));
             return o;
         }
+
+        @Override
+        public boolean equals(Object other) {
+            if (!(other instanceof EvalGrant)) return false;
+            EvalGrant g = (EvalGrant) other;
+            return trusted == g.trusted && origins.equals(g.origins);
+        }
+
+        @Override
+        public int hashCode() {
+            return (trusted ? 1 : 0) * 31 + origins.hashCode();
+        }
     }
 
     public static final class CommitTask {
@@ -506,12 +715,19 @@ public final class CloudWire {
         public final String url;
         /** The task's eval grant; null: none sent (the cloud asks). */
         public final EvalGrant eval;
+        /** Cloud-first: what the person did before an immediate commit, for the agent's first cloud result (null: none). */
+        public final String note;
 
         public CommitTask(String bot, String task, String title, String url) {
             this(bot, task, title, url, null);
         }
 
         public CommitTask(String bot, String task, String title, String url, EvalGrant eval) {
+            this(bot, task, title, url, eval, null);
+        }
+
+        public CommitTask(String bot, String task, String title, String url, EvalGrant eval, String note) {
+            this.note = note != null && !note.trim().isEmpty() ? (note.length() > 500 ? note.substring(0, 500) : note) : null;
             this.bot = bot;
             this.task = task;
             this.title = title != null ? title : "";
@@ -547,6 +763,16 @@ public final class CloudWire {
     public static JsonObject commitRequest(String deviceId, long hideAt, Map<String, List<CommitTask>> sites,
                                            List<Interrupted> interrupted, List<String> released, List<String> allowedBots,
                                            List<String> continueTasks) {
+        return commitRequest(deviceId, hideAt, sites, interrupted, released, allowedBots, continueTasks, false, null);
+    }
+
+    /**
+     * As above; {@code immediate} (cloud-first): the person's part is over and the pages return now (no 10 s wait);
+     * {@code report}: the device's page report (null: left out).
+     */
+    public static JsonObject commitRequest(String deviceId, long hideAt, Map<String, List<CommitTask>> sites,
+                                           List<Interrupted> interrupted, List<String> released, List<String> allowedBots,
+                                           List<String> continueTasks, boolean immediate, PageReport report) {
         JsonObject o = new JsonObject();
         o.addProperty("device_id", deviceId);
         o.addProperty("hide_at", hideAt);
@@ -562,6 +788,7 @@ public final class CloudWire {
                 task.addProperty("title", t.title);
                 task.addProperty("url", t.url);
                 if (t.eval != null) task.add("eval", t.eval.encode());
+                if (t.note != null) task.addProperty("note", t.note);
                 tasks.add(task);
             }
             site.add("tasks", tasks);
@@ -581,6 +808,8 @@ public final class CloudWire {
         o.add("released", CloudJson.array(released != null ? released : new ArrayList<String>()));
         if (allowedBots != null) o.add(ALLOWED_BOTS_FIELD, CloudJson.array(allowedBots));
         if (continueTasks != null) o.add(CONTINUE_TASKS_FIELD, CloudJson.array(continueTasks));
+        if (immediate) o.addProperty("immediate", true);
+        if (report != null) report.addTo(o);
         return o;
     }
 
@@ -696,6 +925,13 @@ public final class CloudWire {
         /** origin → {@code {localStorage, sessionStorage, indexedDB, cacheStorage, …}}. */
         public Map<String, JsonObject> origins = new LinkedHashMap<String, JsonObject>();
         public List<String> hosts = new ArrayList<String>();
+        /** The jar generation of this give-back (cloud-first: the seed says which one this device applied). */
+        public long gen;
+        /**
+         * Other registrable domains the cloud's page was on (an identity provider, a payment page): their cookies are in
+         * the bundle too and pass the import filter (docs/relay-cloud-first.md, review #11).
+         */
+        public List<String> extraSites = new ArrayList<String>();
 
         public static Mailbox decode(String body) {
             JsonObject o = CloudJson.parseObject(body);
@@ -723,7 +959,21 @@ public final class CloudWire {
                 }
             }
             m.hosts = CloudJson.strings(CloudJson.arr(o, "hosts"));
+            m.gen = CloudJson.num(o, "gen", 0);
+            for (String x : CloudJson.strings(CloudJson.arr(o, "extra_sites"))) {
+                // A public suffix (the service's rough site rule can name github.io) would let every site's cookies in.
+                String site = x != null ? x.trim().toLowerCase(java.util.Locale.ROOT) : "";
+                if (!site.isEmpty() && !CloudSite.isPublicSuffix(site)) m.extraSites.add(site);
+            }
             return m;
+        }
+
+        /** The import filter's sites for this bundle: the route's and the extra ones. */
+        public List<String> filterSites(String site) {
+            List<String> out = new ArrayList<String>();
+            if (site != null && !site.isEmpty()) out.add(site);
+            for (String x : extraSites) if (!out.contains(x)) out.add(x);
+            return out;
         }
 
         /** The entry of one task's page, if the cloud had one. */

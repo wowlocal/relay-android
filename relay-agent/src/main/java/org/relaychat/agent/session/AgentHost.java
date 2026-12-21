@@ -414,6 +414,12 @@ public final class AgentHost {
         public boolean cloud;
         /** The task's language (docs/relay-browser-v2.md, D1): the pill's, the list's and the menus' words. */
         public AgentLanguage lang = AgentLanguage.EN;
+        /**
+         * Cloud-first: why the task's page runs on the phone although the cloud browser is on (the command's
+         * {@code cloud_fallback}: refused, kept_on_phone, site_on_phone, cloud_full, cloud_unavailable), or null. The row's
+         * second line ({@code AgentStrings.cloudFallback}) while the task is not at work.
+         */
+        public String cloudNote;
 
         public AgentStrings strings() {
             return new AgentStrings(lang);
@@ -446,7 +452,7 @@ public final class AgentHost {
             StringBuilder b = new StringBuilder();
             for (Presence p : tasks) {
                 b.append(p.key).append('|').append(p.state).append('|').append(p.who()).append('|').append(p.host).append('|').append(p.activity)
-                        .append('|').append(p.attention).append('|').append(p.awake).append('|').append(p.personHasPage).append('|').append(p.cloud).append('|').append(p.lang).append('\n');
+                        .append('|').append(p.attention).append('|').append(p.awake).append('|').append(p.personHasPage).append('|').append(p.cloud).append('|').append(p.lang).append('|').append(p.cloudNote).append('\n');
             }
             return b.toString();
         }
@@ -477,7 +483,8 @@ public final class AgentHost {
                     && personHasPage == p.personHasPage && forgettable == p.forgettable
                     && (page == null ? p.page == null : page.equals(p.page))
                     && key.equals(p.key) && title.equals(p.title) && cloud == p.cloud && lang == p.lang
-                    && (notice == null ? p.notice == null : notice.equals(p.notice)) && tasksSignature().equals(p.tasksSignature());
+                    && (notice == null ? p.notice == null : notice.equals(p.notice)) && tasksSignature().equals(p.tasksSignature())
+                    && (cloudNote == null ? p.cloudNote == null : cloudNote.equals(p.cloudNote));
         }
 
         @Override

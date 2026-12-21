@@ -197,6 +197,7 @@ public final class CloudPolicy {
      * What the phone does with a site's route while Relay is open (in front, at launch, on every route event and every
      * idle check): un-fence a committed site at once; keep a site the cloud took over until Bring back
      * ({@code personAsked}), a hand-over, the task's end, or 180 s without a command ({@code nowMs}: Unix ms).
+     * Cloud-first: a site committed to the cloud (start, return, away) stays until Bring back, and no idle bring-back.
      */
     public static ReturnAction returnAction(CloudWire.Route route, String deviceId, long nowMs, boolean personAsked) {
         if (route == null) return ReturnAction.of(ReturnKind.RESUME_HERE);
@@ -204,6 +205,11 @@ public final class CloudPolicy {
             case PHONE:
                 return ReturnAction.of(route.heldBy(deviceId) ? ReturnKind.RESUME_HERE : ReturnKind.ELSEWHERE);
             case COMMITTED:
+                if (route.committedToCloud()) {
+                    // Cloud-first (docs/relay-cloud-first.md): a start, a return or an away commit is the cloud's from the
+                    // commit; only the person's own Bring back pulls it.
+                    return personAsked ? ReturnAction.bringBack("person") : ReturnAction.of(ReturnKind.STAY);
+                }
                 return ReturnAction.of(route.device.equals(deviceId) || route.device.isEmpty() ? ReturnKind.UNFENCE : ReturnKind.ELSEWHERE);
             case MOVING:
                 // The takeover runs (at most 20 s): Bring back waits for it to land.
@@ -213,6 +219,8 @@ public final class CloudPolicy {
                 if (personAsked) return ReturnAction.bringBack("person");
                 for (CloudWire.RouteTask t : route.tasks) if (t.handover != null) return ReturnAction.bringBack("handover");
                 if (route.tasks.isEmpty()) return ReturnAction.bringBack("task_end");
+                // Cloud-first: an idle page stays in the cloud (the service closes it after 15 min: idle_end).
+                if (route.cloudFirst) return ReturnAction.of(ReturnKind.STAY);
                 long last = 0;
                 for (CloudWire.RouteTask t : route.tasks) if (t.lastCommandAt != null) last = Math.max(last, t.lastCommandAt);
                 if (last == 0 && route.since != null) last = route.since;
