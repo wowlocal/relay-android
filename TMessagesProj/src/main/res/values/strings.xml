@@ -12059,6 +12059,13 @@
     <string name="RelayCloudOnByDefault">On by default</string>
     <string name="RelayAgentChannelBrowsing">Agent browsing</string>
     <string name="RelayAgentChannelNeedsYou">Agent needs you</string>
+    <string name="RelayPhoneAccessibilityLabel">Relay phone control</string>
+    <string name="RelayPhoneAccessibilityDescription">Lets an agent you allowed in Relay open apps on this phone and act on their screens: see the screen, tap, scroll and type. A notification shows what it is doing; it does nothing until you ask an agent for something.</string>
+    <string name="RelayPhoneAccessibilityTitle">Allow access to apps?</string>
+    <string name="RelayPhoneAccessibilityOpen">Open Settings</string>
+    <string name="RelayPhoneAccessibilityCancel">Cancel</string>
+    <string name="RelayAgentIsUsing">%1$s is using %2$s</string>
+    <string name="RelayAgentDone">Done</string>
     <string name="RelayAgentAPage">a page</string>
     <string name="RelayAgentThePage">the page</string>
     <string name="RelayAgentTasksBrowsing_one">%1$d agent task is browsing</string>

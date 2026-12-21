@@ -20,6 +20,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 
+import org.relaychat.agent.cloud.CloudDeviceProfile;
 import org.relaychat.agent.cloud.CloudJson;
 import org.relaychat.agent.cloud.CloudMerge;
 import org.relaychat.agent.cloud.CloudSignals;
@@ -72,6 +73,10 @@ public final class CloudWebPage {
     private volatile JsonObject lastSignals;
     private volatile long lastSignalsAt = -1;
     static final long SIGNALS_EVERY_MS = 10_000;
+    /** The page's device profile for the cloud engine (CloudDeviceProfile); read rarely (it does not change in a WebView). */
+    private volatile JsonObject lastDeviceProfile;
+    private volatile long lastDeviceProfileAt = -1;
+    static final long DEVICE_PROFILE_EVERY_MS = 60_000;
 
     private CloudWebPage(WebView webView) {
         this.ref = new WeakReference<WebView>(webView);
@@ -300,6 +305,17 @@ public final class CloudWebPage {
             }
             if (sig == null) sig = CloudSignals.phoneSignature(dump.get("signature"));
             s.misc.put("phoneSignature", sig != null ? sig : JsonNull.INSTANCE);
+            JsonObject profile = lastDeviceProfile;
+            long nowProfile = SystemClock.elapsedRealtime();
+            if (profile == null || freshSignals || lastDeviceProfileAt < 0 || nowProfile - lastDeviceProfileAt >= DEVICE_PROFILE_EVERY_MS) {
+                JsonObject read = CloudDeviceProfile.collect(evalAsync(CloudScripts.deviceProfile(), 4_000));
+                if (read != null) {
+                    profile = read;
+                    lastDeviceProfile = read;
+                    lastDeviceProfileAt = nowProfile;
+                }
+            }
+            if (profile != null) s.misc.put("deviceProfile", profile);
             JsonObject viewport = new JsonObject();
             viewport.addProperty("width", Integer.parseInt(urlAndHistory[1]));
             viewport.addProperty("height", Integer.parseInt(urlAndHistory[2]));

@@ -225,6 +225,11 @@ final class RelayAgentUi implements AgentHost.Ui {
         return RelayConsentAlert.ask(account, botName, host, language, listener);
     }
 
+    @Override
+    public AgentHost.ConsentPrompt askPhoneConsent(String botName, AgentLanguage language, AgentHost.ConsentListener listener) {
+        return RelayConsentAlert.askPhone(account, botName, language, listener);
+    }
+
     private final class EvalSheet extends Sheet<AgentHost.EvalAnswer> implements AgentHost.EvalPrompt {
         final AgentHost.EvalListener listener;
 

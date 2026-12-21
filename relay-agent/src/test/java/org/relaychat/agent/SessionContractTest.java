@@ -140,6 +140,45 @@ public class SessionContractTest {
         assertFalse(runtime.snapshotCalls.get(0).get("forAgent").getAsBoolean());
     }
 
+    /** Structured mode returns observation_data and a cart control's context, and asks the page to prepare the tap. */
+    @Test
+    public void structuredSnapshotAndClickCarryObservationData() {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device a = device("a", plugin);
+        a.openPage();
+        Fakes.Runtime runtime = a.screens.page.runtime;
+        runtime.mark = "doc|1|0|0|390|844|100|https://shop.example/";
+        JsonObject args = new JsonObject();
+        args.addProperty("structured", true);
+        FakePlugin.Record snapshot = plugin.send(id(), "snapshot", args, 5_000);
+        assertTrue(done(snapshot));
+        JsonObject data = snapshot.resultJson().getAsJsonObject("observation_data");
+        assertEquals("Welcome", data.get("visible_text").getAsString());
+        JsonObject button = data.getAsJsonArray("elements").get(0).getAsJsonObject();
+        assertEquals("Oat milk", button.getAsJsonObject("context").get("title").getAsString());
+        assertEquals(Arrays.asList("snapshot"), runtime.calls);
+        assertTrue(runtime.snapshotOptions.get("structured").getAsBoolean());
+        assertTrue(runtime.snapshotOptions.get("forAgent").getAsBoolean());
+        assertFalse(runtime.snapshotOptions.has("reuse"));
+
+        // The page has not moved since that observation: no look before the structured tap; the tap is prepared by
+        // the page (its context is checked) and clicked with the structured flag; its result is structured too.
+        runtime.calls.clear();
+        args.addProperty("index", 0);
+        FakePlugin.Record click = plugin.send(id(), "click", args, 5_000);
+        assertTrue(done(click));
+        assertTrue(click.resultJson().get("ok").getAsBoolean());
+        assertEquals(Arrays.asList("pageMark", "prepareTap", "click", "settleLeft", "snapshot"), runtime.calls);
+        assertTrue(runtime.snapshotOptions.get("structured").getAsBoolean());
+        assertNotNull(click.resultJson().getAsJsonObject("observation_data"));
+
+        // A page that moved since the last observation is looked at before the structured tap.
+        runtime.mark = "doc|2|0|0|390|844|100|https://shop.example/";
+        runtime.calls.clear();
+        assertTrue(done(plugin.send(id(), "click", args, 5_000)));
+        assertEquals(Arrays.asList("pageMark", "snapshot", "prepareTap", "click", "settleLeft", "snapshot"), runtime.calls);
+    }
+
     /** One device claims; the other is refused (409 claimed_by_other_device), drops it and never runs it. */
     @Test
     public void twoDevicesOneRuns() {

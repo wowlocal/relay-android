@@ -240,6 +240,19 @@ final class RelayAgentAwake implements KeepAwake.Effector {
         else machine().endAll("notification_stop");
     }
 
+    /** Done in the needs-you notification (a phone hand-over, docs/relay/AGENT-PHONE.md): the hand-over ends done. */
+    static void notificationDone() {
+        final KeepAwake.Holds h = machine().holds();
+        final RelayAgentCoordinator c = RelayAgentCoordinator.of(h.account >= 0 ? h.account : UserConfig.selectedAccount);
+        if (c == null) return;
+        RelayAgentPresence.off("notification-done", new Runnable() {
+            @Override
+            public void run() {
+                c.session.finishHandOver(h.task != null && !h.task.isEmpty() ? h.task : null);
+            }
+        });
+    }
+
     /** I can't in the needs-you notification. */
     static void notificationCantDo() {
         final KeepAwake.Holds h = machine().holds();

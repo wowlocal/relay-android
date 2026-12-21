@@ -51,11 +51,25 @@ public final class ConsentAlerts {
         this.presenter = presenter;
     }
 
+    /** The browser's question (the page's sites). */
+    public static final String KIND_BROWSER = "browser";
+    /** The phone's question (the other apps on the phone, docs/relay/AGENT-PHONE.md). */
+    public static final String KIND_PHONE = "phone";
+
     /** One bot's question. {@code site}: the first command's site, or "". Any thread. */
     public Alert ask(int account, String botName, String site, AgentLanguage language, AgentHost.ConsentListener listener) {
-        final Alert alert = new Alert(account, botName, new AgentStrings(language), listener);
+        return ask(account, botName, site, language, listener, KIND_BROWSER);
+    }
+
+    /** The phone's question for {@code account}: the same alert, its words about other apps. Any thread. */
+    public Alert askPhone(int account, String botName, AgentLanguage language, AgentHost.ConsentListener listener) {
+        return ask(account, botName, "", language, listener, KIND_PHONE);
+    }
+
+    private Alert ask(int account, String botName, String site, AgentLanguage language, AgentHost.ConsentListener listener, String kind) {
+        final Alert alert = new Alert(account, botName, new AgentStrings(language), listener, kind);
         if (site != null && !site.isEmpty()) alert.sites.add(site);
-        alert.debug = alert.debugOf(alert.strings.consentAlertText(botName, alert.siteList(), false, false));
+        alert.debug = alert.debugOf(alert.textFor(alert.siteList()));
         main.execute(new Runnable() {
             @Override
             public void run() {
@@ -150,6 +164,8 @@ public final class ConsentAlerts {
         public final int account;
         public final String botName;
         public final AgentStrings strings;
+        /** {@link #KIND_BROWSER} or {@link #KIND_PHONE}: which question this alert asks. */
+        public final String kind;
         final AgentHost.ConsentListener listener;
         /** Main thread. */
         final LinkedHashSet<String> sites = new LinkedHashSet<String>();
@@ -162,14 +178,19 @@ public final class ConsentAlerts {
         public Object view;
 
         Alert(int account, String botName, AgentStrings strings, AgentHost.ConsentListener listener) {
+            this(account, botName, strings, listener, KIND_BROWSER);
+        }
+
+        Alert(int account, String botName, AgentStrings strings, AgentHost.ConsentListener listener, String kind) {
             this.account = account;
             this.botName = botName != null ? botName : "";
             this.strings = strings;
             this.listener = listener;
+            this.kind = kind != null ? kind : KIND_BROWSER;
         }
 
         public String title() {
-            return strings.consentAlertTitle();
+            return KIND_PHONE.equals(kind) ? strings.phoneConsentTitle() : strings.consentAlertTitle();
         }
 
         /** The text with the bot in Telegram's bold markers ({@code **bot**}). Main thread. */
@@ -193,9 +214,13 @@ public final class ConsentAlerts {
         }
 
         void refreshText() {
-            List<String> list = siteList();
-            text = strings.consentAlertText(botName, list, presenter.tablet(), presenter.cloudContinues(account, list));
+            text = textFor(siteList());
             debug = debugOf(text);
+        }
+
+        String textFor(List<String> list) {
+            if (KIND_PHONE.equals(kind)) return strings.phoneConsentText(botName, presenter.tablet());
+            return strings.consentAlertText(botName, list, presenter.tablet(), presenter.cloudContinues(account, list));
         }
 
         String debugOf(String markedText) {

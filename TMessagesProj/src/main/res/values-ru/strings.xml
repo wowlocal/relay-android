@@ -262,6 +262,13 @@
     <string name="RelayCloudOnByDefault">Включено по умолчанию</string>
     <string name="RelayAgentChannelBrowsing">Агент в браузере</string>
     <string name="RelayAgentChannelNeedsYou">Агенту нужны вы</string>
+    <string name="RelayPhoneAccessibilityLabel">Relay: управление приложениями</string>
+    <string name="RelayPhoneAccessibilityDescription">Разрешает агенту, которого вы разрешили в Relay, открывать другие приложения на этом телефоне и действовать в них: видеть экран, нажимать, листать и печатать. В уведомлении видно, что он делает; без вашей просьбы сервис ничего не делает.</string>
+    <string name="RelayPhoneAccessibilityTitle">Разрешить доступ к приложениям?</string>
+    <string name="RelayPhoneAccessibilityOpen">Открыть настройки</string>
+    <string name="RelayPhoneAccessibilityCancel">Отмена</string>
+    <string name="RelayAgentIsUsing">%1$s работает в %2$s</string>
+    <string name="RelayAgentDone">Готово</string>
     <string name="RelayAgentAPage">страница</string>
     <string name="RelayAgentThePage">странице</string>
     <string name="RelayAgentTasksBrowsing_one">%1$d задача агента в браузере</string>

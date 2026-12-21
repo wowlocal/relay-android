@@ -66,7 +66,27 @@ final class RelayConsentAlert implements ConsentAlerts.Presenter {
         return alert;
     }
 
-    /** LaunchActivity.onResume: a question that could not be shown comes up now. */
+    /** {@link AgentHost.Ui#askPhoneConsent} (docs/relay/AGENT-PHONE.md): the same alert, its words about other apps. */
+    static AgentHost.ConsentPrompt askPhone(final int account, final String botName, AgentLanguage language,
+                                            final AgentHost.ConsentListener listener) {
+        AgentHost.ConsentListener heard = new AgentHost.ConsentListener() {
+            @Override
+            public void onAnswer(AgentHost.ConsentAnswer answer) {
+                listener.onAnswer(answer);
+                RelayMain.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (QUEUE.pending().isEmpty()) RelayAgentNotifications.cancelConsentWaiting();
+                    }
+                });
+            }
+        };
+        ConsentAlerts.Alert alert = QUEUE.askPhone(account, botName, language, heard);
+        if (ApplicationLoader.mainInterfacePaused) RelayAgentNotifications.consentWaiting(account, botName, "apps");
+        return alert;
+    }
+
+
     static void resumed() {
         QUEUE.retry();
     }
