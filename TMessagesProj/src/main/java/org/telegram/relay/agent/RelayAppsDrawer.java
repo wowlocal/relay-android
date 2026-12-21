@@ -1918,6 +1918,16 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             return liveIn != null && liveIn.ready && liveIn.page != null && !liveIn.page.isDestroyed() && liveIn.page.webView().getParent() == this;
         }
 
+        /**
+         * A page only looked at is not in the accessibility tree (the web view's own nodes ignore its importance): the
+         * tile is the one button, as on iOS.
+         */
+        @Override
+        public void addChildrenForAccessibility(java.util.ArrayList<View> outChildren) {
+            if (liveIn != null && liveIn.page != null && liveIn.page.webView().getParent() == this && !liveTakesTouches()) return;
+            super.addChildrenForAccessibility(outChildren);
+        }
+
         /** The live page shows here and takes the touches (an interactive widget's). */
         boolean liveTakesTouches() {
             return liveShown() && liveIn.takesTouches();
