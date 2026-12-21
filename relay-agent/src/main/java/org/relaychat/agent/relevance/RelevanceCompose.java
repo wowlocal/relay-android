@@ -489,8 +489,16 @@ public final class RelevanceCompose {
         List<HubTile> tiles = new ArrayList<HubTile>(), more = new ArrayList<HubTile>();
         List<Hidden> hidden = new ArrayList<Hidden>();
         if (!o.smart) {
+            // Smart Hub off is ranking off, not rules off (SPEC.md §4, "Smart Hub off"): the person's order and sizes,
+            // no budget, scenes or back-fill; a hide verdict (the bot's rule, its group, the person's Hide for Now)
+            // still hides (owner report 2026-12-21: a rain card with otherwise: hide over data.now == 0 showed).
             int used = 0;
             for (HubItem it : items) {
+                Relex.Verdict v = verdicts != null ? verdicts.get(it.id) : null;
+                if (v != null && !v.show) {
+                    hidden.add(new Hidden(it.id, v.reason, v.until, v.by));
+                    continue;
+                }
                 String size = it.personSize != null ? it.personSize : it.size;
                 tiles.add(new HubTile(it.id, it.bot, size, "manual", 50, null, !o.previous.contains(it.id)));
                 used += units(size);

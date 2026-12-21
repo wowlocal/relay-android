@@ -304,14 +304,15 @@ public class RelevanceComposeTest {
     }
 
     @Test
-    public void hubSmartOffShowsEverythingInThePersonsOrder() {
-        List<RelevanceCompose.HubItem> items = Arrays.asList(hub("a", "x", SM, "m"), hub("b", "y", S, "s"));
+    public void hubSmartOffIsThePersonsOrderAndAHideStillHides() {
+        List<RelevanceCompose.HubItem> items = Arrays.asList(hub("a", "x", SM, "m"), hub("b", "y", S, "s"), hub("c", "y", S, "s"));
         RelevanceCompose.HubOptions o = new RelevanceCompose.HubOptions();
         o.smart = false;
-        RelevanceCompose.HubResult r = RelevanceCompose.hub(items, map("a", v(false, 0), "b", v(true, 99)), o);
-        assertEquals(Arrays.asList("a", "b"), r.ids());
+        RelevanceCompose.HubResult r = RelevanceCompose.hub(items, map("a", v(false, 0), "b", v(true, 10), "c", v(true, 99)), o);
+        assertEquals(Arrays.asList("b", "c"), r.ids());
         assertEquals("manual", r.tiles.get(0).section);
-        assertTrue(r.hidden.isEmpty());
+        assertEquals(1, r.hidden.size());
+        assertEquals("a", r.hidden.get(0).key);
     }
 
     @Test
@@ -550,6 +551,7 @@ public class RelevanceComposeTest {
                     Relex.Verdict v = v(Boolean.TRUE.equals(x.get("show")), ((Number) x.get("priority")).intValue());
                     v.size = (String) x.get("size");
                     v.reason = (String) x.get("reason");
+                    if (x.get("by") != null) v.by = (String) x.get("by");
                     vs.put(en.getKey(), v);
                 }
             }
@@ -566,6 +568,11 @@ public class RelevanceComposeTest {
             List<String> more = new ArrayList<String>();
             for (RelevanceCompose.HubTile t : r.more) more.add(t.id);
             assertEquals(name + " more", expect.get("more") != null ? expect.get("more") : Collections.emptyList(), more);
+            if (expect.get("hidden") != null) {
+                List<String> hidden = new ArrayList<String>();
+                for (RelevanceCompose.Hidden h : r.hidden) hidden.add(h.key);
+                assertEquals(name + " hidden", expect.get("hidden"), hidden);
+            }
             if (c.get("before_backfill") != null) {
                 o.backfill = false;
                 Object before = c.get("before_backfill");

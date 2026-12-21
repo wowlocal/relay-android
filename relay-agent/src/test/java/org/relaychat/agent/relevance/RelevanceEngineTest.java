@@ -349,4 +349,39 @@ public class RelevanceEngineTest {
         assertEquals(1, report.getAsJsonObject("counters").getAsJsonObject(water().key).getAsJsonObject("days")
                 .getAsJsonObject("2026-12-05").get("seen").getAsInt());
     }
+
+    /** The owner's rain card (report 2026-12-21, rc-3): the exact spec, data and live fields the agent posted. */
+    static final String RAIN_SPEC = "{\"v\":1,\"track\":{},\"lets\":{},\"rules\":[{\"id\":\"now\",\"when\":[\"==\",[\"get\",[\"var\",\"data\"],\"now\"],1],"
+            + "\"do\":\"show\",\"priority\":88,\"size\":\"m\",\"reason\":[\"Дождь идет сейчас\"]}],"
+            + "\"otherwise\":{\"id\":\"otherwise\",\"do\":\"hide\",\"reason\":[\"Дождь не идет\"]},\"group\":null}";
+
+    static String rainFields(int now) {
+        return "{\"soon\":0,\"wet\":" + now + ",\"now\":" + now + ",\"title\":\"Дождь · 16:56\",\"value\":\"" + (now == 1 ? "идёт" : "нет")
+                + "\",\"caption\":\"Минск\",\"tone\":\"neutral\"}";
+    }
+
+    @Test
+    public void theRainCardHidesWithoutRainAndShowsWithIt() {
+        RelevanceEngine e = engine();
+        RelevanceEngine.Target rain = RelevanceEngine.Target.hub("vitalik", "rain", "Дождь", "s");
+        List<RelevanceEngine.Target> ts = Arrays.asList(rain);
+        e.setHubWidget("vitalik", "rain", JsonParser.parseString(RAIN_SPEC), JsonParser.parseString(rainFields(0)), T0);
+        Relex.Verdict dry = e.evaluate(ts, "hub").get(rain.key);
+        assertFalse(dry.show);
+        assertEquals("rule", dry.by);
+        assertEquals("otherwise", dry.rule);
+        assertEquals("Дождь не идет", dry.reason);
+        // The live source's next value (same updatedAt, as a device's own check can be): the data itself counts.
+        e.setHubWidget("vitalik", "rain", JsonParser.parseString(RAIN_SPEC), JsonParser.parseString(rainFields(1)), T0);
+        Relex.Verdict wet = e.evaluate(ts, "hub").get(rain.key);
+        assertTrue(wet.show);
+        assertEquals("now", wet.rule);
+        assertEquals(88, wet.priority);
+        assertEquals("m", wet.size);
+        e.setHubWidget("vitalik", "rain", JsonParser.parseString(RAIN_SPEC), JsonParser.parseString(rainFields(0)), T0);
+        assertFalse(e.evaluate(ts, "hub").get(rain.key).show);
+        // A source whose output lacks "now": null == 1 is false, hidden (data never fails open).
+        e.setHubWidget("vitalik", "rain", JsonParser.parseString(RAIN_SPEC), JsonParser.parseString("{\"title\":\"Дождь\"}"), T0);
+        assertFalse(e.evaluate(ts, "hub").get(rain.key).show);
+    }
 }
