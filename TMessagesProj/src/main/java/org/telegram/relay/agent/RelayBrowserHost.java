@@ -349,6 +349,49 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
         RelayBrowserV2.wantStartPage(viewer);
     }
 
+    // MARK: The round browser button left of the tab bar (rc-4, TABS-F9; iOS RelayAgentBrowserCoordinator.openPersonBrowser)
+
+    /** The person's own browser tabs of this account (minimized; never an agent's page, never a mini app). */
+    java.util.List<BottomSheetTabs.WebTabData> personTabs() {
+        java.util.List<BottomSheetTabs.WebTabData> out = new ArrayList<BottomSheetTabs.WebTabData>();
+        BottomSheetTabs tabs = tabs();
+        if (tabs == null) return out;
+        for (BottomSheetTabs.WebTabData t : tabs.getTabs(account)) {
+            if (t == null || t.articleViewer == null) continue;
+            WebView w = webView(t.articleViewer);
+            if (w != null && RelayAgentHooks.isAgentPage(w)) continue;
+            out.add(t);
+        }
+        return out;
+    }
+
+    /** Tap: where the person left off: the one tab, the tabs view for several, a new start page for none. Main thread. */
+    void openFromTabBar() {
+        java.util.List<BottomSheetTabs.WebTabData> mine = personTabs();
+        BottomSheetTabs tabs = tabs();
+        if (mine.size() > 1 && LaunchActivity.instance != null && LaunchActivity.instance.getBottomSheetTabsOverlay() != null) {
+            LaunchActivity.instance.getBottomSheetTabsOverlay().openTabsView();
+        } else if (mine.size() == 1 && tabs != null) {
+            tabs.openTab(mine.get(0));
+        } else {
+            openBrowserTile();
+        }
+    }
+
+    /** The menu's «Все вкладки»: Telegram's tabs view (with no tab, a new start page: there is nothing to list). */
+    void showAllTabs() {
+        if (!tabsShown().isEmpty() && LaunchActivity.instance != null && LaunchActivity.instance.getBottomSheetTabsOverlay() != null) {
+            LaunchActivity.instance.getBottomSheetTabsOverlay().openTabsView();
+        } else {
+            openBrowserTile();
+        }
+    }
+
+    private java.util.List<BottomSheetTabs.WebTabData> tabsShown() {
+        BottomSheetTabs tabs = tabs();
+        return tabs != null ? tabs.getTabs(account) : new ArrayList<BottomSheetTabs.WebTabData>();
+    }
+
     /** Opens the address mode once the page has its web view (at most 3 s). */
     private void focusAddress(final ArticleViewer viewer, final int tries) {
         RelayMain.postDelayed(new Runnable() {

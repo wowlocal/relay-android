@@ -739,6 +739,9 @@
     <string name="RelayOtterWhatsHere">Что на этом экране?</string>
     <string name="RelayOtterSpeak">Сказать голосом</string>
     <string name="RelayOtterHide">Скрыть выдру</string>
+    <string name="RelayBrowserButton">Браузер</string>
+    <string name="RelayBrowserNewTab">Новая вкладка</string>
+    <string name="RelayBrowserAllTabs">Все вкладки</string>
     <string name="RelayOtterShow">Показать выдру</string>
     <string name="RelayOtterSettings">Настройки</string>
     <string name="RelayOtterHidden">Выдра спряталась</string>

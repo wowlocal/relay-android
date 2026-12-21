@@ -7,47 +7,49 @@ import android.content.Context;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 
-import org.relaychat.agent.control.AgentChats;
 import org.telegram.messenger.LocaleController;
-import org.telegram.messenger.MessagesController;
-import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
-import org.telegram.tgnet.TLRPC;
-import org.telegram.ui.Components.AvatarDrawable;
-import org.telegram.ui.Components.BackupImageView;
+import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.LaunchActivity;
 
 /**
- * The round agent button left of the main tab bar (docs/relay-agent-control.md, "(c)", option A's root entry; iOS
- * {@code RelayTabBarLeadingAccessory}): the person's agent's avatar in a 56 dp glass circle, mirroring the Apps circle on
- * the right ({@code RelayNavBar} lays the three out as one group). A tap opens the agent's sheet over the current
- * screen. rc-4 (one agent entry at a time, the owner: «кнопка в таббаре с агентом дублирует функцию floating
- * кнопки»): shown only while the floating otter is off; then it is the way to the sheet, and a touch and hold brings
- * the otter back (and the button goes). The otter's menu has «Сказать голосом». Hidden while the person has no bot DM. The glass background is set by {@code MainTabsActivity} (the bar's glass factory).
+ * The round button left of the main tab bar, rc-4: the person's browser (docs/relay-browser-tabs-spec.md, TABS-F9; the
+ * owner: «слева снизу где сейчас в таббаре кнопка с виталиком вставим кнопку для открытия браузера»; iOS
+ * {@code RelayTabBarLeadingAccessory} with Telegram's browser glyph). A 56 dp glass circle mirroring the Apps circle on
+ * the right ({@code RelayNavBar} lays the three out as one group) with Telegram's globe. Tap: the browser where the person
+ * left off (the one tab, the tabs view for several, a start page for none); touch and hold: Telegram's menu «Новая
+ * вкладка», «Все вкладки» and, while the otter is hidden, «Показать выдру» (the otter is the only agent entry). The class
+ * keeps its name (MainTabsActivity's wiring); the glass background is set there.
  */
 @SuppressLint("ViewConstructor")
-public class RelayAgentButton extends FrameLayout implements NotificationCenter.NotificationCenterDelegate {
+public class RelayAgentButton extends FrameLayout {
     private final int account;
-    private final BackupImageView avatar;
-    private final AvatarDrawable avatarDrawable = new AvatarDrawable();
-    private AgentChats.Chat bot;
+    private final ImageView icon;
 
     public RelayAgentButton(Context context, int account) {
         super(context);
         this.account = account;
-        avatar = new BackupImageView(context);
-        avatar.setRoundRadius(dp(19));
-        addView(avatar, LayoutHelper.createFrame(38, 38, Gravity.CENTER));
-        setTag("relay-agent-entry-tabbar");
+        icon = new ImageView(context);
+        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        icon.setImageResource(R.drawable.msg_language);
+        addView(icon, LayoutHelper.createFrame(28, 28, Gravity.CENTER));
+        setTag("relay-browser-entry-tabbar");
         setClickable(true);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
-        setVisibility(GONE);
+        setContentDescription(LocaleController.getString(R.string.RelayBrowserButton));
         setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                RelayAgentSheet.open(RelayAgentButton.this.account, null);
+                RelayAgentCoordinator c = RelayAgentCoordinator.of(RelayAgentButton.this.account);
+                if (c != null) c.screens.openFromTabBar();
             }
         });
         setOnLongClickListener(new OnLongClickListener() {
@@ -57,89 +59,64 @@ public class RelayAgentButton extends FrameLayout implements NotificationCenter.
                     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                 } catch (Exception ignore) {
                 }
-                // The floating otter hidden: the hold brings it back (docs/relay-otter.md, decision 9); else the sheet.
-                if (RelayOtter.showIfHidden()) {
-                    return true;
-                }
-                RelayAgentSheet.open(RelayAgentButton.this.account, null);
+                showMenu();
                 return true;
             }
         });
+        updateColors();
     }
 
-    /** Looks the agent up again (its picture, its name, or none). */
-    public void refresh() {
-        RelayAgentSheet.lookupBot(account, new RelayAgentSheet.BotListener() {
+    /** The icon in the bar's unselected tab colour (as the Apps circle's). */
+    public void updateColors() {
+        icon.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_glass_tabUnselected), PorterDuff.Mode.SRC_IN));
+    }
+
+    private void showMenu() {
+        BaseFragment fragment = LaunchActivity.getSafeLastFragment();
+        if (fragment == null || fragment.getParentActivity() == null) return;
+        final int acc = account;
+        ItemOptions o = ItemOptions.makeOptions(fragment, this);
+        o.add(R.drawable.msg_add, LocaleController.getString(R.string.RelayBrowserNewTab), new Runnable() {
             @Override
-            public void bot(AgentChats.Chat found) {
-                bot = found;
-                if (found == null) {
-                    applyVisibility(false);
-                    return;
-                }
-                TLRPC.User user = found.dialogId > 0 ? MessagesController.getInstance(account).getUser(found.dialogId) : null;
-                if (user != null) {
-                    avatarDrawable.setInfo(account, user);
-                    avatar.setForUserOrChat(user, avatarDrawable);
-                } else {
-                    avatarDrawable.setInfo(found.dialogId, found.title, null);
-                    avatar.setImageDrawable(avatarDrawable);
-                }
-                setContentDescription(LocaleController.formatString(R.string.RelayAgentAsk, found.title));
-                applyVisibility(false);
+            public void run() {
+                RelayAgentCoordinator c = RelayAgentCoordinator.of(acc);
+                if (c != null) c.screens.openBrowserTile();
             }
         });
+        o.add(R.drawable.msg_language, LocaleController.getString(R.string.RelayBrowserAllTabs), new Runnable() {
+            @Override
+            public void run() {
+                RelayAgentCoordinator c = RelayAgentCoordinator.of(acc);
+                if (c != null) c.screens.showAllTabs();
+            }
+        });
+        if (!RelayOtter.isEnabled()) {
+            o.add(R.drawable.msg_fave, LocaleController.getString(R.string.RelayOtterShow), new Runnable() {
+                @Override
+                public void run() {
+                    RelayOtter.setEnabled(true);
+                }
+            });
+        }
+        o.show();
+    }
+
+    /** Kept for MainTabsActivity: the agent changing no longer changes this button. */
+    public void refresh() {
     }
 
     private boolean shownWithBar = true;
 
-    /** The tab bar's own show/hide (MainTabsActivity's scroll): the button goes with it while there is an agent. */
+    /** The tab bar's own show/hide (MainTabsActivity's scroll): the button goes with it. */
     public void setShownWithBar(boolean shown, float alpha) {
         shownWithBar = shown;
         setAlpha(alpha);
-        applyVisibility(false);
+        int want = shown ? VISIBLE : GONE;
+        if (getVisibility() != want) setVisibility(want);
         setEnabled(alpha >= 1);
     }
 
-    private static final java.util.Set<RelayAgentButton> LIVE = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<RelayAgentButton, Boolean>());
-
-    /** RelayOtter.setEnabled: the button and the otter swap (the bar's group moves with one transition, no jump). */
+    /** RelayOtter.setEnabled: nothing to swap any more (the menu reads the otter's state when it opens). */
     static void otterChanged() {
-        for (RelayAgentButton b : new java.util.ArrayList<>(LIVE)) {
-            b.applyVisibility(true);
-        }
-    }
-
-    private void applyVisibility(boolean animated) {
-        int want = shownWithBar && bot != null && !RelayOtter.isEnabled() ? VISIBLE : GONE;
-        if (getVisibility() == want) return;
-        if (animated && getParent() instanceof android.view.ViewGroup && isAttachedToWindow()) {
-            android.transition.TransitionManager.beginDelayedTransition((android.view.ViewGroup) getParent(), new android.transition.AutoTransition().setDuration(250));
-        }
-        setVisibility(want);
-        requestLayout();
-    }
-
-    @Override
-    protected void onAttachedToWindow() {
-        super.onAttachedToWindow();
-        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.relayAgentChanged);
-        LIVE.add(this);
-        refresh();
-    }
-
-    @Override
-    protected void onDetachedFromWindow() {
-        super.onDetachedFromWindow();
-        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.relayAgentChanged);
-        LIVE.remove(this);
-    }
-
-    @Override
-    public void didReceivedNotification(int id, int account, Object... args) {
-        if (id == NotificationCenter.relayAgentChanged) {
-            refresh();
-            RelayOtter.agentChanged();
-        }
     }
 }

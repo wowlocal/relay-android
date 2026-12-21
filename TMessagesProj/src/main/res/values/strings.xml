@@ -12154,6 +12154,9 @@
     <string name="RelayOtterWhatsHere">What\'s on this screen?</string>
     <string name="RelayOtterSpeak">Speak</string>
     <string name="RelayOtterHide">Hide Otter</string>
+    <string name="RelayBrowserButton">Browser</string>
+    <string name="RelayBrowserNewTab">New Tab</string>
+    <string name="RelayBrowserAllTabs">All Tabs</string>
     <string name="RelayOtterShow">Show Otter</string>
     <string name="RelayOtterSettings">Settings</string>
     <string name="RelayOtterHidden">Otter hidden</string>
