@@ -278,6 +278,7 @@ public final class CloudWebPage {
                     || lastDeviceProfileAt < 0 || nowProfile - lastDeviceProfileAt >= DEVICE_PROFILE_EVERY_MS;
             String body = CloudScripts.transfer() + "\nconst d = await __relayT.dump({idb: " + big + ", cache: " + big + "});\n"
                     + "try { d.signature = __relayT.pageSignature(); } catch (e) {}\n"
+                    + "try { d.viewport = {width: innerWidth, height: innerHeight}; } catch (e) {}\n"
                     + (readProfile ? CloudDeviceProfile.attachToDump(CloudScripts.deviceProfile()) : "") + "return d;";
             JsonElement r = evalAsync(body, timeoutMs);
             if (r == null || !r.isJsonObject()) return null;
@@ -322,10 +323,8 @@ public final class CloudWebPage {
                 lastDeviceProfileAt = nowProfile;
             }
             s.misc.put("deviceProfile", profile != null ? profile : JsonNull.INSTANCE);
-            JsonObject viewport = new JsonObject();
-            viewport.addProperty("width", Integer.parseInt(urlAndHistory[1]));
-            viewport.addProperty("height", Integer.parseInt(urlAndHistory[2]));
-            s.misc.put("viewport", viewport);
+            s.misc.put("viewport", CloudDeviceProfile.viewport(dump.get("viewport"),
+                    Integer.parseInt(urlAndHistory[1]), Integer.parseInt(urlAndHistory[2])));
             synchronized (knownHosts) {
                 // Known hosts of this site only (bounded); the redirect hosts are added fresh on every read.
                 for (String h : hosts) {
