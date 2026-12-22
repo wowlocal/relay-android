@@ -4,8 +4,6 @@ The design and the wire are the iOS repo's `docs/relay-cloud-handoff.md` and `do
 "Plugin decisions where the wire was silent", plugin 0.16.0). This file records what Android builds, where, and how it
 differs. Branch `relay-cloud-handoff` (worktree `relay-android-wt/cloud-handoff`), from `relay-newera` 1c71a01e0.
 
-**Status: built and JVM-tested; nothing here has run on a device or against the service yet.**
-
 ## When pages move on Android
 
 Android's foreground service already keeps a working task page running in the background (forceVisible, the wake lock),
@@ -36,6 +34,16 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
 | Glue | `TMessagesProj/…/relay/agent/`: `RelayCloudHandoff` (per account), `RelayCloudUi` (row menu, Watch, the lease page), `RelayCloudSettings`; `relay/ui/RelayCloudBrowserActivity` (Settings › Cloud browser); one-line hooks in `RelayAgentCoordinator`, `RelayAgentAwake.applyNow`, `RelayAgentService.onDestroy`, `RelayAgentHooks`, `RelayAgentPresence`, `RelayAgentNotifications`, BWVC `shouldInterceptRequest`/`shouldOverrideUrlLoading`, `SettingsActivity.fillRelayItems` |
 
 ## Android choices
+
+- **A single storage read for the page and its browser settings.** The final sync already waits for the page
+  dump. When the profile needs refreshing, `CloudWebPage` includes the optional `cloud-profile.js` in that call.
+  This removes an extra WebView round trip with its own four-second timeout. The profile is scoped to the origin
+  and restricted to UA, languages, timezone, screen size and scale. The signed-in signals retain their separate
+  settling rule. A dump from an origin other than the one requested is discarded.
+- **Structured clicks.** The page prepares the target before the session checks for cancellation or a person
+  taking over. For a product with context, the page also checks the product and visibility at dispatch.
+  `SessionContractTest` covers an interruption during preparation. The browser sends the legacy text alongside
+  structured observations so older Hermes installations keep working.
 
 - **Cookies are polled** every 2 s per followed page (WebView has no cookie observer), for the hosts in play: the page's,
   recent main-frame hosts (`noteVisited` from the intercept), the back list, and the origins the page talked to.
