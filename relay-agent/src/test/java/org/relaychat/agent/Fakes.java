@@ -49,6 +49,7 @@ final class Fakes {
         final AtomicInteger changes = new AtomicInteger();
         /** Runs when the page is clicked (a popup's Continue that closes its window). */
         volatile java.lang.Runnable onClick;
+        volatile java.lang.Runnable onPrepareTap;
         /** What tapInfo answers (the element's box, onScreen, picker, activation). */
         volatile String tapInfo = "{\"ok\":true,\"x\":10,\"y\":10,\"onScreen\":false}";
         /** An agent's offscreen page; staged (headless) or watched; on screen for native input. */
@@ -102,8 +103,10 @@ final class Fakes {
                 case "relaySpotlight":
                     // v2 1.4: the page found the field and drew the spotlight.
                     return JsonParser.parseString("true");
-                case "tapInfo":
                 case "prepareTap":
+                    if (onPrepareTap != null) onPrepareTap.run();
+                    return JsonParser.parseString(tapInfo);
+                case "tapInfo":
                     return JsonParser.parseString(tapInfo);
                 case "click":
                     changes.incrementAndGet();

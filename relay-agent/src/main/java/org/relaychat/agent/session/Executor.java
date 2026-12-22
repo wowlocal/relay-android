@@ -200,13 +200,18 @@ public final class Executor {
                 Integer index = command.integer("index");
                 if (index == null) return AgentResult.failure("bad_args", "click needs index");
                 String line = step("click", index, "", runtime, "Tapping " + label(index));
-                if (!structured) {
+                AgentPage.ActionResult prepared = null;
+                if (structured) {
+                    prepared = page.prepareTap(index);
+                } else {
                     page.reveal(index);
                     page.highlight(index, line);
                 }
+                // Preparing a structured tap waits for the WebView too. A cancellation or a
+                // take-over during that wait must win before either synthetic or native input.
                 AgentResult stopped = stoppedBeforeActing(command, page);
                 if (stopped != null) return stopped;
-                AgentPage.ActionResult r = tap(page, runtime, index, structured);
+                AgentPage.ActionResult r = tap(page, runtime, index, prepared);
                 ok = r.ok;
                 outcome = r.ok ? "clicked " + label(index) + "." + navigatedNote(runtime, urlBefore) : "click failed: " + nz(r.error);
                 break;
@@ -496,10 +501,10 @@ public final class Executor {
      * A tap on element {@code index}: synthetic events, or a real MotionEvent when the target needs activation, and
      * once more as a real MotionEvent when the synthetic tap changed nothing on the page (AUTO).
      */
-    private AgentPage.ActionResult tap(AgentPage page, PageRuntime runtime, int index, boolean structured) {
+    private AgentPage.ActionResult tap(AgentPage page, PageRuntime runtime, int index, AgentPage.ActionResult prepared) {
+        boolean structured = prepared != null;
         JsonObject info;
         if (structured) {
-            AgentPage.ActionResult prepared = page.prepareTap(index);
             if (!prepared.ok) return prepared;
             info = prepared.raw;
         } else {
@@ -537,7 +542,7 @@ public final class Executor {
             if (changesBefore >= 0 && changesAfter == changesBefore && nz(runtime.url()).equals(urlBefore) && !runtime.isLoading()) {
                 // Nothing on the page reacted (a handler that wants a trusted event): a real finger.
                 JsonObject again = page.tapInfo(index);
-                if (again != null && AgentPage.isTrue(again.get("onScreen")) && nativeTap(runtime, again)) {
+                if (again != null && AgentPage.isTrue(again.get("onScreen")) && host.interruption() == null && nativeTap(runtime, again)) {
                     lastInput = "synthetic+native";
                     page.waitForSettle();
                 }

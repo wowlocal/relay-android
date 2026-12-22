@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import org.junit.After;
 import org.junit.Test;
 import org.relaychat.agent.session.AgentHost;
+import org.relaychat.agent.observe.PageSnapshot;
 import org.relaychat.agent.store.KeyValueStore;
 import org.relaychat.agent.wire.AgentCommand;
 
@@ -177,6 +178,41 @@ public class SessionContractTest {
         runtime.calls.clear();
         assertTrue(done(plugin.send(id(), "click", args, 5_000)));
         assertEquals(Arrays.asList("pageMark", "snapshot", "prepareTap", "click", "settleLeft", "snapshot"), runtime.calls);
+    }
+
+    @Test
+    public void structuredPageKeepsOnlyProductContextAndDropsSecretValues() {
+        PageSnapshot snapshot = PageSnapshot.fromJson(Fakes.args("{\"elements\":["
+                + "{\"index\":0,\"ref\":\"first\",\"kind\":\"input\",\"inputType\":\"password\",\"value\":\"test-secret\","
+                + "\"context\":{\"title\":\"Hidden\",\"text\":\"not for output\"}},"
+                + "{\"index\":1,\"ref\":\"second\",\"kind\":\"button\",\"text\":\"В корзину\",\"inView\":false,"
+                + "\"context\":{\"title\":\"Чай\",\"text\":\"Чай 90 ₽\",\"unexpected\":\"omit me\"}}]}"));
+        JsonObject page = snapshot.modelData(false, 1500, 60, null, null);
+        JsonObject secret = page.getAsJsonArray("elements").get(0).getAsJsonObject();
+        assertTrue(secret.get("secret").getAsBoolean());
+        assertTrue(secret.get("filled").getAsBoolean());
+        assertFalse(secret.has("value") || secret.has("context"));
+        JsonObject button = page.getAsJsonArray("elements").get(1).getAsJsonObject();
+        assertEquals(Fakes.args("{\"title\":\"Чай\",\"text\":\"Чай 90 ₽\"}"), button.get("context"));
+        assertTrue(button.get("offscreen").getAsBoolean());
+    }
+
+    @Test
+    public void cancellationWhilePreparingAStructuredClickPreventsInput() {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device device = device("a", plugin);
+        device.openPage();
+        Fakes.Runtime runtime = device.screens.page.runtime;
+        JsonObject args = Fakes.args("{\"structured\":true,\"index\":0}");
+        assertTrue(done(plugin.send(id(), "snapshot", args, 5_000)));
+        String click = id();
+        runtime.onPrepareTap = () -> plugin.cancel(click);
+        FakePlugin.Record result = plugin.send(click, "click", args, 5_000);
+        assertTrue(done(result));
+        assertTrue(runtime.calls.contains("prepareTap"));
+        assertFalse("a cancelled command clicked the page", runtime.calls.contains("click"));
+        assertEquals(0, runtime.nativeTaps.get());
+        assertEquals("cancelled", result.resultJson().get("error").getAsString());
     }
 
     /** One device claims; the other is refused (409 claimed_by_other_device), drops it and never runs it. */

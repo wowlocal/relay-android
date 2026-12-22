@@ -72,7 +72,18 @@ public final class PageSnapshot {
             this.isSecret = secret;
             this.isFilled = isFilled || (value != null && !value.isEmpty());
             this.submitLabel = submitLabel;
-            this.context = context;
+            this.context = secret ? null : productContext(context);
+        }
+
+        /** Only the two short product strings used by the shared structured observation. */
+        private static JsonObject productContext(JsonObject raw) {
+            if (raw == null) return null;
+            String title = str(raw, "title"), text = str(raw, "text");
+            if (title == null || title.isEmpty() || title.length() > 200 || text == null || text.length() > 200) return null;
+            JsonObject out = new JsonObject();
+            out.addProperty("title", title);
+            out.addProperty("text", text);
+            return out;
         }
 
         /** The one line the model reads for this element. */
@@ -296,6 +307,7 @@ public final class PageSnapshot {
                 row.addProperty("value", e.value);
             }
             if (e.checked != null) row.addProperty("checked", e.checked);
+            if (!e.inView) row.addProperty("offscreen", true);
             if (e.options != null) {
                 JsonArray options = new JsonArray();
                 for (String option : e.options) options.add(option);
