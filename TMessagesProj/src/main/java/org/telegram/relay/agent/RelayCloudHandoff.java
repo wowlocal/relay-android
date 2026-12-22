@@ -1867,6 +1867,16 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         return isCloudFirst();
     }
 
+    @Override
+    public void refreshAfterConsent() {
+        run("consent start", new Runnable() {
+            @Override
+            public void run() {
+                if (isOn()) fetchRoutes();
+            }
+        });
+    }
+
     /** AgentSession.CloudReturn (the session thread, quick): no plugin call, no main-thread call. */
     @Override
     public boolean shouldReturn(String key, String url) {

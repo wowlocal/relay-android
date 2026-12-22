@@ -4092,6 +4092,9 @@ public final class AgentSession implements PluginEvents.Listener {
         /** Quick, any thread (the session's): the person's cloud browser runs cloud-first on this device. */
         boolean cloudFirst();
 
+        /** Refresh after a new start if the route event has not arrived yet. Never blocks the session thread. */
+        default void refreshAfterConsent() {}
+
         /**
          * Quick, the session thread: the page of {@code key} (last seen at {@code url}) goes back to the cloud now that the
          * person's part is over: cloud-first, a website page of a site neither kept on the phone nor refused lately, and
@@ -4525,6 +4528,8 @@ public final class AgentSession implements PluginEvents.Listener {
         String endAuto;
         /** The plugin sent this task's command here only for the person's consent: after it, the page returns. */
         boolean returnAfterConsent;
+        /** Only the cloud may post the result of an unopened command it accepted. */
+        String yieldedOpenId;
         /** Why this task's page runs on the phone although the person's cloud browser is on (the row's second line). */
         volatile String cloudFallback;
 
@@ -4631,7 +4636,10 @@ public final class AgentSession implements PluginEvents.Listener {
             }
             result = decorate(command, result);
             logCommand(command, "end", result);
-            if (!resolvedIds.contains(command.id) || cancelledIds.contains(command.id)) {
+            if (command.id.equals(yieldedOpenId)) {
+                yieldedOpenId = null;
+                store.clearPhase(command.id);
+            } else if (!resolvedIds.contains(command.id) || cancelledIds.contains(command.id)) {
                 deliver(result, command);
             } else {
                 store.clearPhase(command.id);
@@ -4941,6 +4949,13 @@ public final class AgentSession implements PluginEvents.Listener {
                     }
                 });
             }
+            CloudReturn cr = cloudReturn;
+            if (noPage && opensWebsite && "open".equals(command.action) && command.cloudFirst
+                    && command.contractVersion >= 2 && command.features.contains("cloud_consent_start")
+                    && cr != null && cr.cloudFirst()) {
+                AgentResult result = startAfterConsent(command, cr);
+                if (result != null) return result;
+            }
             // Offscreen off: every task's target is the one visible browser, so tasks take turns there (one command per page).
             return offscreen ? execute(command) : lockedForTask(new Callable<AgentResult>() {
                 @Override
@@ -4948,6 +4963,61 @@ public final class AgentSession implements PluginEvents.Listener {
                     return execute(command);
                 }
             });
+        }
+
+        private boolean canYieldOpen(final AgentCommand command) {
+            return onSession(new Callable<Boolean>() {
+                @Override
+                public Boolean call() {
+                    return running == command && !stopRequested && !closedAll && browser == null
+                            && handOverId == null && takenOverSince < 0 && clock.elapsedMs() < command.deadlineMs()
+                            && !cancelledIds.contains(command.id) && !resolvedIds.contains(command.id)
+                            && allowedBots.contains(botKey) && !askAgain.contains(botKey);
+                }
+            });
+        }
+
+        /** Keep the permission dialog on the phone without loading a second copy of the URL. */
+        private AgentResult startAfterConsent(final AgentCommand command, CloudReturn cr) {
+            onSessionRun(new Runnable() {
+                @Override
+                public void run() {
+                    returnAfterConsent = false;
+                    checkAllowedBots();
+                }
+            });
+            String path = "v2/commands/" + command.id + "/cloud-start?device_id=" + store.deviceId;
+            boolean uncertain = false;
+            for (int attempt = 0; attempt < 6; attempt++) {
+                if (Thread.currentThread().isInterrupted() || !canYieldOpen(command)) {
+                    return AgentResult.failure("cancelled", "the task changed before its first page opened");
+                }
+                PluginTransport.Response response = transport.request("POST", path, null, 4000);
+                int status = response == null ? 503 : response.status;
+                if (status == 204) {
+                    onSessionRun(new Runnable() {
+                        @Override
+                        public void run() {
+                            yieldedOpenId = command.id;
+                        }
+                    });
+                    // The session grant ends with the last page. Allow the route
+                    // to arrive before dropping this pageless local task.
+                    if (!botInCloud(botKey)) {
+                        cr.refreshAfterConsent();
+                        for (int i = 0; i < 30 && !botInCloud(botKey) && !stopRequested; i++) sleep(100);
+                    }
+                    return AgentResult.ok("the cloud accepted the unopened command");
+                }
+                // Only a definitive refusal before the transfer permits local execution.
+                if (status == 412 && !uncertain && canYieldOpen(command)) return null;
+                if (status != 425) {
+                    if (status < 500 || uncertain) break;
+                    uncertain = true;
+                }
+                if (attempt < 5) sleep((attempt + 1) * 180L);
+            }
+            return AgentResult.failure("cloud_unavailable", "could not confirm the cloud start, so Relay did not open a second copy");
         }
 
         /**
