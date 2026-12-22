@@ -241,9 +241,17 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
             }
 
             @Override
-            public void openLink(org.relaychat.agent.apps.WidgetKey key, String url, Runnable opened) {
-                // The whole address first, as a Telegram-format widget's link (iOS RelayAppsGridView), then by its mode.
-                org.telegram.relay.ui.RelayWidgetLinks.confirmAndOpen(url, opened);
+            public void openLink(org.relaychat.agent.apps.WidgetKey key, String url) {
+                // The person tapped it: at once, by its mode (iOS RelayAppsGridView).
+                org.telegram.relay.ui.RelayWidgetLinks.openTapped(url);
+            }
+
+            @Override
+            public void linkNotOpened(String app, String url, org.relaychat.agent.links.LinkTapRule.Verdict why) {
+                org.relaychat.agent.helpers.ActivityLog.Entry entry = new org.relaychat.agent.helpers.ActivityLog.Entry(System.currentTimeMillis(),
+                        "link", "widget", why.code).url(url);
+                entry.message = why.reason;
+                appNative.helpers.activityLog().append(app, entry);
             }
         });
         this.widgets.setEngagement(new org.relaychat.agent.android.apps.WidgetHost.Engagement() {

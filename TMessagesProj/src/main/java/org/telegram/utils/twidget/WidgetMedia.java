@@ -1255,16 +1255,14 @@ public final class WidgetMedia {
 
     /**
      * A link the widget asked to open from a real tap: confirmed with the full URL, then the browser or
-     * the client's own t.me handling (docs/sdk-v1.md §5.2). One dialog at a time. Relay: both kinds ask first and
-     * open by the plugin's {@code relay-open} marker at the end of the fragment (Relay's in-app browser by default,
-     * {@code external} the system browser, {@code app} another app's link); the dialog and the site never see it
-     * ({@link org.telegram.relay.ui.RelayWidgetLinks#confirmAndOpen}).
+     * the client's own t.me handling (docs/sdk-v1.md §5.2). One dialog at a time. Relay: both kinds open at once, with
+     * no dialog (WidgetSandboxSession saw the person's tap), by the plugin's {@code relay-open} marker at the end of the
+     * fragment (Relay's in-app browser by default, {@code external} the system browser, {@code app} another app's link);
+     * the site never sees it ({@link org.telegram.relay.ui.RelayWidgetLinks#openTapped}).
      */
     private static void openLink(String url, boolean telegram) {
         if (org.telegram.relay.RelayConfig.ENABLED) {
-            // Relay: openLink and openTelegramLink (t.me) alike: the whole address first, then by the link's mode
-            // (Relay's in-app browser by default), as iOS does.
-            if (!TextUtils.isEmpty(url)) org.telegram.relay.ui.RelayWidgetLinks.confirmAndOpen(url, null);
+            org.telegram.relay.ui.RelayWidgetLinks.openTapped(url);
             return;
         }
         if (TextUtils.isEmpty(url) || linkDialogShown) return;

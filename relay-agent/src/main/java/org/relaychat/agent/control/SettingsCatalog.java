@@ -640,6 +640,9 @@ public final class SettingsCatalog {
                     .page("agent", "relay/agent/otter").syn("выдра", "выдру", "otter", "маскот", "mascot", "виталик в окне", "плавающ").build(),
             s("relay.agent.bot", "relay", "Агент", "Agent", Kind.ENUM)
                     .page("agent", "").syn("виталик", "бот", "bot", "агент").build(),
+            // The agent's own model and provider (docs/relay-agent-models.md): picked on its page.
+            s("relay.agent.model", "relay", "Модель агента", "Agent Model", Kind.PAGE).scope(Scope.SERVER).readOnly()
+                    .page("agent_model", "").syn("модель", "model", "провайдер", "provider", "gigachat", "cloud.ru", "llm").build(),
             s("account.server", "account", "Сервер", "Server", Kind.STRING).scope(Scope.SERVER).readOnly()
                     .page("settings", "").build()
     ));
@@ -671,6 +674,7 @@ public final class SettingsCatalog {
             new Page("edit_profile", "Изменить профиль", "Edit Profile"), new Page("devices", "Устройства", "Devices"),
             new Page("cloud_browser", "Облачный браузер", "Cloud Browser"),
             new Page("agent_progress", "Ход работы агентов", "Agent Progress"), new Page("agent", "Агент", "Agent"),
+            new Page("agent_model", "Модель агента", "Agent Model"),
             new Page("status", "Статус", "Status"), new Page("custom_status", "Свой статус", "Custom Status"),
             new Page("saved_posts", "Сохранённые", "Saved Posts"), new Page("about", "О Relay", "About Relay")
     ));
@@ -692,6 +696,10 @@ public final class SettingsCatalog {
         Page p = page(s.page);
         String page = p != null ? p.title(lang) : sectionTitle(s.section, lang);
         if ("settings".equals(s.page)) return root + " › " + s.title(lang);
+        // Its model's page is a setting of its own, named once.
+        if ("agent_model".equals(s.page)) {
+            return root + " › " + page("agent_progress").title(lang) + " › " + page("agent").title(lang) + " › " + page;
+        }
         // Relay's Agent page lives under «Ход работы агентов» (iOS RelaySettingsCatalog.parentPage; rc-3: the toasts
         // named «Настройки › Агент», a path that does not exist).
         if ("agent".equals(s.page)) {

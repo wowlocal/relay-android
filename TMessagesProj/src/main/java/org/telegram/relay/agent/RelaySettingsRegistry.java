@@ -789,6 +789,8 @@ final class RelaySettingsRegistry {
 
         // Privacy: the passcode is the person's own
         new E("privacy.passcode", null, null);
+        // The agent's model is picked on its page (docs/relay-agent-models.md)
+        new E("relay.agent.model", null, null);
 
         // Account (Mattermost)
         new E("account.status", new Read() {

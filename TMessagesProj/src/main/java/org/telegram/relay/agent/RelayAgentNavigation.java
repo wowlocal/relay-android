@@ -128,6 +128,7 @@ public final class RelayAgentNavigation {
             case "cloud_browser": return new org.telegram.relay.ui.RelayCloudBrowserActivity();
             case "agent_progress": return new org.telegram.relay.ui.RelayAgentProgressActivity();
             case "agent": return new org.telegram.relay.ui.RelayAgentSettingsActivity();
+            case "agent_model": return agentModelPage(org.telegram.messenger.UserConfig.selectedAccount);
             case "status": return new org.telegram.relay.ui.RelayStatusActivity();
             case "custom_status": return new org.telegram.relay.ui.RelayCustomStatusActivity();
             case "saved_posts": return org.telegram.relay.ui.RelayPostListActivity.saved();
@@ -135,6 +136,24 @@ public final class RelayAgentNavigation {
             case "edit_profile": return ProfileActivity.of(org.telegram.messenger.UserConfig.getInstance(org.telegram.messenger.UserConfig.selectedAccount).getClientUserId());
             default: return null;
         }
+    }
+
+    /** The chosen agent's «Модель агента» page, as its row on the Агент page opens it; null without an agent. */
+    public static BaseFragment agentModelPage(int account) {
+        org.relaychat.agent.control.AgentChats.Chat bot = RelayAgentSheet.agentBot(account);
+        return bot != null ? new org.telegram.relay.ui.RelayAgentModelActivity(bot, null) : null;
+    }
+
+    /** «Модель агента» from Settings search: the chats are read off the main thread; without an agent, the Агент page. */
+    public static void openAgentModel(final BaseFragment from) {
+        final int account = from.getCurrentAccount();
+        new Thread(() -> {
+            RelayAgentSheet.agentBot(account); // fills the chats' cache agentModelPage reads
+            RelayMain.post(() -> {
+                BaseFragment page = agentModelPage(account);
+                from.presentFragment(page != null ? page : new org.telegram.relay.ui.RelayAgentSettingsActivity());
+            });
+        }, "relay-agent-model").start();
     }
 
     /** The page id of a screen this file knows (ui_screen), or null. */
@@ -151,6 +170,7 @@ public final class RelayAgentNavigation {
         if (f instanceof org.telegram.relay.ui.RelayCloudBrowserActivity) return "cloud_browser";
         if (f instanceof org.telegram.relay.ui.RelayAgentProgressActivity) return "agent_progress";
         if (f instanceof org.telegram.relay.ui.RelayAgentSettingsActivity) return "agent";
+        if (f instanceof org.telegram.relay.ui.RelayAgentModelActivity) return "agent_model";
         if (f instanceof org.telegram.relay.ui.RelayStatusActivity) return "status";
         if (f instanceof org.telegram.relay.ui.RelayCustomStatusActivity) return "custom_status";
         if (f instanceof org.telegram.relay.ui.RelayPostListActivity) return "saved_posts";

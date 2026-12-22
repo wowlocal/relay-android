@@ -108,11 +108,14 @@ public final class WidgetHost {
         void used(String app);
 
         /**
-         * A link out of the app from a widget tile on screen (a tapped link, location, window.open, relay.openLink; the
-         * relay-open marker in the fragment says how): Relay asks the person first with the whole address, and on Open
-         * runs {@code opened} (the tap, for relevance) and opens it (docs/relay-inline-widgets.md, "Links").
+         * A link out of the app the person tapped in a widget tile on screen (a link, location, window.open,
+         * relay.openLink): Relay opens it at once by its mode (docs/relay-inline-widgets.md, "Links").
          */
-        default void openLink(WidgetKey key, String url, Runnable opened) {
+        default void openLink(WidgetKey key, String url) {
+        }
+
+        /** A widget's link that did not open, for the app's log (its bot reads why). */
+        default void linkNotOpened(String app, String url, org.relaychat.agent.links.LinkTapRule.Verdict why) {
         }
 
         /** relay.fetch / relay.browse / relay.agent for widget pages. */
@@ -432,19 +435,24 @@ public final class WidgetHost {
         AppWebPage page = AppWebPage.createWidget(env.context(), key.app, env.account(), source, e.spec, key.size, theme, new AppWebPage.Host() {
             @Override
             public void openExternal(String url) {
-                // Only a widget the person sees may ask: a page parked off screen (in the holder, a tile out of the
-                // window) never puts a link in front of them (iOS RelayWidgetHost).
+                // The page saw the person's tap (AppWebPage); one parked off screen (in the holder, a tile out of the
+                // window) still opens nothing (iOS RelayWidgetHost).
                 Entry now = entries.get(key);
                 if (now == null || now.page != made[0] || !isOnScreen(now)) {
                     count("linkDropped");
                     note(key + ": a link from a widget not on screen, dropped");
+                    if (made[0] != null) made[0].noteLinkNotOpened(url, org.relaychat.agent.links.LinkTapRule.Verdict.OFF_SCREEN);
                     return;
                 }
                 count("link");
-                env.openLink(key, url, () -> {
-                    Engagement g = engagement;
-                    if (g != null) g.used(key.app, key.widget, "tap");
-                });
+                Engagement g = engagement;
+                if (g != null) g.used(key.app, key.widget, "tap");
+                env.openLink(key, url);
+            }
+
+            @Override
+            public void onLinkNotOpened(String url, org.relaychat.agent.links.LinkTapRule.Verdict why) {
+                env.linkNotOpened(key.app, url, why);
             }
 
             @Override
@@ -545,8 +553,8 @@ public final class WidgetHost {
         void onOpen(String path);
 
         /**
-         * A link out of the app (a tapped link, location, window.open, relay.openLink): the surface forwards it only
-         * while it shows the page, and Relay asks the person first (docs/relay-inline-widgets.md, "Links").
+         * A link out of the app the person tapped in the page: the surface opens it at once while it shows the page
+         * (docs/relay-inline-widgets.md, "Links").
          */
         default void onLink(String url) {
         }
@@ -606,8 +614,13 @@ public final class WidgetHost {
         AppWebPage page = AppWebPage.createWidget(env.context(), key.app, env.account(), source, spec, key.size, theme, new AppWebPage.Host() {
             @Override
             public void openExternal(String url) {
-                // As a tile's: the surface decides whether the page is shown, then Relay asks first.
+                // As a tile's: the page saw the tap, the surface decides whether it is shown.
                 listener.onLink(url);
+            }
+
+            @Override
+            public void onLinkNotOpened(String url, org.relaychat.agent.links.LinkTapRule.Verdict why) {
+                env.linkNotOpened(key.app, url, why);
             }
 
             @Override

@@ -112,36 +112,15 @@ public final class RelayWidgetLinks {
         return openInApp(ctx, url);
     }
 
-    // MARK: Asking first
-
-    private static boolean confirmShown;
-
     /**
-     * A widget's link (sdk-v1 §5.2; a Telegram-format widget's openLink and openTelegramLink, an Apps-tab or drawer
-     * web widget's link): «Open link?» with the whole address without the relay-open marker, Cancel / Open; on Open,
-     * {@code opened} runs (the tap for relevance) and the link opens by its mode. One dialog at a time. Main thread.
+     * A link the person tapped in a widget (LinkTapRule decided it from the touches): it opens at once by its mode, with
+     * no question (docs/relay-inline-widgets.md §9). Main thread.
      */
-    public static void confirmAndOpen(String url, Runnable opened) {
-        if (url == null || url.trim().isEmpty() || confirmShown) return;
+    public static void openTapped(String url) {
+        if (url == null || url.trim().isEmpty()) return;
         BaseFragment fragment = LaunchActivity.getSafeLastFragment();
         if (fragment == null || fragment.getParentActivity() == null) return;
-        final Context context = fragment.getParentActivity();
-        final LinkOpen.Target target = LinkOpen.split(url.trim());
-        confirmShown = true;
-        AlertDialog dialog = new AlertDialog.Builder(context, fragment.getResourceProvider())
-                .setTitle(LocaleController.getString(R.string.WidgetOpenLinkTitle))
-                .setMessage(LocaleController.formatString(R.string.WidgetOpenLinkText, target.url))
-                .setPositiveButton(LocaleController.getString(R.string.Open), (d, w) -> {
-                    if (opened != null) opened.run();
-                    open(context, target);
-                })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .create();
-        // BaseFragment.showDialog installs its own dismiss listener (ours would be replaced, and no link would ask again
-        // until a restart): it gets ours to call; the direct one stays for a host that shows it another way.
-        dialog.setOnDismissListener(d -> confirmShown = false);
-        if (fragment.showDialog(dialog, d -> confirmShown = false) == null) confirmShown = false;
-        RelayConfig.log(TAG, "asking: " + target.mode.value + " " + hostOf(target.url));
+        open(fragment.getParentActivity(), LinkOpen.split(url.trim()));
     }
 
     /** Telegram's in-app browser (the bottom-sheet web tabs), else the system browser when there is no screen for it. */

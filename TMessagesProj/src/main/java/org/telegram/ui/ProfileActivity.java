@@ -14835,6 +14835,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     kept.add(r);
                 }
             }
+            kept.add(org.telegram.relay.ui.RelaySettingsSearch.agentModel(f));
             return kept.toArray(new SearchResult[0]);
         }
 
@@ -15403,6 +15404,11 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 for (int a = 0; a < searchArray.length; a++) {
                     SearchResult result = searchArray[a];
                     if (result == null) {
+                        continue;
+                    }
+                    if (org.telegram.relay.ui.RelaySettingsSearch.matches(result.guid, searchArgs)) { // Relay: also by its synonyms
+                        results.add(result);
+                        names.add(result.searchTitle);
                         continue;
                     }
                     String title = " " + result.searchTitle.toLowerCase();

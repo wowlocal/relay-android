@@ -2449,8 +2449,8 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     /**
      * A live page's link out of its app (iOS RelayAppsDrawerLiveWidgets.onLink): only from a page its tile shows (never
-     * one still loading, parked in the holder, or while the drawer closes); the whole address first, and on Open the
-     * drawer goes and the link opens by its mode (Relay's browser by default).
+     * one still loading, parked in the holder, or while the drawer closes). The page saw the person's tap: the drawer
+     * goes and the link opens at once by its mode (Relay's browser by default).
      */
     private void liveLink(Live l, String url) {
         WidgetView v = widgetViewOf(l.key);
@@ -2459,7 +2459,8 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             return;
         }
         note("live link " + l.key);
-        org.telegram.relay.ui.RelayWidgetLinks.confirmAndOpen(url, () -> removeNow("link"));
+        removeNow("link");
+        org.telegram.relay.ui.RelayWidgetLinks.openTapped(url);
     }
 
     /** All live pages go (the drawer closes or is removed). */

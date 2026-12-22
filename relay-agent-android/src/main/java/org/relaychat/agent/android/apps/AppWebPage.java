@@ -1,5 +1,6 @@
 package org.relaychat.agent.android.apps;
 
+import org.relaychat.agent.links.LinkTapRule;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.res.Configuration;
@@ -119,6 +120,10 @@ public final class AppWebPage {
          * ({@link org.relaychat.agent.links.LinkOpen}; none: Relay's in-app browser). Main thread.
          */
         void openExternal(String url);
+
+        /** A widget's link did not open (no tap behind it, or not on screen): for the app's log, once per load and reason. */
+        default void onLinkNotOpened(String url, org.relaychat.agent.links.LinkTapRule.Verdict why) {
+        }
 
         /** A load finished (the page's screen updates its capsule, the browsing context). */
         void onLoad(LoadReport report);
@@ -434,6 +439,7 @@ public final class AppWebPage {
         };
         // The profile first: nothing else may be done with a WebView before it gets its profile.
         lastOnProfile = AppProfiles.apply(w, account);
+        if (purpose == Purpose.WIDGET) watchTaps(w);
         WebSettings s = w.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -1335,6 +1341,39 @@ public final class AppWebPage {
         }
     }
 
+    /** The person's taps on a widget page: only they open its links. */
+    private final LinkTapRule linkTaps = new LinkTapRule(android.content.res.Resources.getSystem().getDisplayMetrics().density);
+    private final java.util.Set<LinkTapRule.Verdict> linksNotOpened = java.util.EnumSet.noneOf(LinkTapRule.Verdict.class);
+
+    /** Sees the touches the widget's view gets, taking none. */
+    @SuppressLint("ClickableViewAccessibility")
+    private void watchTaps(WebView w) {
+        w.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    linkTaps.down(e.getRawX(), e.getRawY());
+                    break;
+                case android.view.MotionEvent.ACTION_MOVE:
+                    linkTaps.move(e.getRawX(), e.getRawY());
+                    break;
+                case android.view.MotionEvent.ACTION_UP:
+                    linkTaps.up(e.getRawX(), e.getRawY(), android.os.SystemClock.uptimeMillis());
+                    break;
+                case android.view.MotionEvent.ACTION_POINTER_DOWN:
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    linkTaps.cancel();
+                    break;
+            }
+            return false;
+        });
+    }
+
+    /** For the widget's bot: the page's console, and the app's log once per load and reason (a timer may try for ever). */
+    void noteLinkNotOpened(String url, LinkTapRule.Verdict why) {
+        appendConsole("warn: link not opened, " + why.reason + ": " + org.relaychat.agent.links.LinkOpen.scheme(url) + ":");
+        if (linksNotOpened.add(why) && hostCallbacks != null) hostCallbacks.onLinkNotOpened(url, why);
+    }
+
     private void appendConsole(String line) {
         synchronized (lock) {
             console.add(line.length() > 2000 ? line.substring(0, 2000) : line);
@@ -1400,15 +1439,18 @@ public final class AppWebPage {
             }
             org.relaychat.agent.links.LinkOpen.Kind kind = org.relaychat.agent.links.LinkOpen.classify(u.toString());
             if (kind == org.relaychat.agent.links.LinkOpen.Kind.WEB || kind == org.relaychat.agent.links.LinkOpen.Kind.OTHER) {
-                if (purpose == Purpose.WIDGET && !request.hasGesture()) {
-                    // A widget's link leaves only from the person's tap: code that navigates by itself (on load, on a
-                    // timer) opens nothing and asks nothing (docs/relay-inline-widgets.md, "Links").
-                    appendConsole("warn: a link out of the widget without a tap was not opened: " + scheme + ":");
-                    return true;
+                if (purpose == Purpose.WIDGET) {
+                    // A widget's link opens at once from the person's tap on it, and never without one: code that
+                    // navigates by itself (on load, on a timer) opens nothing (docs/relay-inline-widgets.md §9). Decided
+                    // from the touches (LinkTapRule), not from the page's own gesture flag.
+                    LinkTapRule.Verdict verdict = linkTaps.take(android.os.SystemClock.uptimeMillis(), view.isShown() && view.getGlobalVisibleRect(new android.graphics.Rect()));
+                    if (verdict != LinkTapRule.Verdict.OPEN) {
+                        noteLinkNotOpened(u.toString(), verdict);
+                        return true;
+                    }
                 }
                 // Links out of the app (a link, location, window.open, relay.openLink): Relay's in-app browser unless the
-                // relay-open marker says otherwise; tel:, mailto:, an app's scheme: the system's, as in Telegram. A
-                // widget's host asks the person first, and only for a tile on screen (WidgetHost).
+                // relay-open marker says otherwise; tel:, mailto:, an app's scheme: the system's, as in Telegram.
                 if (hostCallbacks != null) hostCallbacks.openExternal(u.toString());
                 return true;
             }
@@ -1419,6 +1461,7 @@ public final class AppWebPage {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             super.onPageStarted(view, url, favicon);
+            linksNotOpened.clear();
         }
 
         @Override

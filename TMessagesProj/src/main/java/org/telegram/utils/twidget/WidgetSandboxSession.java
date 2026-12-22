@@ -509,8 +509,23 @@ public final class WidgetSandboxSession {
 
     void touch(int action, float x, float y, int pointer, boolean primary, boolean mouse, int modifiers, int button) {
         if (action == 0 && visible) gate.press();
+        if (action == 0 && primary) linkTaps.down(x, y);
+        else if (action == 0 || action > 2) linkTaps.cancel();
+        else if (action == 1 && primary) linkTaps.move(x, y);
+        else if (action == 2 && primary) linkTaps.up(x, y, android.os.SystemClock.uptimeMillis());
         long id = session;
         if (!closed && id != 0) engine.touch(id, action, x, y, pointer, primary, mouse, modifiers, button);
+    }
+
+    /** Relay: the person's taps on the widget; with no dialog, only they open its links (docs/relay-inline-widgets.md §9). */
+    private final org.relaychat.agent.links.LinkTapRule linkTaps = new org.relaychat.agent.links.LinkTapRule(1f);
+
+    private boolean tappedLink() {
+        if (!org.telegram.relay.RelayConfig.ENABLED) return true;
+        org.relaychat.agent.links.LinkTapRule.Verdict verdict = linkTaps.take(android.os.SystemClock.uptimeMillis(), visible);
+        if (verdict == org.relaychat.agent.links.LinkTapRule.Verdict.OPEN) return true;
+        org.telegram.relay.RelayConfig.log("RelayWidgetLinks", "a card's link not opened: " + verdict.reason);
+        return false;
     }
 
     void hover(int action, float x, float y, int modifiers) {
@@ -685,7 +700,7 @@ public final class WidgetSandboxSession {
             String actionKind = action.optString("kind");
             boolean allowed;
             if ("openLink".equals(actionKind) || "openTelegramLink".equals(actionKind)) {
-                allowed = WidgetGate.link(action.optString("url"), "openTelegramLink".equals(actionKind)) && gate.privileged(visible);
+                allowed = WidgetGate.link(action.optString("url"), "openTelegramLink".equals(actionKind)) && gate.privileged(visible) && tappedLink();
             } else if ("haptic".equals(actionKind)) {
                 allowed = gate.haptic(visible);
             } else {
