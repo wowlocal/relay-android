@@ -40,6 +40,16 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
   This removes an extra WebView round trip with its own four-second timeout. The profile is scoped to the origin
   and restricted to UA, languages, timezone, screen size and scale. The signed-in signals retain their separate
   settling rule. A dump from an origin other than the one requested is discarded.
+- **First permission.** With a `cloud_consent_start` event, the normal Allow dialog precedes any navigation.
+  Android updates the consent mirror, then yields the original claim through `/v2/commands/{id}/cloud-start`.
+  The same id may be retried after a network failure. An uncertain transfer never opens another copy locally.
+  Older plugins retain open-then-return. Session grants last through the last live cloud task.
+- **Cloud choice.** A `cloud_choice` page report allows a structured choose question to use the normal
+  `/v2/handovers/{id}/end` decision while the original tab stays in the cloud. The native dialog sends only
+  the decision. An ordinary hand-over still opens the site on the phone and the site sees a new document.
+  See `tools/relay-cloud-handoff/site_continuity.md` in the iOS/server repository.
+- **Engine switch.** The sync socket and ticket follow the selected engine. The device measures the CSS
+  viewport during a page dump. A previous response cannot override a newer ticket.
 - **Structured clicks.** The page prepares the target before the session checks for cancellation or a person
   taking over. For a product with context, the page also checks the product and visibility at dispatch.
   `SessionContractTest` covers an interruption during preparation. The browser sends the legacy text alongside
