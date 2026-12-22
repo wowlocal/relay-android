@@ -119,8 +119,8 @@ public final class RelayWidgetLinks {
     public static void openTapped(String url) {
         if (url == null || url.trim().isEmpty()) return;
         BaseFragment fragment = LaunchActivity.getSafeLastFragment();
-        if (fragment == null || fragment.getParentActivity() == null) return;
-        open(fragment.getParentActivity(), LinkOpen.split(url.trim()));
+        // Without a screen, over the main one: never dropped.
+        open(fragment != null ? fragment.getParentActivity() : null, LinkOpen.split(url.trim()));
     }
 
     /** Telegram's in-app browser (the bottom-sheet web tabs), else the system browser when there is no screen for it. */

@@ -246,7 +246,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         return true;
     }
 
-    private static final long LINK_OPENS_MS = 10_000;
+    private static final long LINK_OPENS_MS = 3_000;
     private long linkOpenedAt = -LINK_OPENS_MS;
 
     @Override
@@ -260,9 +260,11 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         if (d == null || d.openingFullScreen) return;
         // The app going to the background pauses the root too: only a screen pushed over it closes the drawer.
         if (org.telegram.ui.LaunchActivity.getSafeLastFragment() == d.host) return;
-        // A link of the drawer's: the browser covers it, and the drawer (with its card) is there again when it closes (iOS
-        // RelayAppsDrawerRelayHost.goUnderTheNextScreen).
-        if (android.os.SystemClock.uptimeMillis() - d.linkOpenedAt < LINK_OPENS_MS) return;
+        // A link of the drawer's that pushed a screen (a signed-in server's link opens its chat; the browser is a sheet and
+        // pauses nothing): the drawer, with its card, is there again when that closes. Once per link.
+        boolean ownLink = android.os.SystemClock.uptimeMillis() - d.linkOpenedAt < LINK_OPENS_MS;
+        d.linkOpenedAt = -LINK_OPENS_MS;
+        if (ownLink) return;
         // The drawer's card going full screen (⤢) pushes too: the drawer goes when the app covers it (cardGone).
         if (d.card != null && d.card.isHandingOff()) return;
         if (d.card != null && d.card.isOpen()) d.card.collapseNow();
