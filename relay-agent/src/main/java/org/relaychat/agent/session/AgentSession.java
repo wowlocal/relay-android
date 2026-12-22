@@ -5381,6 +5381,12 @@ public final class AgentSession implements PluginEvents.Listener {
 
         @Override
         public PageRuntime agentPage(boolean open, String url) {
+            PageTarget target = pageForCommand(open, url);
+            return target == null ? null : target.runtime;
+        }
+
+        @Override
+        public PageTarget pageForCommand(boolean open, String url) {
             if (offscreen) {
                 return offscreenPage(open, url);
             }
@@ -5433,7 +5439,7 @@ public final class AgentSession implements PluginEvents.Listener {
                 });
                 PageRuntime runtime = page.runtime();
                 if (runtime != null) {
-                    return runtime;
+                    return new PageTarget(runtime, false);
                 }
             }
             if (!open) {
@@ -5465,11 +5471,11 @@ public final class AgentSession implements PluginEvents.Listener {
                             updateCover();
                         }
                     });
-                    return runtime;
+                    return new PageTarget(runtime, url != null);
                 }
                 sleep(50);
             }
-            return opened.runtime();
+            return new PageTarget(opened.runtime(), url != null);
         }
 
         /**
@@ -5525,7 +5531,7 @@ public final class AgentSession implements PluginEvents.Listener {
          * target, makes the agent page on the stage (rule 1, 6): at the address, else at the person's live address, else a
          * blank search start. Nothing is maximized and nothing is shown.
          */
-        private PageRuntime offscreenPage(boolean open, String url) {
+        private PageTarget offscreenPage(boolean open, String url) {
             AgentHost.BrowserPage page = offscreenTarget();
             if (page != null && url != null && page.appId() != null) {
                 // A website never opens inside an app: the agent page (made if needed) takes the address.
@@ -5547,7 +5553,7 @@ public final class AgentSession implements PluginEvents.Listener {
                 });
                 PageRuntime runtime = page.runtime();
                 if (runtime != null) {
-                    return runtime;
+                    return new PageTarget(runtime, false);
                 }
             }
             if (!open) {
@@ -5605,11 +5611,11 @@ public final class AgentSession implements PluginEvents.Listener {
             while (clock.elapsedMs() - started < timing.openWaitMs) {
                 PageRuntime runtime = opened.runtime();
                 if (runtime != null) {
-                    return runtime;
+                    return new PageTarget(runtime, url != null);
                 }
                 sleep(50);
             }
-            return opened.runtime();
+            return new PageTarget(opened.runtime(), url != null);
         }
 
         @Override

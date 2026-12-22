@@ -104,7 +104,8 @@ public final class Executor {
                 return AgentResult.failure("invalid_url", "only http:// and https:// addresses can be opened, not \"" + PageSnapshot.prefix(raw, 80) + "\"");
             }
         }
-        PageRuntime runtime = host.agentPage(opens, openUrl);
+        ExecutorHost.PageTarget target = host.pageForCommand(opens, openUrl);
+        PageRuntime runtime = target == null ? null : target.runtime;
         if (runtime == null) {
             if (command.action.equals("status")) {
                 return AgentResult.ok("no browser is open");
@@ -113,7 +114,7 @@ public final class Executor {
         }
         runtime.setActing(true);
         try {
-            return run(command, runtime, openUrl);
+            return run(command, runtime, openUrl, target.navigationStarted);
         } finally {
             runtime.setActing(false);
         }
@@ -122,7 +123,7 @@ public final class Executor {
     /** A hand_over left its ring on the page for the person (cleared at the start of the next command). */
     private volatile boolean handOverRing;
 
-    private AgentResult run(AgentCommand command, final PageRuntime runtime, String openUrl) {
+    private AgentResult run(AgentCommand command, final PageRuntime runtime, String openUrl, boolean navigationStarted) {
         final AgentPage page = new AgentPage(runtime, clock);
         final boolean structured = Boolean.TRUE.equals(command.bool("structured")) && STRUCTURED_ACTIONS.contains(command.action);
         // A load behind an HTTP sign-in dialog never finishes by itself: stop waiting as soon as one shows.
@@ -171,8 +172,8 @@ public final class Executor {
                 if (openUrl != null) {
                     step(command.action, null, openUrl, runtime, "Opening " + hostOf(openUrl));
                     String current = runtime.url();
-                    if (current != null && (sameUrl(current, openUrl) || (runtime.isLoading() && command.action.equals("open")))) {
-                        // The browser was just opened at this address.
+                    if (navigationStarted || (current != null && (sameUrl(current, openUrl) || (runtime.isLoading() && command.action.equals("open"))))) {
+                        // Never spend a one-time link twice after a redirect on the first load.
                         page.waitForLoad(25_000);
                     } else if ((current == null || current.isEmpty() || current.equals("about:blank")) && runtime.isLoading()) {
                         page.waitForLoad(25_000);

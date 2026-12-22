@@ -198,6 +198,7 @@ final class Fakes {
 
     static final class Screens implements AgentHost.Screens {
         volatile Page page;
+        volatile String redirectOnOpen;
         final AtomicInteger opened = new AtomicInteger();
 
         @Override public AgentHost.BrowserPage topPage() { Page p = page; return p != null && p.alive ? p : null; }
@@ -206,7 +207,7 @@ final class Fakes {
         public AgentHost.BrowserPage openBrowser(String url) {
             opened.incrementAndGet();
             Page p = new Page();
-            p.runtime.url = url;
+            p.runtime.url = redirectOnOpen != null ? redirectOnOpen : url;
             page = p;
             return p;
         }
@@ -286,7 +287,7 @@ final class Fakes {
             agentOpened.incrementAndGet();
             agentUrls.add(url);
             Page p = new Page();
-            p.runtime.url = url;
+            p.runtime.url = redirectOnOpen != null ? redirectOnOpen : url;
             agentPages.add(p);
             agent = p;
             return p;

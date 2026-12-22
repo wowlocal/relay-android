@@ -11,6 +11,22 @@ public interface ExecutorHost {
      */
     PageRuntime agentPage(boolean open, String url);
 
+    /** A freshly created browser already received the URL even if a fast
+     * redirect changed runtime.url() before the first observation. */
+    final class PageTarget {
+        final PageRuntime runtime;
+        final boolean navigationStarted;
+
+        PageTarget(PageRuntime runtime, boolean navigationStarted) {
+            this.runtime = runtime;
+            this.navigationStarted = navigationStarted;
+        }
+    }
+
+    default PageTarget pageForCommand(boolean open, String url) {
+        return new PageTarget(agentPage(open, url), false);
+    }
+
     /**
      * Gives the page to the person (the bar shows the reason and Done; offscreen: the request card with {@code message},
      * else the reason, and the element ringed, {@code ringTop} saying where it is) and returns at once; false when no

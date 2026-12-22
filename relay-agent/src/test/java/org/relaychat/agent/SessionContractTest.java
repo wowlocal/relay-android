@@ -55,6 +55,28 @@ public class SessionContractTest {
     }
 
     @Test
+    public void aFastRedirectOnFirstOpenIsNotLoadedAgain() {
+        for (boolean offscreen : new boolean[]{true, false}) {
+            for (String action : new String[]{"open", "navigate"}) {
+                FakePlugin plugin = new FakePlugin();
+                Fakes.Device d = device("redirect-" + id(), plugin);
+                d.session.setOffscreen(offscreen);
+                d.screens.redirectOnOpen = "https://shop.example/accepted";
+                FakePlugin.Record r = plugin.send(id(), action, Fakes.args("{\"url\":\"https://shop.example/once\"}"), 5000);
+                assertTrue(done(r));
+                assertTrue(r.resultJson().get("ok").getAsBoolean());
+                Fakes.Page p = offscreen ? d.screens.agent : d.screens.page;
+                assertEquals("https://shop.example/accepted", p.runtime.url);
+                // Only this command was already navigated. A later navigation still runs.
+                r = plugin.send(id(), "navigate", Fakes.args("{\"url\":\"https://shop.example/other\"}"), 5000);
+                assertTrue(done(r));
+                assertTrue(r.resultJson().get("ok").getAsBoolean());
+                assertEquals("https://shop.example/other", p.runtime.url);
+            }
+        }
+    }
+
+    @Test
     public void roundTrip() {
         FakePlugin plugin = new FakePlugin();
         Fakes.Device a = device("a", plugin);
