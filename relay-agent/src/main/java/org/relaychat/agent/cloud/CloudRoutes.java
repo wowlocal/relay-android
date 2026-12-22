@@ -32,6 +32,7 @@ public final class CloudRoutes {
         public final CloudWire.RouteState state;
         public final String tier;
         public final CloudWire.Handover handover;
+        public final CloudWire.Handover choice;
         public final Long lastCommandAt;
         public final long epoch;
 
@@ -47,6 +48,8 @@ public final class CloudRoutes {
             this.state = route.state;
             this.tier = route.tier;
             this.handover = t.handover;
+            this.choice = route.state == CloudWire.RouteState.CLOUD && t.handover == null
+                    && t.choice != null && t.choice.isChoice() ? t.choice : null;
             this.lastCommandAt = t.lastCommandAt;
             this.epoch = route.epoch;
         }

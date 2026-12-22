@@ -12044,6 +12044,9 @@
     <string name="RelayCloudKeepOnPhone">Keep on Phone</string>
     <string name="RelayCloudStopWho">Stop %1$s</string>
     <string name="RelayCloudWatchA11y">The page in the cloud (read-only)</string>
+    <string name="RelayCloudChoiceSource">%1$s asks · %2$s</string>
+    <string name="RelayCloudChoiceAllow">Allow once</string>
+    <string name="RelayCloudChoiceDecline">Decline</string>
     <string name="RelayCloudWatchTitle">%1$s · in the cloud</string>
     <string name="RelayCloudNeedsYou">Needs you: %1$s</string>
     <string name="RelayCloudBringBack">Bring back</string>

@@ -107,7 +107,7 @@ public final class CloudWire {
      * {@code PUT /v2/cloud/allowed-bots}.
      */
     public static final class PageReport {
-        public static final List<String> FEATURES = java.util.Collections.unmodifiableList(java.util.Arrays.asList("cloud_first", "cloud_take_back", "handover_done_url"));
+        public static final List<String> FEATURES = java.util.Collections.unmodifiableList(java.util.Arrays.asList("cloud_first", "cloud_take_back", "handover_done_url", "cloud_choice"));
         public final List<ReportedPage> pages;
         public final List<String> visibleSites;
         public final List<String> features;
@@ -482,6 +482,11 @@ public final class CloudWire {
         /** Cloud-first: the hand-over's {@code done_url} (the page the person should end on). */
         public String doneUrl;
 
+        public boolean isChoice() {
+            return message != null && !message.isEmpty() && message.codePointCount(0, message.length()) <= 1400
+                    && index == null && doneUrl == null && id.matches("[a-zA-Z0-9_-]{8,64}");
+        }
+
         static Handover decode(JsonObject o) {
             if (o == null) return null;
             Handover h = new Handover();
@@ -503,6 +508,7 @@ public final class CloudWire {
         public String root = "";
         public String url;
         public Handover handover;
+        public Handover choice;
         public Long lastCommandAt;
 
         public static RouteTask decode(JsonObject o) {
@@ -515,6 +521,7 @@ public final class CloudWire {
             t.root = CloudJson.str(o, "root", "");
             t.url = CloudJson.optStr(o, "url");
             t.handover = Handover.decode(CloudJson.obj(o, "handover"));
+            t.choice = Handover.decode(CloudJson.obj(o, "choice"));
             t.lastCommandAt = CloudJson.optNum(o, "last_command_at");
             return t;
         }

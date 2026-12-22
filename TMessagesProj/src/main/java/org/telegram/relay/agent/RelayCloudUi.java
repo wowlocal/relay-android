@@ -115,6 +115,60 @@ final class RelayCloudUi {
 
     // MARK: Watch
 
+    private static AlertDialog choiceDialog;
+    private static String choiceId;
+    private static RelayCloudHandoff choiceOwner;
+
+    /** The phone shows the agent's question only. All browsing stays in the same live cloud tab. */
+    static void refreshChoice(final RelayCloudHandoff c) {
+        RelayMain.post(new Runnable() {
+            @Override
+            public void run() {
+                boolean active = !org.telegram.messenger.ApplicationLoader.mainInterfacePaused
+                        && c.canShowChoice() && RelayCloudHandoff.of(c.account) == c;
+                CloudRoutes.RemoteTask pending = null;
+                if (active) {
+                    for (CloudRoutes.RemoteTask task : c.remoteTasks()) {
+                        if (task.choice != null) {
+                            pending = task;
+                            break;
+                        }
+                    }
+                }
+                if (choiceDialog != null) {
+                    if (choiceOwner != c && !active) return;
+                    if (choiceOwner == c && pending != null && pending.choice.id.equals(choiceId)
+                            && choiceDialog.isShowing()) return;
+                    choiceDialog.dismiss();
+                    choiceDialog = null;
+                    choiceOwner = null;
+                }
+                Activity activity = LaunchActivity.instance;
+                if (pending == null || activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+                final CloudRoutes.RemoteTask task = pending;
+                AlertDialog.Builder b = new AlertDialog.Builder(activity);
+                b.setTitle(org.telegram.messenger.LocaleController.formatString(
+                        org.telegram.messenger.R.string.RelayCloudChoiceSource, task.botName, task.site));
+                b.setMessage(task.choice.message);
+                b.setPositiveButton(org.telegram.messenger.LocaleController.getString(
+                        org.telegram.messenger.R.string.RelayCloudChoiceAllow), (dialog, which) -> c.answerChoice(task, true));
+                b.setNegativeButton(org.telegram.messenger.LocaleController.getString(
+                        org.telegram.messenger.R.string.RelayCloudChoiceDecline), (dialog, which) -> c.answerChoice(task, false));
+                b.setOnCancelListener(dialog -> c.answerChoice(task, false));
+                b.setOnDismissListener(dialog -> {
+                    if (choiceDialog == dialog) {
+                        choiceOwner = null;
+                        choiceDialog = null;
+                    }
+                });
+                choiceId = task.choice.id;
+                choiceOwner = c;
+                choiceDialog = b.create();
+                choiceDialog.show();
+            }
+        });
+    }
+
     private static AlertDialog watching;
     /** Watch's frame rate (the cloud's CSS-pixel JPEG; one request at a time). */
     static final long FRAME_EVERY_MS = 1_000;

@@ -283,6 +283,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         synchronized (instances) {
             if (instances[account] == this) instances[account] = null;
         }
+        RelayCloudUi.refreshChoice(this);
         CloudSync s = sync;
         sync = null;
         if (s != null) s.shutdown();
@@ -479,6 +480,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         for (CloudWire.Route p : routes.pendingTakebacks()) takeBackPending(p);
         session.cloudChanged();
         // The routes are known: the consent mirror goes (or again, if a PUT failed).
+        RelayCloudUi.refreshChoice(this);
         pushAllowedBots(true);
         return true;
     }
@@ -489,6 +491,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         if (route == null) return;
         // Applied at once (the lease reads it on WebView threads); what it means for the pages on the worker.
         if (!routes.apply(route)) return;
+        RelayCloudUi.refreshChoice(this);
         run("route", new Runnable() {
             @Override
             public void run() {
@@ -1616,6 +1619,41 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         CloudWire.Route r = routes.route(site);
         if (r != null && (r.inCloud() || r.committedToCloud())) bringBack(site, "person"); // the plugin refuses to un-fence a cloud-first start
         else if (r != null && r.state == CloudWire.RouteState.COMMITTED) unfence(site);
+    }
+
+    /** A choice sends no input to the website and never takes the page away from its holder. */
+    private volatile boolean answeringChoice;
+
+    boolean canShowChoice() {
+        return !stopped && !answeringChoice && isCloudFirst() && UserConfig.selectedAccount == account;
+    }
+
+    void answerChoice(final CloudRoutes.RemoteTask task, final boolean allow) {
+        if (!canShowChoice() || task.choice == null) return;
+        answeringChoice = true;
+        run("choice", new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    CloudRoutes.RemoteTask current = routes.remoteTask(task.key);
+                    if (current == null || current.epoch != task.epoch || current.choice == null
+                            || !task.choice.id.equals(current.choice.id) || !isCloudFirst()
+                            || UserConfig.selectedAccount != account) return;
+                    JsonObject body = new JsonObject();
+                    body.addProperty("state", allow ? "done" : "declined");
+                    byte[] data = body.toString().getBytes(StandardCharsets.UTF_8);
+                    for (int attempt = 0; attempt < 3 && !stopped; attempt++) {
+                        PluginTransport.Response response = transport.request("POST",
+                                "v2/handovers/" + task.choice.id + "/end", data, 5000);
+                        if (response != null && response.status < 500) break;
+                        if (attempt < 2) sleep(500);
+                    }
+                } finally {
+                    answeringChoice = false;
+                    if (!stopped) fetchRoutes();
+                }
+            }
+        });
     }
 
     /** The last frame of a remote task's page (Watch), or null. Not on the main thread. */

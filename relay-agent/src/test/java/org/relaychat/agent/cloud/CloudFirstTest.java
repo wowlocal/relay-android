@@ -141,6 +141,22 @@ public class CloudFirstTest {
     }
 
     @Test
+    public void liveChoiceIsNotANativeHandover() {
+        CloudWire.Route r = CloudWire.Route.decode(CloudJson.parseObject(
+                "{\"site\":\"example.org\",\"state\":\"cloud\",\"epoch\":7,\"cloud_first\":true,"
+                + "\"tasks\":[{\"bot\":\"b\",\"task\":\"t\",\"choice\":{\"id\":\"ask-0001\",\"message\":\"Mint?\"}}]}"));
+        CloudRoutes routes = new CloudRoutes();
+        routes.replaceAll(Collections.singletonList(r));
+        assertNull(routes.remoteTask("b/t").handover);
+        assertEquals("ask-0001", routes.remoteTask("b/t").choice.id);
+        r.tasks.get(0).choice.id = "../other";
+        assertNull(routes.remoteTask("b/t").choice);
+        r.tasks.get(0).choice.id = "ask-0001";
+        r.tasks.get(0).choice.doneUrl = "*";
+        assertNull(routes.remoteTask("b/t").choice);
+    }
+
+    @Test
     public void reportAndRequests() {
         CloudWire.PageReport report = new CloudWire.PageReport(Arrays.asList(new CloudWire.ReportedPage("b2", "t", "z.com"),
                 new CloudWire.ReportedPage("b1", "t", "a.com"), new CloudWire.ReportedPage("b1", "t", "a.com")), Arrays.asList("y.com", "", "y.com", null));
@@ -148,7 +164,7 @@ public class CloudFirstTest {
         assertEquals("b1", report.pages.get(0).bot);
         assertEquals("b2", report.pages.get(1).bot);
         assertEquals(Collections.singletonList("y.com"), report.visibleSites);
-        assertEquals(Arrays.asList("cloud_first", "cloud_take_back", "handover_done_url"), report.features);
+        assertEquals(Arrays.asList("cloud_first", "cloud_take_back", "handover_done_url", "cloud_choice"), report.features);
         // A change is a change of the sets, whatever the order.
         assertEquals(report, new CloudWire.PageReport(Arrays.asList(new CloudWire.ReportedPage("b1", "t", "a.com"), new CloudWire.ReportedPage("b2", "t", "z.com")),
                 Collections.singletonList("y.com")));

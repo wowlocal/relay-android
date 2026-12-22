@@ -247,6 +247,9 @@
     <string name="RelayCloudKeepOnPhone">Оставлять на телефоне</string>
     <string name="RelayCloudStopWho">Остановить: %1$s</string>
     <string name="RelayCloudWatchA11y">Страница в облаке (только просмотр)</string>
+    <string name="RelayCloudChoiceSource">%1$s спрашивает · %2$s</string>
+    <string name="RelayCloudChoiceAllow">Разрешить один раз</string>
+    <string name="RelayCloudChoiceDecline">Отклонить</string>
     <string name="RelayCloudWatchTitle">%1$s · в облаке</string>
     <string name="RelayCloudNeedsYou">Нужны вы: %1$s</string>
     <string name="RelayCloudBringBack">Вернуть</string>
