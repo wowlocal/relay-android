@@ -105,6 +105,7 @@ public final class CloudSync {
     private long reconnectAt = -1;
     private long reconnectDelay = 500;
     private volatile CloudWire.Ticket ticket;
+    private volatile long ticketGeneration;
     private volatile String appState = "active";
     private final List<String> log = new ArrayList<String>();
     /** How long an acknowledgement is waited for before the next sync is a full one. */
@@ -294,6 +295,7 @@ public final class CloudSync {
 
     private void connect() {
         connecting = true;
+        final long generation = ticketGeneration;
         reads.execute(new Runnable() {
             @Override
             public void run() {
@@ -303,6 +305,10 @@ public final class CloudSync {
                     public void run() {
                         connecting = false;
                         if (!wanted || socket != null) return;
+                        if (ticketGeneration != generation) {
+                            reconnectAt = now();
+                            return;
+                        }
                         if (t == null) {
                             socketFailed(null, "no ticket");
                             return;
@@ -481,8 +487,26 @@ public final class CloudSync {
 
     // MARK: Ticket and the service's HTTP side
 
+    /** A tier change moves the next page sync to another service, even within a ticket's lifetime. */
+    public synchronized void tierChanged() {
+        ticketGeneration++;
+        ticket = null;
+        post(new Runnable() {
+            @Override
+            public void run() {
+                dropSocket("tier changed");
+                reconnectDelay = 500;
+                if (wanted) {
+                    if (socketDownSince < 0) socketDownSince = now();
+                    reconnectAt = now();
+                }
+            }
+        });
+    }
+
     /** {@code POST /v2/cloud/ticket}; null when refused or unreachable. Never on the state thread. */
     public CloudWire.Ticket fetchTicket() {
+        long generation = ticketGeneration;
         byte[] body = CloudWire.ticketRequest(deviceId).toString().getBytes(StandardCharsets.UTF_8);
         PluginTransport.Response r = plugin.request("POST", CloudWire.TICKET, body, 15_000);
         if (r == null) return null;
@@ -493,7 +517,10 @@ public final class CloudSync {
         }
         if (r.status != 200) return null;
         CloudWire.Ticket t = CloudWire.Ticket.decode(r.json());
-        if (t != null) ticket = t;
+        synchronized (this) {
+            if (generation != ticketGeneration) return null;
+            if (t != null) ticket = t;
+        }
         return t;
     }
 

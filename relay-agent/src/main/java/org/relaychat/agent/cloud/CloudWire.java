@@ -285,6 +285,11 @@ public final class CloudWire {
         public Boolean allowed;
         public Boolean active;
         public String resolvedTier;
+
+        /** The server may resolve auto differently after its configuration changes. */
+        public String effectiveTier() {
+            return "standard".equals(resolvedTier) || "reliable".equals(resolvedTier) ? resolvedTier : tier;
+        }
         /** Cloud-first (plugin 0.22.0). */
         public boolean cloudFirst;
         public boolean defaultOn;
@@ -311,6 +316,7 @@ public final class CloudWire {
             JsonObject o = new JsonObject();
             o.addProperty("enabled", enabled);
             o.addProperty("tier", tier);
+            if (resolvedTier != null) o.addProperty("resolved_tier", resolvedTier);
             o.add("kept_on_phone", CloudJson.array(keptOnPhone));
             o.addProperty("admin_on", adminOn);
             o.addProperty("set_by_person", setByPerson);

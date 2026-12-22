@@ -18,6 +18,17 @@ import static org.junit.Assert.assertTrue;
 /** The exact messages of docs relay-cloud-wire.md, as Android sends and reads them. */
 public class CloudWireTest {
     @Test
+    public void cachedTierFollowsTheServerEvenForAuto() {
+        CloudWire.Settings s = CloudWire.Settings.decode(CloudJson.parseObject("{\"tier\":\"auto\",\"resolved_tier\":\"standard\"}"));
+        assertEquals("standard", s.effectiveTier());
+        assertEquals("standard", CloudWire.Settings.decode(s.encode()).effectiveTier());
+        s.resolvedTier = null;
+        assertEquals("auto", s.effectiveTier());
+        s.tier = "reliable";
+        assertEquals("reliable", s.effectiveTier());
+    }
+
+    @Test
     public void configAndSettings() {
         CloudWire.Config c = CloudWire.Config.fromConfigBody("{\"features\":[\"cloud_handoff\"],\"cloud\":{\"available\":true,\"allowed\":false,\"auto_on\":true,\"tiers\":[\"standard\",\"reliable\"],\"standard_runs_commands\":false}}");
         assertTrue(c.available);

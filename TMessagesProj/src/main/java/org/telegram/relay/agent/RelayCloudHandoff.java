@@ -345,6 +345,16 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
 
     // MARK: Settings
 
+    private void saveSettings(CloudWire.SettingsCache next) {
+        CloudWire.SettingsCache previous = cache;
+        cache = next;
+        CloudSync active = sync;
+        if (active != null && next.isOn() && !next.settings.effectiveTier().equals(previous.settings.effectiveTier())) {
+            active.tierChanged();
+        }
+        kv.put(KV_SETTINGS, next.encode());
+    }
+
     /** {@code GET /v2/config}'s {@code cloud} and {@code GET /v2/cloud/settings}, then the routes. Any background thread. */
     void refreshSettings() {
         CloudWire.SettingsCache next = CloudWire.SettingsCache.decode(cache.encode());
@@ -357,8 +367,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         }
         next.savedAt = System.currentTimeMillis();
         boolean was = isOn();
-        cache = next;
-        kv.put(KV_SETTINGS, next.encode());
+        saveSettings(next);
         note("settings: " + (next.config == null ? "not offered by the server" : "available=" + next.config.available + " allowed=" + next.config.allowed)
                 + " enabled=" + next.settings.enabled + " tier=" + next.settings.tier);
         afterSettings(was);
@@ -392,8 +401,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         next.settings = s;
         next.savedAt = System.currentTimeMillis();
         boolean was = isOn();
-        cache = next;
-        kv.put(KV_SETTINGS, next.encode());
+        saveSettings(next);
         note("settings: put enabled=" + s.enabled + " tier=" + s.tier + " kept=" + s.keptOnPhone.size());
         afterSettings(was);
         return s;

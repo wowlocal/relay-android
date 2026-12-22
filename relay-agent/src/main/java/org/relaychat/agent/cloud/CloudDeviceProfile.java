@@ -32,6 +32,24 @@ public final class CloudDeviceProfile {
         return raw != null && raw.isJsonPrimitive() && raw.getAsJsonPrimitive().isNumber() ? raw.getAsDouble() : Double.NaN;
     }
 
+    /** Chromium can round a fractional physical size up while the host rounds it down.
+     * The cloud needs the page's actual CSS dimensions for the same responsive layout. */
+    public static JsonObject viewport(JsonElement raw, int fallbackWidth, int fallbackHeight) {
+        JsonObject viewport = new JsonObject();
+        if (raw != null && raw.isJsonObject()) {
+            double w = number(raw.getAsJsonObject().get("width"));
+            double h = number(raw.getAsJsonObject().get("height"));
+            if (w >= 100 && w <= 8000 && h >= 100 && h <= 8000) {
+                viewport.addProperty("width", (int) w);
+                viewport.addProperty("height", (int) h);
+                return viewport;
+            }
+        }
+        viewport.addProperty("width", fallbackWidth);
+        viewport.addProperty("height", fallbackHeight);
+        return viewport;
+    }
+
     /** The script's answer as the wire's {@code deviceProfile}; null when it is not one (no User-Agent string). */
     public static JsonObject collect(JsonElement raw) {
         if (raw == null || !raw.isJsonObject()) return null;

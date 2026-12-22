@@ -15,6 +15,14 @@ import java.util.HashSet;
 /** The device profile the cloud engine gets: ordinary device emulation only, nothing about the hardware. */
 public class CloudDeviceProfileTest {
     @Test
+    public void transfersCssSizeWithoutRoundingItToTheNativeView() {
+        JsonObject css = JsonParser.parseString("{\"width\":412,\"height\":720}").getAsJsonObject();
+        assertEquals(css, CloudDeviceProfile.viewport(css, 411, 719));
+        css.addProperty("height", 0);
+        assertEquals(JsonParser.parseString("{\"width\":411,\"height\":719}"), CloudDeviceProfile.viewport(css, 411, 719));
+    }
+
+    @Test
     public void malformedOptionalFieldsCannotChangeTheBrowserContext() {
         assertNull(CloudDeviceProfile.collect(JsonParser.parseString("{\"ua\":true}")));
         assertNull(CloudDeviceProfile.collect(JsonParser.parseString("{\"ua\":\"line\\nbreak\"}")));
