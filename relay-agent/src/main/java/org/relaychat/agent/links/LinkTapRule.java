@@ -11,6 +11,8 @@ public final class LinkTapRule {
     public static final long WINDOW_MS = 2_000;
     /** A finger that moved further than this (dp) scrolled or dragged: no tap. */
     public static final float SLOP_DP = 10f;
+    /** A finger held this long is a hold (the tile's menu), not a tap; iOS has the same. */
+    public static final long HOLD_MS = 400;
 
     public enum Verdict {
         OPEN("open", "opened"),
@@ -32,6 +34,7 @@ public final class LinkTapRule {
     private final float slopPx;
     private boolean down;
     private float downX, downY;
+    private long downAt;
     private boolean tapped;
     private long tapAt;
 
@@ -39,9 +42,10 @@ public final class LinkTapRule {
         slopPx = SLOP_DP * density;
     }
 
-    /** The first finger went down. */
-    public synchronized void down(float x, float y) {
+    /** The first finger went down ({@code now}: any monotonic clock, the same for {@link #up} and {@link #take}). */
+    public synchronized void down(float x, float y, long now) {
         down = true;
+        downAt = now;
         downX = x;
         downY = y;
     }
@@ -50,10 +54,10 @@ public final class LinkTapRule {
         if (down && Math.hypot(x - downX, y - downY) > slopPx) down = false;
     }
 
-    /** The last finger lifted ({@code now}: any monotonic clock, the same for {@link #take}). */
+    /** The last finger lifted. */
     public synchronized void up(float x, float y, long now) {
         move(x, y);
-        if (down) {
+        if (down && now - downAt < HOLD_MS) {
             tapped = true;
             tapAt = now;
         }

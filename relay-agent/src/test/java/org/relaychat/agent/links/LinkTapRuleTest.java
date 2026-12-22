@@ -10,7 +10,7 @@ public class LinkTapRuleTest {
     private final LinkTapRule rule = new LinkTapRule(2f);
 
     private void tap(long at) {
-        rule.down(50, 50);
+        rule.down(50, 50, at - 100);
         rule.up(52, 51, at);
     }
 
@@ -26,7 +26,7 @@ public class LinkTapRuleTest {
     @Test
     public void nothingOpensWithoutATap() {
         assertEquals(Verdict.NO_TAP, rule.take(5000, true));
-        rule.down(10, 10);
+        rule.down(10, 10, 4900);
         assertEquals("the finger is still down", Verdict.NO_TAP, rule.take(5000, true));
     }
 
@@ -42,14 +42,21 @@ public class LinkTapRuleTest {
 
     @Test
     public void aScrollASecondFingerOrATakenTouchIsNoTap() {
-        rule.down(50, 50);
+        rule.down(50, 50, 900);
         rule.move(50, 75); // 12.5 dp
         rule.up(50, 50, 1000);
         assertEquals(Verdict.NO_TAP, rule.take(1001, true));
-        rule.down(50, 50);
+        rule.down(50, 50, 1900);
         rule.cancel();
         rule.up(50, 50, 2000);
         assertEquals(Verdict.NO_TAP, rule.take(2001, true));
+    }
+
+    @Test
+    public void aHoldIsNoTap() {
+        rule.down(50, 50, 1000);
+        rule.up(50, 50, 1000 + LinkTapRule.HOLD_MS);
+        assertEquals("the tile's menu came up", Verdict.NO_TAP, rule.take(1500, true));
     }
 
     @Test

@@ -1351,7 +1351,7 @@ public final class AppWebPage {
         w.setOnTouchListener((v, e) -> {
             switch (e.getActionMasked()) {
                 case android.view.MotionEvent.ACTION_DOWN:
-                    linkTaps.down(e.getRawX(), e.getRawY());
+                    linkTaps.down(e.getRawX(), e.getRawY(), android.os.SystemClock.uptimeMillis());
                     break;
                 case android.view.MotionEvent.ACTION_MOVE:
                     linkTaps.move(e.getRawX(), e.getRawY());
@@ -1369,7 +1369,7 @@ public final class AppWebPage {
     }
 
     /** For the widget's bot: the page's console, and the app's log once per load and reason (a timer may try for ever). */
-    void noteLinkNotOpened(String url, LinkTapRule.Verdict why) {
+    public void noteLinkNotOpened(String url, LinkTapRule.Verdict why) {
         appendConsole("warn: link not opened, " + why.reason + ": " + org.relaychat.agent.links.LinkOpen.scheme(url) + ":");
         if (linksNotOpened.add(why) && hostCallbacks != null) hostCallbacks.onLinkNotOpened(url, why);
     }

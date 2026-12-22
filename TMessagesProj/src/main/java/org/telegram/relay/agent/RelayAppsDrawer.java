@@ -2456,6 +2456,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         WidgetView v = widgetViewOf(l.key);
         if (closing || frozen || live.get(l.key) != l || v == null || !v.liveShown() || !v.isShown()) {
             note("live link dropped " + l.key + " (not shown)");
+            if (l.page != null) l.page.noteLinkNotOpened(url, org.relaychat.agent.links.LinkTapRule.Verdict.OFF_SCREEN);
             return;
         }
         note("live link " + l.key);
