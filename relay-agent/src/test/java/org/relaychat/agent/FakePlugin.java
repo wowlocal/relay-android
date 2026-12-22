@@ -50,6 +50,8 @@ public final class FakePlugin {
     final Map<String, Record> records = Collections.synchronizedMap(new HashMap<String, Record>());
     /** Cloud hand-off (plugin 0.16.0): while set, every ack is refused 409 {@code routed_elsewhere}. */
     public volatile boolean routedElsewhere;
+    /** A non-empty queue offers cloud-first consent and scripts the cloud-start replies. */
+    public final java.util.Queue<Integer> consentStarts = new java.util.concurrent.ConcurrentLinkedQueue<Integer>();
     /** The command events as published, by id (a held command is published again with the same id). */
     public final Map<String, JsonObject> commandEvents = Collections.synchronizedMap(new HashMap<String, JsonObject>());
     final List<PluginEvents.Listener> devices = new CopyOnWriteArrayList<PluginEvents.Listener>();
@@ -131,9 +133,13 @@ public final class FakePlugin {
         }
         if (task != null) data.addProperty("task", task);
         if (taskTitle != null) data.addProperty("task_title", taskTitle);
-        if (v082) {
+        if (v082 || !consentStarts.isEmpty()) {
             com.google.gson.JsonArray features = new com.google.gson.JsonArray();
             features.add("handover_declined");
+            if (!consentStarts.isEmpty()) {
+                data.addProperty("cloud_first", true);
+                features.add("cloud_consent_start");
+            }
             data.add("features", features);
         }
         if (action.equals("eval")) {
@@ -237,6 +243,11 @@ public final class FakePlugin {
         r.requests.add(device + " " + p.get(0) + "/" + p.get(3));
         settle(r);
         String op = p.get(3);
+        if (op.equals("cloud-start") && method.equals("POST")) {
+            if (r.claimedBy == null || !path.endsWith("?device_id=" + r.claimedBy)) return json(409, "{}");
+            Integer status = consentStarts.poll();
+            return status == null ? json(500, "{}") : json(status, "{}");
+        }
         if (p.get(0).equals("v1")) {
             if (op.equals("ack")) {
                 if (r.state.equals("sent")) {

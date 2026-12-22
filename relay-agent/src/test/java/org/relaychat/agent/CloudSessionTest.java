@@ -536,6 +536,55 @@ public class CloudSessionTest {
     // MARK: Cloud-first (docs/relay-cloud-first.md in the iOS repo): the return after the person's part
 
     /** The host's return, recorded: the test answers it. */
+    @Test
+    public void firstOpenWaitsForConsentAndOnlyCloudNavigates() {
+        FakePlugin plugin = new FakePlugin();
+        plugin.consentStarts.add(425);
+        plugin.consentStarts.add(204);
+        final Fakes.Device d = device(plugin);
+        FakeReturn ret = new FakeReturn();
+        d.session.setCloudReturn(ret);
+        FakePlugin.Record r = send(plugin, "a", "open", "{\"url\":\"https://shop.example/once\"}");
+        assertTrue(Fakes.await(() -> plugin.consentStarts.isEmpty(), 5000));
+        d.session.setCloudTasks(tasksOf(routes("cloud", "a")));
+        assertTrue(Fakes.await(() -> d.session.debugState().getAsJsonArray("tasks").size() == 0, 5000));
+        assertEquals(1, d.ui.asked.get());
+        assertEquals(0, d.screens.agentOpened.get());
+        assertEquals(0, ret.calls.get());
+        assertNull("only the cloud answers", r.result);
+        assertTrue(d.session.cloudAllowedBots().contains(FakePlugin.BOT));
+    }
+
+    @Test
+    public void deniedConsentNeverRequestsACloudStart() {
+        FakePlugin plugin = new FakePlugin();
+        plugin.consentStarts.add(204);
+        Fakes.Device d = device(plugin);
+        d.session.setCloudReturn(new FakeReturn());
+        d.ui.answer = AgentHost.ConsentAnswer.DENY;
+        JsonObject r = result(send(plugin, "a", "open", "{\"url\":\"https://shop.example/once\"}"), 5000);
+        assertEquals("denied", r.get("error").getAsString());
+        assertEquals(1, plugin.consentStarts.size());
+        assertEquals(0, d.screens.agentOpened.get());
+    }
+
+    @Test
+    public void localOpenOnlyAfterAnUnambiguousCloudRefusal() {
+        for (boolean ambiguous : new boolean[]{true, false}) {
+            FakePlugin plugin = new FakePlugin();
+            if (ambiguous) plugin.consentStarts.add(503);
+            plugin.consentStarts.add(412);
+            Fakes.Device d = device(plugin);
+            FakeReturn ret = new FakeReturn();
+            d.session.setCloudReturn(ret);
+            JsonObject r = result(send(plugin, "a", "open", "{\"url\":\"https://shop.example/once\"}"), 5000);
+            assertEquals(!ambiguous, r.get("ok").getAsBoolean());
+            assertTrue(plugin.consentStarts.isEmpty());
+            assertEquals(ambiguous ? 0 : 1, d.screens.agentOpened.get());
+            assertEquals(0, ret.calls.get());
+        }
+    }
+
     static final class FakeReturn implements AgentSession.CloudReturn {
         volatile boolean on = true;
         volatile String key;
