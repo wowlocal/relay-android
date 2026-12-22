@@ -366,11 +366,16 @@ public final class RelayAppScreen extends BaseFragment {
                     @Override
                     public void run() {
                         // By its relay-open marker (relay.openLink's mode): Relay's in-app browser by default.
-                        if (getParentActivity() != null) {
-                            org.telegram.relay.ui.RelayWidgetLinks.open(getParentActivity(), url);
-                        }
+                        // Never dropped: without this screen's activity, over the main screen.
+                        org.telegram.relay.ui.RelayWidgetLinks.open(getParentActivity(), url);
                     }
                 });
+            }
+
+            @Override
+            public void onLinkNotOpened(String url, org.relaychat.agent.links.LinkTapRule.Verdict why) {
+                RelayApps a = apps();
+                if (a != null) a.logLinkNotOpened(appId, url, why);
             }
 
             @Override

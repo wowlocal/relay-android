@@ -43,6 +43,10 @@ final class RelayAppCard implements AppCard.Host {
      * back.
      */
     interface Owner {
+        /** A link of the card's app is about to open: the browser over the card is no reason to close it or what is under it. */
+        default void linkOpening() {
+        }
+
         BaseFragment fragment();
 
         AppMorph.Source tileSource(GridItem item, boolean landing);
@@ -191,10 +195,17 @@ final class RelayAppCard implements AppCard.Host {
                 RelayMain.post(new Runnable() {
                     @Override
                     public void run() {
-                        // By its relay-open marker (relay.openLink's mode): Relay's in-app browser by default.
-                        if (owner.fragment().getParentActivity() != null) org.telegram.relay.ui.RelayWidgetLinks.open(owner.fragment().getParentActivity(), url);
+                        // By its relay-open marker (relay.openLink's mode): Relay's in-app browser by default. Never
+                        // dropped: without the owner's activity, over the main screen.
+                        owner.linkOpening();
+                        org.telegram.relay.ui.RelayWidgetLinks.open(owner.fragment().getParentActivity(), url);
                     }
                 });
+            }
+
+            @Override
+            public void onLinkNotOpened(String url, org.relaychat.agent.links.LinkTapRule.Verdict why) {
+                apps.logLinkNotOpened(appId, url, why);
             }
 
             @Override

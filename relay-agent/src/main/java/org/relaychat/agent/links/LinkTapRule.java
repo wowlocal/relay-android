@@ -17,9 +17,9 @@ public final class LinkTapRule {
     public enum Verdict {
         OPEN("open", "opened"),
         /** No tap on the widget, or an earlier link already used it (one tap opens one link). */
-        NO_TAP("no_tap", "no tap behind it: a widget's link opens only when the person taps the widget, one link per tap"),
+        NO_TAP("no_tap", "no tap behind it: a link opens only when the person taps the page that has it, one link per tap"),
         LATE_TAP("late_tap", "too long after the tap: call openLink within " + WINDOW_MS / 1000 + " s of it"),
-        OFF_SCREEN("off_screen", "the widget is not on screen");
+        OFF_SCREEN("off_screen", "the page is not on screen");
 
         public final String code;
         /** For the app's log, which the bot reads. */

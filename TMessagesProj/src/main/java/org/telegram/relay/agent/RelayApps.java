@@ -248,10 +248,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
 
             @Override
             public void linkNotOpened(String app, String url, org.relaychat.agent.links.LinkTapRule.Verdict why) {
-                org.relaychat.agent.helpers.ActivityLog.Entry entry = new org.relaychat.agent.helpers.ActivityLog.Entry(System.currentTimeMillis(),
-                        "link", "widget", why.code).url(url);
-                entry.message = why.reason;
-                appNative.helpers.activityLog().append(app, entry);
+                logLinkNotOpened(app, url, why);
             }
         });
         this.widgets.setEngagement(new org.relaychat.agent.android.apps.WidgetHost.Engagement() {
@@ -1417,5 +1414,13 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         for (RelayAppScreen s : screens) if (s.appId.equals(app) && s.page() != null) s.page().dispatchState(json);
         if (card != null && card.appId.equals(app) && card.page() != null) card.page().dispatchState(json);
         for (AppWebPage p : widgets.pagesOf(app, null)) p.dispatchState(json);
+    }
+
+    /** A link of an app or one of its widgets that did not open, for its bot ({@code app_log}, kind link). */
+    void logLinkNotOpened(String app, String url, org.relaychat.agent.links.LinkTapRule.Verdict why) {
+        org.relaychat.agent.helpers.ActivityLog.Entry entry = new org.relaychat.agent.helpers.ActivityLog.Entry(System.currentTimeMillis(),
+                "link", "app", why.code).url(url);
+        entry.message = why.reason;
+        appNative.helpers.activityLog().append(app, entry);
     }
 }

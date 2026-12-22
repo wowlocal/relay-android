@@ -246,12 +246,23 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         return true;
     }
 
+    private static final long LINK_OPENS_MS = 10_000;
+    private long linkOpenedAt = -LINK_OPENS_MS;
+
+    @Override
+    public void linkOpening() {
+        linkOpenedAt = android.os.SystemClock.uptimeMillis();
+    }
+
     /** The root screen paused (a push): a drawer that did not start it goes at once. */
     public static void hostPaused(View container) {
         RelayAppsDrawer d = shown(container);
         if (d == null || d.openingFullScreen) return;
         // The app going to the background pauses the root too: only a screen pushed over it closes the drawer.
         if (org.telegram.ui.LaunchActivity.getSafeLastFragment() == d.host) return;
+        // A link of the drawer's: the browser covers it, and the drawer (with its card) is there again when it closes (iOS
+        // RelayAppsDrawerRelayHost.goUnderTheNextScreen).
+        if (android.os.SystemClock.uptimeMillis() - d.linkOpenedAt < LINK_OPENS_MS) return;
         // The drawer's card going full screen (⤢) pushes too: the drawer goes when the app covers it (cardGone).
         if (d.card != null && d.card.isHandingOff()) return;
         if (d.card != null && d.card.isOpen()) d.card.collapseNow();
@@ -2449,8 +2460,8 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     /**
      * A live page's link out of its app (iOS RelayAppsDrawerLiveWidgets.onLink): only from a page its tile shows (never
-     * one still loading, parked in the holder, or while the drawer closes). The page saw the person's tap: the drawer
-     * goes and the link opens at once by its mode (Relay's browser by default).
+     * one still loading, parked in the holder, or while the drawer closes). The page saw the person's tap: the link
+     * opens at once by its mode (Relay's browser by default), over the drawer.
      */
     private void liveLink(Live l, String url) {
         WidgetView v = widgetViewOf(l.key);
@@ -2460,7 +2471,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             return;
         }
         note("live link " + l.key);
-        removeNow("link");
+        linkOpening();
         org.telegram.relay.ui.RelayWidgetLinks.openTapped(url);
     }
 
