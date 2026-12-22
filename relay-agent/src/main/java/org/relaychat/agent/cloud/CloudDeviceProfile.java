@@ -15,12 +15,29 @@ public final class CloudDeviceProfile {
     private CloudDeviceProfile() {
     }
 
+    /** Optional script in its own scope: access denied on one page must not lose the rest of the dump. */
+    public static String attachToDump(String script) {
+        return script == null ? "" : "try { d.deviceProfile = (() => {\n" + script + "\n})(); } catch (_) {}\n";
+    }
+
+    private static String text(JsonElement raw, int limit) {
+        if (raw == null || !raw.isJsonPrimitive() || !raw.getAsJsonPrimitive().isString()) return null;
+        String s = raw.getAsString();
+        if (s.isEmpty() || s.length() > limit) return null;
+        for (int i = 0; i < s.length(); i++) if (Character.isISOControl(s.charAt(i))) return null;
+        return s;
+    }
+
+    private static double number(JsonElement raw) {
+        return raw != null && raw.isJsonPrimitive() && raw.getAsJsonPrimitive().isNumber() ? raw.getAsDouble() : Double.NaN;
+    }
+
     /** The script's answer as the wire's {@code deviceProfile}; null when it is not one (no User-Agent string). */
     public static JsonObject collect(JsonElement raw) {
         if (raw == null || !raw.isJsonObject()) return null;
         JsonObject in = raw.getAsJsonObject();
-        String ua = CloudJson.optStr(in, "ua");
-        if (ua == null || ua.isEmpty() || ua.length() >= 400) return null;
+        String ua = text(in.get("ua"), 399);
+        if (ua == null) return null;
         JsonObject out = new JsonObject();
         out.addProperty("ua", ua);
         JsonArray langs = new JsonArray();
@@ -28,30 +45,26 @@ public final class CloudDeviceProfile {
         if (src != null) {
             for (JsonElement e : src) {
                 if (langs.size() >= 4) break;
-                if (e != null && e.isJsonPrimitive() && e.getAsJsonPrimitive().isString()) {
-                    String v = e.getAsString();
-                    if (!v.isEmpty() && v.length() <= 35) langs.add(v);
-                }
+                String lang = text(e, 35);
+                if (lang != null) langs.add(lang);
             }
         }
         if (langs.size() > 0) out.add("languages", langs);
-        String tz = CloudJson.optStr(in, "tz");
-        if (tz != null && !tz.isEmpty() && tz.length() < 64) out.addProperty("tz", tz);
+        String tz = text(in.get("tz"), 63);
+        if (tz != null) out.addProperty("tz", tz);
         if (in.has("screen") && in.get("screen").isJsonObject()) {
             JsonObject scr = in.getAsJsonObject("screen");
-            Long w = CloudJson.optNum(scr, "width");
-            Long h = CloudJson.optNum(scr, "height");
-            if (w != null && h != null && w >= 100 && w <= 8000 && h >= 100 && h <= 8000) {
+            double w = number(scr.get("width"));
+            double h = number(scr.get("height"));
+            if (w >= 100 && w <= 8000 && h >= 100 && h <= 8000) {
                 JsonObject screen = new JsonObject();
-                screen.addProperty("width", w);
-                screen.addProperty("height", h);
+                screen.addProperty("width", (int) w);
+                screen.addProperty("height", (int) h);
                 out.add("screen", screen);
             }
         }
-        if (in.has("dpr") && in.get("dpr").isJsonPrimitive() && in.getAsJsonPrimitive("dpr").isNumber()) {
-            double dpr = in.get("dpr").getAsDouble();
-            if (dpr >= 0.5 && dpr <= 5) out.addProperty("dpr", dpr);
-        }
+        double dpr = number(in.get("dpr"));
+        if (dpr >= 0.5 && dpr <= 5) out.addProperty("dpr", dpr);
         return out;
     }
 }

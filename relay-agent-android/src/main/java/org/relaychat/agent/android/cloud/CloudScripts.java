@@ -27,7 +27,12 @@ public final class CloudScripts {
         transfer = asset(context, "relay-agent/cloud-transfer.js");
         hooks = asset(context, "relay-agent/cloud-hooks.js");
         signals = asset(context, "relay-agent/cloud-signals.js");
-        deviceProfile = asset(context, "relay-agent/cloud-profile.js");
+        try {
+            deviceProfile = asset(context, "relay-agent/cloud-profile.js");
+        } catch (IllegalStateException missing) {
+            // Older asset bundles can still transfer the page using the cloud engine's defaults.
+            deviceProfile = null;
+        }
     }
 
     public static synchronized boolean configured() {
@@ -49,10 +54,10 @@ public final class CloudScripts {
 
     /**
      * The page's device profile for the cloud engine (User-Agent string, languages, timezone, screen, device pixel
-     * ratio: CloudDeviceProfile), as an async function body returning it; null when the asset is missing.
+     * ratio: CloudDeviceProfile), as a synchronous function body returning it, or null when absent.
      */
     public static synchronized String deviceProfile() {
-        return deviceProfile != null ? deviceProfile : "return null;";
+        return deviceProfile;
     }
 
     /** The sync hooks under {@code name}. */

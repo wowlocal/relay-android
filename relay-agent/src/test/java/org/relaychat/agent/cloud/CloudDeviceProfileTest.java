@@ -15,6 +15,20 @@ import java.util.HashSet;
 /** The device profile the cloud engine gets: ordinary device emulation only, nothing about the hardware. */
 public class CloudDeviceProfileTest {
     @Test
+    public void malformedOptionalFieldsCannotChangeTheBrowserContext() {
+        assertNull(CloudDeviceProfile.collect(JsonParser.parseString("{\"ua\":true}")));
+        assertNull(CloudDeviceProfile.collect(JsonParser.parseString("{\"ua\":\"line\\nbreak\"}")));
+        JsonObject out = CloudDeviceProfile.collect(JsonParser.parseString(
+                "{\"ua\":\"Test\",\"languages\":[false,\"\",\"en\\n\"],\"tz\":7,\"screen\":{\"width\":\"390\",\"height\":844},\"dpr\":true}"));
+        assertEquals(JsonParser.parseString("{\"ua\":\"Test\"}"), out);
+    }
+
+    @Test
+    public void aMissingOptionalAssetLeavesTheDumpAlone() {
+        assertEquals("", CloudDeviceProfile.attachToDump(null));
+    }
+
+    @Test
     public void keepsOnlyTheEmulationFields() {
         JsonObject out = CloudDeviceProfile.collect(JsonParser.parseString("{\"ua\":\"Mozilla/5.0 (Linux; Android 16) Mobile\","
                 + "\"languages\":[\"ru-RU\",\"ru\",\"en-US\",\"en\",\"de\"],\"tz\":\"Europe/Moscow\",\"screen\":{\"width\":412,\"height\":915},"

@@ -1,4 +1,4 @@
-// Relay cloud hand-off: the phone page's device profile for the cloud page. Evaluated as an async function body
+// Relay cloud hand-off: the phone page's device profile for the cloud page. Evaluated inside the page dump
 // (CloudWebPage.snapshot) and sent with the sync delta as `deviceProfile`. Only what ordinary device emulation needs
 // (the cloud engine's Playwright context options: engines.py, device_context): the User-Agent string, the languages,
 // the timezone, the screen size and the device pixel ratio. Nothing about the hardware (no WebGL, CPU, memory,

@@ -75,6 +75,7 @@ public final class CloudWebPage {
     static final long SIGNALS_EVERY_MS = 10_000;
     /** The page's device profile for the cloud engine (CloudDeviceProfile); read rarely (it does not change in a WebView). */
     private volatile JsonObject lastDeviceProfile;
+    private volatile String lastDeviceProfileOrigin;
     private volatile long lastDeviceProfileAt = -1;
     static final long DEVICE_PROFILE_EVERY_MS = 60_000;
 
@@ -270,11 +271,19 @@ public final class CloudWebPage {
             hosts.addAll(knownHosts);
         }
         if (storage) {
+            // Read the optional profile with the page. A separate evalAsync here used to add up to
+            // four seconds to the final background sync, even after the page dump had succeeded.
+            long nowProfile = SystemClock.elapsedRealtime();
+            boolean readProfile = freshSignals || big || !origin.equals(lastDeviceProfileOrigin)
+                    || lastDeviceProfileAt < 0 || nowProfile - lastDeviceProfileAt >= DEVICE_PROFILE_EVERY_MS;
             String body = CloudScripts.transfer() + "\nconst d = await __relayT.dump({idb: " + big + ", cache: " + big + "});\n"
-                    + "try { d.signature = __relayT.pageSignature(); } catch (e) {}\nreturn d;";
+                    + "try { d.signature = __relayT.pageSignature(); } catch (e) {}\n"
+                    + (readProfile ? CloudDeviceProfile.attachToDump(CloudScripts.deviceProfile()) : "") + "return d;";
             JsonElement r = evalAsync(body, timeoutMs);
             if (r == null || !r.isJsonObject()) return null;
             JsonObject dump = r.getAsJsonObject();
+            String pageURL = CloudJson.optStr(CloudJson.obj(dump, "pageState"), "url");
+            if (pageURL != null && !origin.equals(CloudSite.origin(pageURL))) return null;
             JsonObject observed = CloudJson.obj(dump, "observed");
             for (String o : CloudJson.strings(CloudJson.arr(observed, "origins"))) {
                 // Same-site API hosts only (the dump also lists iframe origins: never uploaded).
@@ -306,16 +315,13 @@ public final class CloudWebPage {
             if (sig == null) sig = CloudSignals.phoneSignature(dump.get("signature"));
             s.misc.put("phoneSignature", sig != null ? sig : JsonNull.INSTANCE);
             JsonObject profile = lastDeviceProfile;
-            long nowProfile = SystemClock.elapsedRealtime();
-            if (profile == null || freshSignals || lastDeviceProfileAt < 0 || nowProfile - lastDeviceProfileAt >= DEVICE_PROFILE_EVERY_MS) {
-                JsonObject read = CloudDeviceProfile.collect(evalAsync(CloudScripts.deviceProfile(), 4_000));
-                if (read != null) {
-                    profile = read;
-                    lastDeviceProfile = read;
-                    lastDeviceProfileAt = nowProfile;
-                }
+            if (readProfile) {
+                profile = CloudDeviceProfile.collect(dump.get("deviceProfile"));
+                lastDeviceProfile = profile;
+                lastDeviceProfileOrigin = origin;
+                lastDeviceProfileAt = nowProfile;
             }
-            if (profile != null) s.misc.put("deviceProfile", profile);
+            s.misc.put("deviceProfile", profile != null ? profile : JsonNull.INSTANCE);
             JsonObject viewport = new JsonObject();
             viewport.addProperty("width", Integer.parseInt(urlAndHistory[1]));
             viewport.addProperty("height", Integer.parseInt(urlAndHistory[2]));
