@@ -574,6 +574,7 @@ public final class CloudWire {
          */
         public boolean cloudFirst;
         public String origin;
+        public String returnWait;
         public boolean seed;
 
         public static Route decode(JsonObject o) {
@@ -595,6 +596,7 @@ public final class CloudWire {
             r.pendingTakeback = CloudJson.bool(o, "pending_takeback", false);
             r.cloudFirst = CloudJson.bool(o, "cloud_first", false);
             r.origin = CloudJson.optStr(o, "origin");
+            r.returnWait = CloudJson.optStr(o, "return_wait");
             r.seed = CloudJson.bool(o, "seed", false);
             return r;
         }
@@ -662,6 +664,23 @@ public final class CloudWire {
     }
 
     /** {@code {"routes": [...]}} ({@code GET /v2/cloud/routes}, the commit's and unfence's answers). */
+    public static boolean validRoutes(String body) {
+        try {
+            JsonObject obj = CloudJson.parseObject(body);
+            if (obj == null || !obj.has("routes") || !obj.get("routes").isJsonArray()) return false;
+            for (JsonElement el : obj.getAsJsonArray("routes")) {
+                if (!el.isJsonObject()) return false;
+                JsonObject item = el.getAsJsonObject();
+                if (CloudJson.str(item, "site", "").isEmpty() || !item.has("epoch")) return false;
+                String state = CloudJson.str(item, "state", "");
+                if (!"phone".equals(state) && !"committed".equals(state) && !"moving".equals(state) && !"cloud".equals(state)) return false;
+            }
+            return true;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
     public static List<Route> decodeRoutes(String body) {
         List<Route> out = new ArrayList<Route>();
         for (JsonElement e : CloudJson.arr(CloudJson.parseObject(body), "routes")) {

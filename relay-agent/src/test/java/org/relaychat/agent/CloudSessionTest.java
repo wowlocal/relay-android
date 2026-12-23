@@ -649,6 +649,22 @@ public class CloudSessionTest {
     }
 
     @Test
+    public void destinationChangeNeverLetsAnExplicitCloudButtonResumeHere() {
+        FakePlugin plugin = new FakePlugin();
+        Fakes.Device d = device(plugin);
+        FakeReturn ret = new FakeReturn();
+        d.session.setCloudReturn(ret);
+        String id = handOver(plugin, d, "{\"reason\":\"sign in\"}");
+        ret.on = false;
+        String key = FakePlugin.BOT + "/a";
+        assertTrue(d.session.finishHandOver(key));
+        assertNull(plugin.handoverEnds.get(id));
+        assertEquals("person_in_control", result(send(plugin, "a", "snapshot", null), 5_000).get("error").getAsString());
+        assertTrue(d.session.decideCloudReturn(key,true));
+        assertTrue(ended(plugin,id,"done",3000));
+    }
+
+    @Test
     public void doneKeepsPersonControlUntilTheCloudOwnsTheTask() throws Exception {
         FakePlugin plugin = new FakePlugin();
         final Fakes.Device d = device(plugin);

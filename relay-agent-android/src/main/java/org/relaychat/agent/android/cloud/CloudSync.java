@@ -784,10 +784,11 @@ public final class CloudSync {
                     done.countDown();
                     return;
                 }
-                readThen(e, storage, new Runnable() {
+                final boolean[] fresh = { false };
+                readThen(e, storage, fresh, new Runnable() {
                     @Override
                     public void run() {
-                        ok[0] = e.sync.isSynced(connected) && !e.sync.inFlight();
+                        ok[0] = fresh[0] && pages.get(key) == e && e.sync.isSynced(connected) && !e.sync.inFlight();
                         done.countDown();
                     }
                 });
@@ -802,18 +803,18 @@ public final class CloudSync {
     }
 
     private void read(Entry e, boolean forceStorage) {
-        readThen(e, forceStorage, null);
+        readThen(e, forceStorage, null, null);
     }
 
     /** State thread: reads the page on the read pool, then prepares and sends on this thread; {@code then} after the ack. */
-    private void readThen(final Entry e, final boolean forceStorage, final Runnable then) {
+    private void readThen(final Entry e, final boolean forceStorage, final boolean[] fresh, final Runnable then) {
         if (e.reading) {
             if (then != null) {
                 // Behind the read in progress.
                 state.schedule(new Runnable() {
                     @Override
                     public void run() {
-                        readThen(e, forceStorage, then);
+                        readThen(e, forceStorage, fresh, then);
                     }
                 }, 100, TimeUnit.MILLISECONDS);
             }
@@ -852,6 +853,7 @@ public final class CloudSync {
                             if (then != null) then.run();
                             return;
                         }
+                        if (fresh != null) fresh[0] = true;
                         if (readBig) e.sync.bigDirty = false;
                         send(e, snapshot, then);
                     }

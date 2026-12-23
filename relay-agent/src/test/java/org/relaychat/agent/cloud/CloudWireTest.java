@@ -18,6 +18,17 @@ import static org.junit.Assert.assertTrue;
 /** The exact messages of docs relay-cloud-wire.md, as Android sends and reads them. */
 public class CloudWireTest {
     @Test
+    public void aMissingRoutesEnvelopeCannotReleaseAPersonReturn() {
+        assertFalse(CloudWire.validRoutes("{}"));
+        assertFalse(CloudWire.validRoutes("{\"routes\":null}"));
+        assertFalse(CloudWire.validRoutes("{\"routes\":[{}]}"));
+        assertTrue(CloudWire.validRoutes("{\"routes\":[]}"));
+        String body = "{\"routes\":[{\"site\":\"example.org\",\"state\":\"cloud\",\"epoch\":6,\"return_wait\":\"pc-person-1\"}]}";
+        assertTrue(CloudWire.validRoutes(body));
+        assertEquals("pc-person-1", CloudWire.decodeRoutes(body).get(0).returnWait);
+    }
+
+    @Test
     public void cachedTierFollowsTheServerEvenForAuto() {
         CloudWire.Settings s = CloudWire.Settings.decode(CloudJson.parseObject("{\"tier\":\"auto\",\"resolved_tier\":\"standard\"}"));
         assertEquals("standard", s.effectiveTier());

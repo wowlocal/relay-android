@@ -3706,6 +3706,7 @@ public final class AgentSession implements PluginEvents.Listener {
         public String doneUrl;
         /** The page is going back to the cloud now (cloud-first). */
         public boolean returning;
+        public String returnWait;
     }
 
     /** The offscreen task pages now (any thread but the session's and the main one). */
@@ -3738,6 +3739,7 @@ public final class AgentSession implements PluginEvents.Listener {
                     f.page = t.browser;
                     f.doneUrl = t.handOverId != null ? t.doneUrl : null;
                     f.returning = t.returningToCloud;
+                    f.returnWait = t.personReturnWait();
                     list.add(f);
                 }
                 return list;
@@ -4533,7 +4535,14 @@ public final class AgentSession implements PluginEvents.Listener {
         volatile boolean returningToCloud;
         // A failed return keeps the original person wait and the WebView, including after a redirect.
         boolean returnFailed;
+        boolean returnExpected;
+        boolean returnDeclined;
         private long returnAttempt;
+
+        private String personReturnWait() {
+            if (handOverId != null) return handOverId;
+            return takeOverId == null ? null : takeOverRecordId(takeOverId, botKey);
+        }
         /**
          * The ends of the person's time with the page wait for the return's commit (so the bot's next command is held for
          * the cloud, never run here).
@@ -5690,6 +5699,7 @@ public final class AgentSession implements PluginEvents.Listener {
          */
         private void startHandOver(String id, String botUserId, String botName, String reason, String cardReason, String message, boolean declinable, Boolean ringTop) {
             handOverId = id;
+            returnExpected = offersPersonReturn();
             handOverBot = botUserId;
             handOverSince = clock.elapsedMs();
             refusedWhilePersonHasPage = 0;
@@ -6120,7 +6130,10 @@ public final class AgentSession implements PluginEvents.Listener {
             if (handOverId != null || takenOverSince >= 0) {
                 if (returningToCloud) mode = "cloud_returning";
                 else if (returnFailed) mode = "refused".equals(cloudFallback) ? "cloud_unverified" : "cloud_failed";
-                else if (offersPersonReturn()) mode = handOverId != null ? "cloud_hand_over" : "cloud_person";
+                else if (returnExpected || offersPersonReturn()) {
+                    returnExpected = true;
+                    mode = handOverId != null ? "cloud_hand_over" : "cloud_person";
+                }
             }
             return new AgentHost.BarState(name, mode, headline, barReason, refusedWhilePersonHasPage, codeGrantLine(codeLine, strings), forgettable,
                     false, strings.language, handOverMessage != null ? handOverMessage : "", handOverDeclinable);
@@ -6250,6 +6263,7 @@ public final class AgentSession implements PluginEvents.Listener {
                     }
                     takenOverSince = clock.elapsedMs();
                     takeOverId = "takeover-" + UUID.randomUUID().toString().toLowerCase();
+                    returnExpected = offersPersonReturn();
                     refusedWhilePersonHasPage = 0;
                     if (executing) {
                         takenOverDuringRun = true;
@@ -6285,6 +6299,10 @@ public final class AgentSession implements PluginEvents.Listener {
         private boolean returnWithPerson(final String note) {
             if (returningToCloud || (handOverId == null && takenOverSince < 0)) return false;
             final long attempt = ++returnAttempt;
+            final boolean declined = returnDeclined;
+            if (handOverId == null && takeOverId != null) {
+                store.addPersonWait(new CommandStore.PersonWait(personReturnWait(), "take_over", botKey, channelId, false, key));
+            }
             final ReturnDone pending = pendingTakeBack;
             pendingTakeBack = null;
             final String auto = endAuto;
@@ -6300,7 +6318,7 @@ public final class AgentSession implements PluginEvents.Listener {
                     if (landed) {
                         if (handOverId != null) awake.handOverDone(awakeAccount, key);
                         endAuto = auto;
-                        endPersonControl("done");
+                        endPersonControl(declined ? "declined" : "done");
                         endAuto = null;
                         giveBackNote = null;
                         // The cloud has the page. Local actions from before handoff may never replay.
@@ -6339,7 +6357,9 @@ public final class AgentSession implements PluginEvents.Listener {
             long since = requested ? handOverSince : takenOverSince;
             int seconds = (int) Math.round((clock.elapsedMs() - since) / 1000.0);
             String summary;
-            if (!requested) {
+            if (returnDeclined) {
+                summary = "The person declined this request. Do not retry the step or treat this as approval.";
+            } else if (!requested) {
                 summary = "The person took the page for " + seconds + "s and gave it back; the page may have changed.";
             } else if ("done_url".equals(endAuto)) {
                 summary = "The person had the page for " + seconds + "s and it reached the address you gave (done_url).";
@@ -6348,8 +6368,9 @@ public final class AgentSession implements PluginEvents.Listener {
             } else {
                 summary = "The person had the page for " + seconds + "s and tapped Done; the page may have changed.";
             }
-            if (!here && offersPersonReturn()) {
-                if (onlyPersonOnSite()) return returnWithPerson(summary);
+            if (!here && (returnExpected || offersPersonReturn())) {
+                returnExpected = true;
+                if (offersPersonReturn() && onlyPersonOnSite()) return returnWithPerson(summary);
                 returnFailed = true;
                 doneUrl = null;
                 endAuto = null;
@@ -6366,7 +6387,7 @@ public final class AgentSession implements PluginEvents.Listener {
             if (returnFailed && !here) return false;
             List<AgentCommand> waited = takeAllHeld();
             if (requested) awake.handOverDone(awakeAccount, key);
-            endPersonControl("done");
+            endPersonControl(returnDeclined ? "declined" : "done");
             endAuto = null;
             giveBackNote = summary;
             giveBackSeconds = seconds;
@@ -6413,6 +6434,10 @@ public final class AgentSession implements PluginEvents.Listener {
                 public Boolean call() {
                     if (returningToCloud || returnFailed || handOverId == null || !handOverDeclinable) {
                         return false;
+                    }
+                    if (returnExpected || offersPersonReturn()) {
+                        returnDeclined = true;
+                        return finishPerson(false);
                     }
                     int seconds = (int) Math.round((clock.elapsedMs() - handOverSince) / 1000.0);
                     boolean returning = shouldReturnNow();
@@ -6465,6 +6490,8 @@ public final class AgentSession implements PluginEvents.Listener {
         private void endPersonControl(String state) {
             returnAttempt++;
             returnFailed = false;
+            returnExpected = false;
+            returnDeclined = false;
             if (offscreen && browser != null && browser.appId() == null && (handOverId != null || takenOverSince >= 0)) {
                 // The person gave the page back (or it ended): the agent page is non-focusable again (§8 rule 4).
                 screens.personFocus(browser, false);

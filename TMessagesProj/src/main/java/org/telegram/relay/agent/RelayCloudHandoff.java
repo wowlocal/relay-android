@@ -467,6 +467,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
             }
             return false;
         }
+        if (!CloudWire.validRoutes(r.text())) return false;
         List<CloudWire.Route> list = CloudWire.decodeRoutes(r.text());
         routes.replaceAll(list);
         List<String> askNext = CloudWire.decodeAskNext(r.text());
@@ -550,6 +551,11 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
                 // Its page's address, or the site this device committed it to (a page brought back from the cloud has no
                 // address of its own until a command ran: it must close all the same).
                 if (!route.site.equals(siteOf(f)) && !route.site.equals(committed.get(f.key))) continue;
+                if (f.personHasPage) {
+                    boolean accepted = false;
+                    for (CloudWire.RouteTask t : route.tasks) if (f.key.equals(t.key())) accepted = true;
+                    if (!accepted || (f.returnWait != null && !f.returnWait.equals(route.returnWait))) continue;
+                }
                 CloudSync s = sync;
                 CloudSyncState.Mirror m = s != null ? s.mirror(f.key) : null;
                 if (m != null) keepMirror(f.key, m);
@@ -887,6 +893,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         final String why = reason;
         final CloudSync sc = s;
         final int[] outcome = {returning != null ? AgentSession.ReturnOutcome.FAILED : AgentSession.ReturnOutcome.NOT_RETURNED};
+        final Set<String> confirmed = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
         CloudCommitSequence.run(keys, new CloudCommitSequence.Steps() {
             @Override
             public void fence(List<String> ks) {
@@ -915,7 +922,9 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
             public boolean finalDelta(String key, long timeoutMs) {
                 // Storage and cookies (and fresh signals); the page's script runs, only its network is fenced. The ack is
                 // awaited at most timeoutMs: a socket down at the hide must not hold the commit.
-                return sc.syncNow(key, true, timeoutMs);
+                boolean ok = sc.syncNow(key, true, timeoutMs);
+                if (ok) confirmed.add(key);
+                return ok;
             }
 
             @Override
@@ -933,6 +942,25 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
                 for (String key : ks) {
                     CloudSyncState.Mirror m = sc.mirror(key);
                     if (m != null) keepMirror(key, m); // the base, saved at the commit (the last acknowledged shadow)
+                }
+                if (returning != null && !returning.isEmpty()) {
+                    // A previous successful sync doesn't prove the final form and cookies were sent.
+                    Map<String,AgentSession.CloudFacts> latest = new HashMap<String,AgentSession.CloudFacts>();
+                    for (AgentSession.CloudFacts current : session.cloudFacts()) latest.put(current.key, current);
+                    boolean ready = confirmed.containsAll(ks) && isCloudFirst();
+                    for (List<AgentSession.CloudFacts> group : siteFacts.values()) {
+                        for (AgentSession.CloudFacts old : group) {
+                            AgentSession.CloudFacts live = latest.get(old.key);
+                            if (live == null || !live.livePage || old.page != live.page || !sc.isSynced(old.key)
+                                    || (old.returnWait != null && (!live.returning || !old.returnWait.equals(live.returnWait)))) ready = false;
+                        }
+                    }
+                    if (!ready) {
+                        session.cloudCommitAnswered(ks, false);
+                        for (String site : siteFacts.keySet()) localUnfence(site, ks);
+                        note("return: no fresh acknowledgement or the person stopped the task");
+                        return;
+                    }
                 }
                 outcome[0] = postCommit(siteFacts, ks, partsOut[0], why, returning);
             }
@@ -978,10 +1006,18 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         CloudWire.PageReport report = pageReport(session.cloudFacts(), new HashSet<String>(keys));
         JsonObject request = CloudWire.commitRequest(deviceId, System.currentTimeMillis(), body, interrupted, parts.released, parts.allowedBots,
                 parts.continueTasks, returning != null, report);
-        if (returning != null && !returning.isEmpty()) request.addProperty("require_cloud", true);
+        if (returning != null && !returning.isEmpty()) {
+            for (List<AgentSession.CloudFacts> group : sites.values()) {
+                for (AgentSession.CloudFacts f : group) {
+                    if (!returning.containsKey(f.key) || f.returnWait == null) continue;
+                    request.addProperty("require_cloud", true);
+                    request.addProperty("return_wait", f.returnWait);
+                }
+            }
+        }
         PluginTransport.Response r = transport.request("POST", CloudWire.COMMIT, request.toString().getBytes(StandardCharsets.UTF_8), 10_000);
         commits++;
-        if (r == null || r.status >= 500) {
+        if (r == null || r.status >= 500 || (r.status < 300 && !CloudWire.validRoutes(r.text()))) {
             // No answer: the plugin may have committed. The pages stay fenced and the released commands with the task
             // until GET /v2/cloud/routes says (resolveUncertain): re-queueing now could run a command twice.
             note("commit (" + reason + ") of " + body.keySet() + ": " + (r == null ? "no answer" : r.status) + "; fenced until the routes say");
@@ -1137,6 +1173,8 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         final org.relaychat.agent.browserkit.AgentLanguage lang;
         final AgentSession.ReturnOutcome done;
 
+        String waitId;
+
         PendingReturn(String key, boolean byAgent, org.relaychat.agent.browserkit.AgentLanguage lang, AgentSession.ReturnOutcome done) {
             this.key = key;
             this.byAgent = byAgent;
@@ -1163,6 +1201,13 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         for (PendingReturn p : list) {
             boolean found = false;
             for (CloudWire.RouteTask t : route.tasks) if (p.key.equals(t.key())) found = true;
+            if (p.waitId != null) {
+                boolean stillWaiting = false;
+                for (AgentSession.CloudFacts f : session.cloudFacts()) {
+                    if (p.key.equals(f.key) && f.returning && p.waitId.equals(f.returnWait)) stillWaiting = true;
+                }
+                found = found && stillWaiting && p.waitId.equals(route.returnWait);
+            }
             finishReturn(p, found ? AgentSession.ReturnOutcome.LANDED : AgentSession.ReturnOutcome.FAILED, null);
         }
     }
@@ -1990,7 +2035,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
                 int outcome;
                 String[] site = new String[1];
                 try {
-                    outcome = returnNow(key, note, site);
+                    outcome = returnNow(key, note, site, pending);
                 } catch (Throwable t) {
                     Log.w(TAG, "[" + account + "] return", t);
                     outcome = AgentSession.ReturnOutcome.FAILED;
@@ -2025,7 +2070,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
     }
 
     /** Worker: the return's commit. */
-    private int returnNow(String key, String note, String[] siteOut) {
+    private int returnNow(String key, String note, String[] siteOut, PendingReturn pending) {
         if (!isCloudFirst()) return AgentSession.ReturnOutcome.NOT_RETURNED;
         List<AgentSession.CloudFacts> facts = session.cloudFacts();
         Map<String, Object[]> views = views(facts);
@@ -2062,6 +2107,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
             list.add(f);
         }
         if (!list.contains(mine)) return AgentSession.ReturnOutcome.NOT_RETURNED;
+        if (note != null) pending.waitId = mine.returnWait;
         siteOut[0] = site;
         CloudSync s = ensureSync();
         // The pages stay followed (warm sync) until they close: the shadow has what the person did.
