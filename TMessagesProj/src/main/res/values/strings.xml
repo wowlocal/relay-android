@@ -12176,4 +12176,18 @@
     <string name="RelayOtterSettings">Settings</string>
     <string name="RelayOtterHidden">Otter hidden</string>
     <string name="RelayOtterUndo">Undo</string>
+    <string name="RelayFeedbackMenu">Send Feedback</string>
+    <string name="RelayFeedbackTitle">Send feedback?</string>
+    <string name="RelayFeedbackPrompt">The Relay team will review the logs for this conversation. Make sure the conversation and your comment contain no sensitive data.</string>
+    <string name="RelayFeedbackTopicPrompt">The Relay team will review the logs for this topic. Make sure the conversation and your comment contain no sensitive data.</string>
+    <string name="RelayFeedbackNoImage">The screenshot won’t be sent.</string>
+    <string name="RelayFeedbackProblem">Problem</string>
+    <string name="RelayFeedbackPositive">Worked well</string>
+    <string name="RelayFeedbackComment">Comment (optional)</string>
+    <string name="RelayFeedbackTooLong">Shorten your comment to 1,000 characters.</string>
+    <string name="RelayFeedbackSent">Thanks for your feedback!</string>
+    <string name="RelayFeedbackUnavailable">Feedback is unavailable for this conversation.</string>
+    <string name="RelayFeedbackUnmapped">This topic hasn’t synced yet. Try again later.</string>
+    <string name="RelayFeedbackRateLimit">Please try again in a minute.</string>
+    <string name="RelayFeedbackFailed">Couldn’t send feedback. Try again.</string>
 </resources>

@@ -761,4 +761,18 @@
     <string name="RelayOtterSettings">Настройки</string>
     <string name="RelayOtterHidden">Выдра спряталась</string>
     <string name="RelayOtterUndo">Вернуть</string>
+    <string name="RelayFeedbackMenu">Оставить отзыв</string>
+    <string name="RelayFeedbackTitle">Оставить отзыв?</string>
+    <string name="RelayFeedbackPrompt">Команда Relay проанализирует логи этого диалога. Убедитесь, что в переписке и комментарии нет чувствительных данных.</string>
+    <string name="RelayFeedbackTopicPrompt">Команда Relay проанализирует логи этой темы. Убедитесь, что в переписке и комментарии нет чувствительных данных.</string>
+    <string name="RelayFeedbackNoImage">Скриншот не отправляется.</string>
+    <string name="RelayFeedbackProblem">Есть проблема</string>
+    <string name="RelayFeedbackPositive">Всё получилось</string>
+    <string name="RelayFeedbackComment">Комментарий (необязательно)</string>
+    <string name="RelayFeedbackTooLong">Сократите комментарий до 1000 символов.</string>
+    <string name="RelayFeedbackSent">Спасибо за отзыв!</string>
+    <string name="RelayFeedbackUnavailable">Для этого диалога отправка недоступна.</string>
+    <string name="RelayFeedbackUnmapped">Тема ещё не синхронизирована. Попробуйте позже.</string>
+    <string name="RelayFeedbackRateLimit">Попробуйте через минуту.</string>
+    <string name="RelayFeedbackFailed">Не удалось отправить. Попробуйте ещё раз.</string>
 </resources>

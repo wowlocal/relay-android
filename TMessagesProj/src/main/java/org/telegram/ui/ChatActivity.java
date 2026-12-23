@@ -3355,6 +3355,7 @@ public class ChatActivity extends BaseFragment implements
 
     @Override
     public void onFragmentDestroy() {
+        relayStopFeedbackScreenshots();
         if (org.telegram.relay.RelayConfig.ENABLED) {
             relayNoteTopic("leave"); // Relay bot topics: where the person was when leaving the DM
             org.telegram.relay.agent.RelayChatAppCard.chatDestroyed(this); // Relay (nav): its app card goes
@@ -3743,6 +3744,7 @@ public class ChatActivity extends BaseFragment implements
         actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
             @Override
             public void onItemClick(final int id) {
+                if (org.telegram.relay.agent.RelayDialogFeedback.handle(ChatActivity.this, id)) return;
                 if (org.telegram.relay.agent.RelayAgentSheet.handleMenuItem(ChatActivity.this, id)) return; // Relay: «Показать выдру» (docs/relay-otter.md)
                 // the chat's menu is also opened from the sidebar: what it does is in the chat
                 if (id != chat_menu_options && id != chat_menu_topics_panel && id != -1 && topicsPanel != null && topicsPanel.isOpen()) {
@@ -4428,6 +4430,9 @@ public class ChatActivity extends BaseFragment implements
             if (searchItem != null) {
                 headerItem.lazilyAddSubItem(search, R.drawable.msg_search, LocaleController.getString(R.string.Search));
             }
+            if (chatMode == MODE_DEFAULT) {
+                org.telegram.relay.agent.RelayDialogFeedback.addToMenu(this, headerItem);
+            }
             if (org.telegram.relay.RelayFeatures.BOOSTS_STATS && ChatObject.isBoostSupported(currentChat) && (getUserConfig().isPremium() || ChatObject.isBoosted(chatInfo) || ChatObject.hasAdminRights(currentChat))) {
                 RLottieDrawable drawable = new RLottieDrawable(R.raw.boosts, dp(24), dp(24));
                 headerItem.lazilyAddSubItem(boost_group, drawable, LocaleController.getString(ChatObject.isChannelAndNotMegaGroup(currentChat) ? R.string.BoostingBoostChannelMenu : R.string.BoostingBoostGroupMenu));
@@ -4497,6 +4502,13 @@ public class ChatActivity extends BaseFragment implements
                 feeItemGap.setVisibility(View.GONE);
                 feeItemText.setVisibility(View.GONE);
             }
+        } else if (chatMode == MODE_DEFAULT && threadMessageId > 0 && !isTopic && !isReport()
+                && org.telegram.relay.agent.RelayDialogFeedback.eligible(this)) {
+            // RelayThreadsUi opens regular DM replies without a forum topic or a general chat menu.
+            headerItem = menu.addItem(chat_menu_options, otherIcon);
+            otherIcon.addView(headerItem.getIconView());
+            headerItem.setContentDescription(LocaleController.getString(R.string.AccDescrMoreOptions));
+            org.telegram.relay.agent.RelayDialogFeedback.addToMenu(this, headerItem);
         } else if (chatMode == MODE_EDIT_BUSINESS_LINK) {
             headerItem = menu.addItem(chat_menu_options, otherIcon);
             updateTopicsPanelItem();
@@ -30764,9 +30776,22 @@ public class ChatActivity extends BaseFragment implements
 
     Bulletin.Delegate bulletinDelegate;
 
+    private Runnable relayStopScreenshotObserver;
+
+    private void relayStopFeedbackScreenshots() {
+        if (relayStopScreenshotObserver != null) {
+            relayStopScreenshotObserver.run();
+            relayStopScreenshotObserver = null;
+        }
+    }
+
     @Override
     public void onResume() {
         super.onResume();
+        relayStopFeedbackScreenshots();
+        if (chatMode == MODE_DEFAULT && !isReport()) {
+            relayStopScreenshotObserver = org.telegram.relay.agent.RelayDialogFeedback.observe(this);
+        }
         checkShowBlur(false);
         activityResumeTime = System.currentTimeMillis();
         if (openImport && getSendMessagesHelper().getImportingHistory(dialog_id) != null) {
@@ -30982,6 +31007,7 @@ public class ChatActivity extends BaseFragment implements
 
     @Override
     public void onPause() {
+        relayStopFeedbackScreenshots();
         super.onPause();
         relayNoteTopic("pause"); // Relay bot topics: where the person was when leaving the DM
         scrolling = false;
