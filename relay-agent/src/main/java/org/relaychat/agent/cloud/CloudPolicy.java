@@ -217,7 +217,7 @@ public final class CloudPolicy {
             case CLOUD:
             default:
                 if (personAsked) return ReturnAction.bringBack("person");
-                for (CloudWire.RouteTask t : route.tasks) if (t.handover != null) return ReturnAction.bringBack("handover");
+                for (CloudWire.RouteTask t : route.tasks) if (t.handover != null && (route.returnWait == null || !route.returnWait.equals(t.handover.id))) return ReturnAction.bringBack("handover");
                 if (route.tasks.isEmpty()) return ReturnAction.bringBack("task_end");
                 // Cloud-first: an idle page stays in the cloud (the service closes it after 15 min: idle_end).
                 if (route.cloudFirst) return ReturnAction.of(ReturnKind.STAY);
@@ -394,6 +394,11 @@ public final class CloudPolicy {
                 return -1;
             }
             return t;
+        }
+
+        /** The person explicitly retried this site and the cloud accepted it. */
+        public synchronized void accepted(String site) {
+            at.remove(site);
         }
 
         /** Forgets every site's refusal (debug: the lab's cases share one site); the counted epochs stay. */

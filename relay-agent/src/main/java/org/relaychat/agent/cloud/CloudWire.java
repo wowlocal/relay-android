@@ -671,7 +671,10 @@ public final class CloudWire {
             for (JsonElement el : obj.getAsJsonArray("routes")) {
                 if (!el.isJsonObject()) return false;
                 JsonObject item = el.getAsJsonObject();
-                if (CloudJson.str(item, "site", "").isEmpty() || !item.has("epoch")) return false;
+                JsonElement epoch = item.get("epoch");
+                if (!item.has("site") || !item.get("site").isJsonPrimitive() || !item.getAsJsonPrimitive("site").isString()
+                        || CloudJson.str(item, "site", "").trim().isEmpty() || epoch == null || !epoch.isJsonPrimitive()
+                        || !epoch.getAsJsonPrimitive().isNumber() || epoch.getAsBigDecimal().longValueExact() < 0) return false;
                 String state = CloudJson.str(item, "state", "");
                 if (!"phone".equals(state) && !"committed".equals(state) && !"moving".equals(state) && !"cloud".equals(state)) return false;
             }

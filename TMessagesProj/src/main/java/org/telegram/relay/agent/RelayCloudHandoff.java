@@ -530,6 +530,10 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         if (route.state == CloudWire.RouteState.MOVING && "return".equals(route.origin)) return;
         if (route.state == CloudWire.RouteState.CLOUD) {
             if (current == null || current.epoch != route.epoch) return;
+            if (route.returnWait != null && !route.returnWait.isEmpty()) {
+                refusals.accepted(route.site);
+                kv.put(KV_REFUSALS, refusals.encode(System.currentTimeMillis()));
+            }
             settleVerifiedReturn(route);
         } else if (route.state == CloudWire.RouteState.PHONE && current == null) {
             settleReturns(route.site, AgentSession.ReturnOutcome.FAILED, whyNotReturned(route.failed));
@@ -945,13 +949,30 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
                 }
                 if (returning != null && !returning.isEmpty()) {
                     // A previous successful sync doesn't prove the final form and cookies were sent.
-                    Map<String,AgentSession.CloudFacts> latest = new HashMap<String,AgentSession.CloudFacts>();
-                    for (AgentSession.CloudFacts current : session.cloudFacts()) latest.put(current.key, current);
+                    // A recent redirect can leave an earlier read in flight. One bounded
+                    // retry reads the same page. It never navigates or submits a form.
+                    long until = SystemClock.elapsedRealtime() + 3000;
+                    for (String key : ks) {
+                        long left = until - SystemClock.elapsedRealtime();
+                        if (!confirmed.contains(key) && left > 0 && sc.syncNow(key, true, left)) confirmed.add(key);
+                    }
+                    List<AgentSession.CloudFacts> liveFacts = session.cloudFacts();
+                    Map<String, Object[]> currentViews = views(liveFacts);
+                    Map<String, AgentSession.CloudFacts> latest = new HashMap<String, AgentSession.CloudFacts>();
                     boolean ready = confirmed.containsAll(ks) && isCloudFirst();
+                    for (AgentSession.CloudFacts current : liveFacts) {
+                        latest.put(current.key, current);
+                        Object[] view = currentViews.get(current.key);
+                        if (view != null) current.url = (String) view[1];
+                        if (current.personHasPage && !ks.contains(current.key) && siteFacts.containsKey(siteOf(current))) ready = false;
+                    }
                     for (List<AgentSession.CloudFacts> group : siteFacts.values()) {
                         for (AgentSession.CloudFacts old : group) {
                             AgentSession.CloudFacts live = latest.get(old.key);
+                            Object[] view = currentViews.get(old.key);
                             if (live == null || !live.livePage || old.page != live.page || !sc.isSynced(old.key)
+                                    || view == null || view[0] != pageViews.get(old.key)[0] || live.url == null || !live.url.equals(old.url)
+                                    || !siteFacts.containsKey(siteOf(live)) || cache.settings.keptOnPhone.contains(siteOf(live))
                                     || (old.returnWait != null && (!live.returning || !old.returnWait.equals(live.returnWait)))) ready = false;
                         }
                     }

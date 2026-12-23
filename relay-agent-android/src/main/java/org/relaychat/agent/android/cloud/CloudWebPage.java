@@ -307,6 +307,7 @@ public final class CloudWebPage {
             if (sig == null || freshSignals || big || lastSignalsAt < 0 || nowSig - lastSignalsAt >= SIGNALS_EVERY_MS) {
                 // Wrapped: a page without the hooks' observer reports no API signals (not zeros).
                 JsonObject read = CloudSignals.phoneSignature(evalAsync(CloudScripts.transfer() + "\n" + CloudSignals.wrap(CloudScripts.signals()), 5_000));
+                if (freshSignals && read == null) return null;
                 if (read != null) {
                     sig = read;
                     lastSignals = read;

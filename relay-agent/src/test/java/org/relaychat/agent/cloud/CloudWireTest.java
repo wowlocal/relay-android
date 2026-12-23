@@ -25,6 +25,9 @@ public class CloudWireTest {
         assertTrue(CloudWire.validRoutes("{\"routes\":[]}"));
         String body = "{\"routes\":[{\"site\":\"example.org\",\"state\":\"cloud\",\"epoch\":6,\"return_wait\":\"pc-person-1\"}]}";
         assertTrue(CloudWire.validRoutes(body));
+        for (String bad : new String[]{"null", "\"6\"", "1.5", "-1"}) {
+            assertFalse(CloudWire.validRoutes(body.replace("6", bad)));
+        }
         assertEquals("pc-person-1", CloudWire.decodeRoutes(body).get(0).returnWait);
     }
 

@@ -2394,6 +2394,7 @@ public final class AgentSession implements PluginEvents.Listener {
         JsonObject body = new JsonObject();
         body.addProperty("state", state);
         body.addProperty("kind", wait.kind);
+        body.addProperty("device_id", store.deviceId);
         body.addProperty("bot_user_id", wait.bot);
         body.addProperty("channel_id", wait.channel);
         if (auto != null) body.addProperty("auto", auto);
