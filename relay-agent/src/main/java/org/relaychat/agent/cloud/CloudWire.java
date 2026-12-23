@@ -198,12 +198,18 @@ public final class CloudWire {
     }
 
     public static JsonObject seedRequest(long epoch, java.util.Collection<JsonObject> cookies, long appliedGen) {
+        return seedRequest(epoch, cookies, appliedGen, null);
+    }
+
+    public static JsonObject seedRequest(long epoch, java.util.Collection<JsonObject> cookies, long appliedGen, JsonObject profile) {
         JsonObject o = new JsonObject();
         o.addProperty("epoch", epoch);
         JsonArray a = new JsonArray();
         if (cookies != null) for (JsonObject c : cookies) a.add(c);
         o.add("cookies", a);
         o.addProperty("applied_gen", appliedGen);
+        JsonObject settings = CloudDeviceProfile.collect(profile);
+        if (settings != null) o.add("deviceProfile", settings);
         return o;
     }
 

@@ -198,6 +198,14 @@ public class CloudFirstTest {
         assertEquals(9, seed.get("applied_gen").getAsLong());
         assertEquals(3, seed.get("epoch").getAsLong());
         assertEquals(0, seed.getAsJsonArray("cookies").size());
+        assertFalse(seed.has("deviceProfile"));
+        JsonObject profile = new JsonObject();
+        profile.addProperty("ua", "test webview");
+        profile.addProperty("tz", "Europe/Amsterdam");
+        profile.addProperty("unexpected", "discard");
+        JsonObject withProfile = CloudWire.seedRequest(3, Collections.emptyList(), 9, profile);
+        assertEquals("Europe/Amsterdam", withProfile.getAsJsonObject("deviceProfile").get("tz").getAsString());
+        assertFalse(withProfile.getAsJsonObject("deviceProfile").has("unexpected"));
         assertEquals("v1/seed/shop.example", CloudWire.seedPath("shop.example"));
     }
 

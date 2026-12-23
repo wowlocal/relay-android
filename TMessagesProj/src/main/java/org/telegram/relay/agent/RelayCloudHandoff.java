@@ -12,7 +12,9 @@ import org.relaychat.agent.android.cloud.CloudFence;
 import org.relaychat.agent.android.cloud.CloudScripts;
 import org.relaychat.agent.android.cloud.CloudSync;
 import org.relaychat.agent.android.cloud.CloudWebPage;
+import org.relaychat.agent.android.page.BrowserUserAgent;
 import org.relaychat.agent.cloud.CloudCommitSequence;
+import org.relaychat.agent.cloud.CloudDeviceProfile;
 import org.relaychat.agent.cloud.CloudJson;
 import org.relaychat.agent.cloud.CloudMirrorStore;
 import org.relaychat.agent.cloud.CloudPolicy;
@@ -2106,6 +2108,63 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         t.start();
     }
 
+    private volatile JsonObject lastStartProfile;
+    private volatile long lastStartProfileAt;
+
+    /** The same presentation settings as a page sync, from an empty WebView. No task link is
+     * opened locally, even for an initial redirect. The seed thread never waits for a slow renderer. */
+    private JsonObject startProfile() {
+        JsonObject cached = lastStartProfile;
+        if (cached != null && SystemClock.elapsedRealtime() - lastStartProfileAt < 60_000) return cached;
+        final String script = CloudScripts.deviceProfile();
+        if (script == null || ApplicationLoader.mainInterfacePaused || RelayMain.isMain()) return null;
+        final long deadline = SystemClock.elapsedRealtime() + 650;
+        final java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(1);
+        RelayMain.post(() -> {
+            if (stopped || SystemClock.elapsedRealtime() > deadline) {
+                ready.countDown();
+                return;
+            }
+            final WebView view;
+            try {
+                view = new WebView(ApplicationLoader.applicationContext);
+            } catch (RuntimeException unavailable) {
+                ready.countDown();
+                return;
+            }
+            Runnable finish = () -> {
+                if (ready.getCount() != 0) {
+                    ready.countDown();
+                    view.destroy();
+                }
+            };
+            RelayMain.postDelayed(finish, 650);
+            try {
+                view.getSettings().setJavaScriptEnabled(true);
+                view.getSettings().setUserAgentString(BrowserUserAgent.get(ApplicationLoader.applicationContext));
+                view.evaluateJavascript("(() => {\n" + script + "\n})()", value -> {
+                    try {
+                        JsonObject profile = CloudDeviceProfile.collect(CloudJson.parseObject(value));
+                        if (profile != null && !stopped && ready.getCount() != 0) {
+                            lastStartProfileAt = SystemClock.elapsedRealtime();
+                            lastStartProfile = profile;
+                        }
+                    } finally {
+                        finish.run();
+                    }
+                });
+            } catch (RuntimeException unavailable) {
+                finish.run();
+            }
+        });
+        try {
+            ready.await(Math.max(0, deadline - SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        return lastStartProfile != null && SystemClock.elapsedRealtime() - lastStartProfileAt < 60_000 ? lastStartProfile : null;
+    }
+
     /** The seed's request; on 409 (the service does not know the commit yet) again a few times within about 2.5 s. */
     private boolean sendSeed(CloudWire.Route route, Set<String> hosts) {
         long started = SystemClock.elapsedRealtime();
@@ -2120,7 +2179,8 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         }
         long applied = appliedGen(route.site);
         CloudSync s = ensureSync();
-        byte[] body = CloudWire.seedRequest(route.epoch, cookies, applied).toString().getBytes(StandardCharsets.UTF_8);
+        JsonObject profile = SystemClock.elapsedRealtime() - started < 1_300 ? startProfile() : null;
+        byte[] body = CloudWire.seedRequest(route.epoch, cookies, applied, profile).toString().getBytes(StandardCharsets.UTF_8);
         PluginTransport.Response r = null;
         for (int i = 0; i < 5 && s != null && !stopped; i++) {
             r = s.service("POST", CloudWire.seedPath(route.site), body, 2_500);

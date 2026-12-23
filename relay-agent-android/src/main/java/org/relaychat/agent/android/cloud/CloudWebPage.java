@@ -438,7 +438,7 @@ public final class CloudWebPage {
             target.loadAndWait(blank, new Runnable() {
                 @Override
                 public void run() {
-                    webView.loadDataWithBaseURL(blank, "<!doctype html><title>restore</title>", "text/html", "utf-8", null);
+                    webView.loadDataWithBaseURL(blank, "<!doctype html><meta name=referrer content=no-referrer><title>restore</title>", "text/html", "utf-8", null);
                 }
             }, 15_000);
             JsonElement phoneDump = target.evalAsync(CloudScripts.transfer() + "\nreturn await __relayT.dump({idb: false, cache: false, page: false});", 15_000);
@@ -468,7 +468,13 @@ public final class CloudWebPage {
             target.loadAndWait(url, new Runnable() {
                 @Override
                 public void run() {
-                    webView.loadUrl(url);
+                    String from = webView.getUrl();
+                    if (applied.origins > 0 && from != null && from.endsWith("/__relay_restore__")) {
+                        // The storage bootstrap page is internal. Do not retain it in the user's back stack.
+                        webView.evaluateJavascript("location.replace(" + new com.google.gson.JsonPrimitive(url) + ")", null);
+                    } else {
+                        webView.loadUrl(url);
+                    }
                 }
             }, 25_000);
             applied.url = url;
