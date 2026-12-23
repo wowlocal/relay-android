@@ -425,6 +425,7 @@ public final class CloudWebPage {
         List<String> origins = new ArrayList<String>(mailbox.origins.keySet());
         Collections.sort(origins);
         if (finalOrigin != null && origins.remove(finalOrigin)) origins.add(finalOrigin);
+        final List<String> bootstrap = new ArrayList<>();
         for (String origin : origins) {
             JsonObject data = mailbox.origins.get(origin);
             if (data == null || data.has("error")) continue;
@@ -435,6 +436,7 @@ public final class CloudWebPage {
             // A path of its own: with the origin root as base URL, a page URL that differs only by its #fragment would be
             // a same-document navigation and the real page would never load.
             final String blank = origin + "/__relay_restore__";
+            bootstrap.add(blank);
             target.loadAndWait(blank, new Runnable() {
                 @Override
                 public void run() {
@@ -469,8 +471,9 @@ public final class CloudWebPage {
                 @Override
                 public void run() {
                     String from = webView.getUrl();
-                    if (applied.origins > 0 && from != null && from.endsWith("/__relay_restore__")) {
+                    if (applied.origins > 0 && bootstrap.contains(from)) {
                         // The storage bootstrap page is internal. Do not retain it in the user's back stack.
+                        discardBootstrapHistory(webView, bootstrap);
                         webView.evaluateJavascript("location.replace(" + new com.google.gson.JsonPrimitive(url) + ")", null);
                     } else {
                         webView.loadUrl(url);
@@ -559,6 +562,18 @@ public final class CloudWebPage {
             });
         }
         return written;
+    }
+
+    /** A new task may start with about:blank before the storage pages. Clear only that synthetic
+     * history. Never clear a user's navigation, a forward stack, or an entry we cannot identify. */
+    private static void discardBootstrapHistory(WebView view, List<String> bootstrap) {
+        WebBackForwardList list = view.copyBackForwardList();
+        if (list == null || list.getSize() < 2 || list.getCurrentIndex() != list.getSize() - 1) return;
+        for (int i = 0; i < list.getSize(); i++) {
+            WebHistoryItem item = list.getItemAtIndex(i);
+            if (item == null || !("about:blank".equals(item.getUrl()) || bootstrap.contains(item.getUrl()))) return;
+        }
+        view.clearHistory();
     }
 
     /** Starts a load on the main thread and waits until it settled on {@code target}'s host and path, or anywhere for 1 s. */

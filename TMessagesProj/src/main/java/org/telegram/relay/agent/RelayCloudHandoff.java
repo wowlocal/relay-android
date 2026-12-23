@@ -2141,10 +2141,14 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
             RelayMain.postDelayed(finish, 650);
             try {
                 view.getSettings().setJavaScriptEnabled(true);
-                view.getSettings().setUserAgentString(BrowserUserAgent.get(ApplicationLoader.applicationContext));
+                // A blank document can still report WebView's OS default (including the hardware
+                // model) until the first navigation. Use Relay's actual browser setting directly.
+                final String appAgent = BrowserUserAgent.get(ApplicationLoader.applicationContext);
                 view.evaluateJavascript("(() => {\n" + script + "\n})()", value -> {
                     try {
-                        JsonObject profile = CloudDeviceProfile.collect(CloudJson.parseObject(value));
+                        JsonObject raw = CloudJson.parseObject(value);
+                        if (raw != null) raw.addProperty("ua", appAgent);
+                        JsonObject profile = CloudDeviceProfile.collect(raw);
                         if (profile != null && !stopped && ready.getCount() != 0) {
                             lastStartProfileAt = SystemClock.elapsedRealtime();
                             lastStartProfile = profile;
