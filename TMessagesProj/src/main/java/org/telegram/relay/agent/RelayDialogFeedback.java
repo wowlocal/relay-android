@@ -81,6 +81,14 @@ public final class RelayDialogFeedback {
         }
     }
 
+    /** The system microphone prompt pauses the host. Preserve just its requesting dialog. */
+    public static boolean awaitingMicrophone(android.app.Dialog dialog) {
+        if (!(dialog instanceof AlertDialog) || dialog.getWindow() == null) return false;
+        View root = dialog.getWindow().peekDecorView();
+        View input = root == null ? null : root.findViewById(RelayFeedbackVoice.VIEW_ID);
+        return input instanceof RelayFeedbackVoice && ((RelayFeedbackVoice) input).permissionPending();
+    }
+
     /** Only the system event is observed. No image, clipboard or media library access. */
     public static Runnable observe(ChatActivity chat) {
         if (Build.VERSION.SDK_INT < 34 || !eligible(chat) || chat.getParentActivity() == null) return null;
@@ -136,6 +144,7 @@ public final class RelayDialogFeedback {
     private final long threadId;
     private AgentDialogFeedback.Kind previousKind;
     private String previousText;
+    private String previousVoice;
     private String requestId;
     private boolean sending;
 
@@ -199,7 +208,8 @@ public final class RelayDialogFeedback {
         field.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         field.setSaveEnabled(false);
         field.setTag("relay-feedback-comment");
-        input.addView(field, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 0, 8, 0, 0));
+        RelayFeedbackVoice voice = new RelayFeedbackVoice(host, field, chat.getResourceProvider());
+        input.addView(voice, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 0, 8, 0, 0));
         String warning = text(threadId == 0 ? R.string.RelayFeedbackPrompt : R.string.RelayFeedbackTopicPrompt)
                 + (screenshot ? " " + text(R.string.RelayFeedbackNoImage) : "");
         AndroidUtilities.hideKeyboard(chat.getFragmentView());
@@ -208,28 +218,34 @@ public final class RelayDialogFeedback {
                 .setMessage(warning)
                 .setView(input)
                 .setNegativeButton(text(R.string.Cancel), (d, which) -> d.dismiss())
-                .setPositiveButton(text(R.string.Send), (d, which) -> send((AlertDialog) d, field, issue, positive, warning))
+                .setPositiveButton(text(R.string.Send), (d, which) -> send((AlertDialog) d, field, issue, positive, warning, voice))
                 .create();
         dialog.setDismissDialogByButtons(false);
-        chat.showDialog(dialog);
-        input.requestFocus();
+        if (chat.showDialog(dialog, d -> voice.close()) != null) {
+            voice.bindButton(dialog.getButton(DialogInterface.BUTTON_POSITIVE));
+            input.requestFocus();
+        }
     }
 
-    private void send(AlertDialog dialog, EditTextBoldCursor field, RadioButton issue, RadioButton positive, String warning) {
-        if (sending || !current()) return;
-        String comment = field.getText().toString().trim();
+    private void send(AlertDialog dialog, EditTextBoldCursor field, RadioButton issue, RadioButton positive, String warning, RelayFeedbackVoice voice) {
+        if (sending || voice.busy() || !current()) return;
+        String audio = voice.encoded();
+        String comment = audio == null ? field.getText().toString().trim() : "";
         if (!AgentDialogFeedback.validComment(comment)) {
             field.setError(text(R.string.RelayFeedbackTooLong));
             return;
         }
         AgentDialogFeedback.Kind kind = positive.isChecked() ? AgentDialogFeedback.Kind.POSITIVE : AgentDialogFeedback.DEFAULT_KIND;
-        if (kind != previousKind || !comment.equals(previousText)) requestId = UUID.randomUUID().toString();
+        if (kind != previousKind || !comment.equals(previousText) || !java.util.Objects.equals(previousVoice, audio)) {
+            requestId = UUID.randomUUID().toString();
+        }
+        previousVoice = audio;
         previousText = comment;
         previousKind = kind;
         final String id = requestId;
         sending = true;
         AndroidUtilities.hideKeyboard(field);
-        field.setEnabled(false);
+        voice.setSending(true);
         issue.setEnabled(false);
         positive.setEnabled(false);
         View cancel = dialog.getButton(DialogInterface.BUTTON_NEGATIVE);
@@ -238,7 +254,7 @@ public final class RelayDialogFeedback {
         Browser.Progress progress = dialog.makeButtonLoading(DialogInterface.BUTTON_POSITIVE, false, false);
         progress.init();
         new Thread(() -> {
-            int error = submit(id, kind, comment);
+            int error = submit(id, kind, comment, audio);
             RelayMain.post(() -> {
                 sending = false;
                 progress.end();
@@ -249,7 +265,7 @@ public final class RelayDialogFeedback {
                     dialog.dismiss();
                     BulletinFactory.of(chat).createSimpleBulletin(R.raw.done, text(R.string.RelayFeedbackSent)).show();
                 } else {
-                    field.setEnabled(true);
+                    voice.setSending(false);
                     issue.setEnabled(true);
                     positive.setEnabled(true);
                     cancel.setEnabled(true);
@@ -261,16 +277,17 @@ public final class RelayDialogFeedback {
     }
 
     /** No message text, account details, log excerpts or browser state go into the request. */
-    private int submit(String id, AgentDialogFeedback.Kind kind, String comment) {
+    private int submit(String id, AgentDialogFeedback.Kind kind, String comment, String audio) {
         try {
             RelayAgentModelClient.SheetTarget target = RelayAgentModelClient.sheetTarget(account.account, dialogId, threadId);
             if (target == null || RelayAccount.get(account.account) != account) return R.string.RelayFeedbackUnavailable;
-            JsonObject body = AgentDialogFeedback.request(id, target.bot.channelId, threadId, target.root, kind, comment);
+            JsonObject body = AgentDialogFeedback.request(id, target.bot.channelId, threadId, target.root, kind, comment, audio);
             if (body == null) return R.string.RelayFeedbackUnmapped;
             MattermostClient.PluginResponse response = account.client.pluginRaw("POST", "org.relaychat.browser",
-                    "v2/dialog-feedback", body.toString().getBytes(StandardCharsets.UTF_8), 12_000);
+                    "v2/dialog-feedback", body.toString().getBytes(StandardCharsets.UTF_8), audio == null ? 12_000 : 35_000);
             if (AgentDialogFeedback.acknowledged(response.statusCode, response.body)) return 0;
             if (response.statusCode == 403 || response.statusCode == 404) return R.string.RelayFeedbackUnavailable;
+            if (audio != null && (response.statusCode == 400 || response.statusCode == 413)) return R.string.RelayFeedbackAudioRejected;
             if (response.statusCode == 429) return R.string.RelayFeedbackRateLimit;
         } catch (Exception ignored) {
             // Keep the draft in this alert only. Never log the body or a network error containing it.

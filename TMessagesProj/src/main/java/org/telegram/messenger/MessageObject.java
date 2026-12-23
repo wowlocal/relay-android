@@ -9030,7 +9030,7 @@ public class MessageObject {
             paint = Theme.chat_msgTextPaint;
         }
 
-        CharSequence text = messageText;
+        CharSequence text = relayOneLineQuote() ? org.telegram.relay.ui.RelayProgressStyle.styled(messageText) : messageText;
         try {
             textLayoutOriginalWidth = maxWidth;
             textLayout = makeStaticLayout(text, paint, maxWidth, 1f, totalAnimatedEmojiCount >= 4 ? -1 : 0, emojiOnlyCount > 0);

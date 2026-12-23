@@ -223,9 +223,8 @@ public final class AgentProgressBlock {
                 if (text == null) {
                     continue;
                 }
-                String icon = string(entry, "icon", 8);
                 Double t = number(entry, "t");
-                props.summaries.add((icon != null ? icon : "💭") + " " + text);
+                props.summaries.add(text);
                 props.summaryTimes.add(new double[] {t != null ? t : 0});
             }
         }
@@ -254,10 +253,10 @@ public final class AgentProgressBlock {
             int n100 = steps % 100;
             String word = (n10 == 1 && n100 != 11) ? "шаг" : (n10 >= 2 && n10 <= 4 && !(n100 >= 12 && n100 <= 14)) ? "шага" : "шагов";
             count = steps + " " + word;
-            mark = "failed".equals(state) ? "⚠️ Ошибка" : "stopped".equals(state) ? "■ Остановлено" : "✓";
+            mark = "failed".equals(state) ? "!  Ошибка ·" : "stopped".equals(state) ? "■  Остановлено ·" : "✓";
         } else {
             count = steps + " step" + (steps == 1 ? "" : "s");
-            mark = "failed".equals(state) ? "⚠️ Failed" : "stopped".equals(state) ? "■ Stopped" : "✓";
+            mark = "failed".equals(state) ? "!  Failed ·" : "stopped".equals(state) ? "■  Stopped ·" : "✓";
         }
         return mark + " " + count + " · " + duration;
     }
@@ -283,7 +282,8 @@ public final class AgentProgressBlock {
         if (props.isFinished()) {
             return summary(props);
         }
-        String line = runningHeader(props);
+        String line = "●  " + runningHeader(props);
+        if (!line.endsWith("…") && !line.endsWith("...")) line += "…";
         if (props.updated > 0 && props.started > 0 && props.updated - props.started >= 60_000) {
             long minutes = (props.updated - props.started) / 60_000;
             line += "ru".equals(props.lang) ? " · " + minutes + " мин" : " · " + minutes + " min";
@@ -293,7 +293,7 @@ public final class AgentProgressBlock {
 
     private static String runningHeader(Props props) {
         if (props.currentText != null) {
-            return props.currentIcon + " " + props.currentText + "…";
+            return props.currentText;
         }
         Step last = null;
         for (Step step : props.steps) {
@@ -305,9 +305,14 @@ public final class AgentProgressBlock {
             last = props.steps.get(props.steps.size() - 1);
         }
         if (last != null) {
-            return last.icon + " " + last.text + "…";
+            return last.text;
         }
-        return "ru".equals(props.lang) ? "⏳ Работаю…" : "⏳ Working…";
+        return "ru".equals(props.lang) ? "Работаю" : "Working";
+    }
+
+    private static String timed(double seconds, String value) {
+        int time = (int) Math.min(1e7, Math.max(0, seconds));
+        return String.format(java.util.Locale.ROOT, "%d:%02d  ", time / 60, time % 60) + value;
     }
 
     public static Rendered render(Props props, Settings settings) {
@@ -328,7 +333,7 @@ public final class AgentProgressBlock {
         if (showReasoning) {
             for (int i = 0; i < props.reasoning.size(); i++) {
                 noteTimes.add(props.reasoningTimes.get(i));
-                notes.add("🧠 " + props.reasoning.get(i));
+                notes.add(props.reasoning.get(i));
             }
         }
         if (settings != null && settings.showSummaries) {
@@ -344,16 +349,18 @@ public final class AgentProgressBlock {
         int r = 0;
         for (Step step : props.steps) {
             while (r < notes.size() && noteTimes.get(r)[0] <= step.t) {
-                appendLine(text, entities, notes.get(r), true);
+                appendLine(text, entities, timed(noteTimes.get(r)[0], notes.get(r)), true);
                 r++;
             }
-            appendLine(text, entities, step.icon + " " + step.text + (step.count > 1 ? " ×" + step.count : "") + (step.error ? " ⚠︎" : ""), false);
+            String title = step.text + (step.count > 1 ? " ×" + step.count : "")
+                    + (step.error ? ("ru".equals(props.lang) ? " · Ошибка" : " · Failed") : "");
+            appendLine(text, entities, timed(step.t, title), false);
             if (showDetails && step.detail != null) {
                 appendLine(text, entities, step.detail, true);
             }
         }
         while (r < notes.size()) {
-            appendLine(text, entities, notes.get(r), true);
+            appendLine(text, entities, timed(noteTimes.get(r)[0], notes.get(r)), true);
             r++;
         }
         entities.add(0, TextEntity.collapsedQuote(0, text.length(), 1));

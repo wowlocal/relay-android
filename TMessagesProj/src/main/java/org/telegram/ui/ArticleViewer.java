@@ -15440,6 +15440,9 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
         }
 
         public int getBackgroundColor() {
+            if (pages[0] == this && org.telegram.relay.agent.RelayBrowserV2.showsStartPage(ArticleViewer.this)) {
+                return getThemedColor(Theme.key_dialogBackground);
+            }
             if (isWeb() && SharedConfig.adaptableColorInBrowser) {
                 if (errorShown) {
                     return getThemedColor(Theme.key_iv_background);
@@ -15450,6 +15453,9 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
         }
 
         public int getActionBarColor() {
+            if (pages[0] == this && org.telegram.relay.agent.RelayBrowserV2.showsStartPage(ArticleViewer.this)) {
+                return getThemedColor(Theme.key_dialogBackground);
+            }
             if (isWeb() && SharedConfig.adaptableColorInBrowser) {
                 return webActionBarColor;
             }

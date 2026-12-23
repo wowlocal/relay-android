@@ -761,6 +761,17 @@
     <string name="RelayOtterSettings">Настройки</string>
     <string name="RelayOtterHidden">Выдра спряталась</string>
     <string name="RelayOtterUndo">Вернуть</string>
+    <string name="RelayFeedbackRecord">Записать голосовой комментарий до одной минуты</string>
+    <string name="RelayFeedbackStop">Остановить</string>
+    <string name="RelayFeedbackRecording">Запись</string>
+    <string name="RelayFeedbackPlay">Прослушать</string>
+    <string name="RelayFeedbackDiscard">Удалить запись</string>
+    <string name="RelayFeedbackAudio">Голосовое</string>
+    <string name="RelayFeedbackNoMic">Разрешите Relay доступ к микрофону в настройках устройства.</string>
+    <string name="RelayFeedbackRecordFailed">Не удалось записать. Попробуйте ещё раз.</string>
+    <string name="RelayFeedbackPlayFailed">Не удалось воспроизвести запись.</string>
+    <string name="RelayFeedbackBusy">Сначала завершите звонок или запись.</string>
+    <string name="RelayFeedbackAudioRejected">Сервер не принял запись. Запишите заново или отправьте текст.</string>
     <string name="RelayFeedbackMenu">Оставить отзыв</string>
     <string name="RelayFeedbackTitle">Оставить отзыв?</string>
     <string name="RelayFeedbackPrompt">Команда Relay проанализирует логи этого диалога. Убедитесь, что в переписке и комментарии нет чувствительных данных.</string>
@@ -768,7 +779,7 @@
     <string name="RelayFeedbackNoImage">Скриншот не отправляется.</string>
     <string name="RelayFeedbackProblem">Есть проблема</string>
     <string name="RelayFeedbackPositive">Всё получилось</string>
-    <string name="RelayFeedbackComment">Комментарий (необязательно)</string>
+    <string name="RelayFeedbackComment">Комментарий по желанию</string>
     <string name="RelayFeedbackTooLong">Сократите комментарий до 1000 символов.</string>
     <string name="RelayFeedbackSent">Спасибо за отзыв!</string>
     <string name="RelayFeedbackUnavailable">Для этого диалога отправка недоступна.</string>

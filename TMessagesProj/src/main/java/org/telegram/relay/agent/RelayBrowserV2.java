@@ -188,6 +188,9 @@ public final class RelayBrowserV2 {
     /** The browser shows the start page while it is blank (RelayBrowserHost.openBrowserTile). */
     static void wantStartPage(ArticleViewer viewer) {
         WANTED.put(viewer, Boolean.TRUE);
+        // Attach the native surface before the first draw. Keep the delayed retry for
+        // viewers that have not attached their WebView container yet.
+        updateStartPage(viewer);
         AndroidUtilities.runOnUIThread(new Runnable() {
             @Override
             public void run() {

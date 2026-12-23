@@ -71,6 +71,7 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.LayoutHelper;
@@ -143,6 +144,9 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
     private boolean opened;
     /** A card is up over the drawer: no pan, no scroll. */
     private boolean frozen;
+    private ItemOptions widgetMenu;
+    private RelevanceAccount.AppsTab widgetPlan;
+    private int widgetLayoutRequest;
     /** The drawer opened an app full screen: the root's pause is expected (it goes at the morph's onOpened). */
     private boolean openingFullScreen;
     private RelayAppCard card;
@@ -461,7 +465,8 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         LayoutState layout = apps.sync.layout();
         List<GridItem> base = AppsComposition.base(layout);
         List<GridItem> shownItems = r != null ? r.items : base;
-        items = itemsOf(shownItems, base, r != null ? r.plan : null, layout);
+        widgetPlan = r != null ? r.plan : null;
+        items = itemsOf(shownItems, base, widgetPlan, layout);
         applyModel(AppsDrawerModel.of(items, null));
         post(() -> {
             if (closing) return;
@@ -557,6 +562,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     public void close(boolean animated) {
         if (closing) return;
+        if (widgetMenu != null) widgetMenu.dismiss();
         closingRequested = true; // a card collapsing now must not restart refreshes
         if (card != null && card.isOpen()) card.collapseNow();
         AndroidUtilities.hideKeyboard(search);
@@ -640,6 +646,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     @Override
     protected void onDetachedFromWindow() {
+        if (widgetMenu != null) widgetMenu.dismiss();
         getViewTreeObserver().removeOnGlobalLayoutListener(insetWatch);
         apps.widgets.removePictureListener(pictureWatch);
         org.telegram.messenger.NotificationCenter.getGlobalInstance().removeObserver(themeWatch, org.telegram.messenger.NotificationCenter.didSetNewTheme);
@@ -1865,6 +1872,70 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         }
     }
 
+    /** Recompose only in response to an explicit menu action. Background updates keep the drawer order frozen. */
+    static void appRemoved(RelayApps owner, String app) {
+        RelayAppsDrawer d = current();
+        if (d == null || d.apps != owner || d.items == null) return;
+        for (AppsDrawerModel.Item tile : d.items) {
+            if (tile.tag instanceof GridItem && app.equals(((GridItem) tile.tag).app)) {
+                if (d.widgetMenu != null) d.widgetMenu.dismiss();
+                d.widgetLayoutChanged();
+                return;
+            }
+        }
+    }
+
+    private void widgetLayoutChanged() {
+        if (closing || closingRequested || frozen || !isAttachedToWindow()) return;
+        final boolean tablet = RelayApps.largestDisplaySmallestWidthDp(getResources().getConfiguration()) >= 600;
+        int request = ++widgetLayoutRequest;
+        apps.onLane(() -> {
+            AppsComposition.Result result;
+            try {
+                result = AppsComposition.compose(apps.relevance, apps.sync, tablet);
+            } catch (RuntimeException unavailable) {
+                result = null;
+            }
+            final AppsComposition.Result plan = result;
+            main.post(() -> {
+                if (closing || closingRequested || frozen || !isAttachedToWindow() || request != widgetLayoutRequest) return;
+                LayoutState layout = apps.sync.layout();
+                List<GridItem> base = AppsComposition.base(layout);
+                widgetPlan = plan == null ? null : plan.plan;
+                items = itemsOf(plan == null ? base : plan.items, base, widgetPlan, layout);
+                applyModel(AppsDrawerModel.of(items, search.getText().toString()));
+                makeDetents();
+                animateTo(detents.has(detent) ? detent : detents.opening(), 0);
+            });
+        });
+    }
+
+    private boolean showWidgetMenu(WidgetView anchor) {
+        if (closing || closingRequested || frozen || !opened || widgetMenu != null || !anchor.isShown()
+                || anchor.item == null || !(anchor.item.tag instanceof GridItem) || host.getParentActivity() == null) return false;
+        final GridItem shown = (GridItem) anchor.item.tag;
+        GridItem stored = null;
+        for (GridItem entry : apps.sync.layout().items) {
+            if (entry.type == GridItem.Type.WIDGET && entry.widgetKey().equals(shown.widgetKey())) {
+                stored = entry;
+                break;
+            }
+        }
+        if (stored == null) return false;
+        ItemOptions menu = RelayAppsTab.widgetMenu(host, ItemOptions.makeOptions(this, host.getResourceProvider(), anchor, true),
+                apps, stored, widgetPlan, () -> {
+                    if (closing || closingRequested || !apps.sync.hasPage(shown.app)) return;
+                    openWidgetDestination(shown, null);
+                }, this::widgetLayoutChanged);
+        if (menu == null) return false;
+        AndroidUtilities.hideKeyboard(search);
+        widgetMenu = menu;
+        menu.setOnDismiss(() -> { if (widgetMenu == menu) widgetMenu = null; });
+        menu.show();
+        if (!menu.isShown()) widgetMenu = null;
+        return widgetMenu != null;
+    }
+
     private final class WidgetView extends FrameLayout {
         private final Paint glass = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1878,6 +1949,55 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
         boolean hidden;
         /** The drawer's live page this tile shows (its web view a child of this view), or null. */
         Live liveIn;
+        private MotionEvent down;
+        private boolean consumedHold;
+        private final Runnable hold = () -> {
+            if (down == null || !isAttachedToWindow() || closing || frozen) return;
+            // Deliver CANCEL to whichever surface received DOWN, including an interactive WebView.
+            MotionEvent cancel = MotionEvent.obtain(down);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            resetHold();
+            super.dispatchTouchEvent(cancel);
+            cancel.recycle();
+            consumedHold = true;
+            performLongClick();
+        };
+
+        private void resetHold() {
+            removeCallbacks(hold);
+            if (down != null) {
+                down.recycle();
+                down = null;
+            }
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                resetHold();
+                consumedHold = false;
+                if (item != null && !frozen && !closing) {
+                    down = MotionEvent.obtain(event);
+                    postDelayed(hold, ViewConfiguration.getLongPressTimeout());
+                }
+            } else if (action == MotionEvent.ACTION_MOVE && down != null) {
+                int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                if (Math.abs(event.getX() - down.getX()) > slop || Math.abs(event.getY() - down.getY()) > slop) {
+                    resetHold();
+                    cancelLongPress();
+                }
+            } else if (action != MotionEvent.ACTION_MOVE) {
+                resetHold();
+                // View.onTouchEvent(UP) still needs its pre-pressed state for a quick tap.
+                if (action != MotionEvent.ACTION_UP) cancelLongPress();
+            }
+            return consumedHold || super.dispatchTouchEvent(event);
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            resetHold();
+            super.onDetachedFromWindow();
+        }
 
         WidgetView(Context c) {
             super(c);
@@ -1899,9 +2019,15 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             emojiPaint.setTextSize(dp(34));
             emojiPaint.setTextAlign(Paint.Align.CENTER);
             setOnClickListener(v -> tapped(item, this));
+            setOnLongClickListener(v -> showWidgetMenu(this));
         }
 
         void bind(AppsDrawerModel.Item i, AppManifest.Size s) {
+            if (item != null && !item.key.equals(i.key)) {
+                if (down != null) consumedHold = true;
+                resetHold();
+                cancelLongPress();
+            }
             item = i;
             size = s != null ? s : AppManifest.Size.S;
             hidden = i.tag.equals(morphHidden);
@@ -2453,11 +2579,11 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
      * app): what a picture tap does in the drawer, the widget's card.
      */
     private void liveOpen(Live l, String path) {
-        if (closing || frozen || detents == null || live.get(l.key) != l) return;
+        if (closing || frozen || widgetMenu != null || detents == null || live.get(l.key) != l) return;
         note("live open " + l.key + " " + path);
         if (apps.sync.app(l.item.app) == null || !apps.sync.hasPage(l.item.app)) return;
         AndroidUtilities.hideKeyboard(search);
-        openCard(l.item, path != null && !path.isEmpty() ? path : l.spec.open);
+        openWidgetDestination(l.item, path != null && !path.isEmpty() ? path : l.spec.open);
     }
 
     /**
@@ -2467,7 +2593,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
      */
     private void liveLink(Live l, String url) {
         WidgetView v = widgetViewOf(l.key);
-        if (closing || frozen || live.get(l.key) != l || v == null || !v.liveShown() || !v.isShown()) {
+        if (closing || frozen || widgetMenu != null || live.get(l.key) != l || v == null || !v.liveShown() || !v.isShown()) {
             note("live link dropped " + l.key + " (not shown)");
             if (l.page != null) l.page.noteLinkNotOpened(url, org.relaychat.agent.links.LinkTapRule.Verdict.OFF_SCREEN);
             return;
@@ -2526,8 +2652,13 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
 
     // MARK: Taps
 
+    private void openWidgetDestination(GridItem item, String path) {
+        if (AppManifest.OPEN_EXPAND.equals(apps.sync.openMode(item.app, false))) openCard(item, path);
+        else openFullScreen(item, path);
+    }
+
     private void tapped(AppsDrawerModel.Item item, View view) {
-        if (item == null || frozen || closing || detents == null) return;
+        if (item == null || frozen || closing || widgetMenu != null || detents == null) return;
         GridItem g = item.tag instanceof GridItem ? (GridItem) item.tag : GridItem.BROWSER;
         AndroidUtilities.hideKeyboard(search); // resign before a card
         note("tap " + item.key);
@@ -2552,7 +2683,7 @@ public final class RelayAppsDrawer extends FrameLayout implements RelayAppCard.O
             AppManifest.Widget spec = layout != null ? layout.widget(g.app, g.widget) : null;
             if (spec == null || !spec.opens) return;
             path = spec.open;
-            openCard(g, path);
+            openWidgetDestination(g, path);
             return;
         }
         if (AppManifest.OPEN_EXPAND.equals(apps.sync.openMode(g.app, true))) openCard(g, null);

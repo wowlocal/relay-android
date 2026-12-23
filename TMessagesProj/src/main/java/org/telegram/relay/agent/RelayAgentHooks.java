@@ -200,6 +200,7 @@ public final class RelayAgentHooks {
             RelayAgentCoordinator c = RelayAgentCoordinator.forViewer(viewer);
             if (c != null) c.browsing.restored(viewer);
             RelayAgentCoordinator.browserMinimized(viewer, false);
+            RelayBrowserV2.updateStartPage(viewer);
         } catch (Throwable t) {
             Log.e(TAG, "restored", t);
         }

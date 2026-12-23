@@ -555,6 +555,7 @@ final class RelayApps implements AgentHost.Apps, AppSync.Listener {
         recents.forgetApp(app); // nav: a deleted app leaves the launcher
         RelayBackgroundTabs.appRemoved(account, app); // both deletion paths: its background tabs go
         relevance.onRemoved(app);
+        RelayMain.post(() -> RelayAppsDrawer.appRemoved(this, app));
         JsonObject r = resetHidden(app);
         sync.noteFromHost("storage of removed " + app + ": " + (r != null ? r.toString() : "reset page did not answer"));
     }

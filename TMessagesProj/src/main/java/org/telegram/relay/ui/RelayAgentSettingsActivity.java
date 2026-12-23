@@ -25,6 +25,12 @@ public class RelayAgentSettingsActivity extends UniversalFragment {
     private static final int ID_AUTO = 1;
     private static final int ID_OTTER = 2;
     private static final int ID_MODEL = 3;
+    private static final int ID_MEMORY = 4;
+    private static final int ID_SKILLS = 5;
+    private final boolean ru = "ru".equals(org.telegram.relay.agent.RelayOtter.lang());
+    private String skillCount = "";
+    private int overviewRequest;
+    private int selectionRequest;
     private static final int ID_BOT_BASE = 100;
 
     private List<AgentChats.Chat> bots = new ArrayList<AgentChats.Chat>();
@@ -85,12 +91,35 @@ public class RelayAgentSettingsActivity extends UniversalFragment {
         final AgentChats.Chat bot = agent();
         if (bot == null || bot.botUserId.equals(modelLabelFor)) return;
         modelLabelFor = bot.botUserId;
+        modelLabel = "";
+        skillCount = "";
+        final int request = ++overviewRequest;
+        org.telegram.relay.agent.RelayAgentModelClient.call(currentAccount, bot, "profile", new com.google.gson.JsonObject(), (answer, problem) -> {
+            if (isFinished || request != overviewRequest || agent() == null || !bot.botUserId.equals(agent().botUserId)) return;
+            if (answer != null) {
+                try {
+                    org.relaychat.agent.control.AgentModels.Route route = org.relaychat.agent.control.AgentModels.Route.of(answer.get("model"));
+                    int enabled = answer.get("enabled").getAsInt();
+                    int total = answer.get("total").getAsInt();
+                    if (enabled >= 0 && enabled <= total) skillCount = enabled + (ru ? " из " : " of ") + total;
+                    if (route != null) modelLabel = route.model;
+                    if (listView != null) listView.adapter.update(false);
+                    return;
+                } catch (RuntimeException invalid) {
+                    // Older workers can still answer the model request.
+                }
+            }
+            if (!org.telegram.relay.agent.RelayAgentModelClient.UNAVAILABLE.equals(problem)) loadLegacyLabel(bot, request);
+        });
+    }
+
+    private void loadLegacyLabel(AgentChats.Chat bot, int request) {
         org.telegram.relay.agent.RelayAgentModelClient.call(currentAccount, bot, "get", new com.google.gson.JsonObject(), new org.telegram.relay.agent.RelayAgentModelClient.Done() {
             @Override
             public void done(com.google.gson.JsonObject result, String error) {
                 org.relaychat.agent.control.AgentModels.Setting s = result != null ? org.relaychat.agent.control.AgentModels.Setting.of(result) : null;
                 AgentChats.Chat now = agent();
-                if (s == null || now == null || !now.botUserId.equals(bot.botUserId)) return;
+                if (isFinished || request != overviewRequest || s == null || now == null || !now.botUserId.equals(bot.botUserId)) return;
                 modelLabel = s.label(s.defaultRoute);
                 if (listView != null) listView.adapter.update(true);
             }
@@ -129,12 +158,14 @@ public class RelayAgentSettingsActivity extends UniversalFragment {
     }
 
     private void reload() {
+        int request = ++selectionRequest;
         RelayAgentSheet.loadChoice(currentAccount, (list, chosenBot, currentBot) -> {
+            if (isFinished || request != selectionRequest) return;
             bots = list;
             chosen = chosenBot;
             current = currentBot;
-            if (listView != null) listView.adapter.update(true);
             loadModelLabel();
+            if (listView != null) listView.adapter.update(true);
         });
     }
 
@@ -150,23 +181,23 @@ public class RelayAgentSettingsActivity extends UniversalFragment {
 
     @Override
     protected CharSequence getTitle() {
-        return getString(R.string.RelayAgentPage);
+        return ru ? "Мой агент" : "My Agent";
     }
 
     @Override
     protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        // The floating otter (docs/relay-otter.md, decision 9): its own section first, with a footer.
-        items.add(UItem.asCheck(ID_OTTER, getString(R.string.RelayOtterSetting)).setChecked(org.telegram.relay.agent.RelayOtter.isEnabled()));
-        items.add(UItem.asShadow(org.telegram.messenger.LocaleController.formatString(R.string.RelayOtterSettingInfo, otterName())));
+        if (agent() != null) {
+            items.add(UItem.asHeader(agent().title));
+            items.add(UItem.asButton(ID_MODEL, R.drawable.msg_customize, ru ? "Модель агента" : "Agent Model", modelLabel));
+            items.add(UItem.asButton(ID_MEMORY, R.drawable.msg_archive, ru ? "Память" : "Memory"));
+            items.add(UItem.asButton(ID_SKILLS, R.drawable.msg_fave, ru ? "Навыки" : "Skills", skillCount));
+            items.add(UItem.asShadow(null));
+        }
         items.add(UItem.asHeader(getString(R.string.RelayAgentPageHeader)));
         items.add(UItem.asRadio(ID_AUTO, getString(R.string.RelayAgentAutomatic)).setChecked(chosen == null));
         for (int i = 0; i < bots.size(); i++) {
             AgentChats.Chat bot = bots.get(i);
             items.add(UItem.asRadio(ID_BOT_BASE + i, bot.title).setChecked(bot.botUserId.equals(chosen)));
-        }
-        if (agent() != null) {
-            // The agent's own model and provider (docs/relay-agent-models.md).
-            items.add(UItem.asButton(ID_MODEL, org.relaychat.agent.control.AgentModels.Texts.title("ru".equals(org.telegram.relay.agent.RelayOtter.lang())), modelLabel));
         }
         String info = getString(R.string.RelayAgentPageInfo);
         if (chosen == null && current != null) {
@@ -174,7 +205,9 @@ public class RelayAgentSettingsActivity extends UniversalFragment {
                 if (bot.botUserId.equals(current)) info = org.telegram.messenger.LocaleController.formatString(R.string.RelayAgentPageNow, bot.title) + "\n\n" + info;
             }
         }
-        items.add(UItem.asShadow(info));
+        items.add(UItem.asShadow(bots.isEmpty() ? (ru ? "Начните диалог с агентом, чтобы настроить его здесь." : "Start a conversation with an agent to see its settings here.") : info));
+        items.add(UItem.asCheck(ID_OTTER, getString(R.string.RelayOtterSetting)).setChecked(org.telegram.relay.agent.RelayOtter.isEnabled()));
+        items.add(UItem.asShadow(org.telegram.messenger.LocaleController.formatString(R.string.RelayOtterSettingInfo, otterName())));
     }
 
     @Override
@@ -183,6 +216,11 @@ public class RelayAgentSettingsActivity extends UniversalFragment {
             boolean on = !org.telegram.relay.agent.RelayOtter.isEnabled();
             org.telegram.relay.agent.RelayOtter.setEnabled(on);
             if (view instanceof org.telegram.ui.Cells.TextCheckCell) ((org.telegram.ui.Cells.TextCheckCell) view).setChecked(on);
+            return;
+        }
+        if (item.id == ID_MEMORY || item.id == ID_SKILLS) {
+            AgentChats.Chat bot = agent();
+            if (bot != null) presentFragment(new RelayAgentProfileActivity(bot, item.id == ID_MEMORY));
             return;
         }
         if (item.id == ID_MODEL) {

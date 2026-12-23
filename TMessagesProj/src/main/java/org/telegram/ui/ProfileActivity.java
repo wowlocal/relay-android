@@ -14836,6 +14836,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 }
             }
             kept.add(org.telegram.relay.ui.RelaySettingsSearch.agentModel(f));
+            for (int section = 0; section < 3; section++) kept.add(org.telegram.relay.ui.RelaySettingsSearch.agentSection(f, section));
             return kept.toArray(new SearchResult[0]);
         }
 

@@ -14103,8 +14103,14 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                         canvas.scale(s, s, AndroidUtilities.rectTmp.centerX(), AndroidUtilities.rectTmp.centerY());
                     }
 
-                    quoteLine.drawBackground(canvas, AndroidUtilities.rectTmp, 5, 5, 5, alpha);
-                    quoteLine.drawLine(canvas, AndroidUtilities.rectTmp, alpha);
+                    final boolean relayProgress = block.quoteCollapse && currentMessageObject.relayOneLineQuote();
+                    final int progressInk = getThemedColor(currentMessageObject.isOutOwner() ? Theme.key_chat_messageTextOut : Theme.key_chat_messageTextIn);
+                    if (relayProgress) {
+                        org.telegram.relay.ui.RelayProgressStyle.draw(canvas, AndroidUtilities.rectTmp, progressInk, alpha);
+                    } else {
+                        quoteLine.drawBackground(canvas, AndroidUtilities.rectTmp, 5, 5, 5, alpha);
+                        quoteLine.drawLine(canvas, AndroidUtilities.rectTmp, alpha);
+                    }
 
                     if (quoteDrawable == null) {
                         quoteDrawable = new Drawable[2];
@@ -14126,7 +14132,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                             (int) (AndroidUtilities.rectTmp.top + dp(2 + (!drawPinnedTop ? 1 : 0)) + quoteDrawable[q].getIntrinsicHeight())
                     );
                     quoteDrawable[q].setAlpha((int) (0xFF * alpha));
-                    if (!(block.quoteCollapse && currentMessageObject.relayOneLineQuote())) { // Relay: the chevron is that line's mark
+                    if (!relayProgress) { // Relay: the chevron is that line's mark
                         quoteDrawable[q].draw(canvas);
                     }
 
@@ -14140,21 +14146,23 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     if (block.quoteCollapse && block.height > block.collapsedHeight) {
                         collapsed = block.collapsed(transitionParams);
 
+                        int arrowColor = relayProgress ? Theme.multAlpha(progressInk, .55f) : quoteLine.getColor();
                         if (quoteArrow == null) {
                             quoteArrow = getContext().getResources().getDrawable(R.drawable.arrow_more).mutate();
-                            quoteArrow.setColorFilter(new PorterDuffColorFilter(quoteArrowColor = quoteLine.getColor(), PorterDuff.Mode.SRC_IN));
+                            quoteArrow.setColorFilter(new PorterDuffColorFilter(quoteArrowColor = arrowColor, PorterDuff.Mode.SRC_IN));
                         }
-                        if (quoteLine.getColor() != quoteArrowColor) {
-                            quoteArrow.setColorFilter(new PorterDuffColorFilter(quoteArrowColor = quoteLine.getColor(), PorterDuff.Mode.SRC_IN));
+                        if (arrowColor != quoteArrowColor) {
+                            quoteArrow.setColorFilter(new PorterDuffColorFilter(quoteArrowColor = arrowColor, PorterDuff.Mode.SRC_IN));
                         }
 
                         canvas.save();
                         final int sz = dp(16);
+                        int bottom = relayProgress ? block.textLayout.getLineBottom(0) : block.height(transitionParams);
                         quoteArrow.setBounds(
                             width + (int) blockRtl - sz - dp(4 + 3),
-                            block.height(transitionParams) - sz - dp(2),
+                            bottom - sz - dp(2),
                             width + (int) blockRtl - dp(4 + 3),
-                            block.height(transitionParams) - dp(2)
+                            bottom - dp(2)
                         );
                         canvas.rotate(AndroidUtilities.lerp(180, 0, collapsed), quoteArrow.getBounds().centerX(), quoteArrow.getBounds().centerY());
                         quoteArrow.setAlpha((int) (0xFF * alpha));

@@ -14709,6 +14709,7 @@ public class ChatActivity extends BaseFragment implements
 
     @Override
     public boolean dismissDialogOnPause(Dialog dialog) {
+        if (org.telegram.relay.agent.RelayDialogFeedback.awaitingMicrophone(dialog)) return false;
         return dialog != chatAttachAlert && dialog != chatThemeBottomSheet && !(dialog instanceof BotWebViewSheet) && super.dismissDialogOnPause(dialog);
     }
 

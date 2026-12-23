@@ -16,6 +16,7 @@ public final class AgentDialogFeedback {
 
     public static final Kind DEFAULT_KIND = Kind.PROBLEM;
     public static final int MAX_COMMENT = 1000;
+    public static final int MAX_VOICE_BYTES = 512 * 1024;
 
     private AgentDialogFeedback() {}
 
@@ -25,6 +26,10 @@ public final class AgentDialogFeedback {
 
     /** A local thread ID must resolve. An unmapped topic must not become a whole-DM report. */
     public static JsonObject request(String id, String channel, long thread, String root, Kind kind, String comment) {
+        return request(id, channel, thread, root, kind, comment, null);
+    }
+
+    public static JsonObject request(String id, String channel, long thread, String root, Kind kind, String comment, String audio) {
         if (channel == null || channel.isEmpty() || thread < 0 || thread > Integer.MAX_VALUE) return null;
         if (thread != 0 && (root == null || root.isEmpty())) return null;
         String text = comment == null ? "" : comment.trim();
@@ -34,7 +39,12 @@ public final class AgentDialogFeedback {
         body.addProperty("kind", kind.wire);
         body.addProperty("channel_id", channel);
         if (thread != 0) body.addProperty("root_id", root);
-        if (!text.isEmpty()) body.addProperty("comment", text);
+        if (audio != null) {
+            if (audio.isEmpty() || audio.length() > 4 * ((MAX_VOICE_BYTES + 2) / 3) || !text.isEmpty()) return null;
+            body.addProperty("voice_m4a", audio);
+        } else if (!text.isEmpty()) {
+            body.addProperty("comment", text);
+        }
         return body;
     }
 

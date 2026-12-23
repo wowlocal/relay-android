@@ -66,13 +66,23 @@ public class AgentProgressBlockTest {
     }
 
     @Test
+    public void timelineUsesRelativeMinutesAndOneEllipsis() {
+        JsonObject source = sample("running", "collapse", false);
+        source.getAsJsonObject("current").addProperty("text", "Проверяю…");
+        source.getAsJsonArray("steps").get(0).getAsJsonObject().addProperty("t", 65.8);
+        String[] lines = AgentProgressBlock.render(AgentProgressBlock.parse(source), null).text.getText().split("\n");
+        assertEquals("●  Проверяю…", lines[0]);
+        assertEquals("1:05  Открываю dns-shop.ru", lines[1]);
+    }
+
+    @Test
     public void runningShowsTheCurrentStepInOneCollapsedQuote() {
         AgentProgressBlock.Rendered rendered = AgentProgressBlock.render(AgentProgressBlock.parse(sample("running", "collapse", false)), new AgentProgressBlock.Settings(false, null));
         String[] lines = rendered.text.getText().split("\n");
-        assertEquals("👆 Нажимаю «В корзину»…", lines[0]);
-        assertEquals("🌐 Открываю dns-shop.ru", lines[1]);
+        assertEquals("●  Нажимаю «В корзину»…", lines[0]);
+        assertEquals("0:00  Открываю dns-shop.ru", lines[1]);
         assertEquals("client_browser_open: dns-shop.ru", lines[2]);
-        assertEquals("👀 Смотрю на страницу ⚠︎", lines[4]);
+        assertEquals("0:06  Смотрю на страницу · Ошибка", lines[4]);
         assertFalse(rendered.hidden);
         List<TextEntity> entities = rendered.text.getEntities();
         assertEquals(TextEntity.Type.COLLAPSED_QUOTE, entities.get(0).getType());
@@ -93,7 +103,7 @@ public class AgentProgressBlockTest {
         assertEquals("✓ 3 шага · 2 мин", AgentProgressBlock.render(done, null).text.getText().split("\n")[0]);
         done.summary = null;
         done.state = "failed";
-        assertEquals("⚠️ Ошибка 3 шага · 2 мин", AgentProgressBlock.header(done));
+        assertEquals("!  Ошибка · 3 шага · 2 мин", AgentProgressBlock.header(done));
     }
 
     @Test
@@ -102,8 +112,8 @@ public class AgentProgressBlockTest {
         object.addProperty("updated", 1000000 + 185000);
         object.getAsJsonArray("steps").get(0).getAsJsonObject().addProperty("n", 3);
         String[] lines = AgentProgressBlock.render(AgentProgressBlock.parse(object), null).text.getText().split("\n");
-        assertEquals("👆 Нажимаю «В корзину»… · 3 мин", lines[0]);
-        assertEquals("🌐 Открываю dns-shop.ru ×3", lines[1]);
+        assertEquals("●  Нажимаю «В корзину»… · 3 мин", lines[0]);
+        assertEquals("0:00  Открываю dns-shop.ru ×3", lines[1]);
         object.addProperty("n", "nan");
         object.addProperty("started", 1e300);
         assertNotNull(AgentProgressBlock.parse(object));
@@ -114,16 +124,16 @@ public class AgentProgressBlockTest {
         assertEquals("✓ 1 шаг · 30 с", AgentProgressBlock.summaryText(1, 30, "ru", "done"));
         assertEquals("✓ 14 шагов · 2 мин", AgentProgressBlock.summaryText(14, 125, "ru", "done"));
         assertEquals("✓ 22 шага · 2 мин", AgentProgressBlock.summaryText(22, 125, "ru", "done"));
-        assertEquals("■ Stopped 1 step · 5 s", AgentProgressBlock.summaryText(1, 5, "en", "stopped"));
+        assertEquals("■  Stopped · 1 step · 5 s", AgentProgressBlock.summaryText(1, 5, "en", "stopped"));
     }
 
     @Test
     public void reasoningOnlyWhenWanted() {
         AgentProgressBlock.Props props = AgentProgressBlock.parse(sample("running", "collapse", true));
-        assertFalse(AgentProgressBlock.render(props, new AgentProgressBlock.Settings(false, null)).text.getText().contains("🧠"));
+        assertFalse(AgentProgressBlock.render(props, new AgentProgressBlock.Settings(false, null)).text.getText().contains("The results list has two models"));
         String[] lines = AgentProgressBlock.render(props, new AgentProgressBlock.Settings(true, null)).text.getText().split("\n");
-        assertEquals("🧠 The results list has two models", lines[3]);
-        assertEquals("💬 Ищу iPhone 18 Pro в каталоге DNS", lines[4]);
+        assertEquals("0:04  The results list has two models", lines[3]);
+        assertEquals("0:05  Ищу iPhone 18 Pro в каталоге DNS", lines[4]);
     }
 
     @Test
@@ -148,8 +158,8 @@ public class AgentProgressBlockTest {
         assertFalse(AgentProgressBlock.render(props, new AgentProgressBlock.Settings(false, null)).text.getText().contains("Сравниваю"));
         String[] lines = AgentProgressBlock.render(props, new AgentProgressBlock.Settings(true, null, true, true)).text.getText().split("\n");
         // Same time: the reasoning first, then the summary, then the step after them (as iOS).
-        assertEquals("🧠 The results list has two models", lines[3]);
-        assertEquals("💭 Сравниваю варианты", lines[4]);
+        assertEquals("0:04  The results list has two models", lines[3]);
+        assertEquals("0:04  Сравниваю варианты", lines[4]);
         String noDetails = AgentProgressBlock.render(props, new AgentProgressBlock.Settings(false, null, false, false)).text.getText();
         assertFalse(noDetails.contains("client_browser"));
     }

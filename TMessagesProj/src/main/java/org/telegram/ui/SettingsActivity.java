@@ -628,6 +628,17 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
     @Override
     public void onResume() {
         super.onResume();
+        if (org.telegram.relay.RelayConfig.ENABLED) {
+            final int slot = currentAccount, generation = ++relaySelectionGeneration;
+            org.telegram.relay.agent.RelayAgentSheet.loadChoice(slot, (bots, chosen, current) -> {
+                if (isFinished || generation != relaySelectionGeneration || slot != currentAccount || listView == null) return;
+                relaySelectedAgent = null;
+                for (org.relaychat.agent.control.AgentChats.Chat bot : bots) {
+                    if (bot.botUserId.equals(current)) relaySelectedAgent = bot;
+                }
+                if (listView.adapter != null) listView.adapter.update(false);
+            });
+        }
         if (listView.adapter != null) {
             listView.adapter.update(false);
         }
@@ -894,7 +905,13 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
     private static final int RELAY_ID_MENTIONS = 47; // A7b; Recent Mentions is a main tab now (Relay tab bar)
     private static final int RELAY_ID_CLOUD_BROWSER = 48; // the cloud browser hand-off (docs/relay/AGENT-CLOUD.md)
     private static final int RELAY_ID_AGENT_PROGRESS = 49; // agents' progress posts (docs/relay-agent-progress.md)
-    private static final int RELAY_ID_HOME_WIDGETS = 50; // Home Screen widgets that bots build (docs/relay/HOME-WIDGETS.md); the range end
+    private static final int RELAY_ID_AGENT = 51;
+    private static final int RELAY_ID_MODELS = 52;
+    private static final int RELAY_ID_MEMORY = 53;
+    private static final int RELAY_ID_SKILLS = 54;
+    private org.relaychat.agent.control.AgentChats.Chat relaySelectedAgent;
+    private int relaySelectionGeneration;
+    private static final int RELAY_ID_HOME_WIDGETS = 50; // Home Screen widgets that bots build (docs/relay/HOME-WIDGETS.md)
 
     /**
      * Relay: the settings list. Mattermost account (server), the local app settings that work
@@ -903,6 +920,15 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
      * editing, privacy rules, Telegram support and FAQ) are not shown.
      */
     private void fillRelayItems(ArrayList<UItem> items) {
+        final boolean ru = "ru".equals(org.telegram.relay.agent.RelayOtter.lang());
+        items.add(SettingCell.Factory.of(RELAY_ID_AGENT, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                R.drawable.msg_bot, ru ? "Мой агент" : "My Agent", null, relaySelectedAgent != null ? relaySelectedAgent.title : ""));
+        if (relaySelectedAgent != null) {
+            items.add(SettingCell.Factory.of(RELAY_ID_MODELS, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom, R.drawable.msg_customize, ru ? "Модели" : "Models"));
+            items.add(SettingCell.Factory.of(RELAY_ID_MEMORY, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.msg_archive, ru ? "Память" : "Memory"));
+            items.add(SettingCell.Factory.of(RELAY_ID_SKILLS, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom, R.drawable.msg_fave, ru ? "Навыки" : "Skills"));
+        }
+        items.add(UItem.asShadow(null));
         final org.telegram.relay.account.RelaySession session = org.telegram.relay.account.RelaySessionStore.get(currentAccount);
         if (session != null) {
             // Relay (A7c): status and custom status (iOS phase3f-settings).
@@ -976,6 +1002,16 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                 break;
             case RELAY_ID_HOME_WIDGETS:
                 presentSettingFragment(new org.telegram.relay.home.RelayHomeWidgetsActivity());
+                break;
+            case RELAY_ID_AGENT:
+                presentSettingFragment(new org.telegram.relay.ui.RelayAgentSettingsActivity());
+                break;
+            case RELAY_ID_MODELS:
+                if (relaySelectedAgent != null) presentSettingFragment(new org.telegram.relay.ui.RelayAgentModelActivity(relaySelectedAgent, null));
+                break;
+            case RELAY_ID_MEMORY:
+            case RELAY_ID_SKILLS:
+                if (relaySelectedAgent != null) presentSettingFragment(new org.telegram.relay.ui.RelayAgentProfileActivity(relaySelectedAgent, id == RELAY_ID_MEMORY));
                 break;
             case RELAY_ID_AGENT_PROGRESS:
                 presentSettingFragment(new org.telegram.relay.ui.RelayAgentProgressActivity());
@@ -1057,7 +1093,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
             }
             return;
         }
-        if (item.id >= RELAY_ID_SERVER && item.id <= RELAY_ID_HOME_WIDGETS) {
+        if (item.id >= RELAY_ID_SERVER && item.id <= RELAY_ID_SKILLS) {
             onRelayClick(item.id, view);
             return;
         }

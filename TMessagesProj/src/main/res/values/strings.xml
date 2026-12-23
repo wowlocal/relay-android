@@ -12176,6 +12176,17 @@
     <string name="RelayOtterSettings">Settings</string>
     <string name="RelayOtterHidden">Otter hidden</string>
     <string name="RelayOtterUndo">Undo</string>
+    <string name="RelayFeedbackRecord">Record voice comment, up to one minute</string>
+    <string name="RelayFeedbackStop">Stop</string>
+    <string name="RelayFeedbackRecording">Recording</string>
+    <string name="RelayFeedbackPlay">Play recording</string>
+    <string name="RelayFeedbackDiscard">Delete recording</string>
+    <string name="RelayFeedbackAudio">Voice</string>
+    <string name="RelayFeedbackNoMic">Allow Relay to use the microphone in device settings.</string>
+    <string name="RelayFeedbackRecordFailed">Couldn’t record. Please try again.</string>
+    <string name="RelayFeedbackPlayFailed">Couldn’t play the recording.</string>
+    <string name="RelayFeedbackBusy">Finish your call or recording first.</string>
+    <string name="RelayFeedbackAudioRejected">Recording rejected. Record again or send text.</string>
     <string name="RelayFeedbackMenu">Send Feedback</string>
     <string name="RelayFeedbackTitle">Send feedback?</string>
     <string name="RelayFeedbackPrompt">The Relay team will review the logs for this conversation. Make sure the conversation and your comment contain no sensitive data.</string>

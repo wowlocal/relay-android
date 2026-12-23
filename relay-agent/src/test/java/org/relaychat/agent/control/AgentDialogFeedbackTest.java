@@ -8,6 +8,19 @@ import static org.junit.Assert.*;
 
 public class AgentDialogFeedbackTest {
     @Test
+    public void audioIsOptInAndMutuallyExclusiveWithText() {
+        JsonObject b = AgentDialogFeedback.request("nonce", "dm", 7, "root", AgentDialogFeedback.Kind.POSITIVE, "", "AAEC/w==");
+        assertEquals("AAEC/w==", b.get("voice_m4a").getAsString());
+        assertEquals("positive", b.get("kind").getAsString());
+        assertEquals("root", b.get("root_id").getAsString());
+        assertFalse(b.has("comment"));
+        assertNull(AgentDialogFeedback.request("nonce", "dm", 7, null, AgentDialogFeedback.DEFAULT_KIND, "", "AAEC/w=="));
+        assertNull(AgentDialogFeedback.request("nonce", "dm", 0, "", AgentDialogFeedback.DEFAULT_KIND, "duplicate", "AAEC/w=="));
+        assertNull(AgentDialogFeedback.request("nonce", "dm", 0, "", AgentDialogFeedback.DEFAULT_KIND, "", ""));
+        assertNull(AgentDialogFeedback.request("nonce", "dm", 0, "", AgentDialogFeedback.DEFAULT_KIND, "", new String(new char[700000])));
+    }
+
+    @Test
     public void noExtraFieldsWhenThePersonSendsNoComment() {
         JsonObject b = AgentDialogFeedback.request("nonce", "dm", 0, "stale", AgentDialogFeedback.DEFAULT_KIND, "  \n ");
         assertNotNull(b);

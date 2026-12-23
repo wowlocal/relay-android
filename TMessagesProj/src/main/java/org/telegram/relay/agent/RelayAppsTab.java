@@ -614,17 +614,24 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
 
     /** A relevance action of the person: it applies at once (their own action is expected, design §5.3). */
     private void relevanceAction(final RelayApps apps, final Runnable onLane) {
+        menuAction(apps, this::refreshAfterMenu, onLane);
+    }
+
+    private void refreshAfterMenu() {
+        relevanceFresh = true;
+        refresh();
+    }
+
+    private static void menuAction(RelayApps apps, Runnable changed, Runnable onLane) {
         apps.onLane(() -> {
             onLane.run();
-            AndroidUtilities.runOnUIThread(() -> {
-                relevanceFresh = true;
-                refresh();
-            });
+            AndroidUtilities.runOnUIThread(changed);
         });
     }
 
     /** The tile menu's relevance items (design §5.2): the reason, Always Show, Hide for Now ▸, Show Less Like This. */
-    private void relevanceMenu(final ItemOptions menu, final RelayApps apps, final GridItem item) {
+    private static void relevanceMenu(final ItemOptions menu, final RelayApps apps, final GridItem item,
+            org.relaychat.agent.relevance.RelevanceAccount.AppsTab relevancePlan, Runnable changed) {
         final String key = org.relaychat.agent.relevance.RelevanceAccount.key(item);
         AppSummary app = apps.sync.app(item.app);
         final org.relaychat.agent.relevance.RelevanceEngine.Target target = org.relaychat.agent.relevance.RelevanceAccount.target(item,
@@ -632,7 +639,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         org.relaychat.agent.relevance.Relex.Verdict v = relevancePlan != null ? relevancePlan.verdicts.get(key) : null;
         if (v != null && v.reason != null && v.show && ("rule".equals(v.by) || "pin".equals(v.by))) menu.addText(LocaleController.formatString(R.string.RelayHubShownBecause, v.reason), 13);
         final boolean pinned = apps.relevance.person.pinned("apps", key);
-        menu.add(org.telegram.messenger.R.drawable.msg_pin, LocaleController.getString(pinned ? R.string.RelayHubStopAlwaysShowing : R.string.RelayHubAlwaysShow), () -> relevanceAction(apps, () -> {
+        menu.add(org.telegram.messenger.R.drawable.msg_pin, LocaleController.getString(pinned ? R.string.RelayHubStopAlwaysShowing : R.string.RelayHubAlwaysShow), () -> menuAction(apps, changed, () -> {
             if (pinned) apps.relevance.person.unpin("apps", key);
             else apps.relevance.person.pin("apps", key);
         }));
@@ -641,19 +648,19 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         sub.addGap();
         sub.add(LocaleController.getString(R.string.RelayHubHideHour), () -> {
             menu.dismiss();
-            relevanceAction(apps, () -> apps.relevance.engine.snooze(target, apps.relevance.clock.wallMs() + 3_600_000L));
+            menuAction(apps, changed, () -> apps.relevance.engine.snooze(target, apps.relevance.clock.wallMs() + 3_600_000L));
         });
         sub.add(LocaleController.getString(R.string.RelayHubHideTomorrow), () -> {
             menu.dismiss();
-            relevanceAction(apps, () -> apps.relevance.engine.snooze(target, apps.relevance.person.tomorrowMorning(apps.relevance.clock.wallMs())));
+            menuAction(apps, changed, () -> apps.relevance.engine.snooze(target, apps.relevance.person.tomorrowMorning(apps.relevance.clock.wallMs())));
         });
         sub.add(LocaleController.getString(R.string.RelayHubHideWeek), () -> {
             menu.dismiss();
-            relevanceAction(apps, () -> apps.relevance.engine.snooze(target, apps.relevance.clock.wallMs() + 7 * 86_400_000L));
+            menuAction(apps, changed, () -> apps.relevance.engine.snooze(target, apps.relevance.clock.wallMs() + 7 * 86_400_000L));
         });
         menu.add(org.telegram.messenger.R.drawable.msg_mute, LocaleController.getString(R.string.RelayHubHideForNow), () -> menu.openSwipeback(sub));
         if (item.type == GridItem.Type.WIDGET && apps.relevance.person.lessLevel(key) < org.relaychat.agent.relevance.RelevancePerson.MAX_LESS) {
-            menu.add(org.telegram.messenger.R.drawable.msg_report, LocaleController.getString(R.string.RelayHubShowLess), () -> relevanceAction(apps, () -> apps.relevance.person.showLess(key)));
+            menu.add(org.telegram.messenger.R.drawable.msg_report, LocaleController.getString(R.string.RelayHubShowLess), () -> menuAction(apps, changed, () -> apps.relevance.person.showLess(key)));
         }
     }
 
@@ -1172,10 +1179,10 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
 
     // MARK: Menus
 
-    private ItemOptions appChildren(ItemOptions menu, final RelayApps apps, final AppSummary app) {
+    private static ItemOptions appChildren(BaseFragment host, ItemOptions menu, final RelayApps apps, final AppSummary app) {
         return RelayBackgroundTabs.addMenuItem(RelayAppTasksHost.addMenuItem(menu, apps, app.id), apps, app.id).add(org.telegram.messenger.R.drawable.msg_discussion, LocaleController.formatString(R.string.RelayAppsAsk, app.botName()), () -> apps.askBot(app.id))
-                .add(org.telegram.messenger.R.drawable.msg_clear, LocaleController.getString(R.string.RelayAppsResetData), () -> RelayAppScreen.confirmReset(this, apps, app.id))
-                .add(org.telegram.messenger.R.drawable.msg_delete, LocaleController.getString(R.string.Delete), true, () -> RelayAppScreen.confirmDelete(this, apps, app.id, false));
+                .add(org.telegram.messenger.R.drawable.msg_clear, LocaleController.getString(R.string.RelayAppsResetData), () -> RelayAppScreen.confirmReset(host, apps, app.id))
+                .add(org.telegram.messenger.R.drawable.msg_delete, LocaleController.getString(R.string.Delete), true, () -> RelayAppScreen.confirmDelete(host, apps, app.id, false));
     }
 
     void showMenu(View anchor, final String appId) {
@@ -1210,9 +1217,9 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
         }
         // Tap Opens ▸ (apps with a page) and Move to Top (docs relay-apps-layout.md).
         if (layout.hasPage(appId)) tapOpensMenu(menu, apps, appId, true);
-        moveMenu(menu, apps, layout, GridItem.app(appId));
-        relevanceMenu(menu, apps, GridItem.app(appId));
-        appChildren(menu, apps, app);
+        moveMenu(menu, apps, layout, GridItem.app(appId), this::refreshAfterMenu);
+        relevanceMenu(menu, apps, GridItem.app(appId), relevancePlan, this::refreshAfterMenu);
+        appChildren(this, menu, apps, app);
         showTileMenu(menu);
     }
 
@@ -1229,7 +1236,7 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
     }
 
     /** Tap Opens ▸ Card / Full Screen: the person's choice for the app's tiles on this device; checked: the tile's mode now. */
-    private void tapOpensMenu(final ItemOptions menu, final RelayApps apps, final String appId, boolean icon) {
+    private static void tapOpensMenu(final ItemOptions menu, final RelayApps apps, final String appId, boolean icon) {
         String mode = apps.sync.openMode(appId, icon);
         final ItemOptions sub = menu.makeSwipeback();
         sub.add(org.telegram.messenger.R.drawable.ic_ab_back, LocaleController.getString(R.string.Back), menu::closeSwipeback);
@@ -1246,24 +1253,33 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
     }
 
     /** Move to Top: the person's way to reorder (a bot's layout arranges the rest). The index is found when it runs. */
-    private void moveMenu(ItemOptions menu, final RelayApps apps, LayoutState layout, final GridItem item) {
+    private static void moveMenu(ItemOptions menu, final RelayApps apps, LayoutState layout, final GridItem item, Runnable changed) {
         if (!layout.canMoveToTop(item)) return;
-        menu.add(org.telegram.messenger.R.drawable.msg_go_up, LocaleController.getString(R.string.RelayHubMoveToTop), () -> apps.onLane(() -> apps.sync.moveToTop(item)));
+        menu.add(org.telegram.messenger.R.drawable.msg_go_up, LocaleController.getString(R.string.RelayHubMoveToTop), () -> menuAction(apps, changed, () -> apps.sync.moveToTop(item)));
     }
 
     void showWidgetMenu(WidgetCellView cell) {
         final RelayApps apps = apps();
         if (apps == null) return;
         final GridItem item = layoutItem(cell.item);
+        ItemOptions menu = widgetMenu(this, ItemOptions.makeOptions(this, cell.tile, true), apps,
+                item, relevancePlan, () -> openAppFrom(item), this::refreshAfterMenu);
+        if (menu != null) showTileMenu(menu);
+    }
+
+    /** Same widget actions in the full grid and in the Apps drawer. */
+    static ItemOptions widgetMenu(BaseFragment host, ItemOptions menu, RelayApps apps, GridItem item,
+                                  org.relaychat.agent.relevance.RelevanceAccount.AppsTab plan,
+                                  Runnable openApp, Runnable changed) {
         final AppSummary app = apps.sync.app(item.app);
         final LayoutState layout = apps.sync.layout();
         final AppManifest.Widget spec = layout.widget(item.app, item.widget);
-        if (app == null || spec == null) return;
-        final ItemOptions menu = ItemOptions.makeOptions(this, cell.tile, true).addText(RelayAppsLauncher.named(spec.name, app.name) + " · " + LocaleController.formatString(R.string.RelayAppsBy, app.botName()), 13);
+        if (app == null || spec == null) return null;
+        menu.addText(RelayAppsLauncher.named(spec.name, app.name) + " · " + LocaleController.formatString(R.string.RelayAppsBy, app.botName()), 13);
         // The app's icon is hidden (§21): the widget's menu opens the app at its root as the icon would, and shows the icon.
         final boolean iconHidden = layout.canShowIcon(item.app);
         if (iconHidden) {
-            menu.add(org.telegram.messenger.R.drawable.msg_openin, LocaleController.formatString(R.string.RelayAppsOpenApp, app.name), () -> openAppFrom(item));
+            menu.add(org.telegram.messenger.R.drawable.msg_openin, LocaleController.formatString(R.string.RelayAppsOpenApp, app.name), openApp);
         }
         if (spec.sizes.size() > 1) {
             final ItemOptions sub = menu.makeSwipeback();
@@ -1272,22 +1288,22 @@ public final class RelayAppsTab extends BaseFragment implements RelayApps.Watche
             for (final AppManifest.Size size : spec.sizes) {
                 sub.addChecked(size == item.size, sizeTitle(size), () -> {
                     menu.dismiss();
-                    apps.onLane(() -> apps.sync.setWidgetSize(item.app, item.widget, size));
+                    menuAction(apps, changed, () -> apps.sync.setWidgetSize(item.app, item.widget, size));
                 });
             }
             menu.add(org.telegram.messenger.R.drawable.msg_expand, LocaleController.getString(R.string.RelayHubSize), () -> menu.openSwipeback(sub));
         }
         // Tap Opens ▸ for a widget that opens its app; Move to Top (docs relay-apps-layout.md).
         if (spec.opens) tapOpensMenu(menu, apps, item.app, false);
-        moveMenu(menu, apps, layout, item);
-        relevanceMenu(menu, apps, item);
-        menu.add(org.telegram.messenger.R.drawable.msg_remove, LocaleController.getString(R.string.RelayAppsRemoveWidget), () -> apps.onLane(() -> apps.sync.removeWidget(item.app, item.widget)));
+        moveMenu(menu, apps, layout, item, changed);
+        relevanceMenu(menu, apps, item, plan, changed);
+        menu.add(org.telegram.messenger.R.drawable.msg_remove, LocaleController.getString(R.string.RelayAppsRemoveWidget), () -> menuAction(apps, changed, () -> apps.sync.removeWidget(item.app, item.widget)));
         if (iconHidden) {
-            menu.add(org.telegram.messenger.R.drawable.msg_archive_show, LocaleController.getString(R.string.RelayAppsShowIcon), () -> apps.onLane(() -> apps.sync.setIconChoice(item.app, true)));
+            menu.add(org.telegram.messenger.R.drawable.msg_archive_show, LocaleController.getString(R.string.RelayAppsShowIcon), () -> menuAction(apps, changed, () -> apps.sync.setIconChoice(item.app, true)));
         }
         menu.addGap();
-        appChildren(menu, apps, app);
-        showTileMenu(menu);
+        appChildren(host, menu, apps, app);
+        return menu;
     }
 
     /** A widget size as the Size menu names it (the manifest's {@link AppManifest.Size#title} is English). */

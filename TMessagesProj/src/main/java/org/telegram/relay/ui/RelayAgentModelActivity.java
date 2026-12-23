@@ -8,6 +8,7 @@ import com.google.gson.JsonObject;
 
 import org.relaychat.agent.control.AgentChats;
 import org.relaychat.agent.control.AgentModels;
+import org.relaychat.agent.control.AgentProfile;
 import org.telegram.messenger.R;
 import org.telegram.relay.agent.RelayAgentModelClient;
 import org.telegram.relay.agent.RelayOtter;
@@ -40,6 +41,8 @@ public class RelayAgentModelActivity extends UniversalFragment {
 
     private AgentModels.Setting setting;
     private String scope;
+    private String query = "";
+    private RelayAgentFilter filter;
     private boolean loading = true;
     private boolean applying;
     private String error;
@@ -60,6 +63,10 @@ public class RelayAgentModelActivity extends UniversalFragment {
     @Override
     public View createView(Context context) {
         setHasOwnBackground(true);
+        filter = new RelayAgentFilter(context, getResourceProvider(), ru ? "Поиск модели или провайдера" : "Find a model or provider", query, text -> {
+            query = text;
+            if (listView != null && listView.adapter != null) listView.adapter.update(true);
+        });
         fragmentView = super.createView(context);
         listView.setSections();
         listView.setSectionsDrawBackground(true);
@@ -147,9 +154,19 @@ public class RelayAgentModelActivity extends UniversalFragment {
             items.add(UItem.asShadow(AgentModels.SCOPE_CHAT.equals(scope) ? AgentModels.Texts.chatFooter(ru, setting.label(setting.defaultRoute)) : null));
         }
         AgentModels.Route checked = setting.checked(scope);
+        items.add(UItem.asCustom(-10, filter));
+        String current = setting.label(checked);
+        if (!current.isEmpty()) items.add(UItem.asShadow((ru ? "Сейчас у агента «" + bot.title + "» — " : "Current model for " + bot.title + " · ") + current));
+        int missing = 0;
         for (AgentModels.Provider provider : setting.providers) {
-            items.add(UItem.asHeader(provider.name));
+            missing += Math.max(0, provider.total - provider.models.size());
+            ArrayList<AgentModels.Model> visible = new ArrayList<>();
             for (AgentModels.Model model : provider.models) {
+                if (AgentProfile.matches(query, provider.name, provider.id, model.displayTitle(), model.id, model.subtitle(ru))) visible.add(model);
+            }
+            if (visible.isEmpty()) continue;
+            items.add(UItem.asHeader(provider.name + "  ·  " + visible.size()));
+            for (AgentModels.Model model : visible) {
                 AgentModels.Route route = new AgentModels.Route(provider.id, model.id, provider.name);
                 rows.add(route);
                 boolean on = checked != null && checked.model.equals(model.id) && (checked.provider.isEmpty() || checked.provider.equals(provider.id));
@@ -158,13 +175,17 @@ public class RelayAgentModelActivity extends UniversalFragment {
                 int id = ID_MODEL_BASE + rows.size() - 1;
                 items.add(UItem.asRadio2(id, model.displayTitle(), subtitle.isEmpty() ? AgentModels.Texts.noDetails(ru) : subtitle).setChecked(on));
             }
-            if (provider.total > provider.models.size()) {
+            if (query.isEmpty() && provider.total > provider.models.size()) {
                 items.add(UItem.asShadow(AgentModels.Texts.more(ru, provider.total - provider.models.size())));
             } else {
                 items.add(UItem.asShadow(null));
             }
         }
-        items.add(UItem.asShadow(AgentModels.Texts.footer(ru)));
+        if (missing > 0 && !query.trim().isEmpty()) {
+            items.add(UItem.asShadow(ru ? "Поиск по загруженным моделям. Не загружено " + missing + "." : "Searching loaded models only. " + missing + " not loaded."));
+        } else {
+            items.add(UItem.asShadow(rows.isEmpty() ? (ru ? "Модели не найдены." : "No matching models.") : AgentModels.Texts.footer(ru)));
+        }
     }
 
     @Override

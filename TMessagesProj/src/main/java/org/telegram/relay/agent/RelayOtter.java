@@ -603,12 +603,15 @@ public final class RelayOtter {
         if (!resumed) return "paused";
         if (leaving) return "leaving";
         if (RelayAgentSheet.isInFront()) return "sheet";
+        if (RelayAppsDrawer.current() != null) return "apps drawer";
         // rc-4 (the owner: «когда мы зашли в виталика нет смысла показывать floating кнопку»): inside an agent's chat
         // (its DM, a topic or thread of it; on a tablet the chat in the right column) the chat shows what the agent
         // does. The otter fades out where it is and back in when the person leaves.
         if (isAgentChat(frontChat(a))) return "agent chat";
         if (PhotoViewer.hasInstance() && PhotoViewer.getInstance().isVisible()) return "media viewer";
         BaseFragment top = LaunchActivity.getSafeLastFragment();
+        if (top instanceof org.telegram.relay.ui.RelayAgentProfileActivity
+                || top instanceof org.telegram.relay.ui.RelayAgentModelActivity) return "agent settings";
         if (top != null && top.getLastStoryViewer() != null && top.getLastStoryViewer().isShown()) return "stories";
         if (org.telegram.ui.VoIPFragment.getInstance() != null) return "call";
         if (!menuUp && windowInFront(a)) return "window in front";
