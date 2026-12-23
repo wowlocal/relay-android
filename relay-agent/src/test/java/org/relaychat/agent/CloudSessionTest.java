@@ -446,6 +446,8 @@ public class CloudSessionTest {
                 return page.closed > 0;
             }
         }, 3_000));
+        assertTrue("handoff must discard the watched tab instead of keeping a personal copy", page.transferred);
+        assertEquals(Boolean.FALSE, page.closedFrozen);
         assertTrue(d.session.cloudFacts().isEmpty());
         // Bring back: a page on the stage again, the bot still allowed.
         String[] why = new String[1];

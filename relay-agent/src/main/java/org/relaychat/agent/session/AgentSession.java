@@ -6669,7 +6669,10 @@ public final class AgentSession implements PluginEvents.Listener {
             refreshDriving();
             awake.end(awakeAccount, key, why);
             pageGone();
-            if (p != null) p.close(false);
+            if (p != null) {
+                if ("cloud".equals(why)) p.closeAfterCloudTransfer();
+                else p.close(false);
+            }
             dropIfEmpty();
             updatePresence();
         }

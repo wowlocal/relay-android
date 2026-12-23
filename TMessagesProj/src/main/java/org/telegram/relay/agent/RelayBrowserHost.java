@@ -90,6 +90,20 @@ final class RelayBrowserHost implements AgentHost.Screens, ScriptRuntime.Host {
         }
 
         @Override
+        public void closeAfterCloudTransfer() {
+            // The final delta was already flushed before commit. An ordinary close releases a watched
+            // page to the person, leaving two live copies and pinning the next task to the phone.
+            RelayMain.call(new Callable<Void>() {
+                @Override
+                public Void call() {
+                    RelayAgentStage.Entry entry = RelayAgentStage.entryOf(viewer);
+                    if (entry != null) RelayAgentStage.closeStack(entry);
+                    return null;
+                }
+            }, null);
+        }
+
+        @Override
         public boolean equals(Object other) {
             return other instanceof Page && ((Page) other).viewer == viewer;
         }

@@ -192,7 +192,9 @@ final class Fakes {
         @Override public boolean isAlive() { return alive; }
         /** Whether the last close said the page is frozen (the host decides the terminate, in front only). */
         volatile Boolean closedFrozen;
+        volatile boolean transferred;
 
+        @Override public void closeAfterCloudTransfer() { transferred = true; close(false); }
         @Override public void close(boolean frozen) { alive = false; closed++; closedFrozen = frozen; }
     }
 

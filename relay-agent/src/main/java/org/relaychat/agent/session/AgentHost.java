@@ -37,6 +37,11 @@ public final class AgentHost {
          * (AGENT-OFFSCREEN.md, independent review Important 2).
          */
         void close(boolean frozen);
+
+        /** The site moved to the cloud. Discard its stale local copy even while it is being watched. */
+        default void closeAfterCloudTransfer() {
+            close(false);
+        }
     }
 
     /** The host's screens. */
