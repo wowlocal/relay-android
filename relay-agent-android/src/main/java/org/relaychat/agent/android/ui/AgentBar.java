@@ -34,6 +34,8 @@ import java.util.List;
 public final class AgentBar extends LinearLayout {
     public interface Listener {
         void onDone();
+        default void onRetryReturn() {}
+        default void onContinueHere() {}
 
         void onStop(boolean forget);
 
@@ -240,13 +242,15 @@ public final class AgentBar extends LinearLayout {
         done = big(context, true, new OnClickListener() {
             @Override
             public void onClick(View v) {
-                listener.onDone();
+                if (returnFailed()) listener.onRetryReturn();
+                else listener.onDone();
             }
         });
         cant = big(context, false, new OnClickListener() {
             @Override
             public void onClick(View v) {
-                listener.onCant();
+                if (returnFailed()) listener.onContinueHere();
+                else listener.onCant();
             }
         });
         actions.addView(done, new LayoutParams(0, SheetTheme.dp(context, 46), 1f));
@@ -372,6 +376,10 @@ public final class AgentBar extends LinearLayout {
      * line or null (in the hold menu); {@code canForget}: the hold menu offers Stop and Forget Permission;
      * {@code declinable}: «Не могу»; {@code hideable}: ⌄ (a watched agent page).
      */
+    private boolean returnFailed() {
+        return "cloud_failed".equals(mode) || "cloud_unverified".equals(mode);
+    }
+
     public void updateDock(AgentStrings strings, String botName, String headline, String detail, String handOverMessage, String code,
                            String mode, boolean canForget, boolean declinable, boolean hideable) {
         if (strings != null && strings.language != this.strings.language) {
@@ -388,13 +396,22 @@ public final class AgentBar extends LinearLayout {
         title.setText(headline);
         subtitle.setText(detail);
         subtitle.setVisibility(detail == null || detail.isEmpty() ? GONE : VISIBLE);
-        boolean handOver = "hand_over".equals(mode);
-        boolean personHas = "person_has_page".equals(mode);
+        boolean retry = returnFailed();
+        boolean cloud = "cloud_hand_over".equals(mode) || "cloud_person".equals(mode);
+        boolean handOver = "hand_over".equals(mode) || "cloud_hand_over".equals(mode) || retry;
+        boolean personHas = "person_has_page".equals(mode) || "cloud_person".equals(mode);
+        AgentStrings words = this.strings;
+        done.setText(retry ? words.retryCloud() : cloud ? words.continueCloud() : words.done());
+        cant.setText(retry ? words.allowHere() : words.cant());
+        resume.setText(cloud ? words.continueCloud() : words.resume());
+        done.setContentDescription(done.getText());
+        cant.setContentDescription(cant.getText());
+        resume.setContentDescription(resume.getText());
         String text = handOverMessage != null ? handOverMessage : "";
         message.setText(text);
         message.setVisibility(handOver && !text.isEmpty() ? VISIBLE : GONE);
         actions.setVisibility(handOver ? VISIBLE : GONE);
-        cant.setVisibility(handOver && declinable ? VISIBLE : GONE);
+        cant.setVisibility(handOver && (declinable || retry) ? VISIBLE : GONE);
         hide.setVisibility(hideable ? VISIBLE : GONE);
         takeOver.setVisibility("driving".equals(mode) ? VISIBLE : GONE);
         resume.setVisibility(personHas ? VISIBLE : GONE);
@@ -452,7 +469,7 @@ public final class AgentBar extends LinearLayout {
     }
 
     private void applyStyle() {
-        boolean attention = "hand_over".equals(mode);
+        boolean attention = "hand_over".equals(mode) || "cloud_hand_over".equals(mode) || returnFailed();
         boolean isDark = dark(theme.card);
         int background = attention ? (isDark ? 0xFA33240D : 0xFAFFF5E3) : ((theme.card & 0x00FFFFFF) | 0xFA000000);
         GradientDrawable bg = new GradientDrawable();

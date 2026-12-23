@@ -864,6 +864,10 @@ public final class RelayAgentDebug {
                 // Watch first, as the pill and the rows do (the bar is on the watched page): a page brought back from
                 // the cloud and still staged can be taken over too (cloud-first «Взять управление»).
                 return c.session.cloudTakeOver(intent.getStringExtra("task"));
+            case "cloud-return-decision":
+                String choice = intent.getStringExtra("choice");
+                return ("retry".equals(choice) || "here".equals(choice))
+                        && c.session.decideCloudReturn(intent.getStringExtra("task"), "here".equals(choice));
             case "giveback":
                 return c.session.giveBackPage(intent.getStringExtra("task"));
             case "browse": {

@@ -649,7 +649,7 @@ public class CloudSessionTest {
     }
 
     @Test
-    public void doneReturnsThePageAndEndsTheHandOverOnlyAfterTheCommit() throws Exception {
+    public void doneKeepsPersonControlUntilTheCloudOwnsTheTask() throws Exception {
         FakePlugin plugin = new FakePlugin();
         final Fakes.Device d = device(plugin);
         FakeReturn ret = new FakeReturn();
@@ -662,19 +662,12 @@ public class CloudSessionTest {
         assertTrue(ret.note, ret.note.contains("tapped Done"));
         assertFalse(ret.byAgent);
         assertTrue(d.session.cloudFacts().get(0).returning);
-        // The bot's next command is never run here while the page returns: it goes with the commit, released.
-        final FakePlugin.Record next = send(plugin, "a", "snapshot", null);
-        assertTrue(Fakes.await(new Fakes.Condition() {
-            @Override
-            public boolean holds() {
-                return "claimed".equals(next.state);
-            }
-        }, 3_000));
-        Thread.sleep(400);
-        assertNull("not run on the phone", next.result);
-        assertNull("the plugin hears of the end only after the commit", plugin.handoverEnds.get(id));
-        AgentSession.CloudCommitParts parts = d.session.cloudCommit(Collections.singletonList(FakePlugin.BOT + "/a"));
-        assertEquals(Collections.singletonList(next.id), parts.released);
+        assertFalse("a double tap must not start another return", d.session.finishHandOver(ret.key));
+        assertFalse("local opt-in only after a failure", d.session.decideCloudReturn(ret.key, true));
+        assertTrue("the person still holds the page", d.session.cloudFacts().get(0).personHasPage);
+        JsonObject blocked = result(send(plugin, "a", "snapshot", null), 5_000);
+        assertEquals(blocked.toString(), "person_in_control", blocked.get("error").getAsString());
+        assertNull("no early wake", plugin.handoverEnds.get(id));
         ret.done.done(AgentSession.ReturnOutcome.LANDED, null);
         assertTrue(ended(plugin, id, "done", 3_000));
         assertFalse(plugin.handoverBodies.get(id), plugin.handoverBodies.get(id).contains("auto"));
@@ -682,13 +675,13 @@ public class CloudSessionTest {
     }
 
     @Test
-    public void aFailedReturnEndsTheHandOverAndThePageGoesOnHere() {
+    public void failedReturnRequiresExplicitLocalChoice() {
         FakePlugin plugin = new FakePlugin();
         final Fakes.Device d = device(plugin);
         FakeReturn ret = new FakeReturn();
         d.session.setCloudReturn(ret);
         String id = handOver(plugin, d, "{\"reason\":\"sign in\"}");
-        assertTrue(d.session.declineHandOver(FakePlugin.BOT + "/a") || d.session.finishHandOver(FakePlugin.BOT + "/a"));
+        assertTrue(d.session.finishHandOver(FakePlugin.BOT + "/a"));
         ret.awaitCall();
         ret.done.done(AgentSession.ReturnOutcome.FAILED, null);
         assertTrue(Fakes.await(new Fakes.Condition() {
@@ -697,8 +690,13 @@ public class CloudSessionTest {
                 return !d.session.cloudFacts().get(0).returning;
             }
         }, 3_000));
-        assertTrue(plugin.handoverEnds.containsKey(id) || ended(plugin, id, "done", 3_000));
-        assertTrue("the page goes on here", result(send(plugin, "a", "snapshot", null), 10_000).get("ok").getAsBoolean());
+        assertNull(plugin.handoverEnds.get(id));
+        assertEquals("person_in_control", result(send(plugin, "a", "snapshot", null), 5_000).get("error").getAsString());
+        assertFalse(d.session.decideCloudReturn("another/page", true));
+        assertTrue(d.session.decideCloudReturn(ret.key, true));
+        assertFalse(d.session.decideCloudReturn(ret.key, true));
+        assertTrue(ended(plugin, id, "done", 3_000));
+        assertTrue(result(send(plugin, "a", "snapshot", null), 10_000).get("ok").getAsBoolean());
         assertTrue("the row says why", Fakes.await(new Fakes.Condition() {
             @Override
             public boolean holds() {
@@ -809,13 +807,18 @@ public class CloudSessionTest {
                 return p != null && "kept_on_phone".equals(p.cloudNote);
             }
         }, 3_000));
-        assertTrue(ended(plugin, id, "done", 3_000));
-        // The page goes back after a later take_back: the note goes.
+        assertNull(plugin.handoverEnds.get(id));
+        assertEquals("person_in_control", result(send(plugin, "a", "take_back", null), 5_000).get("error").getAsString());
+        AgentSession.ReturnOutcome old = ret.done;
         ret.done = null;
-        FakePlugin.Record take = send(plugin, "a", "take_back", null);
+        assertTrue(d.session.decideCloudReturn(ret.key, false));
         ret.awaitCall();
+        old.done(AgentSession.ReturnOutcome.LANDED, null);
+        assertNull(plugin.handoverEnds.get(id));
+        assertTrue(d.session.cloudFacts().get(0).returning);
         ret.done.done(AgentSession.ReturnOutcome.LANDED, null);
-        assertTrue(result(take, 5_000).get("ok").getAsBoolean());
+        assertTrue(ended(plugin, id, "done", 3_000));
+        assertFalse(d.session.decideCloudReturn(ret.key, true));
         assertTrue(Fakes.await(new Fakes.Condition() {
             @Override
             public boolean holds() {
@@ -840,6 +843,7 @@ public class CloudSessionTest {
         } catch (InterruptedException ignore) {
         }
         assertNull("two holders of shop.example otherwise", ret.done);
+        assertEquals("person_in_control", result(send(plugin, "a", "snapshot", null), 5_000).get("error").getAsString());
     }
     @Test
     public void takeBackIsClaimedInTheBackgroundToo() {

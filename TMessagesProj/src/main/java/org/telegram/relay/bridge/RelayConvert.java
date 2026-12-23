@@ -212,6 +212,12 @@ final class RelayConvert {
             if (widget != null) {
                 m.media = widget;
                 m.flags |= TLObject.FLAG_9;
+                // Keep the full post in the normal Markdown layout above its controls.
+                com.google.gson.JsonElement above = post.props.getAsJsonObject("relay_widget").get("caption_above");
+                if (above != null && above.isJsonPrimitive() && above.getAsJsonPrimitive().isBoolean() && above.getAsBoolean()) {
+                    m.invert_media = true;
+                    m.flags |= TLObject.FLAG_27;
+                }
             }
         }
         if (file != null) {

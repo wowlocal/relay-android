@@ -499,6 +499,18 @@ final class RelayAgentUi implements AgentHost.Ui {
                         }
 
                         @Override
+                        public void onRetryReturn() {
+                            AgentHost.BarActions a = barActions;
+                            if (a != null) runOff(a, "retry-return", false);
+                        }
+
+                        @Override
+                        public void onContinueHere() {
+                            AgentHost.BarActions a = barActions;
+                            if (a != null) runOff(a, "allow-here", false);
+                        }
+
+                        @Override
                         public void onGiveBack() {
                             AgentHost.BarActions a = barActions;
                             if (a != null) runOff(a, "giveback", false);
@@ -568,6 +580,8 @@ final class RelayAgentUi implements AgentHost.Ui {
             public void run() {
                 switch (what) {
                     case "done": a.done(); break;
+                    case "retry-return": a.retryReturn(); break;
+                    case "allow-here": a.continueHere(); break;
                     case "stop": a.stop(forget); break;
                     case "takeover": a.takeOver(); break;
                     case "cant": a.cantDo(); break;

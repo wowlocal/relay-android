@@ -276,17 +276,24 @@ public final class AgentHost {
             return i >= 0 ? botName.substring(0, i) : botName;
         }
 
+        public boolean returnFailed() {
+            return "cloud_failed".equals(mode) || "cloud_unverified".equals(mode);
+        }
+
         /** The dock's headline. */
         public String title() {
             AgentStrings s = strings();
-            if ("hand_over".equals(mode)) return "✋ " + s.yourTurn();
-            if ("person_has_page".equals(mode)) return "✋ " + s.youHaveThePage();
+            if (returnFailed()) return s.returnCloudFailed();
+            if ("cloud_returning".equals(mode)) return s.returnCloudPending();
+            if ("cloud_hand_over".equals(mode) || "hand_over".equals(mode)) return "✋ " + s.yourTurn();
+            if ("cloud_person".equals(mode) || "person_has_page".equals(mode)) return "✋ " + s.youHaveThePage();
             return activity.isEmpty() ? s.thinking() : activity;
         }
 
         /** The dock's second line: «Виталик · DNS · корзина · на телефоне», or who waits while the person has the page. */
         public String detail() {
-            if ("person_has_page".equals(mode)) {
+            if ("cloud_returning".equals(mode) || returnFailed()) return botName;
+            if ("cloud_person".equals(mode) || "person_has_page".equals(mode)) {
                 return strings().botWaits(bot(), refused);
             }
             return botName + " · " + strings().onPhone();
@@ -294,7 +301,8 @@ public final class AgentHost {
 
         /** The hand-over's message in the dock (shown as the bot wrote it), "" in the other modes. */
         public String handOverMessage() {
-            if (!"hand_over".equals(mode)) return "";
+            if (returnFailed()) return strings().returnCloudWhy("cloud_unverified".equals(mode));
+            if (!"hand_over".equals(mode) && !"cloud_hand_over".equals(mode)) return "";
             if (!message.isEmpty()) return message;
             return reason != null ? reason.trim() : "";
         }
@@ -359,6 +367,8 @@ public final class AgentHost {
 
     /** Listeners for the bar's buttons. */
     public interface BarActions {
+        default void retryReturn() {}
+        default void continueHere() {}
         void done();
 
         void stop(boolean forget);

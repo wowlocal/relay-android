@@ -146,7 +146,7 @@ public final class AgentSession implements PluginEvents.Listener {
     /** The device feature in the ack (the plugin refuses phone_* to a device that does not list it). */
     public static final String FEATURE_PHONE = "phone";
     /** Offscreen snapshots (docs/relay-widget-snapshot.md): claimed at once, no task page, no queue, nothing shown. */
-    static final Set<String> SNAPSHOTS = new HashSet<String>(Arrays.asList("widget_snapshot", "app_snapshot", "chat_widget_snapshot",
+    static final Set<String> SNAPSHOTS = new HashSet<String>(Arrays.asList("widget_snapshot", "app_snapshot", "chat_widget_snapshot", "widget_report",
             "relevance_explain", "relevance_snapshot", "app_log", "app_browse_debug"));
 
 
@@ -1167,6 +1167,9 @@ public final class AgentSession implements PluginEvents.Listener {
     }
 
     private AgentResult snapshotResult(AgentCommand command) {
+        if (command.action.equals("widget_report")) {
+            return AgentResult.failure("unsupported", "this Android build has no offscreen widget diagnostics");
+        }
         if (command.action.equals("chat_widget_snapshot")) {
             return AgentResult.failure("unsupported", "this device (Relay for Android) does not run Telegram-format chat widgets");
         }
@@ -2852,6 +2855,15 @@ public final class AgentSession implements PluginEvents.Listener {
         return takeOver((String) null);
     }
 
+    public boolean decideCloudReturn(final String key, final boolean here) {
+        return onSession(new Callable<Boolean>() {
+            @Override public Boolean call() {
+                Task t = tasks.get(key);
+                return t != null && t.decideReturn(here);
+            }
+        });
+    }
+
     public boolean giveBackPage(final String key) {
         Task t = onSession(new Callable<Task>() {
             @Override
@@ -4102,6 +4114,9 @@ public final class AgentSession implements PluginEvents.Listener {
          */
         boolean shouldReturn(String key, String url);
 
+        /** A person may explicitly retry a return. Automatic starts still respect refusal memory. */
+        default boolean offersReturn(String key, String url) { return shouldReturn(key, url); }
+
         /**
          * Any thread (never blocks): the site of {@code key}'s page is committed to the cloud now ({@code immediate}):
          * fenced, its final delta sent (synced, up to 3 s), {@code POST /v2/cloud/commit} with {@code note} for the
@@ -4164,7 +4179,7 @@ public final class AgentSession implements PluginEvents.Listener {
             deliver(AgentResult.failure("not_moved", "the person's cloud browser is off: the page stays on their phone"), command);
             return;
         }
-        if (t.takenOverSince >= 0 && t.handOverId == null) {
+        if (t.returnFailed || t.returningToCloud || (t.takenOverSince >= 0 && t.handOverId == null)) {
             deliver(AgentResult.failure("person_in_control", "the person took the page over themselves; wait for them to give it back"), command);
             return;
         }
@@ -4516,6 +4531,9 @@ public final class AgentSession implements PluginEvents.Listener {
         String doneUrlFrom;
         /** The page is going back to the cloud: no command runs here meanwhile (they go as released in the commit). */
         volatile boolean returningToCloud;
+        // A failed return keeps the original person wait and the WebView, including after a redirect.
+        boolean returnFailed;
+        private long returnAttempt;
         /**
          * The ends of the person's time with the page wait for the return's commit (so the bot's next command is held for
          * the cloud, never run here).
@@ -4692,6 +4710,10 @@ public final class AgentSession implements PluginEvents.Listener {
         boolean shouldReturnNow() {
             CloudReturn cr = cloudReturn;
             if (cr == null || returningToCloud || browser == null || browser.appId() != null || !cr.shouldReturn(key, pageUrlCached)) return false;
+            return onlyPersonOnSite();
+        }
+
+        private boolean onlyPersonOnSite() {
             // One holder per site: while another live page of the site is the person's, this one stays too.
             String site = org.relaychat.agent.cloud.CloudSite.siteOfUrl(pageUrlCached);
             if (site == null) return true;
@@ -4729,7 +4751,7 @@ public final class AgentSession implements PluginEvents.Listener {
                                 returningToCloud = false;
                                 if (outcome == ReturnOutcome.FAILED) cloudFallback = why != null ? why : "cloud_unavailable";
                                 else if (outcome == ReturnOutcome.LANDED) cloudFallback = null;
-                                note("cloud: " + key + " return: " + (outcome == ReturnOutcome.LANDED ? "committed" : outcome == ReturnOutcome.FAILED ? "not committed: the page goes on here" : "not returned"));
+                                note("cloud: " + key + " return: " + (outcome == ReturnOutcome.LANDED ? "committed" : outcome == ReturnOutcome.FAILED ? "cloud return failed" : "not returned"));
                                 if (after != null) after.done(outcome == ReturnOutcome.LANDED);
                                 if (outcome != ReturnOutcome.LANDED) runNext();
                                 updatePresence();
@@ -6094,7 +6116,13 @@ public final class AgentSession implements PluginEvents.Listener {
             // The headline: the step with "…" while it runs, the last step between commands, else "" (the dock: thinking).
             String headline = !stepLine.isEmpty() ? (executing ? stepLine + "…" : stepLine) : lastStep;
             // v2: the dock carries the hand-over (its message, Done and I can't); nothing floats over the page.
-            return new AgentHost.BarState(name, barMode, headline, barReason, refusedWhilePersonHasPage, codeGrantLine(codeLine, strings), forgettable,
+            String mode = barMode;
+            if (handOverId != null || takenOverSince >= 0) {
+                if (returningToCloud) mode = "cloud_returning";
+                else if (returnFailed) mode = "refused".equals(cloudFallback) ? "cloud_unverified" : "cloud_failed";
+                else if (offersPersonReturn()) mode = handOverId != null ? "cloud_hand_over" : "cloud_person";
+            }
+            return new AgentHost.BarState(name, mode, headline, barReason, refusedWhilePersonHasPage, codeGrantLine(codeLine, strings), forgettable,
                     false, strings.language, handOverMessage != null ? handOverMessage : "", handOverDeclinable);
         }
 
@@ -6149,6 +6177,16 @@ public final class AgentSession implements PluginEvents.Listener {
             @Override
             public void giveBack() {
                 giveBackPage();
+            }
+
+            @Override
+            public void retryReturn() {
+                decideReturn(false);
+            }
+
+            @Override
+            public void continueHere() {
+                decideReturn(true);
             }
 
             @Override
@@ -6236,79 +6274,130 @@ public final class AgentSession implements PluginEvents.Listener {
         }
 
         /** Give back: the next result says how long the person had the page. */
-        public boolean giveBackPage() {
-            return onSession(new Callable<Boolean>() {
+        private boolean offersPersonReturn() {
+            CloudReturn cr = cloudReturn;
+            return cr != null && cr.cloudFirst() && browser != null && browser.appId() == null
+                    && cr.offersReturn(key, pageUrlCached);
+        }
+
+        // Do not change the person state, tell the plugin "done" or open the queue until the actual
+        // cloud page has been verified. A failed transfer is a choice, not permission to drive this phone.
+        private boolean returnWithPerson(final String note) {
+            if (returningToCloud || (handOverId == null && takenOverSince < 0)) return false;
+            final long attempt = ++returnAttempt;
+            final ReturnDone pending = pendingTakeBack;
+            pendingTakeBack = null;
+            final String auto = endAuto;
+            endAuto = null;
+            returnFailed = false;
+            startReturn(note, "agent".equals(auto), new ReturnDone() {
                 @Override
-                public Boolean call() {
-                    if (takenOverSince < 0) {
-                        return false;
+                public void done(boolean landed) {
+                    if (attempt != returnAttempt || (handOverId == null && takenOverSince < 0)) {
+                        if (pending != null) pending.done(false);
+                        return;
                     }
-                    int seconds = (int) Math.round((clock.elapsedMs() - takenOverSince) / 1000.0);
-                    List<AgentCommand> waited = takeAllHeld();
-                    boolean returning = shouldReturnNow();
-                    deferPersonWaits = returning;
-                    endPersonControl("done");
-                    deferPersonWaits = false;
-                    giveBackNote = "The person took the page for " + seconds + "s and gave it back; the page may have changed.";
-                    giveBackSeconds = seconds;
-                    barMode = "driving";
-                    // Commands that waited while a touch paused the agent run now, before any that come later.
-                    for (int i = waited.size() - 1; i >= 0; i--) queue.addFirst(waited.get(i));
+                    if (landed) {
+                        if (handOverId != null) awake.handOverDone(awakeAccount, key);
+                        endAuto = auto;
+                        endPersonControl("done");
+                        endAuto = null;
+                        giveBackNote = null;
+                        // The cloud has the page. Local actions from before handoff may never replay.
+                        for (AgentCommand c : takeAllHeld()) {
+                            deliver(AgentResult.failure("taken_over", "the page moved to the cloud; read it again"), c);
+                        }
+                    } else {
+                        returnFailed = true;
+                        doneUrl = null;
+                        if (cloudFallback == null) cloudFallback = "cloud_unavailable";
+                    }
                     updateBar();
                     updateCover();
                     updatePresence();
-                    if (returning) {
-                        // Cloud-first: the page goes back to the cloud first (the queue goes with the commit, released).
-                        finishPersonPart();
-                    } else {
-                        runNext();
-                    }
-                    return true;
+                    if (pending != null) pending.done(landed);
+                }
+            });
+            updateBar();
+            return true;
+        }
+
+        private boolean decideReturn(final boolean here) {
+            return onSession(new Callable<Boolean>() {
+                @Override
+                public Boolean call() {
+                    if (!returnFailed || returningToCloud || !personHasPage()) return false;
+                    if (!here && !offersPersonReturn()) return false;
+                    return finishPerson(here);
                 }
             });
         }
 
-        /** Done on a hand-over: the bot is told (through the plugin) and its next result shows the page as it is now. */
+        private boolean finishPerson(boolean here) {
+            if (returningToCloud || (handOverId == null && takenOverSince < 0)) return false;
+            boolean requested = handOverId != null;
+            long since = requested ? handOverSince : takenOverSince;
+            int seconds = (int) Math.round((clock.elapsedMs() - since) / 1000.0);
+            String summary;
+            if (!requested) {
+                summary = "The person took the page for " + seconds + "s and gave it back; the page may have changed.";
+            } else if ("done_url".equals(endAuto)) {
+                summary = "The person had the page for " + seconds + "s and it reached the address you gave (done_url).";
+            } else if ("agent".equals(endAuto)) {
+                summary = "The person had the page for " + seconds + "s; you took it back (take_back).";
+            } else {
+                summary = "The person had the page for " + seconds + "s and tapped Done; the page may have changed.";
+            }
+            if (!here && offersPersonReturn()) {
+                if (onlyPersonOnSite()) return returnWithPerson(summary);
+                returnFailed = true;
+                doneUrl = null;
+                endAuto = null;
+                if (pendingTakeBack != null) {
+                    ReturnDone pending = pendingTakeBack;
+                    pendingTakeBack = null;
+                    pending.done(false);
+                }
+                updateBar();
+                updatePresence();
+                return true;
+            }
+            // After a failure only the separate on-device action is authority to resume locally.
+            if (returnFailed && !here) return false;
+            List<AgentCommand> waited = takeAllHeld();
+            if (requested) awake.handOverDone(awakeAccount, key);
+            endPersonControl("done");
+            endAuto = null;
+            giveBackNote = summary;
+            giveBackSeconds = seconds;
+            barMode = "driving";
+            for (int i = waited.size() - 1; i >= 0; i--) queue.addFirst(waited.get(i));
+            updateBar();
+            updateCover();
+            updatePresence();
+            if (pendingTakeBack != null) {
+                ReturnDone pending = pendingTakeBack;
+                pendingTakeBack = null;
+                pending.done(false);
+            }
+            runNext();
+            return true;
+        }
+
+        public boolean giveBackPage() {
+            return onSession(new Callable<Boolean>() {
+                @Override
+                public Boolean call() {
+                    return takenOverSince >= 0 && finishPerson(false);
+                }
+            });
+        }
+
         public boolean finishHandOver() {
             return onSession(new Callable<Boolean>() {
                 @Override
                 public Boolean call() {
-                    if (handOverId == null) {
-                        return false;
-                    }
-                    int seconds = (int) Math.round((clock.elapsedMs() - handOverSince) / 1000.0);
-                    boolean returning = shouldReturnNow();
-                    // Keep-awake: back to WORKING (the gap starts now), before the hand-over's state is cleared.
-                    awake.handOverDone(awakeAccount, key);
-                    deferPersonWaits = returning;
-                    endPersonControl("done");
-                    deferPersonWaits = false;
-                    if ("done_url".equals(endAuto)) {
-                        giveBackNote = "The person had the page for " + seconds + "s and it reached the address you gave (done_url).";
-                    } else if ("agent".equals(endAuto)) {
-                        giveBackNote = "The person had the page for " + seconds + "s; you took it back (take_back).";
-                    } else {
-                        giveBackNote = "The person had the page for " + seconds + "s and tapped Done; the page may have changed.";
-                    }
-                    giveBackSeconds = seconds;
-                    barMode = "driving";
-                    updateBar();
-                    updateCover();
-                    updatePresence();
-                    if (returning) {
-                        // Cloud-first: the page returns to the cloud, then the plugin hears of the end.
-                        finishPersonPart();
-                    } else {
-                        // Without the return the ends went at once; an auto end without cloud-first is told as is.
-                        endAuto = null;
-                        if (pendingTakeBack != null) {
-                            ReturnDone pending = pendingTakeBack;
-                            pendingTakeBack = null;
-                            pending.done(false);
-                        }
-                        runNext();
-                    }
-                    return true;
+                    return handOverId != null && finishPerson(false);
                 }
             });
         }
@@ -6322,7 +6411,7 @@ public final class AgentSession implements PluginEvents.Listener {
             return onSession(new Callable<Boolean>() {
                 @Override
                 public Boolean call() {
-                    if (handOverId == null || !handOverDeclinable) {
+                    if (returningToCloud || returnFailed || handOverId == null || !handOverDeclinable) {
                         return false;
                     }
                     int seconds = (int) Math.round((clock.elapsedMs() - handOverSince) / 1000.0);
@@ -6374,6 +6463,8 @@ public final class AgentSession implements PluginEvents.Listener {
 
         /** Ends the person's time with the page and every hand-over a bot waits on. */
         private void endPersonControl(String state) {
+            returnAttempt++;
+            returnFailed = false;
             if (offscreen && browser != null && browser.appId() == null && (handOverId != null || takenOverSince >= 0)) {
                 // The person gave the page back (or it ended): the agent page is non-focusable again (§8 rule 4).
                 screens.personFocus(browser, false);

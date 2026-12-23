@@ -60,6 +60,18 @@ public final class AgentStrings {
     public String hidePage() { return t("Скрыть страницу; агент продолжит", "Hide the page; the agent goes on"); }
     public String yourTurn() { return t("Ваш ход", "Your turn"); }
     public String done() { return t("Готово", "Done"); }
+    public String continueCloud() { return t("Продолжить в облаке", "Continue in cloud"); }
+    public String returnCloudPending() { return t("Возвращаем в облако…", "Returning to cloud…"); }
+    public String returnCloudFailed() { return t("Агент ждёт", "Agent paused"); }
+    public String returnCloudWhy(boolean auth) {
+        return auth
+                ? t("Не удалось подтвердить вход в облаке. Повторите перенос или разрешите агенту работать на этом устройстве.",
+                    "Couldn’t verify sign-in in the cloud. Retry or allow the agent to use this device.")
+                : t("Не удалось вернуть вкладку в облако. Повторите перенос или разрешите агенту работать на этом устройстве.",
+                    "Couldn’t return the tab to the cloud. Retry or allow the agent to use this device.");
+    }
+    public String retryCloud() { return t("Повторить", "Retry"); }
+    public String allowHere() { return t("Разрешить здесь", "Allow here"); }
     public String cant() { return t("Не могу", "I can't"); }
     public String youHaveThePage() { return t("Страница у вас", "You have the page"); }
     public String resume() { return t("Продолжить", "Resume"); }
