@@ -425,6 +425,10 @@ public final class CloudWebPage {
         List<String> origins = new ArrayList<String>(mailbox.origins.keySet());
         Collections.sort(origins);
         if (finalOrigin != null && origins.remove(finalOrigin)) origins.add(finalOrigin);
+        final boolean emptyTab = Boolean.TRUE.equals(onMain(() -> {
+            String current = webView.getUrl();
+            return (current == null || "about:blank".equals(current)) && !webView.canGoBack() && !webView.canGoForward();
+        }, 2_000));
         final List<String> bootstrap = new ArrayList<>();
         for (String origin : origins) {
             JsonObject data = mailbox.origins.get(origin);
@@ -440,7 +444,9 @@ public final class CloudWebPage {
             target.loadAndWait(blank, new Runnable() {
                 @Override
                 public void run() {
-                    webView.loadDataWithBaseURL(blank, "<!doctype html><meta name=referrer content=no-referrer><title>restore</title>", "text/html", "utf-8", null);
+                    // Set historyUrl as well. Without it WebView.getUrl() says about:blank even
+                    // though the document runs at the correct storage origin.
+                    webView.loadDataWithBaseURL(blank, "<!doctype html><meta name=referrer content=no-referrer><title>restore</title>", "text/html", "utf-8", blank);
                 }
             }, 15_000);
             JsonElement phoneDump = target.evalAsync(CloudScripts.transfer() + "\nreturn await __relayT.dump({idb: false, cache: false, page: false});", 15_000);
@@ -473,7 +479,7 @@ public final class CloudWebPage {
                     String from = webView.getUrl();
                     if (applied.origins > 0 && bootstrap.contains(from)) {
                         // The storage bootstrap page is internal. Do not retain it in the user's back stack.
-                        discardBootstrapHistory(webView, bootstrap);
+                        if (emptyTab && !webView.canGoForward()) discardBootstrapHistory(webView, bootstrap);
                         webView.evaluateJavascript("location.replace(" + new com.google.gson.JsonPrimitive(url) + ")", null);
                     } else {
                         webView.loadUrl(url);
@@ -571,7 +577,11 @@ public final class CloudWebPage {
         if (list == null || list.getSize() < 2 || list.getCurrentIndex() != list.getSize() - 1) return;
         for (int i = 0; i < list.getSize(); i++) {
             WebHistoryItem item = list.getItemAtIndex(i);
-            if (item == null || !("about:blank".equals(item.getUrl()) || bootstrap.contains(item.getUrl()))) return;
+            if (item == null) return;
+            String url = item.getUrl();
+            // Chromium records the internal loadDataWithBaseURL entry using an empty data URL.
+            if (!"about:blank".equals(url) && !"data:text/html;charset=utf-8;base64,".equals(url)
+                    && !bootstrap.contains(url)) return;
         }
         view.clearHistory();
     }
