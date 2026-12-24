@@ -73,6 +73,7 @@ public final class AgentBar extends LinearLayout {
     private final TextView takeOver;
     private final TextView resume;
     private final TextView stop;
+    private final android.widget.ProgressBar uploadBar;
     private final LinearLayout actions;
     private final TextView done;
     private final TextView cant;
@@ -236,6 +237,13 @@ public final class AgentBar extends LinearLayout {
         message.setVisibility(GONE);
         panel.addView(message, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
+        uploadBar = new android.widget.ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal);
+        uploadBar.setMax(100);
+        uploadBar.setVisibility(GONE);
+        LayoutParams uploadLayout = new LayoutParams(LayoutParams.MATCH_PARENT, SheetTheme.dp(context, 16));
+        uploadLayout.setMargins(side, 0, side, SheetTheme.dp(context, 6));
+        panel.addView(uploadBar, uploadLayout);
+
         actions = new LinearLayout(context);
         actions.setOrientation(HORIZONTAL);
         actions.setPadding(side, SheetTheme.dp(context, 12), side, SheetTheme.dp(context, 14));
@@ -382,6 +390,17 @@ public final class AgentBar extends LinearLayout {
 
     public void updateDock(AgentStrings strings, String botName, String headline, String detail, String handOverMessage, String code,
                            String mode, boolean canForget, boolean declinable, boolean hideable) {
+        updateDock(strings, botName, headline, detail, handOverMessage, code, mode, canForget, declinable, hideable, null);
+    }
+
+    public void updateDock(AgentStrings strings, String botName, String headline, String detail, String handOverMessage, String code,
+                           String mode, boolean canForget, boolean declinable, boolean hideable, Integer uploadPercent) {
+        uploadBar.setVisibility(uploadPercent != null ? VISIBLE : GONE);
+        if (uploadPercent != null) {
+            uploadBar.setIndeterminate(uploadPercent < 0);
+            if (uploadPercent >= 0) uploadBar.setProgress(uploadPercent);
+            uploadBar.setContentDescription(headline);
+        }
         if (strings != null && strings.language != this.strings.language) {
             this.strings = strings;
             applyStrings();

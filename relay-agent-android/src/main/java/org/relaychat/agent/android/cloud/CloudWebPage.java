@@ -230,6 +230,11 @@ public final class CloudWebPage {
 
     CloudSyncState.Snapshot snapshot(boolean storage, boolean big, boolean freshSignals, CloudSyncState.Scope siblings,
                                      long timeoutMs, Set<String> phoneOnly) {
+        return snapshot(storage, big, freshSignals, siblings, timeoutMs, phoneOnly, false);
+    }
+
+    CloudSyncState.Snapshot snapshot(boolean storage, boolean big, boolean freshSignals, CloudSyncState.Scope siblings,
+                                     long timeoutMs, Set<String> phoneOnly, boolean verificationOnly) {
         final WebView w = ref.get();
         if (w == null) return null;
         String[] urlAndHistory = onMain(new Callable<String[]>() {
@@ -296,7 +301,9 @@ public final class CloudWebPage {
                     + "try { d.signature = __relayT.pageSignature(); } catch (e) {}\n"
                     + "try { d.viewport = {width: innerWidth, height: innerHeight}; } catch (e) {}\n"
                     + (readProfile ? CloudDeviceProfile.attachToDump(CloudScripts.deviceProfile()) : "") + "return d;";
-            JsonElement r = evalAsync(body, timeoutMs);
+            // The transfer script already encodes its output as JSON values.
+            // Avoid wrapping a large IDB dump in a second escaped JSON string.
+            JsonElement r = evalAsync(body, timeoutMs, true);
             if (r == null || !r.isJsonObject()) return null;
             JsonObject dump = r.getAsJsonObject();
             s.returnRevision = CloudJson.optStr(dump, "returnRevision");
@@ -329,7 +336,7 @@ public final class CloudWebPage {
             // The signed-in check's signals, as the service computes them (its GENERIC_SIGNALS text): booleans and codes.
             JsonObject sig = lastSignals;
             long nowSig = SystemClock.elapsedRealtime();
-            if (sig == null || freshSignals || big || lastSignalsAt < 0 || nowSig - lastSignalsAt >= SIGNALS_EVERY_MS) {
+            if (!verificationOnly && (sig == null || freshSignals || big || lastSignalsAt < 0 || nowSig - lastSignalsAt >= SIGNALS_EVERY_MS)) {
                 // Wrapped: a page without the hooks' observer reports no API signals (not zeros).
                 JsonObject read = CloudSignals.phoneSignature(evalAsync(CloudScripts.transfer() + "\n" + CloudSignals.wrap(CloudScripts.signals()), 5_000));
                 if (freshSignals && read == null) return null;
@@ -660,8 +667,12 @@ public final class CloudWebPage {
 
     /** An async function body's value ({@code return …}), or null on a timeout or an error. */
     public JsonElement evalAsync(String functionBody, long timeoutMs) {
+        return evalAsync(functionBody, timeoutMs, false);
+    }
+
+    private JsonElement evalAsync(String functionBody, long timeoutMs, boolean direct) {
         String slot = CloudScripts.randomName();
-        String start = "(function(){var K='" + slot + "';var put=function(o){try{Object.defineProperty(window,K,{value:JSON.stringify(o),configurable:true,enumerable:false});}catch(e){}};"
+        String start = "(function(){var K='" + slot + "';var put=function(o){try{Object.defineProperty(window,K,{value:" + (direct ? "o" : "JSON.stringify(o)") + ",configurable:true,enumerable:false});}catch(e){}};"
                 + "(async function(){\n" + functionBody + "\n})().then(function(v){put({ok:true,value:v===undefined?null:v});},function(e){put({ok:false,error:String(e&&e.name||e)});});return true;})()";
         String take = "(function(){var K='" + slot + "';if(!Object.prototype.hasOwnProperty.call(window,K))return null;var v=window[K];try{delete window[K];}catch(e){}return v;})()";
         long end = SystemClock.elapsedRealtime() + timeoutMs;
@@ -669,6 +680,10 @@ public final class CloudWebPage {
         if (started == null || !started.isJsonPrimitive()) return null;
         while (SystemClock.elapsedRealtime() < end) {
             JsonElement r = evaluate(take, Math.max(500, end - SystemClock.elapsedRealtime()));
+            if (direct && r != null && r.isJsonObject()) {
+                JsonObject result = r.getAsJsonObject();
+                return CloudJson.bool(result, "ok", false) ? result.get("value") : null;
+            }
             if (r != null && r.isJsonPrimitive()) {
                 JsonElement o;
                 try {

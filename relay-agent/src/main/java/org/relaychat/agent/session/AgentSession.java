@@ -4145,6 +4145,8 @@ public final class AgentSession implements PluginEvents.Listener {
 
     /** The return's outcome. */
     public interface ReturnOutcome {
+        /** Only advances after the receiving worker confirmed those bytes. */
+        default void progress(int percent) {}
         /** Committed: the page closes when the cloud has it. */
         int LANDED = 1;
         /** Not committed (refused, unreachable, no answer yet): the page goes on here, with the row's note. */
@@ -4548,6 +4550,7 @@ public final class AgentSession implements PluginEvents.Listener {
         String doneUrlFrom;
         /** The page is going back to the cloud: no command runs here meanwhile (they go as released in the commit). */
         volatile boolean returningToCloud;
+        Integer uploadPercent;
         // A failed return keeps the original person wait and the WebView, including after a redirect.
         boolean returnFailed;
         boolean returnExpected;
@@ -4761,10 +4764,21 @@ public final class AgentSession implements PluginEvents.Listener {
                 return;
             }
             returningToCloud = true;
+            uploadPercent = -1;
             updatePresence();
             final boolean[] once = {false};
             try {
                 cr.returnToCloud(key, note, byAgent, language(), new ReturnOutcome() {
+                    @Override
+                    public void progress(int percent) {
+                        post(() -> {
+                            if (once[0] || !returningToCloud || percent < 0 || percent > 100
+                                    || java.util.Objects.equals(uploadPercent, percent)) return;
+                            uploadPercent = percent;
+                            updateBar();
+                        });
+                    }
+
                     @Override
                     public void done(final int outcome, final String why) {
                         post(new Runnable() {
@@ -4772,6 +4786,7 @@ public final class AgentSession implements PluginEvents.Listener {
                             public void run() {
                                 if (once[0]) return;
                                 once[0] = true;
+                                uploadPercent = null;
                                 returningToCloud = false;
                                 if (outcome == ReturnOutcome.FAILED) cloudFallback = why != null ? why : "cloud_unavailable";
                                 else if (outcome == ReturnOutcome.LANDED) cloudFallback = null;
@@ -4784,6 +4799,8 @@ public final class AgentSession implements PluginEvents.Listener {
                     }
                 });
             } catch (RuntimeException e) {
+                once[0] = true;
+                uploadPercent = null;
                 returningToCloud = false;
                 note("cloud: " + key + " return failed: " + e);
                 if (after != null) after.done(false);
@@ -6154,7 +6171,7 @@ public final class AgentSession implements PluginEvents.Listener {
                 }
             }
             return new AgentHost.BarState(name, mode, headline, barReason, refusedWhilePersonHasPage, codeGrantLine(codeLine, strings), forgettable,
-                    false, strings.language, handOverMessage != null ? handOverMessage : "", handOverDeclinable);
+                    false, strings.language, handOverMessage != null ? handOverMessage : "", handOverDeclinable, uploadPercent);
         }
 
         /** Up while a command acts on the page, except while the person has it (Take over, a hand-over). */

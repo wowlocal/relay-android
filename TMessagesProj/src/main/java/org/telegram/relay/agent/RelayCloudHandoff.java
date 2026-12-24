@@ -981,7 +981,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
                 }
                 outcome[0] = postCommit(siteFacts, ks, partsOut[0], why, returning, returnSnapshot);
             }
-        }, CLOCK, returnSnapshot == null ? CloudCommitSequence.FINAL_DELTA_MS : 10_000);
+        }, CLOCK, returnSnapshot == null ? CloudCommitSequence.FINAL_DELTA_MS : 120_000);
         return outcome[0];
     }
 
@@ -2147,12 +2147,32 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         if (note != null) notes.put(key, note);
         note("return " + key + " (" + site + ", " + list.size() + " page(s)) to the cloud");
         refusedWhy.remove(site);
-        int outcome = commit(sites, "return", views, notes, pending.snapshot);
+        // The entire site moves together. Until we know every page's size
+        // the panel stays in preparation instead of showing a partial total.
+        final Map<String, int[]> progress = new HashMap<>();
+        CloudSync.UploadProgress listener = (page, token, bytes, total) -> {
+            if (!token.equals(pending.snapshot)) return;
+            progress.put(page, new int[] { bytes, total });
+            if (progress.size() != list.size()) return;
+            long confirmed = 0, expected = 0;
+            for (int[] info : progress.values()) {
+                confirmed += info[0];
+                expected += info[1];
+            }
+            pending.done.progress((int) (100L * confirmed / Math.max(1L, expected)));
+        };
+        s.uploadProgress = listener;
+        int outcome;
+        try {
+            outcome = commit(sites, "return", views, notes, pending.snapshot);
+        } finally {
+            if (s.uploadProgress == listener) s.uploadProgress = null;
+        }
         if (outcome == AgentSession.ReturnOutcome.FAILED) {
             for (AgentSession.CloudFacts f : list) {
                 String issue = s.overBudget(f.key);
                 if (issue == null) continue;
-                if (issue.contains("2 MB") || issue.contains("2 MiB")) {
+                if (issue.contains("too large") || issue.contains("exceeds")) {
                     refusedWhy.put(site, "snapshot_size");
                     break;
                 } else if (issue.contains("minute") || issue.contains("rate limit")) {

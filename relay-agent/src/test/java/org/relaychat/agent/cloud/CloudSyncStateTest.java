@@ -248,9 +248,66 @@ public class CloudSyncStateTest {
         assertFalse(b.check(ORIGIN, 300_000, 300_000, 1000, CloudSyncState.Budget.Lane.INITIAL).ok);
         assertTrue(b.check(ORIGIN, 300_000, 300_000, 1000, CloudSyncState.Budget.Lane.RETURN).ok);
         b.record(ORIGIN, cap * 2, 0, CloudSyncState.Budget.Lane.RETURN);
-        assertFalse(b.check(ORIGIN, 300_000, 300_000, 2000, CloudSyncState.Budget.Lane.RETURN).ok);
+        assertTrue(b.check(ORIGIN, 3_000_000, 3_000_000, 2000, CloudSyncState.Budget.Lane.RETURN).ok);
         assertTrue(b.check(ORIGIN, 300_000, 300_000, 61000, CloudSyncState.Budget.Lane.RETURN).ok);
-        assertFalse(b.check(ORIGIN, 1, cap + 1, 61000, CloudSyncState.Budget.Lane.RETURN).ok);
+        assertTrue(b.check(ORIGIN, 1, cap + 1, 61000, CloudSyncState.Budget.Lane.RETURN).ok);
+        assertFalse(b.check(ORIGIN, 1, cap + 1, 61000, CloudSyncState.Budget.Lane.WARM).ok);
+        assertFalse(b.check(ORIGIN, 1, cap + 1, 61000, CloudSyncState.Budget.Lane.INITIAL).ok);
+    }
+
+    @Test
+    public void byteAccountingIncludesLargeArraysAndEscapingExactlyOnce() {
+        CloudSyncState.Snapshot s = snap(ls("key", "quoted \" and М"), "cookie", "tab");
+        s.indexedDB = new JsonArray();
+        JsonObject db = new JsonObject();
+        db.addProperty("name", "データ");
+        db.add("stores", new JsonArray());
+        s.indexedDB.add(db);
+        s.cacheStorage = new JsonArray();
+        s.cacheStorage.add("🌐\\n🌐");
+        CloudSyncState.Delta delta = CloudSyncState.compute(s, new CloudSyncState.Mirror(), true);
+        assertEquals(CloudJson.size(delta.delta.get("origins")), delta.originBytes);
+        assertEquals(CloudJson.size(delta.delta), delta.bytes);
+        s.cacheStorage = new JsonArray();
+        delta = CloudSyncState.compute(s, delta.mirror, false);
+        assertEquals(CloudJson.size(delta.delta.get("origins")), delta.originBytes);
+    }
+
+    @Test
+    public void largeReturnOnlyAdvancesOnMatchingAcknowledgements() {
+        byte[] source = new byte[2_200_000];
+        new java.util.Random(37).nextBytes(source);
+        CloudWire.Upload upload = new CloudWire.Upload("example.org", "bot/tab", 7, "receipt-1", source);
+        java.io.ByteArrayOutputStream restored = new java.io.ByteArrayOutputStream();
+        int n = 0;
+        while (true) {
+            String wire = upload.frame((bytes, offset, length) -> java.util.Base64.getEncoder()
+                    .encodeToString(java.util.Arrays.copyOfRange(bytes, offset, offset + length)));
+            JsonObject part = CloudJson.parse(wire).getAsJsonObject();
+            assertEquals("sync_part", part.get("t").getAsString());
+            assertEquals(restored.size(), part.get("offset").getAsInt());
+            byte[] data = java.util.Base64.getDecoder().decode(part.get("chunk").getAsString());
+            restored.write(data, 0, data.length);
+            n++;
+            part.remove("chunk");
+            part.addProperty("t", "synced_part");
+            part.addProperty("received", restored.size());
+            CloudWire.Incoming ack = CloudWire.Incoming.decode(part.toString());
+            if (upload.last()) {
+                assertFalse(upload.acknowledge(ack));
+                break;
+            }
+            ack.returnSnapshot = "other-token";
+            assertFalse(upload.acknowledge(ack));
+            ack.returnSnapshot = upload.token;
+            ack.received = ack.received - 1;
+            assertFalse(upload.acknowledge(ack));
+            ack.received = ack.received + 1;
+            assertTrue(upload.acknowledge(ack));
+            assertFalse(upload.acknowledge(ack));
+        }
+        assertEquals(5, n);
+        org.junit.Assert.assertArrayEquals(source, restored.toByteArray());
     }
 
     @Test

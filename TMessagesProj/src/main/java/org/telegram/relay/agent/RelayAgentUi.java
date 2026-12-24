@@ -556,7 +556,7 @@ final class RelayAgentUi implements AgentHost.Ui {
                 }
                 bar.setDocked(true);
                 bar.updateDock(state.strings(), state.botName, state.title(), state.detail(), state.handOverMessage(), state.codeLine, state.mode,
-                        state.forgettable, state.declinable, RelayAgentStage.entryOf(viewer) != null);
+                        state.forgettable, state.declinable, RelayAgentStage.entryOf(viewer) != null, state.uploadPercent);
                 bar.bringToFront();
             }
         }

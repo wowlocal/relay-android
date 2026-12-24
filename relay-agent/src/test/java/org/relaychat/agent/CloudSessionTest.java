@@ -587,6 +587,20 @@ public class CloudSessionTest {
         }
     }
 
+    @org.junit.Test
+    public void transferBarSeparatesUploadFromCloudVerification() {
+        for (int percent : new int[]{-1, 0, 76, 100}) {
+            AgentHost.BarState bar = new AgentHost.BarState("Agent", "cloud_returning", "", "", 0, null,
+                    false, false, org.relaychat.agent.browserkit.AgentLanguage.EN, "", false, percent);
+            assertEquals(Integer.valueOf(percent), bar.uploadPercent);
+            assertEquals(percent < 0 ? "Preparing tab…" : percent == 100 ? "Verifying session…" :
+                    "Uploading · " + percent + "%", bar.title());
+        }
+        AgentHost.BarState failed = new AgentHost.BarState("Agent", "cloud_failed", "", "", 0, null,
+                false, false, org.relaychat.agent.browserkit.AgentLanguage.EN, "", false, 100);
+        assertNull(failed.uploadPercent);
+    }
+
     static final class FakeReturn implements AgentSession.CloudReturn {
         volatile boolean on = true;
         volatile String key;

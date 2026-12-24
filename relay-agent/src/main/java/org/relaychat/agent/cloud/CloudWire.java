@@ -935,12 +935,61 @@ public final class CloudWire {
         return CloudJson.canonical(o);
     }
 
-    /** What the service sends: {@code synced}, {@code need_full}, {@code over_budget}. */
+    /** One complete sync split into bounded WebSocket messages. The next
+     * offset moves only on an acknowledgement for this exact attempt. */
+    public static final class Upload {
+        public static final int CHUNK = 512 * 1024;
+        public static final int MAX_BYTES = 32 * 1024 * 1024;
+        private final byte[] data;
+        public final String site, page, token;
+        public final int seq;
+        private int offset;
+
+        public interface Encoder {
+            String encode(byte[] bytes, int start, int length);
+        }
+
+        public Upload(String site, String page, int seq, String token, byte[] data) {
+            this.site = site;
+            this.page = page;
+            this.seq = seq;
+            this.token = token;
+            this.data = data;
+        }
+
+        public int size() { return data.length; }
+        public int received() { return offset; }
+        public boolean last() { return offset + CHUNK >= data.length; }
+
+        public String frame(Encoder encoder) {
+            JsonObject o = new JsonObject();
+            o.addProperty("t", "sync_part");
+            o.addProperty("site", site);
+            o.addProperty("page", page);
+            o.addProperty("seq", seq);
+            o.addProperty("return_snapshot", token);
+            o.addProperty("offset", offset);
+            o.addProperty("total", data.length);
+            o.addProperty("chunk", encoder.encode(data, offset, Math.min(CHUNK, data.length - offset)));
+            return o.toString();
+        }
+
+        public boolean acknowledge(Incoming m) {
+            if (last() || !"synced_part".equals(m.t) || !site.equals(m.site) || !page.equals(m.page)
+                    || m.seq == null || m.seq != seq || !token.equals(m.returnSnapshot)
+                    || m.received == null || m.received != offset + CHUNK) return false;
+            offset += CHUNK;
+            return true;
+        }
+    }
+
+    /** What the service sends: synced_part, synced, need_full or over_budget. */
     public static final class Incoming {
         public String t = "";
         public String site;
         public String page;
         public Integer seq;
+        public Long received;
         public String returnSnapshot;
         public String detail;
 
@@ -954,6 +1003,7 @@ public final class CloudWire {
             m.page = CloudJson.optStr(o, "page");
             Long seq = CloudJson.optNum(o, "seq");
             m.seq = seq != null ? (int) (long) seq : null;
+            m.received = CloudJson.optNum(o, "received");
             m.returnSnapshot = CloudJson.optStr(o, "return_snapshot");
             JsonElement d = o.get("detail");
             if (d != null && !d.isJsonNull()) m.detail = d.isJsonPrimitive() ? d.getAsString() : CloudJson.canonical(d);

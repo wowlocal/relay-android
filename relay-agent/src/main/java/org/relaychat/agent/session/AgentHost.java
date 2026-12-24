@@ -237,6 +237,8 @@ public final class AgentHost {
         public final String message;
         /** «Не могу» is offered (the hand-over's plugin knows that end state). */
         public final boolean declinable;
+        /** Null outside a cloud transfer. -1 prepares, 0 to 99 sends, 100 verifies. */
+        public final Integer uploadPercent;
 
         public BarState(String botName, String mode, String activity, String reason, int refused) {
             this(botName, mode, activity, reason, refused, null, false);
@@ -253,6 +255,12 @@ public final class AgentHost {
 
         public BarState(String botName, String mode, String activity, String reason, int refused, String codeLine, boolean forgettable,
                         boolean cardCarriesDone, AgentLanguage language, String message, boolean declinable) {
+            this(botName, mode, activity, reason, refused, codeLine, forgettable, cardCarriesDone, language, message, declinable, null);
+        }
+
+        public BarState(String botName, String mode, String activity, String reason, int refused, String codeLine, boolean forgettable,
+                        boolean cardCarriesDone, AgentLanguage language, String message, boolean declinable, Integer uploadPercent) {
+            this.uploadPercent = "cloud_returning".equals(mode) ? uploadPercent : null;
             this.botName = botName != null ? botName : "";
             this.mode = mode;
             this.activity = activity != null ? activity : "";
@@ -284,6 +292,11 @@ public final class AgentHost {
         public String title() {
             AgentStrings s = strings();
             if (returnFailed()) return s.returnCloudFailed();
+            if (uploadPercent != null) {
+                if (uploadPercent < 0) return s.preparingCloud();
+                if (uploadPercent == 100) return s.verifyingCloud();
+                return s.uploadingCloud(uploadPercent);
+            }
             if ("cloud_returning".equals(mode)) return s.returnCloudPending();
             if ("cloud_hand_over".equals(mode) || "hand_over".equals(mode)) return "✋ " + s.yourTurn();
             if ("cloud_person".equals(mode) || "person_has_page".equals(mode)) return "✋ " + s.youHaveThePage();

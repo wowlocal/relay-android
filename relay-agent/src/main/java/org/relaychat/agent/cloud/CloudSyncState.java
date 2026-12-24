@@ -252,6 +252,10 @@ public final class CloudSyncState {
      * reconnected, an acknowledgement timed out), replacing the shadow.
      */
     public static Delta compute(Snapshot snapshot, Mirror old, boolean full) {
+        return compute(snapshot, old, full, true);
+    }
+
+    private static Delta compute(Snapshot snapshot, Mirror old, boolean full, boolean measureFrame) {
         Mirror mirror = old.copy();
         JsonObject delta = new JsonObject();
         if (full) {
@@ -314,7 +318,22 @@ public final class CloudSyncState {
             JsonObject origins = new JsonObject();
             origins.add(origin, part);
             delta.add("origins", origins);
-            originBytes = CloudJson.size(origins);
+            // The two potentially large arrays were already measured for
+            // the merge base. Count them once, not again per envelope.
+            JsonObject measured = new JsonObject();
+            int payloadBytes = 0;
+            for (Map.Entry<String, JsonElement> field : part.entrySet()) {
+                String name = field.getKey();
+                if (name.equals("indexedDB") || name.equals("cacheStorage")) {
+                    measured.add(name, new JsonArray());
+                    payloadBytes += (name.equals("indexedDB") ? size.indexedDB : size.cacheStorage) - 2;
+                } else {
+                    measured.add(name, field.getValue());
+                }
+            }
+            JsonObject envelope = new JsonObject();
+            envelope.add(origin, measured);
+            originBytes = payloadBytes + CloudJson.size(envelope);
         }
         // The page's address, its state, the hosts in play, …
         Map<String, JsonElement> misc = new LinkedHashMap<String, JsonElement>(snapshot.misc);
@@ -333,7 +352,7 @@ public final class CloudSyncState {
         for (String host : snapshot.hosts()) mirror.hosts.add(host.toLowerCase(java.util.Locale.ROOT));
         String host = CloudSite.httpHost(snapshot.url);
         if (host != null) mirror.hosts.add(host);
-        int bytes = delta.size() == 0 ? 0 : CloudJson.size(delta);
+        int bytes = !measureFrame || delta.size() == 0 ? 0 : CloudJson.size(delta);
         return new Delta(delta, mirror, bytes, originBytes);
     }
 
@@ -392,7 +411,7 @@ public final class CloudSyncState {
         }
 
         public enum Lane {
-            WARM(BYTES_PER_MINUTE), INITIAL(SHADOW_LIMIT), RETURN(2 * SHADOW_LIMIT);
+            WARM(BYTES_PER_MINUTE), INITIAL(SHADOW_LIMIT), RETURN(Integer.MAX_VALUE);
 
             final int limit;
             Lane(int limit) { this.limit = limit; }
@@ -424,6 +443,8 @@ public final class CloudSyncState {
         }
 
         public Verdict check(String origin, int bytes, int shadowSize, long nowMs, Lane lane) {
+            // The one-shot receipt, not a warm shadow, owns a protected return.
+            if (lane == Lane.RETURN) return new Verdict(true, false, 0);
             int largest = Math.max(bytes, shadowSize);
             if (largest > SHADOW_LIMIT) return new Verdict(false, false, largest);
             int total = sentInWindow(origin, nowMs, lane) + bytes;
@@ -436,7 +457,7 @@ public final class CloudSyncState {
         }
 
         public void record(String origin, int bytes, long nowMs, Lane lane) {
-            if (bytes <= 0) return;
+            if (lane == Lane.RETURN || bytes <= 0) return;
             List<long[]> list = sent.get(origin);
             List<long[]> kept = new ArrayList<long[]>();
             if (list != null) for (long[] s : list) if (nowMs - s[0] < WINDOW_MS) kept.add(s);
@@ -547,7 +568,7 @@ public final class CloudSyncState {
         public Outgoing prepare(Snapshot snapshot, long nowMs, String returnSnapshot) {
             lastUrl = snapshot.url;
             boolean full = needFull || returnSnapshot != null;
-            Delta d = compute(snapshot, mirror, full);
+            Delta d = compute(snapshot, mirror, full, false);
             if (d.isEmpty() && !full) return new Outgoing(null, null, false, 0, snapshot.origin, d);
             Budget.Lane lane = Budget.Lane.frame(full, returnSnapshot, d.originBytes);
             Budget.Verdict verdict = budget.check(snapshot.origin, d.originBytes, d.mirror.size(snapshot.origin), nowMs, lane);

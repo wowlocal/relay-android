@@ -73,6 +73,10 @@ public final class CloudSync {
         long permissionEpoch;
         java.util.Set<String> phoneOnly = java.util.Collections.emptySet();
         String confirmedRevision;
+        CloudWire.Upload upload;
+        int uploadBytes;
+        long uploadPermission;
+        long uploadExpires;
         long lastPoll = -1;
         long notBefore = -1;
         final List<CountDownLatch> ackWaiters = new ArrayList<CountDownLatch>();
@@ -85,6 +89,13 @@ public final class CloudSync {
             this.web = new WeakReference<WebView>(webView);
         }
     }
+
+    /** Bytes confirmed for a page of a single, fenced return. */
+    public interface UploadProgress {
+        void confirmed(String key, String token, int received, int total);
+    }
+
+    public volatile UploadProgress uploadProgress;
 
     public final String deviceId;
     private final PluginTransport plugin;
@@ -251,7 +262,7 @@ public final class CloudSync {
         if (wanted && socket == null && !connecting && reconnectAt >= 0 && now >= reconnectAt) connect();
         // Acknowledgements that never came: the next sync is a full one.
         for (Entry e : pages.values()) {
-            if (e.sync.inFlight() && now - e.sync.pendingAt > (e.sync.pendingSnapshot == null ? ackTimeoutMs : Math.max(ackTimeoutMs, 8_000))) {
+            if (e.sync.inFlight() && now - e.sync.pendingAt > (e.sync.pendingSnapshot == null ? ackTimeoutMs : Math.max(ackTimeoutMs, 15_000))) {
                 note("sync: " + e.sync.key + " #" + e.sync.pendingSeq + " not acknowledged");
                 e.sync.ackTimedOut();
                 e.dirty = true;
@@ -359,7 +370,7 @@ public final class CloudSync {
                 post(new Runnable() {
                     @Override
                     public void run() {
-                        handle(m);
+                        if (socket == webSocket) handle(m);
                     }
                 });
             }
@@ -446,11 +457,23 @@ public final class CloudSync {
     private void handle(CloudWire.Incoming m) {
         Entry e = m.page != null ? pages.get(m.page) : null;
         if (e == null || !e.sync.site.equals(m.site) || (m.seq != null && m.seq != e.sync.pendingSeq)) return;
-        if ("synced".equals(m.t) && m.seq != null) {
+        if ("synced_part".equals(m.t)) {
+            if (e.upload == null || !e.upload.acknowledge(m)) return;
+            progress(e, e.upload.token, e.upload.received());
+            if (e.warmPaused || e.uploadPermission != e.permissionEpoch || e.web.get() == null
+                    || now() >= e.uploadExpires || socket == null || !socket.send(chunk(e.upload))) {
+                e.sync.ackTimedOut();
+                release(e);
+                return;
+            }
+            e.sync.pendingAt = now();
+        } else if ("synced".equals(m.t) && m.seq != null) {
+            if (e.upload != null && !e.upload.last()) return;
             boolean accepted = e.sync.acked(m.seq, now(), m.returnSnapshot);
+            if (accepted && m.returnSnapshot != null) progress(e, m.returnSnapshot, e.uploadBytes);
             if (accepted) e.notBefore = -1;
             release(e);
-            if (accepted && e.dirty && !e.warmPaused && now() >= e.notBefore) read(e, false);
+            if (accepted && m.returnSnapshot == null && e.dirty && !e.warmPaused && now() >= e.notBefore) read(e, false);
         } else if ("need_full".equals(m.t)) {
             e.sync.ackTimedOut();
             e.sync.needFull();
@@ -465,7 +488,18 @@ public final class CloudSync {
         }
     }
 
+    private static String chunk(CloudWire.Upload upload) {
+        return upload.frame((bytes, offset, n) -> android.util.Base64.encodeToString(bytes, offset, n, android.util.Base64.NO_WRAP));
+    }
+
+    private void progress(Entry e, String token, int received) {
+        UploadProgress callback = uploadProgress;
+        if (callback != null) callback.confirmed(e.sync.key, token, received, e.uploadBytes);
+    }
+
     private static void release(Entry e) {
+        e.upload = null;
+        e.uploadBytes = 0;
         for (CountDownLatch l : e.ackWaiters) l.countDown();
         e.ackWaiters.clear();
     }
@@ -880,7 +914,10 @@ public final class CloudSync {
             return;
         }
         final long permission = e.permissionEpoch;
-        if (returnSnapshot != null) e.confirmedRevision = null;
+        if (returnSnapshot != null) {
+            e.confirmedRevision = null;
+            e.sync.overBudget = null;
+        }
         e.reading = true;
         e.lastPoll = now();
         final boolean wasDirty = e.dirty;
@@ -903,7 +940,7 @@ public final class CloudSync {
                         || CloudJson.num(changes, "storage", 0) > 0 || CloudJson.num(changes, "state", 0) > 0;
                 boolean big = full || bigDirty || (changes != null && CloudJson.num(changes, "big", 0) > 0);
                 final CloudSyncState.Snapshot snapshot = page.snapshot(storage || big, big, forceStorage, siblings,
-                        returnSnapshot != null ? 7_000 : 3_500, phoneOnly);
+                        returnSnapshot != null ? 20_000 : 3_500, phoneOnly);
                 final boolean readBig = big;
                 post(new Runnable() {
                     @Override
@@ -923,7 +960,7 @@ public final class CloudSync {
                         if (readBig) e.sync.bigDirty = false;
                         if (returnSnapshot == null) {
                             if (fresh != null) fresh[0] = true;
-                            send(e, snapshot, null, then);
+                            send(e, snapshot, null, expires, then);
                             return;
                         }
                         if (snapshot.returnRevision == null) {
@@ -932,7 +969,7 @@ public final class CloudSync {
                         }
                         // A receipt confirms the frozen server copy. Verify that
                         // this WebView still holds the same login and form.
-                        send(e, snapshot, returnSnapshot, () -> {
+                        send(e, snapshot, returnSnapshot, expires, () -> {
                             long left = expires - now();
                             if (left <= 0 || e.warmPaused || permission != e.permissionEpoch || !connected
                                     || socket != owner || e.reading || pages.get(e.sync.key) != e
@@ -945,7 +982,7 @@ public final class CloudSync {
                             reads.execute(() -> {
                                 boolean same = false;
                                 try {
-                                    same = snapshot.sameReturnState(page.snapshot(true, true, false, siblings, Math.min(3500, left), phoneOnly));
+                                    same = snapshot.sameReturnState(page.snapshot(true, true, false, siblings, Math.min(20_000, left), phoneOnly, true));
                                 } finally {
                                     final boolean matched = same;
                                     post(() -> {
@@ -966,7 +1003,7 @@ public final class CloudSync {
         });
     }
 
-    private void send(Entry e, CloudSyncState.Snapshot snapshot, String returnSnapshot, Runnable then) {
+    private void send(Entry e, CloudSyncState.Snapshot snapshot, String returnSnapshot, long expires, Runnable then) {
         CloudSyncState.PageSync.Outgoing out = e.sync.prepare(snapshot, now(), returnSnapshot);
         if (out.refused != null) {
             note("budget: " + e.sync.key + " " + out.refused);
@@ -980,7 +1017,26 @@ public final class CloudSync {
             return;
         }
         WebSocket s = socket;
-        if (s == null || !s.send(out.frame)) {
+        String frame = out.frame;
+        if (returnSnapshot != null) {
+            byte[] data = frame.getBytes(StandardCharsets.UTF_8);
+            if (data.length > CloudWire.Upload.MAX_BYTES) {
+                e.sync.overBudgetFromService("return page too large");
+                delegate.overBudget(e.sync.key, e.sync.overBudget);
+                if (then != null) then.run();
+                return;
+            }
+            e.uploadBytes = data.length;
+            progress(e, returnSnapshot, 0);
+            if (data.length > CloudWire.Upload.CHUNK) {
+                e.upload = new CloudWire.Upload(e.sync.site, e.sync.key, e.sync.seq + 1, returnSnapshot, data);
+                e.uploadPermission = e.permissionEpoch;
+                e.uploadExpires = expires;
+                frame = chunk(e.upload);
+            }
+        }
+        if (s == null || now() >= expires || !s.send(frame)) {
+            e.upload = null;
             e.sync.sendFailed();
             if (then != null) then.run();
             return;
@@ -995,7 +1051,7 @@ public final class CloudSync {
                 @Override
                 public void run() {
                     try {
-                        acked.await((returnSnapshot == null ? ackTimeoutMs : Math.max(8_000, ackTimeoutMs)) + 500, TimeUnit.MILLISECONDS);
+                        acked.await(returnSnapshot == null ? ackTimeoutMs + 500 : Math.max(1, expires - now()), TimeUnit.MILLISECONDS);
                     } catch (InterruptedException ignore) {
                         Thread.currentThread().interrupt();
                     }

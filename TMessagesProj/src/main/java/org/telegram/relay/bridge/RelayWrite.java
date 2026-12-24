@@ -309,10 +309,18 @@ final class RelayWrite {
             if (toBot) {
                 String deviceId = org.telegram.relay.agent.RelayAgentCoordinator.deviceIdOf(account.account);
                 JsonObject screen = org.telegram.relay.agent.RelayAgentSheet.screenProps(account.account, channelId);
-                if (deviceId != null || screen != null) {
+                if (deviceId != null || screen != null || (props != null && props.has("relay_capabilities"))) {
                     props = props != null ? props.deepCopy() : new JsonObject();
                     if (deviceId != null) props.addProperty("relay_device", deviceId);
-                    if (screen != null) props.add("relay_screen", screen);
+                    // Offer controls only from the device that can run them on this turn.
+                    // This hint never replaces per-action approval on the device.
+                    props.remove("relay_capabilities");
+                    if (deviceId != null && !deviceId.isEmpty() && org.telegram.relay.phone.RelayAccessibilityService.connected()) {
+                        com.google.gson.JsonArray capabilities = new com.google.gson.JsonArray();
+                        capabilities.add("phone");
+                        props.add("relay_capabilities", capabilities);
+                    }
+                        if (screen != null) props.add("relay_screen", screen);
                 }
             }
             Post post = org.telegram.relay.agent.RelayAgentCoordinator.sendPost(account.account, channelId, rootId, channelType(channelId),
