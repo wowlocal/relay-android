@@ -107,6 +107,15 @@ public final class CloudSync {
 
     // State thread.
     private final Map<String, Entry> pages = new HashMap<String, Entry>();
+    private final CloudSyncState.ReturnWindow returns = new CloudSyncState.ReturnWindow();
+
+    public boolean reserveReturn(List<String> keys, String token) {
+        return returns.reserve(keys, token);
+    }
+
+    public void releaseReturn(List<String> keys, String token) {
+        returns.release(keys, token);
+    }
     /** A stop asked while a page's last state was on its way (flushBeforeClose). */
     private boolean stopAfterClose;
     private boolean wanted;
@@ -814,8 +823,12 @@ public final class CloudSync {
 
     /** Check the document once more after any siblings finished and just before commit. Worker thread. */
     public boolean confirms(final String key, final WebView view, final String token) {
-        final String revision = CloudWebPage.of(view).returnRevision(750);
-        if (revision == null) return false;
+        if (token == null || !returns.permits(key, token)) return false;
+        final String revision = CloudWebPage.of(view).returnRevision(2_000);
+        if (revision == null) {
+            note("return: no document revision before commit");
+            return false;
+        }
         return Boolean.TRUE.equals(onState(() -> {
             Entry e = pages.get(key);
             return e != null && !e.warmPaused && e.web.get() == view && e.sync.isSynced(connected)
@@ -892,7 +905,10 @@ public final class CloudSync {
     /** State thread: reads the page on the read pool, then prepares and sends on this thread; {@code then} after the ack. */
     private void readThen(final Entry e, final boolean forceStorage, final String returnSnapshot, final long expires,
                           final boolean[] fresh, final Runnable then) {
-        if (now() >= expires || e.warmPaused || pages.get(e.sync.key) != e || !connected) {
+        // This is the common entry point for the periodic poll, dirty-page
+        // notifications, close flushes and final reads (including retries).
+        if (!returns.permits(e.sync.key, returnSnapshot) || now() >= expires
+                || e.warmPaused || pages.get(e.sync.key) != e || !connected) {
             if (then != null) then.run();
             return;
         }
@@ -946,7 +962,9 @@ public final class CloudSync {
                     @Override
                     public void run() {
                         e.reading = false;
-                        if (e.warmPaused || permission != e.permissionEpoch || snapshot == null || !connected
+                        // A read started before the reservation may have finished late.
+                        if (!returns.permits(e.sync.key, returnSnapshot)
+                                || e.warmPaused || permission != e.permissionEpoch || snapshot == null || !connected
                                 || socket != owner || now() >= expires || pages.get(e.sync.key) != e
                                 || w != e.web.get() || !site.equals(e.sync.site)) {
                             if (then != null) then.run();
@@ -971,7 +989,8 @@ public final class CloudSync {
                         // this WebView still holds the same login and form.
                         send(e, snapshot, returnSnapshot, expires, () -> {
                             long left = expires - now();
-                            if (left <= 0 || e.warmPaused || permission != e.permissionEpoch || !connected
+                            if (!returns.permits(e.sync.key, returnSnapshot) || left <= 0 || e.warmPaused
+                                    || permission != e.permissionEpoch || !connected
                                     || socket != owner || e.reading || pages.get(e.sync.key) != e
                                     || e.web.get() != w || !site.equals(e.sync.site) || !e.sync.isSynced(connected)
                                     || !returnSnapshot.equals(e.sync.confirmedSnapshot)) {
@@ -987,7 +1006,8 @@ public final class CloudSync {
                                     final boolean matched = same;
                                     post(() -> {
                                         e.reading = false;
-                                        fresh[0] = matched && !e.warmPaused && permission == e.permissionEpoch
+                                        fresh[0] = matched && returns.permits(e.sync.key, returnSnapshot)
+                                                && !e.warmPaused && permission == e.permissionEpoch
                                                 && socket == owner && connected && now() < expires
                                                 && pages.get(e.sync.key) == e && e.web.get() == w && site.equals(e.sync.site);
                                         if (fresh[0]) e.confirmedRevision = snapshot.returnRevision;

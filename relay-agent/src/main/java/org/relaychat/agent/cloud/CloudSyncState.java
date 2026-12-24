@@ -28,6 +28,32 @@ public final class CloudSyncState {
     }
 
     /**
+     * A final upload, its acknowledgement and the document recheck form one operation.
+     * Reserve every sibling before taking any snapshots. A background poll between
+     * those steps would change the mirror, or make a warm budget refusal look like
+     * a failed final upload. Shared by the commit worker and the sync thread.
+     */
+    public static final class ReturnWindow {
+        private final Map<String, String> owners = new HashMap<>();
+
+        public synchronized boolean reserve(List<String> keys, String token) {
+            if (token == null || token.isEmpty() || keys.isEmpty()) return false;
+            for (String key : keys) if (owners.containsKey(key)) return false;
+            for (String key : keys) owners.put(key, token);
+            return true;
+        }
+
+        /** A null token is a warm read. Late reads from an earlier return cannot join a retry. */
+        public synchronized boolean permits(String key, String token) {
+            return java.util.Objects.equals(owners.get(key), token);
+        }
+
+        public synchronized void release(List<String> keys, String token) {
+            for (String key : keys) if (token != null && token.equals(owners.get(key))) owners.remove(key);
+        }
+    }
+
+    /**
      * One read of a task page. A null part was not read this time (a cheap read: cookies and the URL only; IndexedDB
      * and Cache Storage only when they changed).
      */

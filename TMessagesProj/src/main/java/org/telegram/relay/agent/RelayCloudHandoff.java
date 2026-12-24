@@ -975,7 +975,8 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
                     if (!ready) {
                         session.cloudCommitAnswered(ks, false);
                         for (String site : siteFacts.keySet()) localUnfence(site, ks);
-                        note("return: no fresh acknowledgement or the person stopped the task");
+                        note("return: verification stopped (all snapshots confirmed=" + confirmed.containsAll(ks)
+                                + ", cloud first=" + isCloudFirst() + ", all views present=" + currentViews.keySet().containsAll(ks) + ")");
                         return;
                     }
                 }
@@ -2161,12 +2162,16 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
             }
             pending.done.progress((int) (100L * confirmed / Math.max(1L, expected)));
         };
+        List<String> reserved = new ArrayList<>(list.size());
+        for (AgentSession.CloudFacts f : list) reserved.add(f.key);
+        if (!s.reserveReturn(reserved, pending.snapshot)) return AgentSession.ReturnOutcome.FAILED;
         s.uploadProgress = listener;
         int outcome;
         try {
             outcome = commit(sites, "return", views, notes, pending.snapshot);
         } finally {
             if (s.uploadProgress == listener) s.uploadProgress = null;
+            s.releaseReturn(reserved, pending.snapshot);
         }
         if (outcome == AgentSession.ReturnOutcome.FAILED) {
             for (AgentSession.CloudFacts f : list) {

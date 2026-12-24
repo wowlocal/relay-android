@@ -153,6 +153,50 @@ public class CloudSyncStateTest {
     }
 
     @Test
+    public void returnWindowHoldsAllPagesUntilCommitAndPreservesTheReceipt() {
+        CloudSyncState.ReturnWindow window = new CloudSyncState.ReturnWindow();
+        CloudSyncState.PageSync page = new CloudSyncState.PageSync("bot/tab", "example.com");
+        java.util.List<String> keys = java.util.Arrays.asList(page.key, "bot/other");
+        assertTrue(window.permits(page.key, null)); // poll started before the request
+        assertTrue(window.reserve(keys, "snapshot-1"));
+        assertFalse(window.permits(page.key, null)); // even a late poll result cannot send
+        assertTrue(window.permits("unrelated", null));
+        assertTrue(window.permits(page.key, "snapshot-1"));
+        assertFalse(window.reserve(java.util.Arrays.asList("third", "bot/other"), "snapshot-2"));
+        assertTrue(window.permits("third", null)); // no partial acquisition
+        CloudSyncState.PageSync.Outgoing out = page.prepare(snap(ls("a", "1")), 1000, "snapshot-1");
+        page.sent(out, 1000);
+        assertTrue(page.acked(1, 1500, "snapshot-1"));
+        // There is no frame in flight now. The timer may already be due,
+        // but the document recheck and commit are still ahead.
+        assertFalse(page.inFlight());
+        assertFalse(window.permits(page.key, null));
+        assertFalse(window.permits("bot/other", null));
+        assertTrue(page.isSynced(true));
+        assertEquals("snapshot-1", page.confirmedSnapshot);
+        window.release(keys, "snapshot-1");
+        assertTrue(window.permits(page.key, null));
+        assertTrue(window.permits("bot/other", null));
+        assertFalse(window.permits(page.key, "snapshot-1"));
+    }
+
+    @Test
+    public void returnRetryCannotBeUnlockedByLateCleanupOrAStaleReceipt() {
+        CloudSyncState.ReturnWindow window = new CloudSyncState.ReturnWindow();
+        java.util.List<String> keys = Collections.singletonList("bot/tab");
+        assertFalse(window.reserve(keys, ""));
+        assertTrue(window.reserve(keys, "one"));
+        window.release(keys, "one");
+        assertTrue(window.reserve(keys, "two"));
+        window.release(keys, "one");
+        assertFalse(window.permits("bot/tab", null));
+        assertFalse(window.permits("bot/tab", "one"));
+        assertTrue(window.permits("bot/tab", "two"));
+        window.release(keys, "two");
+        assertTrue(window.permits("bot/tab", null));
+    }
+
+    @Test
     public void pageSyncOverBudgetRefuses() {
         CloudSyncState.PageSync p = new CloudSyncState.PageSync("bot/big", "example.com");
         StringBuilder big = new StringBuilder();
