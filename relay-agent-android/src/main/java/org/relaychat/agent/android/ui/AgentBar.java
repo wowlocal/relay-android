@@ -377,7 +377,7 @@ public final class AgentBar extends LinearLayout {
      * {@code declinable}: «Не могу»; {@code hideable}: ⌄ (a watched agent page).
      */
     private boolean returnFailed() {
-        return "cloud_failed".equals(mode) || "cloud_unverified".equals(mode);
+        return "cloud_failed".equals(mode) || "cloud_unverified".equals(mode) || "cloud_size".equals(mode) || "cloud_rate".equals(mode) || "local_unconfirmed".equals(mode);
     }
 
     public void updateDock(AgentStrings strings, String botName, String headline, String detail, String handOverMessage, String code,

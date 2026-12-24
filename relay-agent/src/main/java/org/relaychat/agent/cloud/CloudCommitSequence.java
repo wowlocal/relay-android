@@ -57,7 +57,7 @@ public final class CloudCommitSequence {
         return run(keys, steps, clock, FINAL_DELTA_MS);
     }
 
-    static long run(List<String> keys, Steps steps, Clock clock, long finalDeltaMs) {
+    public static long run(List<String> keys, Steps steps, Clock clock, long finalDeltaMs) {
         steps.fence(keys);
         long waited = settle(keys, steps, clock);
         finalDeltas(keys, steps, finalDeltaMs);

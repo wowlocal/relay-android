@@ -277,7 +277,7 @@ public final class AgentHost {
         }
 
         public boolean returnFailed() {
-            return "cloud_failed".equals(mode) || "cloud_unverified".equals(mode);
+            return "cloud_failed".equals(mode) || "cloud_unverified".equals(mode) || "cloud_size".equals(mode) || "cloud_rate".equals(mode) || "local_unconfirmed".equals(mode);
         }
 
         /** The dock's headline. */
@@ -301,6 +301,9 @@ public final class AgentHost {
 
         /** The hand-over's message in the dock (shown as the bot wrote it), "" in the other modes. */
         public String handOverMessage() {
+            if ("cloud_size".equals(mode)) return strings().returnCloudSize();
+            if ("cloud_rate".equals(mode)) return strings().returnCloudRate();
+            if ("local_unconfirmed".equals(mode)) return strings().localUnconfirmed();
             if (returnFailed()) return strings().returnCloudWhy("cloud_unverified".equals(mode));
             if (!"hand_over".equals(mode) && !"cloud_hand_over".equals(mode)) return "";
             if (!message.isEmpty()) return message;

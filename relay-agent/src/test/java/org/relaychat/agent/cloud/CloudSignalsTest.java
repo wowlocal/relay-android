@@ -65,7 +65,7 @@ public class CloudSignalsTest {
     public void theAssetComputesTheseSignals() throws Exception {
         File f = new File("../relay-agent-android/src/main/assets/relay-agent/cloud-signals.js");
         String js = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
-        for (String k : new String[]{"logoutAffordance", "loginAffordance", "signedOutText", "authFailures", "apiCalls", "lastAuth", "wall"}) {
+        for (String k : new String[]{"logoutAffordance", "loginAffordance", "signedOutText", "authGate", "clientReady", "authFailures", "apiCalls", "lastAuth", "wall"}) {
             assertTrue(k, js.contains("s." + k + " ="));
         }
         assertTrue(js.contains("__relayT.pageSignature()"));

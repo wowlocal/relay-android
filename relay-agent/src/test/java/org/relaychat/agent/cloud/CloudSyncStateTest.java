@@ -156,13 +156,101 @@ public class CloudSyncStateTest {
     public void pageSyncOverBudgetRefuses() {
         CloudSyncState.PageSync p = new CloudSyncState.PageSync("bot/big", "example.com");
         StringBuilder big = new StringBuilder();
-        for (int i = 0; i < 300 * 1024; i++) big.append('x');
+        for (int i = 0; i <= CloudSyncState.Budget.SHADOW_LIMIT; i++) big.append('x');
         CloudSyncState.PageSync.Outgoing out = p.prepare(snap(ls("blob", big.toString())), 0);
         assertNull(out.frame);
-        assertEquals("too much page data (over 256 KB a minute)", out.refused);
-        assertTrue(out.retryAfterWindow);
+        assertEquals("too much page data (over 2 MB)", out.refused);
+        assertFalse(out.retryAfterWindow);
         assertEquals(out.refused, p.overBudget);
         assertTrue(p.needFull);
+    }
+
+    @Test
+    public void freshReturnTransfersIndexedDatabaseAndRequiresItsOwnReceipt() {
+        CloudSyncState.PageSync p = new CloudSyncState.PageSync("bot/tab", "example.com");
+        CloudSyncState.Snapshot s = snap(ls("member", "guest"));
+        s.cacheStorage = new JsonArray();
+        JsonObject db = new JsonObject();
+        db.addProperty("name", "fixture");
+        JsonObject store = new JsonObject();
+        store.addProperty("name", "prefs");
+        JsonArray records = new JsonArray();
+        records.add(new JsonPrimitive("A".repeat(282_317)));
+        store.add("records", records);
+        JsonArray stores = new JsonArray();
+        stores.add(store);
+        db.add("stores", stores);
+        s.indexedDB = new JsonArray();
+        s.indexedDB.add(db);
+        // Initial copy is not charged to the minute of subsequent edits.
+        CloudSyncState.PageSync.Outgoing first = p.prepare(s, 1000);
+        assertNotNull(first.frame);
+        assertTrue(first.originBytes > 262_144);
+        p.sent(first, 1000);
+        assertTrue(p.acked(1, 1200));
+        s.localStorage.put("member", "demo");
+        CloudSyncState.PageSync.Outgoing edit = p.prepare(s, 1250);
+        assertTrue(edit.originBytes > 0 && edit.originBytes < 512);
+        p.sent(edit, 1250);
+        assertTrue(p.acked(2, 1300));
+        CloudSyncState.PageSync.Outgoing returned = p.prepare(s, 1500, "return-123");
+        assertTrue(returned.frame.contains("return-123"));
+        assertTrue(returned.originBytes > 262_144);
+        p.sent(returned, 1500);
+        assertFalse(p.acked(3, 1600, "earlier-attempt"));
+        assertFalse(p.isSynced(true));
+        CloudSyncState.PageSync.Outgoing retried = p.prepare(s, 1800, "return-456");
+        p.sent(retried, 1800);
+        assertFalse(p.acked(3, 1850, "return-123"));
+        assertTrue(p.acked(4, 1900, "return-456"));
+        assertTrue(p.isSynced(true));
+        assertEquals("return-456", p.confirmedSnapshot);
+        p.socketDropped();
+        assertNull(p.confirmedSnapshot);
+    }
+
+    @Test
+    public void sameUrlAccountChangedWhileWaitingForAck() {
+        CloudSyncState.Snapshot before = snap(ls("member", "demo"));
+        CloudSyncState.Snapshot current = snap(ls("member", "demo"));
+        assertFalse(before.sameReturnState(current));
+        before.returnRevision = current.returnRevision = "doc/4";
+        JsonObject live = new JsonObject();
+        live.add("fields", new JsonArray());
+        live.addProperty("scrollY", 30);
+        before.misc.put("pageState", live.deepCopy());
+        live.addProperty("scrollY", 250);
+        current.misc.put("pageState", live);
+        assertTrue(before.sameReturnState(current));
+        current.returnRevision = "doc/5";
+        assertFalse(before.sameReturnState(current));
+        current.returnRevision = "doc/4";
+        current.localStorage.put("member", "other");
+        assertFalse(before.sameReturnState(current));
+        current.localStorage.put("member", "demo");
+        before.indexedDB = new JsonArray();
+        current.indexedDB = new JsonArray();
+        current.indexedDB.add(new JsonPrimitive("new"));
+        assertFalse(before.sameReturnState(current));
+        current.indexedDB = new JsonArray();
+        assertTrue(before.sameReturnState(current));
+        live.getAsJsonArray("fields").add(new JsonPrimitive("edit"));
+        assertFalse(before.sameReturnState(current));
+        assertFalse(new CloudSyncState.PageSync("bot/tab", "example.com").prepare(before, 0, "return")
+                .frame.contains("doc/4"));
+    }
+
+    @Test
+    public void explicitReturnHasItsOwnBoundedAllowance() {
+        CloudSyncState.Budget b = new CloudSyncState.Budget();
+        int cap = CloudSyncState.Budget.SHADOW_LIMIT;
+        b.record(ORIGIN, cap, 0, CloudSyncState.Budget.Lane.INITIAL);
+        assertFalse(b.check(ORIGIN, 300_000, 300_000, 1000, CloudSyncState.Budget.Lane.INITIAL).ok);
+        assertTrue(b.check(ORIGIN, 300_000, 300_000, 1000, CloudSyncState.Budget.Lane.RETURN).ok);
+        b.record(ORIGIN, cap * 2, 0, CloudSyncState.Budget.Lane.RETURN);
+        assertFalse(b.check(ORIGIN, 300_000, 300_000, 2000, CloudSyncState.Budget.Lane.RETURN).ok);
+        assertTrue(b.check(ORIGIN, 300_000, 300_000, 61000, CloudSyncState.Budget.Lane.RETURN).ok);
+        assertFalse(b.check(ORIGIN, 1, cap + 1, 61000, CloudSyncState.Budget.Lane.RETURN).ok);
     }
 
     @Test

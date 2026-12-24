@@ -203,4 +203,22 @@ public class CloudWireTest {
         assertEquals("v1/mailbox/a.com/ack", CloudWire.mailboxAckPath("a.com"));
         assertEquals("v1/frames/a.com/b/t", CloudWire.framePath("a.com", "b", "t"));
     }
+    @Test
+    public void receiptMustBelongToThisAttempt() {
+        CloudWire.Route r = new CloudWire.Route();
+        r.state = CloudWire.RouteState.CLOUD;
+        r.origin = "return";
+        r.returnWait = "wait-1111";
+        r.returnSnapshot = "attempt-A";
+        CloudWire.RouteTask t = new CloudWire.RouteTask();
+        t.bot = "bot"; t.task = "task";
+        r.tasks.add(t);
+        assertFalse(r.confirmsReturn("bot/task", "wait-1111", "attempt-B"));
+        assertFalse(r.confirmsReturn("bot/task", "wait-1111", null));
+        assertFalse(r.confirmsReturn("bot/other", "wait-1111", "attempt-A"));
+        assertTrue(r.confirmsReturn("bot/task", "wait-1111", "attempt-A"));
+        assertTrue(r.hasTask("bot/task"));
+        assertFalse(r.hasTask("bot/other"));
+        assertFalse(r.hasTask("other/task"));
+    }
 }

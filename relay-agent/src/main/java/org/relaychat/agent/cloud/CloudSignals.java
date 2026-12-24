@@ -20,7 +20,7 @@ public final class CloudSignals {
     private CloudSignals() {
     }
 
-    static final List<String> BOOLEANS = Arrays.asList("passwordField", "loginPath", "loginAffordance", "logoutAffordance", "signedOutText");
+    static final List<String> BOOLEANS = Arrays.asList("passwordField", "loginPath", "loginAffordance", "logoutAffordance", "signedOutText", "authGate", "clientReady");
     static final List<String> COUNTS = Arrays.asList("authFailures", "apiCalls");
     /** The service's wall markers (GENERIC_SIGNALS): {@code wall} is one of these or null. */
     public static final List<String> WALLS = Arrays.asList("cf-chl", "challenge-platform", "just a moment", "captcha-delivery", "px-captcha",

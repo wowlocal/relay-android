@@ -198,6 +198,12 @@ public final class CloudWebPage {
         return r.getAsInt();
     }
 
+    /** Monotonic within this document, independent of the warm poll resetting its dirty counts. */
+    public String returnRevision(long timeoutMs) {
+        JsonElement r = evaluate("(function(){var a=window['" + hooksName + "'];return a&&a.revision?a.revision():null;})()", timeoutMs);
+        return r != null && r.isJsonPrimitive() && r.getAsJsonPrimitive().isString() ? r.getAsString() : null;
+    }
+
     // MARK: Snapshot
 
     /**
@@ -276,15 +282,19 @@ public final class CloudWebPage {
             long nowProfile = SystemClock.elapsedRealtime();
             boolean readProfile = freshSignals || big || !origin.equals(lastDeviceProfileOrigin)
                     || lastDeviceProfileAt < 0 || nowProfile - lastDeviceProfileAt >= DEVICE_PROFILE_EVERY_MS;
-            String body = CloudScripts.transfer() + "\nconst d = await __relayT.dump({idb: " + big + ", cache: " + big + "});\n"
+            String body = CloudScripts.transfer()
+                    + "\nconst hooks = window['" + hooksName + "']; const before = hooks && hooks.revision && hooks.revision();\n"
+                    + "const d = await __relayT.dump({idb: " + big + ", cache: " + big + "});\n"
+                    + "if (before && before === hooks.revision()) d.returnRevision = before;\n"
                     + "try { d.signature = __relayT.pageSignature(); } catch (e) {}\n"
                     + "try { d.viewport = {width: innerWidth, height: innerHeight}; } catch (e) {}\n"
                     + (readProfile ? CloudDeviceProfile.attachToDump(CloudScripts.deviceProfile()) : "") + "return d;";
             JsonElement r = evalAsync(body, timeoutMs);
             if (r == null || !r.isJsonObject()) return null;
             JsonObject dump = r.getAsJsonObject();
+            s.returnRevision = CloudJson.optStr(dump, "returnRevision");
             String pageURL = CloudJson.optStr(CloudJson.obj(dump, "pageState"), "url");
-            if (pageURL != null && !origin.equals(CloudSite.origin(pageURL))) return null;
+            if (pageURL != null && !url.equals(pageURL)) return null;
             JsonObject observed = CloudJson.obj(dump, "observed");
             for (String o : CloudJson.strings(CloudJson.arr(observed, "origins"))) {
                 // Same-site API hosts only (the dump also lists iframe origins: never uploaded).
@@ -297,6 +307,10 @@ public final class CloudWebPage {
                 s.indexedDB = CloudJson.arr(dump, "indexedDB");
                 s.cacheStorage = CloudJson.arr(dump, "cacheStorage");
                 s.nonExtractableKeys = CloudJson.bool(dump, "nonExtractableKeys", false);
+                boolean partial = CloudJson.bool(dump, "storageIncomplete", false) || s.nonExtractableKeys
+                        || !dump.has("idbSkipped") || CloudJson.arr(dump, "idbSkipped").size() != 0
+                        || !dump.has("indexedDB") || !dump.has("localStorage") || !dump.has("sessionStorage");
+                s.misc.put("storageIncomplete", new com.google.gson.JsonPrimitive(partial));
             }
             s.misc.put("pageState", dump.has("pageState") ? dump.get("pageState") : JsonNull.INSTANCE);
             s.misc.put("observed", observed != null ? observed : new JsonObject());
@@ -461,7 +475,11 @@ public final class CloudWebPage {
             seed.add("localStorage", CloudJson.toObject(local.merged));
             // sessionStorage is the tab's: the phone's page closed at the takeover, so this fresh page reads it empty, and a
             // merge would read that as the phone deleting every key. The phone cannot have changed it since: the cloud's.
-            seed.add("sessionStorage", CloudJson.toObject(CloudMerge.sessionTakeBack(CloudJson.stringMap(data.get("sessionStorage")))));
+            JsonElement session = data.get("sessionStorage");
+            if ((page != null && page.sessionStorage != null) || mailbox.pages.size() > 1) {
+                session = page != null && origin.equals(finalOrigin) ? page.sessionStorage : null;
+            }
+            seed.add("sessionStorage", CloudJson.toObject(CloudMerge.sessionTakeBack(CloudJson.stringMap(session))));
             JsonArray caches = CloudJson.arr(data, "cacheStorage");
             if (caches.size() > 0 && !CloudJson.hashJson(caches).equals(base.caches.get(origin))) seed.add("cacheStorage", caches);
             if (target.evalAsync(CloudScripts.transfer() + "\nconst data = " + seed + ";\nreturn await __relayT.seed(data, {replace: true});", 20_000) == null) applied.ok = false;

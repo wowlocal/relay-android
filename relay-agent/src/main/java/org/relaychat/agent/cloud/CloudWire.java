@@ -575,6 +575,19 @@ public final class CloudWire {
         public boolean cloudFirst;
         public String origin;
         public String returnWait;
+        public String returnSnapshot;
+
+        public boolean confirmsReturn(String key, String wait, String snapshot) {
+            if (state != RouteState.CLOUD) return false;
+            if (wait != null && (!"return".equals(origin) || !wait.equals(returnWait)
+                    || snapshot == null || !snapshot.equals(returnSnapshot))) return false;
+            return hasTask(key);
+        }
+
+        public boolean hasTask(String key) {
+            for (RouteTask task : tasks) if (key.equals(task.key())) return true;
+            return false;
+        }
         public boolean seed;
 
         public static Route decode(JsonObject o) {
@@ -597,6 +610,7 @@ public final class CloudWire {
             r.cloudFirst = CloudJson.bool(o, "cloud_first", false);
             r.origin = CloudJson.optStr(o, "origin");
             r.returnWait = CloudJson.optStr(o, "return_wait");
+            r.returnSnapshot = CloudJson.optStr(o, "return_snapshot");
             r.seed = CloudJson.bool(o, "seed", false);
             return r;
         }
@@ -616,6 +630,8 @@ public final class CloudWire {
             o.addProperty("state", state.wire());
             o.addProperty("device", device);
             o.addProperty("epoch", epoch);
+            if (returnWait != null) o.addProperty("return_wait", returnWait);
+            if (returnSnapshot != null) o.addProperty("return_snapshot", returnSnapshot);
             if (since != null) o.addProperty("since", since);
             if (tier != null) o.addProperty("tier", tier);
             if (cloudFirst) o.addProperty("cloud_first", true);
@@ -925,6 +941,7 @@ public final class CloudWire {
         public String site;
         public String page;
         public Integer seq;
+        public String returnSnapshot;
         public String detail;
 
         public static Incoming decode(String text) {
@@ -937,6 +954,7 @@ public final class CloudWire {
             m.page = CloudJson.optStr(o, "page");
             Long seq = CloudJson.optNum(o, "seq");
             m.seq = seq != null ? (int) (long) seq : null;
+            m.returnSnapshot = CloudJson.optStr(o, "return_snapshot");
             JsonElement d = o.get("detail");
             if (d != null && !d.isJsonNull()) m.detail = d.isJsonPrimitive() ? d.getAsString() : CloudJson.canonical(d);
             return m;
@@ -952,6 +970,7 @@ public final class CloudWire {
             public String task = "";
             public String url;
             public JsonElement pageState;
+            public JsonObject sessionStorage;
             /** The task ended in the cloud (the bot closed it): its state comes back, its page is not reopened. */
             public boolean ended;
         }
@@ -988,6 +1007,7 @@ public final class CloudWire {
                 page.task = CloudJson.str(p, "task", "");
                 page.url = CloudJson.optStr(p, "url");
                 page.pageState = p.get("pageState");
+                page.sessionStorage = CloudJson.obj(p, "sessionStorage");
                 page.ended = CloudJson.bool(p, "ended", false);
                 m.pages.add(page);
             }

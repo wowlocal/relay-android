@@ -61,8 +61,20 @@ public final class AgentStrings {
     public String yourTurn() { return t("Ваш ход", "Your turn"); }
     public String done() { return t("Готово", "Done"); }
     public String continueCloud() { return t("Продолжить в облаке", "Continue in cloud"); }
-    public String returnCloudPending() { return t("Возвращаем в облако…", "Returning to cloud…"); }
+    public String returnCloudPending() { return t("Передаём управление…", "Transferring control…"); }
     public String returnCloudFailed() { return t("Агент ждёт", "Agent paused"); }
+    public String localUnconfirmed() {
+        return t("Не удалось подтвердить это устройство. Вкладка у вас. Ещё раз нажмите «Разрешить здесь».",
+                "Couldn’t confirm this device. You still have the tab. Tap Allow here again.");
+    }
+    public String returnCloudSize() {
+        return t("Данные сайта превышают 2 МБ. Вкладка осталась здесь. Агент ждёт вашего разрешения.",
+                "Site data exceeds 2 MB. The tab stayed here. The agent is waiting for your permission.");
+    }
+    public String returnCloudRate() {
+        return t("Превышен лимит передачи. Вкладка осталась здесь. Повторите через минуту.",
+                "Transfer limit reached. The tab stayed here. Retry in a minute.");
+    }
     public String returnCloudWhy(boolean auth) {
         return auth
                 ? t("Не удалось подтвердить вход в облаке. Повторите перенос или разрешите агенту работать на этом устройстве.",

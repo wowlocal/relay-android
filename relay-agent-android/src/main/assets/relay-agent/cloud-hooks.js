@@ -15,6 +15,7 @@
   var NAME = '__RELAY_CLOUD__';
   if (Object.prototype.hasOwnProperty.call(window, NAME)) return;
   var counts = {storage: 0, big: 0, state: 0};
+  var revision = 0;
   var paused = false, release = null, gate = null;
   var inflight = 0;
   var done = function () { if (inflight > 0) inflight--; };
@@ -60,11 +61,12 @@
     };
   }
   var S = Storage.prototype;
-  ['setItem', 'removeItem', 'clear'].forEach(function (m) { var o = S[m]; S[m] = function () { var r = o.apply(this, arguments); counts.storage++; return r; }; });
-  if (globalThis.IDBObjectStore) ['put', 'add', 'delete', 'clear'].forEach(function (m) { var o = IDBObjectStore.prototype[m]; if (o) IDBObjectStore.prototype[m] = function () { var r = o.apply(this, arguments); counts.big++; return r; }; });
-  if (globalThis.Cache) ['put', 'add', 'addAll', 'delete'].forEach(function (m) { var o = Cache.prototype[m]; if (o) Cache.prototype[m] = function () { var p = o.apply(this, arguments); Promise.resolve(p).then(function () { counts.big++; }, function () {}); return p; }; });
+  ['setItem', 'removeItem', 'clear'].forEach(function (m) { var o = S[m]; S[m] = function () { var r = o.apply(this, arguments); counts.storage++; revision++; return r; }; });
+  if (globalThis.IDBObjectStore) ['put', 'add', 'delete', 'clear'].forEach(function (m) { var o = IDBObjectStore.prototype[m]; if (o) IDBObjectStore.prototype[m] = function () { var r = o.apply(this, arguments); counts.big++; revision++; return r; }; });
+  if (globalThis.Cache) ['put', 'add', 'addAll', 'delete'].forEach(function (m) { var o = Cache.prototype[m]; if (o) Cache.prototype[m] = function () { var p = o.apply(this, arguments); Promise.resolve(p).then(function () { counts.big++; revision++; }, function () {}); return p; }; });
   addEventListener('scroll', function () { counts.state++; }, {passive: true, capture: true});
-  addEventListener('input', function () { counts.state++; }, {capture: true});
+  addEventListener('input', function () { counts.state++; revision++; }, {capture: true});
+  addEventListener('storage', function () { counts.storage++; revision++; });
   var pf = globalThis.fetch;
   if (pf) globalThis.fetch = function () {
     var a = arguments, t = this;
@@ -91,6 +93,7 @@
   var api = {
     take: function () { var c = {storage: counts.storage, big: counts.big, state: counts.state}; counts.storage = counts.big = counts.state = 0; return c; },
     inflight: function () { return inflight; },
+    revision: function () { return performance.timeOrigin + '/' + revision; },
     pause: function (on) {
       paused = !!on;
       if (paused && !gate) gate = new Promise(function (r) { release = r; });

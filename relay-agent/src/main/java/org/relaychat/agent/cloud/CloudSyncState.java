@@ -50,6 +50,27 @@ public final class CloudSyncState {
             this.origin = origin;
         }
 
+        // A local document/change counter. It never travels in a sync frame.
+        public String returnRevision;
+
+        private JsonElement draft() {
+            JsonElement state = misc.get("pageState");
+            return state != null && state.isJsonObject() ? state.getAsJsonObject().get("fields") : null;
+        }
+
+        /** Check again locally after the server ack, also catching writes from other tabs and workers. */
+        public boolean sameReturnState(Snapshot current) {
+            return current != null && returnRevision != null && returnRevision.equals(current.returnRevision)
+                    && url.equals(current.url) && origin.equals(current.origin) && cookies.equals(current.cookies)
+                    && java.util.Objects.equals(localStorage, current.localStorage)
+                    && java.util.Objects.equals(sessionStorage, current.sessionStorage)
+                    && java.util.Objects.equals(indexedDB, current.indexedDB)
+                    && java.util.Objects.equals(cacheStorage, current.cacheStorage)
+                    && !Boolean.TRUE.equals(current.nonExtractableKeys)
+                    && !new com.google.gson.JsonPrimitive(true).equals(current.misc.get("storageIncomplete"))
+                    && java.util.Objects.equals(draft(), current.draft());
+        }
+
         /** The hosts in play the snapshot named ({@code misc.hosts}). */
         public List<String> hosts() {
             JsonElement h = misc.get("hosts");
@@ -370,31 +391,56 @@ public final class CloudSyncState {
             }
         }
 
+        public enum Lane {
+            WARM(BYTES_PER_MINUTE), INITIAL(SHADOW_LIMIT), RETURN(2 * SHADOW_LIMIT);
+
+            final int limit;
+            Lane(int limit) { this.limit = limit; }
+
+            static Lane frame(boolean full, String token, int bytes) {
+                if (token != null) return RETURN;
+                return full && bytes > BYTES_PER_MINUTE ? INITIAL : WARM;
+            }
+        }
+
         private final Map<String, List<long[]>> sent = new HashMap<String, List<long[]>>();
 
         /** What the origin sent within the window before {@code nowMs}. */
         public int sentInWindow(String origin, long nowMs) {
+            return sentInWindow(origin, nowMs, Lane.WARM);
+        }
+
+        private int sentInWindow(String origin, long nowMs, Lane lane) {
             List<long[]> list = sent.get(origin);
             if (list == null) return 0;
             int n = 0;
-            for (long[] s : list) if (nowMs - s[0] < WINDOW_MS) n += (int) s[1];
+            for (long[] s : list) if (s[2] == lane.ordinal() && nowMs - s[0] < WINDOW_MS) n += (int) s[1];
             return n;
         }
 
         /** May a delta of {@code bytes} for {@code origin} go out, with the shadow then holding {@code shadowSize} of it. */
         public Verdict check(String origin, int bytes, int shadowSize, long nowMs) {
-            if (shadowSize > SHADOW_LIMIT) return new Verdict(false, false, shadowSize);
-            int total = sentInWindow(origin, nowMs) + bytes;
-            if (total > BYTES_PER_MINUTE) return new Verdict(false, true, total);
+            return check(origin, bytes, shadowSize, nowMs, Lane.WARM);
+        }
+
+        public Verdict check(String origin, int bytes, int shadowSize, long nowMs, Lane lane) {
+            int largest = Math.max(bytes, shadowSize);
+            if (largest > SHADOW_LIMIT) return new Verdict(false, false, largest);
+            int total = sentInWindow(origin, nowMs, lane) + bytes;
+            if (total > lane.limit) return new Verdict(false, true, total);
             return new Verdict(true, false, 0);
         }
 
         public void record(String origin, int bytes, long nowMs) {
+            record(origin, bytes, nowMs, Lane.WARM);
+        }
+
+        public void record(String origin, int bytes, long nowMs, Lane lane) {
             if (bytes <= 0) return;
             List<long[]> list = sent.get(origin);
             List<long[]> kept = new ArrayList<long[]>();
             if (list != null) for (long[] s : list) if (nowMs - s[0] < WINDOW_MS) kept.add(s);
-            kept.add(new long[]{nowMs, bytes});
+            kept.add(new long[]{nowMs, bytes, lane.ordinal()});
             sent.put(origin, kept);
         }
     }
@@ -450,6 +496,8 @@ public final class CloudSyncState {
         public final Budget budget = new Budget();
         /** The frame waiting for its acknowledgement: its seq, the mirror it leads to, when it went. */
         public int pendingSeq = -1;
+        public String pendingSnapshot;
+        public String confirmedSnapshot;
         Mirror pendingMirror;
         public long pendingAt = -1;
         /** IndexedDB / Cache Storage changed (or a navigation): the next read includes them. */
@@ -493,17 +541,23 @@ public final class CloudSyncState {
 
         /** Builds the next frame from {@code snapshot}; null frame when nothing changed. */
         public Outgoing prepare(Snapshot snapshot, long nowMs) {
+            return prepare(snapshot, nowMs, null);
+        }
+
+        public Outgoing prepare(Snapshot snapshot, long nowMs, String returnSnapshot) {
             lastUrl = snapshot.url;
-            boolean full = needFull;
+            boolean full = needFull || returnSnapshot != null;
             Delta d = compute(snapshot, mirror, full);
             if (d.isEmpty() && !full) return new Outgoing(null, null, false, 0, snapshot.origin, d);
-            Budget.Verdict verdict = budget.check(snapshot.origin, d.originBytes, d.mirror.size(snapshot.origin), nowMs);
+            Budget.Lane lane = Budget.Lane.frame(full, returnSnapshot, d.originBytes);
+            Budget.Verdict verdict = budget.check(snapshot.origin, d.originBytes, d.mirror.size(snapshot.origin), nowMs, lane);
             if (!verdict.ok) {
                 overBudget = verdict.reason();
                 // The shadow is behind now: the next sync that fits goes in full.
                 needFull = true;
                 return new Outgoing(null, overBudget, verdict.overRate, d.originBytes, snapshot.origin, d);
             }
+            if (returnSnapshot != null) d.delta.addProperty("returnSnapshot", returnSnapshot);
             int base = seq;
             String frame = CloudWire.sync(site, key, base + 1, full ? null : base, full, d.delta);
             return new Outgoing(frame, null, false, d.originBytes, snapshot.origin, d);
@@ -515,7 +569,8 @@ public final class CloudSyncState {
             pendingSeq = seq;
             pendingMirror = out.delta.mirror;
             pendingAt = nowMs;
-            budget.record(out.origin, out.originBytes, nowMs);
+            pendingSnapshot = CloudJson.optStr(out.delta.delta, "returnSnapshot");
+            budget.record(out.origin, out.originBytes, nowMs, Budget.Lane.frame(needFull, pendingSnapshot, out.originBytes));
             bytesSent += out.frame != null ? out.frame.length() : 0;
             syncs++;
         }
@@ -527,7 +582,17 @@ public final class CloudSyncState {
 
         /** {@code synced} for {@code ackSeq}; true when it acknowledged the pending frame (the mirror moves on). */
         public boolean acked(int ackSeq, long nowMs) {
+            return acked(ackSeq, nowMs, null);
+        }
+
+        public boolean acked(int ackSeq, long nowMs, String returned) {
             if (ackSeq != pendingSeq || pendingMirror == null) return false;
+            if (!java.util.Objects.equals(pendingSnapshot, returned)) {
+                ackTimedOut();
+                return false;
+            }
+            if (returned != null) confirmedSnapshot = returned;
+            pendingSnapshot = null;
             mirror = pendingMirror;
             pendingMirror = null;
             pendingSeq = -1;
@@ -540,6 +605,7 @@ public final class CloudSyncState {
 
         /** No acknowledgement within the timeout: the next sync is a full one. */
         public void ackTimedOut() {
+            pendingSnapshot = null;
             pendingMirror = null;
             pendingSeq = -1;
             needFull = true;
@@ -558,6 +624,8 @@ public final class CloudSyncState {
 
         /** The socket went: the next socket starts from a full sync (the shadow may be gone). */
         public void socketDropped() {
+            pendingSnapshot = null;
+            confirmedSnapshot = null;
             pendingMirror = null;
             pendingSeq = -1;
             needFull = true;

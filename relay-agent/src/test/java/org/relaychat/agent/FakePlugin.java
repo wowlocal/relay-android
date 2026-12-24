@@ -231,6 +231,16 @@ public final class FakePlugin {
             }
             handoverPosts.add(p.get(2) + " " + state + " 200");
             handoverEnds.put(p.get(2), state);
+            if (b.has("local_only") && b.get("local_only").getAsBoolean()) {
+                JsonObject reply = new JsonObject();
+                reply.addProperty("id", p.get(2));
+                reply.addProperty("state", state);
+                reply.add("task", b.get("task"));
+                reply.add("bot", b.get("bot_user_id"));
+                reply.add("channel", b.get("channel_id"));
+                reply.add("local_device", b.get("device_id"));
+                return json(200, reply.toString());
+            }
             return json(200, "{\"state\":\"" + state + "\"}");
         }
         if (p.size() < 4 || !p.get(1).equals("commands")) {

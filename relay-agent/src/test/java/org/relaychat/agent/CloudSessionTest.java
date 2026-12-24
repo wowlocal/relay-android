@@ -712,6 +712,7 @@ public class CloudSessionTest {
         assertTrue(d.session.decideCloudReturn(ret.key, true));
         assertFalse(d.session.decideCloudReturn(ret.key, true));
         assertTrue(ended(plugin, id, "done", 3_000));
+        assertTrue(Fakes.await(() -> !d.session.cloudFacts().get(0).personHasPage, 3000));
         assertTrue(result(send(plugin, "a", "snapshot", null), 10_000).get("ok").getAsBoolean());
         assertTrue("the row says why", Fakes.await(new Fakes.Condition() {
             @Override
@@ -720,6 +721,30 @@ public class CloudSessionTest {
                 return p != null && "cloud_unavailable".equals(p.cloudNote);
             }
         }, 3_000));
+    }
+
+    @Test
+    public void rejectedLocalChoiceLeavesTheWaitAndSourceIntact() {
+        FakePlugin plugin = new FakePlugin();
+        final Fakes.Device d = device(plugin);
+        FakeReturn ret = new FakeReturn();
+        d.session.setCloudReturn(ret);
+        String id = handOver(plugin, d, "{\"reason\":\"sign in\"}");
+        assertTrue(d.session.finishHandOver(FakePlugin.BOT + "/a"));
+        ret.awaitCall();
+        ret.done.done(AgentSession.ReturnOutcome.FAILED, null);
+        assertTrue(Fakes.await(() -> !d.session.cloudFacts().get(0).returning, 3000));
+        plugin.handoverEndStatus = 409;
+        assertTrue(d.session.decideCloudReturn(ret.key, true));
+        assertTrue(Fakes.await(() -> plugin.handoverBodies.containsKey(id)
+                && !d.session.cloudFacts().get(0).returning, 3000));
+        assertTrue(d.session.cloudFacts().get(0).personHasPage);
+        assertNull(plugin.handoverEnds.get(id));
+        assertEquals("person_in_control", result(send(plugin, "a", "snapshot", null), 5000).get("error").getAsString());
+        plugin.handoverEndStatus = 0;
+        assertTrue(d.session.decideCloudReturn(ret.key, true));
+        assertTrue(ended(plugin, id, "done", 3000));
+        assertTrue(Fakes.await(() -> !d.session.cloudFacts().get(0).personHasPage, 3000));
     }
 
     @Test

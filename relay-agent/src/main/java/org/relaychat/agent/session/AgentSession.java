@@ -991,9 +991,11 @@ public final class AgentSession implements PluginEvents.Listener {
 
     /** {@code close {all: true}}: every task of the bot closes; their running and queued commands answer no_browser. */
     private AgentResult closeAllOf(AgentCommand command, Task self) {
+        com.google.gson.JsonArray closedTasks = new com.google.gson.JsonArray();
         int closed = 0;
         for (Task t : new ArrayList<Task>(tasks.values())) {
             if (!t.botKey.equals(command.botUserId)) continue;
+            closedTasks.add(t.taskId);
             for (AgentCommand c : new ArrayList<AgentCommand>(t.queue)) {
                 deliver(decorate(c, closedResult()), c);
             }
@@ -1007,7 +1009,9 @@ public final class AgentSession implements PluginEvents.Listener {
         evalGrants.clearBot(command.botUserId);
         note("close all of " + command.botUsername + ": " + closed + " page" + (closed == 1 ? "" : "s"));
         updatePresence();
-        return AgentResult.ok("closed " + closed + " page" + (closed == 1 ? "" : "s") + " of yours");
+        AgentResult result = AgentResult.ok("closed " + closed + " page" + (closed == 1 ? "" : "s") + " of yours");
+        result.extra.add("closed_tasks", closedTasks);
+        return result;
     }
 
     static AgentResult closedResult() {
@@ -2391,12 +2395,20 @@ public final class AgentSession implements PluginEvents.Listener {
 
     /** {@code auto} (cloud-first): the hand-over ended without the person's tap ({@code done_url}, {@code agent}). */
     private void endPersonWait(final CommandStore.PersonWait wait, final String state, final String auto) {
+        endPersonWait(wait, state, auto, false);
+    }
+
+    private void endPersonWait(final CommandStore.PersonWait wait, final String state, final String auto, boolean localOnly) {
         JsonObject body = new JsonObject();
         body.addProperty("state", state);
         body.addProperty("kind", wait.kind);
         body.addProperty("device_id", store.deviceId);
         body.addProperty("bot_user_id", wait.bot);
         body.addProperty("channel_id", wait.channel);
+        if (wait.bot != null && wait.task != null && wait.task.startsWith(wait.bot + "/")) {
+            body.addProperty("task", wait.task.substring(wait.bot.length() + 1));
+            if (localOnly) body.addProperty("local_only", true);
+        }
         if (auto != null) body.addProperty("auto", auto);
         final byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
         note("hand-over " + prefix(wait.id, 12) + " → " + state);
@@ -6130,7 +6142,10 @@ public final class AgentSession implements PluginEvents.Listener {
             String mode = barMode;
             if (handOverId != null || takenOverSince >= 0) {
                 if (returningToCloud) mode = "cloud_returning";
-                else if (returnFailed) mode = "refused".equals(cloudFallback) ? "cloud_unverified" : "cloud_failed";
+                else if (returnFailed) mode = "refused".equals(cloudFallback) ? "cloud_unverified"
+                    : "snapshot_size".equals(cloudFallback) ? "cloud_size"
+                    : "snapshot_rate".equals(cloudFallback) ? "cloud_rate"
+                    : "local_unconfirmed".equals(cloudFallback) ? "local_unconfirmed" : "cloud_failed";
                 else if (returnExpected || offersPersonReturn()) {
                     returnExpected = true;
                     mode = handOverId != null ? "cloud_hand_over" : "cloud_person";
@@ -6301,9 +6316,6 @@ public final class AgentSession implements PluginEvents.Listener {
             if (returningToCloud || (handOverId == null && takenOverSince < 0)) return false;
             final long attempt = ++returnAttempt;
             final boolean declined = returnDeclined;
-            if (handOverId == null && takeOverId != null) {
-                store.addPersonWait(new CommandStore.PersonWait(personReturnWait(), "take_over", botKey, channelId, false, key));
-            }
             final ReturnDone pending = pendingTakeBack;
             pendingTakeBack = null;
             final String auto = endAuto;
@@ -6341,13 +6353,64 @@ public final class AgentSession implements PluginEvents.Listener {
             return true;
         }
 
+        private boolean confirmOnDevice() {
+            final String wait = personReturnWait();
+            if (wait == null) return false;
+            final String state = returnDeclined && handOverId != null ? "declined" : "done";
+            JsonObject body = new JsonObject();
+            body.addProperty("device_id", store.deviceId);
+            body.addProperty("bot_user_id", botKey);
+            body.addProperty("channel_id", channelId);
+            body.addProperty("task", taskId);
+            body.addProperty("state", state);
+            body.addProperty("kind", handOverId == null ? "take_over" : "hand_over");
+            body.addProperty("local_only", true);
+            final byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+            final long attempt = ++returnAttempt;
+            returningToCloud = true;
+            updateBar();
+            handoverLane.execute(new Runnable() {
+                @Override public void run() {
+                    boolean accepted = false;
+                    try {
+                        PluginTransport.Response response = transport.request("POST", "v2/handovers/" + wait + "/end", bytes, 10_000);
+                        if (response != null && response.status == 200) {
+                            JsonObject reply = response.json();
+                            accepted = store.deviceId.equals(reply.get("local_device").getAsString())
+                                    && wait.equals(reply.get("id").getAsString()) && state.equals(reply.get("state").getAsString())
+                                    && botKey.equals(reply.get("bot").getAsString()) && channelId.equals(reply.get("channel").getAsString())
+                                    && taskId.equals(reply.has("task") ? reply.get("task").getAsString() : "");
+                        }
+                    } catch (RuntimeException ignored) {
+                        // An invalid receipt leaves the user in control.
+                    }
+                    final boolean confirmed = accepted;
+                    post(new Runnable() {
+                        @Override public void run() {
+                            if (attempt != returnAttempt || !wait.equals(personReturnWait())) return;
+                            returningToCloud = false;
+                            if (confirmed) {
+                                store.removePersonWait(wait);
+                                finishPerson(true);
+                            } else {
+                                cloudFallback = "local_unconfirmed";
+                                updateBar();
+                                updatePresence();
+                            }
+                        }
+                    });
+                }
+            });
+            return true;
+        }
+
         private boolean decideReturn(final boolean here) {
             return onSession(new Callable<Boolean>() {
                 @Override
                 public Boolean call() {
                     if (!returnFailed || returningToCloud || !personHasPage()) return false;
                     if (!here && !offersPersonReturn()) return false;
-                    return finishPerson(here);
+                    return here ? confirmOnDevice() : finishPerson(false);
                 }
             });
         }
@@ -6371,6 +6434,11 @@ public final class AgentSession implements PluginEvents.Listener {
             }
             if (!here && (returnExpected || offersPersonReturn())) {
                 returnExpected = true;
+                // Take Over may have no blocked command yet. Record its wait
+                // before any local refusal, including another tab of this site.
+                if (handOverId == null && takeOverId != null) {
+                    store.addPersonWait(new CommandStore.PersonWait(personReturnWait(), "take_over", botKey, channelId, false, key));
+                }
                 if (offersPersonReturn() && onlyPersonOnSite()) return returnWithPerson(summary);
                 returnFailed = true;
                 doneUrl = null;
@@ -6388,7 +6456,7 @@ public final class AgentSession implements PluginEvents.Listener {
             if (returnFailed && !here) return false;
             List<AgentCommand> waited = takeAllHeld();
             if (requested) awake.handOverDone(awakeAccount, key);
-            endPersonControl(returnDeclined ? "declined" : "done");
+            endPersonControl(returnDeclined ? "declined" : "done", here);
             endAuto = null;
             giveBackNote = summary;
             giveBackSeconds = seconds;
@@ -6489,6 +6557,10 @@ public final class AgentSession implements PluginEvents.Listener {
 
         /** Ends the person's time with the page and every hand-over a bot waits on. */
         private void endPersonControl(String state) {
+            endPersonControl(state, false);
+        }
+
+        private void endPersonControl(String state, boolean localOnly) {
             returnAttempt++;
             returnFailed = false;
             returnExpected = false;
@@ -6537,7 +6609,7 @@ public final class AgentSession implements PluginEvents.Listener {
                 if (deferPersonWaits) {
                     deferredWaits.add(new Object[]{wait, ended});
                 } else {
-                    endPersonWait(wait, ended, endAuto);
+                    endPersonWait(wait, ended, endAuto, localOnly);
                 }
             }
             doneUrl = null;

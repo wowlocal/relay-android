@@ -69,6 +69,7 @@ public final class CloudSync {
         WeakReference<WebView> web;
         boolean reading;
         boolean dirty = true;
+        String confirmedRevision;
         long lastPoll = -1;
         long notBefore = -1;
         final List<CountDownLatch> ackWaiters = new ArrayList<CountDownLatch>();
@@ -247,7 +248,7 @@ public final class CloudSync {
         if (wanted && socket == null && !connecting && reconnectAt >= 0 && now >= reconnectAt) connect();
         // Acknowledgements that never came: the next sync is a full one.
         for (Entry e : pages.values()) {
-            if (e.sync.inFlight() && now - e.sync.pendingAt > ackTimeoutMs) {
+            if (e.sync.inFlight() && now - e.sync.pendingAt > (e.sync.pendingSnapshot == null ? ackTimeoutMs : Math.max(ackTimeoutMs, 8_000))) {
                 note("sync: " + e.sync.key + " #" + e.sync.pendingSeq + " not acknowledged");
                 e.sync.ackTimedOut();
                 e.dirty = true;
@@ -441,21 +442,22 @@ public final class CloudSync {
 
     private void handle(CloudWire.Incoming m) {
         Entry e = m.page != null ? pages.get(m.page) : null;
-        if ("synced".equals(m.t)) {
-            if (e != null && m.seq != null && e.sync.acked(m.seq, now())) {
-                release(e);
-                if (e.dirty) read(e, false);
-            }
+        if (e == null || !e.sync.site.equals(m.site) || (m.seq != null && m.seq != e.sync.pendingSeq)) return;
+        if ("synced".equals(m.t) && m.seq != null) {
+            boolean accepted = e.sync.acked(m.seq, now(), m.returnSnapshot);
+            release(e);
+            if (accepted && e.dirty) read(e, false);
         } else if ("need_full".equals(m.t)) {
-            if (e != null) {
-                e.sync.needFull();
-                e.dirty = true;
-            }
+            e.sync.ackTimedOut();
+            e.sync.needFull();
+            e.dirty = true;
+            release(e);
         } else if ("over_budget".equals(m.t)) {
-            if (e != null) {
-                e.sync.overBudgetFromService(m.detail);
-                delegate.overBudget(e.sync.key, e.sync.overBudget);
-            }
+            e.sync.ackTimedOut();
+            e.sync.overBudgetFromService(m.detail);
+            e.notBefore = now() + CloudSyncState.Budget.WINDOW_MS + 1_000;
+            delegate.overBudget(e.sync.key, e.sync.overBudget);
+            release(e);
         }
     }
 
@@ -606,6 +608,7 @@ public final class CloudSync {
                 } else {
                     if (e.web.get() != webView) {
                         e.web = new WeakReference<WebView>(webView);
+                        e.confirmedRevision = null;
                         e.sync.needFull();
                         install = true;
                     }
@@ -719,6 +722,7 @@ public final class CloudSync {
             public void run() {
                 Entry e = pages.get(key);
                 if (e == null) return;
+                e.confirmedRevision = null;
                 e.dirty = true;
                 if (big) e.sync.bigDirty = true;
             }
@@ -748,6 +752,17 @@ public final class CloudSync {
         return b != null && b;
     }
 
+    /** Check the document once more after any siblings finished and just before commit. Worker thread. */
+    public boolean confirms(final String key, final WebView view, final String token) {
+        final String revision = CloudWebPage.of(view).returnRevision(750);
+        if (revision == null) return false;
+        return Boolean.TRUE.equals(onState(() -> {
+            Entry e = pages.get(key);
+            return e != null && e.web.get() == view && e.sync.isSynced(connected)
+                    && token.equals(e.sync.confirmedSnapshot) && revision.equals(e.confirmedRevision);
+        }));
+    }
+
     public String overBudget(final String key) {
         return onState(new java.util.concurrent.Callable<String>() {
             @Override
@@ -774,6 +789,11 @@ public final class CloudSync {
      * final storage delta after it: true). True when the shadow has it. Never on the state thread.
      */
     public boolean syncNow(final String key, final boolean storage, long timeoutMs) {
+        return syncNow(key, storage, timeoutMs, null);
+    }
+
+    public boolean syncNow(final String key, final boolean storage, long timeoutMs, final String returnSnapshot) {
+        final long expires = now() + timeoutMs;
         final CountDownLatch done = new CountDownLatch(1);
         final boolean[] ok = {false};
         post(new Runnable() {
@@ -785,10 +805,11 @@ public final class CloudSync {
                     return;
                 }
                 final boolean[] fresh = { false };
-                readThen(e, storage, fresh, new Runnable() {
+                readThen(e, storage, returnSnapshot, expires, fresh, new Runnable() {
                     @Override
                     public void run() {
-                        ok[0] = fresh[0] && pages.get(key) == e && e.sync.isSynced(connected) && !e.sync.inFlight();
+                        ok[0] = fresh[0] && pages.get(key) == e && e.sync.isSynced(connected)
+                                && (returnSnapshot != null ? returnSnapshot.equals(e.sync.confirmedSnapshot) : !e.sync.inFlight());
                         done.countDown();
                     }
                 });
@@ -803,18 +824,23 @@ public final class CloudSync {
     }
 
     private void read(Entry e, boolean forceStorage) {
-        readThen(e, forceStorage, null, null);
+        readThen(e, forceStorage, null, Long.MAX_VALUE, null, null);
     }
 
     /** State thread: reads the page on the read pool, then prepares and sends on this thread; {@code then} after the ack. */
-    private void readThen(final Entry e, final boolean forceStorage, final boolean[] fresh, final Runnable then) {
-        if (e.reading) {
+    private void readThen(final Entry e, final boolean forceStorage, final String returnSnapshot, final long expires,
+                          final boolean[] fresh, final Runnable then) {
+        if (now() >= expires || pages.get(e.sync.key) != e || !connected) {
+            if (then != null) then.run();
+            return;
+        }
+        if (e.reading || e.sync.inFlight()) {
             if (then != null) {
                 // Behind the read in progress.
                 state.schedule(new Runnable() {
                     @Override
                     public void run() {
-                        readThen(e, forceStorage, fresh, then);
+                        readThen(e, forceStorage, returnSnapshot, expires, fresh, then);
                     }
                 }, 100, TimeUnit.MILLISECONDS);
             }
@@ -825,11 +851,14 @@ public final class CloudSync {
             if (then != null) then.run();
             return;
         }
+        if (returnSnapshot != null) e.confirmedRevision = null;
         e.reading = true;
         e.lastPoll = now();
         final boolean wasDirty = e.dirty;
         e.dirty = false;
-        final boolean full = e.sync.needFull;
+        final boolean full = e.sync.needFull || returnSnapshot != null;
+        final WebSocket owner = socket;
+        final String site = e.sync.site;
         final boolean bigDirty = e.sync.bigDirty;
         // The site's other followed pages: their cookies ride along (the shadow's jar is one per site).
         List<CloudSyncState.PageSync> all = new ArrayList<CloudSyncState.PageSync>();
@@ -843,27 +872,69 @@ public final class CloudSync {
                 boolean storage = forceStorage || full || wasDirty || changes == null
                         || CloudJson.num(changes, "storage", 0) > 0 || CloudJson.num(changes, "state", 0) > 0;
                 boolean big = full || bigDirty || (changes != null && CloudJson.num(changes, "big", 0) > 0);
-                final CloudSyncState.Snapshot snapshot = page.snapshot(storage || big, big, forceStorage, siblings, 10_000);
+                final CloudSyncState.Snapshot snapshot = page.snapshot(storage || big, big, forceStorage, siblings,
+                        returnSnapshot != null ? 7_000 : 3_500);
                 final boolean readBig = big;
                 post(new Runnable() {
                     @Override
                     public void run() {
                         e.reading = false;
-                        if (snapshot == null || !connected || pages.get(e.sync.key) != e) {
+                        if (snapshot == null || !connected || socket != owner || now() >= expires || pages.get(e.sync.key) != e
+                                || w != e.web.get() || !site.equals(e.sync.site)) {
                             if (then != null) then.run();
                             return;
                         }
-                        if (fresh != null) fresh[0] = true;
+                        if (returnSnapshot != null && new com.google.gson.JsonPrimitive(true).equals(snapshot.misc.get("storageIncomplete"))) {
+                            note("return: page storage is not portable");
+                            if (then != null) then.run();
+                            return;
+                        }
                         if (readBig) e.sync.bigDirty = false;
-                        send(e, snapshot, then);
+                        if (returnSnapshot == null) {
+                            if (fresh != null) fresh[0] = true;
+                            send(e, snapshot, null, then);
+                            return;
+                        }
+                        if (snapshot.returnRevision == null) {
+                            then.run();
+                            return;
+                        }
+                        // A receipt confirms the frozen server copy. Verify that
+                        // this WebView still holds the same login and form.
+                        send(e, snapshot, returnSnapshot, () -> {
+                            long left = expires - now();
+                            if (left <= 0 || !connected || socket != owner || e.reading || pages.get(e.sync.key) != e
+                                    || e.web.get() != w || !site.equals(e.sync.site) || !e.sync.isSynced(connected)
+                                    || !returnSnapshot.equals(e.sync.confirmedSnapshot)) {
+                                then.run();
+                                return;
+                            }
+                            e.reading = true;
+                            reads.execute(() -> {
+                                boolean same = false;
+                                try {
+                                    same = snapshot.sameReturnState(page.snapshot(true, true, false, siblings, Math.min(3500, left)));
+                                } finally {
+                                    final boolean matched = same;
+                                    post(() -> {
+                                        e.reading = false;
+                                        fresh[0] = matched && socket == owner && connected && now() < expires
+                                                && pages.get(e.sync.key) == e && e.web.get() == w && site.equals(e.sync.site);
+                                        if (fresh[0]) e.confirmedRevision = snapshot.returnRevision;
+                                        else note("return: page changed during confirmation");
+                                        then.run();
+                                    });
+                                }
+                            });
+                        });
                     }
                 });
             }
         });
     }
 
-    private void send(Entry e, CloudSyncState.Snapshot snapshot, Runnable then) {
-        CloudSyncState.PageSync.Outgoing out = e.sync.prepare(snapshot, now());
+    private void send(Entry e, CloudSyncState.Snapshot snapshot, String returnSnapshot, Runnable then) {
+        CloudSyncState.PageSync.Outgoing out = e.sync.prepare(snapshot, now(), returnSnapshot);
         if (out.refused != null) {
             note("budget: " + e.sync.key + " " + out.refused);
             delegate.overBudget(e.sync.key, out.refused);
@@ -891,7 +962,7 @@ public final class CloudSync {
                 @Override
                 public void run() {
                     try {
-                        acked.await(ackTimeoutMs + 500, TimeUnit.MILLISECONDS);
+                        acked.await((returnSnapshot == null ? ackTimeoutMs : Math.max(8_000, ackTimeoutMs)) + 500, TimeUnit.MILLISECONDS);
                     } catch (InterruptedException ignore) {
                         Thread.currentThread().interrupt();
                     }
