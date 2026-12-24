@@ -682,9 +682,11 @@ public final class RelayOtter {
         MOODS.noteTyping(botTyping(), SystemClock.uptimeMillis());
         RelayOtterMood m = MOODS.mood(SystemClock.uptimeMillis());
         if (m != v.mood) RelayConfig.log(TAG, "mood " + v.mood.raw + " -> " + m.raw);
-        v.setMood(m);
-        v.setLooping(LiteMode.isEnabled(LiteMode.FLAG_ANIMATED_STICKERS_CHAT));
+        v.setLooping(LiteMode.isEnabled(LiteMode.FLAG_ANIMATED_STICKERS_CHAT)
+                && (android.os.Build.VERSION.SDK_INT >= 26 ? android.animation.ValueAnimator.areAnimatorsEnabled()
+                        : AndroidUtilities.getAnimatorDurationScale() > 0f));
         v.setTucked(p.tucked);
+        v.setMood(m, shown && why == null && !dragging);
         describe(v, m, p);
         if (dragging) return;
         RelayOtterGeometry.Rect f = RelayOtterGeometry.frame(p, size, b);
@@ -722,6 +724,8 @@ public final class RelayOtter {
         if (v == null) return;
         if (on == shown && (on ? v.getVisibility() == View.VISIBLE : true)) return;
         shown = on;
+        if (on) v.wake();
+        else v.stopMotion();
         v.animate().cancel();
         if (on) {
             openTappedAt = 0;
@@ -816,6 +820,7 @@ public final class RelayOtter {
                 long now = SystemClock.uptimeMillis();
                 if (progress) MOODS.noteProgress(now);
                 else MOODS.noteAnswer(now);
+                if (view != null && shown) view.wake();
                 update();
             }
         });

@@ -10,11 +10,10 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.PorterDuff;
-import android.graphics.PorterDuffXfermode;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
@@ -27,6 +26,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 
 import org.relaychat.agent.otter.RelayOtterMood;
+import org.relaychat.agent.otter.RelayOtterMotion;
 import org.telegram.messenger.R;
 
 import java.util.Random;
@@ -34,8 +34,8 @@ import java.util.Random;
 /**
  * The floating otter's window (docs/relay-otter.md, decisions 2 and 6; iOS {@code RelayOtterWindowNode}): a rounded
  * card with Telegram's PiP shadow (the view's elevation and outline), the dark neon glass background (navy → violet,
- * soft cyan and magenta rim light; the same in both themes, it is a «video»), the cut-out mascot bottom-aligned and a
- * little wider than the window, the state rim in the agent's colours, the «!» / ✓ badge, and, tucked to the edge, the
+ * soft cyan and magenta rim light; the same in both themes, it is a «video»), the otter with headroom above the ears
+ * and a contact shadow below the feet, the state rim in the agent's colours, the «!» / ✓ badge, and, tucked to the edge, the
  * dim and Telegram's pull arrow. Moods are procedural and drawn from the clock; with LiteMode's animations off nothing
  * loops (still frames with the rim and badges). Gestures go to {@link Listener} (RelayOtter).
  */
@@ -44,13 +44,6 @@ final class RelayOtterView extends FrameLayout {
     interface Listener {
         boolean onTouch(RelayOtterView view, android.view.MotionEvent event);
     }
-
-    /** The mascot's straw and brain in the image's normalized coordinates (~/relay-builds/mascot/out/otter-geometry.json). */
-    private static final float STRAW_CUP_X = 0.6964f, STRAW_CUP_Y = 0.6f;
-    private static final float STRAW_MOUTH_X = 0.6128f, STRAW_MOUTH_Y = 0.3784f;
-    private static final float GLASSES_L = 0.1922f, GLASSES_T = 0.1079f, GLASSES_R = 0.7632f, GLASSES_B = 0.3237f;
-    /** The mascot is drawn this much wider than the window (130 on 124): its sides clip by about 3 dp. */
-    private static final float MASCOT_WIDTH_RATIO = 130f / 124f;
 
     static final int VIOLET = 0xff7d63ff, VIOLET_LIGHT = 0xffa48fff;
     static final int ORANGE = 0xffff8a00, ORANGE_LIGHT = 0xffffb340;
@@ -65,6 +58,9 @@ final class RelayOtterView extends FrameLayout {
     RelayOtterMood mood = RelayOtterMood.IDLE;
     long moodSince = SystemClock.uptimeMillis();
     boolean looping = true;
+    private long jumpAt = -1;
+    private long awakeUntil;
+    private float interruptedAt = -1;
     boolean tucked;
     /** While dragged past a side edge: TRUE left, FALSE right, null none (the pull arrow, straight). */
     Boolean dragEdge;
@@ -108,6 +104,7 @@ final class RelayOtterView extends FrameLayout {
 
     @Override
     public boolean onTouchEvent(android.view.MotionEvent event) {
+        if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) wake();
         return listener != null ? listener.onTouch(this, event) : super.onTouchEvent(event);
     }
 
@@ -118,10 +115,34 @@ final class RelayOtterView extends FrameLayout {
         info.setLongClickable(true);
     }
 
-    void setMood(RelayOtterMood m) {
+    void wake() {
+        if (looping) {
+            awakeUntil = SystemClock.uptimeMillis() + 8_000;
+            content.invalidate();
+        }
+    }
+
+    void stopMotion() {
+        jumpAt = -1;
+        interruptedAt = -1;
+        bounceAt = 0;
+        awakeUntil = 0;
+        content.invalidate();
+        badge.invalidate();
+    }
+
+    void setMood(RelayOtterMood m, boolean visible) {
         if (m == mood) return;
         mood = m;
         moodSince = SystemClock.uptimeMillis();
+        float previous = jumpAt < 0 ? RelayOtterMotion.DURATION : (moodSince - jumpAt) / 1000f;
+        interruptedAt = visible && looping && !tucked && previous < RelayOtterMotion.DURATION
+                && m != RelayOtterMood.NEEDS_YOU ? previous : -1;
+        jumpAt = m == RelayOtterMood.DONE && visible && looping && !tucked ? moodSince : -1;
+        content.sipAt = content.glintAt = 0;
+        content.nextSip = moodSince + 2_500;
+        content.nextGlint = moodSince + 3_000;
+        wake();
         badge.setVisibility(m == RelayOtterMood.NEEDS_YOU || m == RelayOtterMood.DONE ? VISIBLE : GONE);
         badge.setContentDescription(m == RelayOtterMood.DONE ? "✓" : "!");
         badge.invalidate();
@@ -131,12 +152,15 @@ final class RelayOtterView extends FrameLayout {
     void setLooping(boolean on) {
         if (looping == on) return;
         looping = on;
-        content.invalidate();
+        if (on) wake();
+        else stopMotion();
     }
 
     void setTucked(boolean on) {
         if (tucked == on) return;
         tucked = on;
+        if (on) stopMotion();
+        else wake();
         if (Build.VERSION.SDK_INT >= 31) {
             content.setRenderEffect(on ? android.graphics.RenderEffect.createBlurEffect(dp(5), dp(5), Shader.TileMode.CLAMP) : null);
         }
@@ -150,23 +174,30 @@ final class RelayOtterView extends FrameLayout {
     }
 
     void bounce() {
+        if (!looping || tucked) return;
         bounceAt = SystemClock.uptimeMillis();
-        content.invalidate();
+        wake();
     }
 
     /** Draws the window's inside: background, mascot (with the mood's motion), overlays, rim, sound bars. */
     final class Content extends View {
         private final Bitmap otter;
-        private final Bitmap brain;
-        private final Bitmap glasses;
+        private final Part tail, leftPaw, rightPaw, torso;
+        private final Matrix shineMatrix = new Matrix();
+        private final Path lenses = new Path();
+        private final RectF unit = new RectF(0, 0, 1, 1);
+        private final RelayOtterMotion pose = new RelayOtterMotion();
+        private final RadialGradient contact = new RadialGradient(0, 0, 1f, 0xb8000000, 0x00000000, Shader.TileMode.CLAMP);
+        private final RadialGradient smoothie = new RadialGradient(.710f, .57f, .114f,
+                new int[]{0xffffc7e9, 0x80ff4ba9, 0x00ff4ba9}, null, Shader.TileMode.CLAMP);
+        private final LinearGradient beam = new LinearGradient(-.066f, -.021f, .066f, .021f,
+                new int[]{0x00ffffff, 0xd1ffffff, 0x00ffffff}, null, Shader.TileMode.CLAMP);
         private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint soft = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint glint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint dstIn = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final RectF rect = new RectF();
-        private final RectF dst = new RectF();
+        private final java.util.EnumMap<RelayOtterMood, Shader> rims = new java.util.EnumMap<>(RelayOtterMood.class);
         private final Random random = new Random();
         private int shaderW, shaderH;
         private Shader background, cyanGlow, magentaGlow, softRim;
@@ -180,15 +211,114 @@ final class RelayOtterView extends FrameLayout {
             super(context);
             BitmapFactory.Options o = new BitmapFactory.Options();
             otter = BitmapFactory.decodeResource(getResources(), R.drawable.relay_otter, o);
-            brain = BitmapFactory.decodeResource(getResources(), R.drawable.relay_otter_brain, o);
-            glasses = BitmapFactory.decodeResource(getResources(), R.drawable.relay_otter_glasses, o);
+            // The pivots are in a unit square, in overlapping fur.
+            tail = new Part(.316f, .835f, 0, .74f, .32f, .74f, .35f, .91f, .34f, 1, 0, 1);
+            leftPaw = new Part(.408f, .93f, .319f, .908f, .52f, .908f, .52f, 1, .319f, 1);
+            rightPaw = new Part(.755f, .927f, .673f, .91f, .86f, .91f, .86f, 1, .673f, 1);
+            torso = new Part(.5f, .5f, 0, 0, 1, 0, 1, .94f, .688f, .94f, .66f, .955f,
+                    .504f, .955f, .313f, .938f, .278f, .767f, 0, .74f);
+            lenses.moveTo(.436f, .122f);
+            lenses.cubicTo(.446f, .101f, .533f, .085f, .564f, .107f);
+            lenses.cubicTo(.569f, .159f, .538f, .18f, .472f, .182f);
+            lenses.cubicTo(.453f, .184f, .441f, .147f, .436f, .122f);
+            lenses.close();
+            lenses.moveTo(.621f, .095f);
+            lenses.cubicTo(.636f, .078f, .678f, .07f, .698f, .072f);
+            lenses.cubicTo(.712f, .088f, .718f, .13f, .71f, .145f);
+            lenses.cubicTo(.67f, .17f, .625f, .13f, .621f, .095f);
+            lenses.close();
             rim.setStyle(Paint.Style.STROKE);
             soft.setStyle(Paint.Style.STROKE);
-            dstIn.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+        }
+
+        /** Rasterize the four overlapping cutouts once at resource resolution.
+         * Flight then only rotates cached bitmaps, without a stencil pass per joint. */
+        private final class Part {
+            private final Bitmap texture;
+            private final RectF area;
+            private final float pivotX, pivotY;
+
+            Part(float x, float y, float... xy) {
+                pivotX = x;
+                pivotY = y;
+                float minX = 1, minY = 1, maxX = 0, maxY = 0;
+                Path path = new Path();
+                for (int i = 0; i < xy.length; i += 2) {
+                    float px = xy[i], py = xy[i + 1];
+                    minX = Math.min(minX, px);
+                    minY = Math.min(minY, py);
+                    maxX = Math.max(maxX, px);
+                    maxY = Math.max(maxY, py);
+                    if (i == 0) path.moveTo(px, py);
+                    else path.lineTo(px, py);
+                }
+                path.close();
+                if (otter == null) {
+                    texture = null;
+                    area = unit;
+                    return;
+                }
+                int w = otter.getWidth(), h = otter.getHeight();
+                int l = (int) (minX * w), t = (int) (minY * h);
+                int r = (int) Math.ceil(maxX * w), b = (int) Math.ceil(maxY * h);
+                texture = Bitmap.createBitmap(r - l, b - t, Bitmap.Config.ARGB_8888);
+                area = new RectF((float) l / w, (float) t / h, (float) r / w, (float) b / h);
+                Canvas layer = new Canvas(texture);
+                layer.translate(-l, -t);
+                layer.scale(w, h);
+                layer.clipPath(path);
+                layer.drawBitmap(otter, null, unit, bitmapPaint);
+            }
+
+            void draw(Canvas canvas, float radians) {
+                canvas.save();
+                canvas.rotate((float) Math.toDegrees(radians), pivotX, pivotY);
+                canvas.drawBitmap(texture, null, area, bitmapPaint);
+                canvas.restore();
+            }
+        }
+
+        /** Draw one articulated pose and the two highlights in local coordinates. */
+        private void drawOtter(Canvas canvas, float sip, float shine, float glow) {
+            if (otter == null) return;
+            if (pose.tail == 0 && pose.feet == 0) {
+                canvas.drawBitmap(otter, null, unit, bitmapPaint);
+            } else {
+                tail.draw(canvas, pose.tail);
+                leftPaw.draw(canvas, pose.feet * .26f);
+                rightPaw.draw(canvas, -pose.feet * .24f);
+                torso.draw(canvas, 0);
+            }
+
+            if (glow > 0) {
+                fill.setShader(smoothie);
+                fill.setAlpha(Math.round(255 * glow));
+                canvas.drawRect(unit, fill);
+                fill.setShader(null);
+                fill.setAlpha(255);
+            }
+            if (sip >= 0f && sip < 1f) {
+                float u = Math.min(1f, sip / .74f);
+                float v = Math.max(0f, (sip - .74f) / .26f);
+                float x = .709f - .022f * u - .010f * v - .040f * v * v;
+                float y = .459f - .176f * u - .034f * v - .004f * v * v;
+                fill.setColor(0xffff8fc8);
+                fill.setAlpha(Math.round(255 * Math.min(1f, Math.min(sip / .15f, (1 - sip) / .2f))));
+                canvas.drawCircle(x, y, .0215f, fill);
+                fill.setAlpha(255);
+            }
+            if (shine >= 0 && shine <= 1) {
+                shineMatrix.setTranslate(.26f + .56f * shine, .1f);
+                beam.setLocalMatrix(shineMatrix);
+                fill.setShader(beam);
+                canvas.drawPath(lenses, fill);
+                fill.setShader(null);
+            }
         }
 
         private void shaders(int w, int h) {
             if (w == shaderW && h == shaderH) return;
+            rims.clear();
             shaderW = w;
             shaderH = h;
             background = new LinearGradient(0, 0, w * 0.35f, h, new int[]{0xff0a0f2e, 0xff1b1650, 0xff3b1a72}, new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP);
@@ -203,8 +333,8 @@ final class RelayOtterView extends FrameLayout {
             if (w <= 0 || h <= 0) return;
             shaders(w, h);
             final long now = SystemClock.uptimeMillis();
-            final boolean live = looping;
-            final long t = live ? now : 0;
+            final boolean live = looping && !tucked && now < awakeUntil;
+            final long t = live ? now - moodSince : 0;
             final long since = now - moodSince;
             final float radius = dpf2(org.relaychat.agent.otter.RelayOtterGeometry.Defaults.CORNER_RADIUS);
             rect.set(0, 0, w, h);
@@ -218,24 +348,32 @@ final class RelayOtterView extends FrameLayout {
             canvas.drawRect(rect, fill);
             fill.setShader(null);
 
-            // The mascot, bottom-aligned, a little wider than the window.
-            float mw = w * MASCOT_WIDTH_RATIO;
-            float mh = otter != null ? mw * otter.getHeight() / otter.getWidth() : 0;
-            float mx = (w - mw) / 2f;
-            float my = h - mh;
-            float sx = 1f, sy = 1f, ty = 0f;
-            float sip = -1f;
-            float scale = w / (float) dp(124);
+            final float side = h * RelayOtterMotion.SIZE;
+            final float ground = h * RelayOtterMotion.GROUND;
+            final float mx = (w - side) * .30f;
+            final float scale = w / (float) dp(124);
+            final boolean attention = mood == RelayOtterMood.NEEDS_YOU;
+            final float jumpTime = live && jumpAt >= 0 ? (now - jumpAt) / 1000f : RelayOtterMotion.DURATION;
+            final boolean jumping = jumpTime >= 0 && jumpTime < RelayOtterMotion.DURATION;
+            float seconds = live && attention ? (since % 2000) / 1000f : jumpTime;
+            boolean settling = live && interruptedAt >= 0 && since < 180;
+            pose.sample(settling ? interruptedAt : seconds, attention);
+            if (settling) pose.settle(since / 180f);
+            if (live && attention && awakeUntil - now < 320) pose.settle(1f - (awakeUntil - now) / 320f);
+            float sx = pose.width, sy = pose.height;
+            float rotation = pose.tilt;
+            float lift = pose.lift;
+            float sip = -1f, shine = -1f;
+            float glow = mood == RelayOtterMood.THINKING ? .7f : 0f;
             if (live) {
-                switch (mood) {
-                    case IDLE: {
-                        float breath = (float) (0.5 - 0.5 * Math.cos(2 * Math.PI * (t % 3200) / 3200.0));
-                        sx = sy = 1f + 0.015f * breath;
-                        if (now >= nextSip && sipAt == 0) {
-                            sipAt = now;
-                        }
+                if (mood == RelayOtterMood.IDLE || mood == RelayOtterMood.DONE) {
+                    sy *= 1f + .015f * (float) (.5 - .5 * Math.cos(2 * Math.PI * (t % 3200) / 3200.0));
+                    if (jumping) {
+                        shine = (jumpTime - .2f) / .41f;
+                    } else {
+                        if (now >= nextSip && sipAt == 0) sipAt = now;
                         if (sipAt != 0) {
-                            sip = (now - sipAt) / 900f;
+                            sip = (now - sipAt) / 600f;
                             if (sip >= 1f) {
                                 sipAt = 0;
                                 sip = -1f;
@@ -243,97 +381,52 @@ final class RelayOtterView extends FrameLayout {
                             }
                         }
                         if (now >= nextGlint && glintAt == 0) glintAt = now;
-                        break;
-                    }
-                    case THINKING:
-                        sip = (since % 1100) / 900f;
-                        if (sip > 1f) sip = -1f;
-                        break;
-                    case SPEAKING:
-                        ty = -dpf2(2.5f) * scale * (float) Math.abs(Math.sin(Math.PI * (t % 700) / 350.0));
-                        break;
-                    case NEEDS_YOU: {
-                        float u = (since % 2000) / 500f;
-                        if (u < 1f) {
-                            float s = (float) Math.sin(Math.PI * u);
-                            ty = -dpf2(10) * scale * s;
-                            sy = 1f + 0.03f * s;
-                            sx = 1f - 0.02f * s;
+                        if (glintAt != 0) {
+                            shine = (now - glintAt) / 750f;
+                            if (shine >= 1) {
+                                glintAt = 0;
+                                nextGlint = now + 5_000 + random.nextInt(5_000);
+                            }
                         }
-                        break;
                     }
-                    case DONE: {
-                        float u = since / 800f;
-                        if (u < 1f) {
-                            float s = (float) Math.sin(Math.PI * u);
-                            ty = -dpf2(14) * scale * s;
-                            // Squash at the start and the landing, stretch in the air.
-                            float stretch = u < 0.15f || u > 0.85f ? -0.05f * (float) Math.sin(Math.PI * (u < 0.15f ? u / 0.15f : (u - 0.85f) / 0.15f)) : 0.06f * s;
-                            sy = 1f + stretch;
-                            sx = 1f - stretch * 0.6f;
-                        }
-                        break;
-                    }
+                } else if (mood == RelayOtterMood.THINKING) {
+                    sip = ((since % 1100) - 200) / 450f;
+                    glow = .25f + .65f * (float) (.5 - .5 * Math.cos(2 * Math.PI * (since % 1200) / 1200.0));
+                    sy *= 1f + .015f * (float) (.5 - .5 * Math.cos(2 * Math.PI * (t % 1800) / 1800.0));
+                } else if (mood == RelayOtterMood.SPEAKING) {
+                    double phase = 2 * Math.PI * (since % 680) / 680.0;
+                    rotation += .022f * (float) Math.sin(phase);
+                    lift += .014f * (float) (.5 - .5 * Math.cos(2 * phase));
                 }
-                if (bounceAt != 0) {
+                if (bounceAt != 0 && !jumping) {
                     float u = (now - bounceAt) / 450f;
                     if (u < 1f) {
                         float s = (float) Math.sin(Math.PI * u);
-                        sy *= 1f - 0.06f * s;
-                        sx *= 1f + 0.05f * s;
+                        sy *= 1f - .045f * s;
+                        sx *= 1f + .025f * s;
                     } else {
                         bounceAt = 0;
                     }
                 }
             }
-            // A sip squashes the cheeks a little at its end.
-            if (sip > 0.6f) {
-                float s = (float) Math.sin(Math.PI * (sip - 0.6f) / 0.4f);
-                sx *= 1f + 0.012f * s;
-                sy *= 1f - 0.012f * s;
-            }
+
+            // The contact shadow stays on the floor when the paws lift.
             canvas.save();
-            canvas.translate(0, ty);
-            canvas.scale(sx, sy, w / 2f, h);
-            if (otter != null) {
-                dst.set(mx, my, mx + mw, my + mh);
-                canvas.drawBitmap(otter, null, dst, bitmapPaint);
-                // Thinking: the brain in the cup glows and pulses.
-                if (mood == RelayOtterMood.THINKING && brain != null) {
-                    float a = live ? 0.45f + 0.55f * (float) (0.5 - 0.5 * Math.cos(2 * Math.PI * (since % 1100) / 1100.0)) : 0.85f;
-                    bitmapPaint.setAlpha((int) (255 * a));
-                    canvas.drawBitmap(brain, null, dst, bitmapPaint);
-                    bitmapPaint.setAlpha(255);
-                }
-                // The sip: a pink bead runs up the striped straw.
-                if (sip >= 0f && sip <= 1f) {
-                    float p = Math.min(1f, sip / 0.75f);
-                    float bx = mx + mw * (STRAW_CUP_X + (STRAW_MOUTH_X - STRAW_CUP_X) * p);
-                    float by = my + mh * (STRAW_CUP_Y + (STRAW_MOUTH_Y - STRAW_CUP_Y) * p);
-                    fill.setColor(0xffff5fb8);
-                    fill.setAlpha((int) (255 * (p < 0.9f ? 1f : (1f - p) * 10f)));
-                    canvas.drawCircle(bx, by, dpf2(2.6f) * scale, fill);
-                    fill.setAlpha(255);
-                }
-                // The sunglasses' glint now and then (idle): a white band across their mask.
-                if (glintAt != 0 && glasses != null) {
-                    float g = (now - glintAt) / 700f;
-                    if (g >= 1f || mood != RelayOtterMood.IDLE || !live) {
-                        glintAt = 0;
-                        nextGlint = now + 5_000 + random.nextInt(5_000);
-                    } else {
-                        float gl = mx + mw * GLASSES_L, gr = mx + mw * GLASSES_R;
-                        float gt = my + mh * GLASSES_T, gb = my + mh * GLASSES_B;
-                        float band = (gr - gl) * 0.35f;
-                        float cx = gl - band + (gr - gl + 2 * band) * g;
-                        int layer = canvas.saveLayer(gl, gt, gr, gb, null);
-                        glint.setShader(new LinearGradient(cx - band, gt, cx + band, gb, new int[]{0x00ffffff, 0xd0ffffff, 0x00ffffff}, null, Shader.TileMode.CLAMP));
-                        canvas.drawRect(gl, gt, gr, gb, glint);
-                        canvas.drawBitmap(glasses, null, dst, dstIn);
-                        canvas.restoreToCount(layer);
-                    }
-                }
-            }
+            canvas.translate(w * .505f, ground - side * .0215f);
+            canvas.scale(w * .39f * pose.shadowSize, side * .0525f);
+            fill.setShader(contact);
+            fill.setAlpha(Math.round(255 * pose.shadowOpacity));
+            canvas.drawRect(-1, -1, 1, 1, fill);
+            fill.setAlpha(255);
+            fill.setShader(null);
+            canvas.restore();
+
+            canvas.save();
+            canvas.translate(mx + .54f * side + pose.drift * h, ground - lift * h);
+            canvas.rotate((float) Math.toDegrees(rotation));
+            canvas.scale(sx * side, sy * side);
+            canvas.translate(-.54f, -1);
+            drawOtter(canvas, sip, shine, glow);
             canvas.restore();
 
             // Speaking: three sound bars in the bottom-left corner.
@@ -385,14 +478,16 @@ final class RelayOtterView extends FrameLayout {
             float sw = dpf2(mood == RelayOtterMood.IDLE ? 1.5f : 2.5f);
             float ri = sw / 2f;
             rect.set(ri, ri, w - ri, h - ri);
-            rim.setShader(new LinearGradient(0, 0, w, h, c1, c2, Shader.TileMode.CLAMP));
+            if (!rims.containsKey(mood)) rims.put(mood, new LinearGradient(0, 0, w, h, c1, c2, Shader.TileMode.CLAMP));
+            rim.setShader(rims.get(mood));
             rim.setStrokeWidth(sw);
             rim.setAlpha((int) (255 * alpha));
             canvas.drawRoundRect(rect, radius - ri, radius - ri, rim);
 
             if (live && isShown() && getAlpha() > 0f) {
-                // ~30 fps is plenty for a breathing face (and halves the cost over the chat list's scroll).
-                postInvalidateDelayed(33);
+                // Render a one-shot jump on vsync. Keep slower loops at most 30 fps.
+                if (jumping || settling) postInvalidateOnAnimation();
+                else postInvalidateDelayed(33);
             }
         }
     }
@@ -402,6 +497,8 @@ final class RelayOtterView extends FrameLayout {
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path check = new Path();
+        private LinearGradient success, alert;
+        private final RelayOtterMotion pose = new RelayOtterMotion();
 
         Badge(Context context) {
             super(context);
@@ -417,13 +514,27 @@ final class RelayOtterView extends FrameLayout {
         protected void onDraw(Canvas canvas) {
             float w = getWidth(), h = getHeight();
             boolean done = mood == RelayOtterMood.DONE;
+            int alpha = 255;
+            if (done) {
+                float t = jumpAt < 0 ? RelayOtterMotion.DURATION : (SystemClock.uptimeMillis() - jumpAt) / 1000f;
+                pose.sample(t, false);
+                canvas.scale(.93f * pose.badgeScale, .93f * pose.badgeScale, w / 2, h / 2);
+                alpha = Math.round(255 * pose.badgeOpacity);
+                if (t < .56f && isShown()) postInvalidateOnAnimation();
+            }
+            fill.setAlpha(alpha);
             fill.setStyle(Paint.Style.FILL);
-            fill.setShader(new LinearGradient(0, 0, w, h, done ? GREEN : ORANGE, done ? GREEN_LIGHT : ORANGE_LIGHT, Shader.TileMode.CLAMP));
+            if (success == null) {
+                success = new LinearGradient(0, 0, w, h, GREEN, GREEN_LIGHT, Shader.TileMode.CLAMP);
+                alert = new LinearGradient(0, 0, w, h, ORANGE, ORANGE_LIGHT, Shader.TileMode.CLAMP);
+            }
+            fill.setShader(done ? success : alert);
             canvas.drawCircle(w / 2, h / 2, w / 2, fill);
             fill.setShader(null);
             if (done) {
                 fill.setStyle(Paint.Style.STROKE);
                 fill.setColor(Color.WHITE);
+                fill.setAlpha(alpha);
                 fill.setStrokeWidth(dpf2(2.4f));
                 fill.setStrokeCap(Paint.Cap.ROUND);
                 fill.setStrokeJoin(Paint.Join.ROUND);
