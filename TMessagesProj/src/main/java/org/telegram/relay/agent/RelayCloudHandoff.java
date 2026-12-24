@@ -559,7 +559,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
                 // The same site can have an independent local task on another device.
                 // A route broadcast only transfers the listed bot/task pairs.
                 if (!route.hasTask(f.key)) continue;
-                if (f.personHasPage && !acceptedReturns.contains(f.key)) continue;
+                if ((f.personHasPage || f.returning) && !acceptedReturns.contains(f.key)) continue;
                 CloudSync s = sync;
                 CloudSyncState.Mirror m = s != null ? s.mirror(f.key) : null;
                 if (m != null) keepMirror(f.key, m);
@@ -783,7 +783,10 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
             Object[] v = views.get(f.key);
             if (!f.livePage || f.appPage || site == null || v == null) continue;
             follow.add(f.key);
-            if (!f.fenced) s.register(f.key, site, (WebView) v[0]);
+            if (!f.fenced) {
+                s.register(f.key, site, (WebView) v[0], f.requiresLogin || cache.settings.keptOnPhone.contains(site)
+                        || refusals.refusedAt(site, System.currentTimeMillis()) >= 0, cache.settings.keptOnPhone);
+            }
         }
         for (String key : s.keys()) if (!follow.contains(key) && !committed.containsKey(key)) s.unregister(key);
         if (follow.isEmpty() && committed.isEmpty()) s.stop();
@@ -819,7 +822,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
             if (!foreground && heldLast.contains(f.key) && !holds) endedInBackground.add(f.key);
             String reason = CloudPolicy.commitReason(foreground, foreground ? 0 : now - backgroundSince, holds, fgsUp, endedInBackground.contains(f.key));
             // A live page without a WebView here (in transit) counts as not committable: it blocks its site.
-            String keptWhy = follow.contains(f.key) ? CloudPolicy.keptReason(pageFacts(f), System.currentTimeMillis()) : "no page view";
+            String keptWhy = f.requiresLogin ? "login required" : follow.contains(f.key) ? CloudPolicy.keptReason(pageFacts(f), System.currentTimeMillis()) : "no page view";
             if (reason != null && keptWhy != null && !keptWhy.equals(kept.put(f.key, keptWhy))) note("kept on phone: " + f.key + ": " + keptWhy);
             if (keptWhy == null) kept.remove(f.key);
             if (reason != null) why = reason;
@@ -933,33 +936,24 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
 
             @Override
             public void commit(List<String> ks) {
-                if (returning != null && returnSnapshot == null) {
-                    // The return has no 10 s cushion before the takeover: the final delta must have reached the shadow.
-                    long end = SystemClock.elapsedRealtime() + 3_000;
-                    while (SystemClock.elapsedRealtime() < end) {
-                        boolean all = true;
-                        for (String key : ks) if (!sc.isSynced(key)) all = false;
-                        if (all) break;
-                        sleep(100);
-                    }
-                }
                 for (String key : ks) {
                     CloudSyncState.Mirror m = sc.mirror(key);
                     if (m != null) keepMirror(key, m); // the base, saved at the commit (the last acknowledged shadow)
                 }
-                if (returning != null && !returning.isEmpty()) {
+                if (returning != null) {
                     // A previous successful sync doesn't prove the final form and cookies were sent.
                     // A recent redirect can leave an earlier read in flight. One bounded
                     // retry reads the same page. It never navigates or submits a form.
                     long until = SystemClock.elapsedRealtime() + 3000;
                     for (String key : ks) {
                         long left = until - SystemClock.elapsedRealtime();
-                        if (!confirmed.contains(key) && left > 0 && sc.syncNow(key, true, left, returnSnapshot)) confirmed.add(key);
+                        if (!confirmed.contains(key) && left > 0 && sc.overBudget(key) == null
+                                && sc.syncNow(key, true, left, returnSnapshot)) confirmed.add(key);
                     }
                     List<AgentSession.CloudFacts> liveFacts = session.cloudFacts();
                     Map<String, Object[]> currentViews = views(liveFacts);
                     Map<String, AgentSession.CloudFacts> latest = new HashMap<String, AgentSession.CloudFacts>();
-                    boolean ready = confirmed.containsAll(ks) && isCloudFirst();
+                    boolean ready = returnSnapshot != null && confirmed.containsAll(ks) && isCloudFirst();
                     for (AgentSession.CloudFacts current : liveFacts) {
                         latest.put(current.key, current);
                         Object[] view = currentViews.get(current.key);
@@ -974,7 +968,8 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
                                     || view == null || view[0] != pageViews.get(old.key)[0] || live.url == null || !live.url.equals(old.url)
                                     || (returnSnapshot != null && !sc.confirms(old.key, (WebView) view[0], returnSnapshot))
                                     || !siteFacts.containsKey(siteOf(live)) || cache.settings.keptOnPhone.contains(siteOf(live))
-                                    || (old.returnWait != null && (!live.returning || !old.returnWait.equals(live.returnWait)))) ready = false;
+                                    || old.personHasPage != live.personHasPage || !java.util.Objects.equals(old.returnWait, live.returnWait)
+                                    || (old.returning && !live.returning)) ready = false;
                         }
                     }
                     if (!ready) {
@@ -1028,13 +1023,13 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         CloudWire.PageReport report = pageReport(session.cloudFacts(), new HashSet<String>(keys));
         JsonObject request = CloudWire.commitRequest(deviceId, System.currentTimeMillis(), body, interrupted, parts.released, parts.allowedBots,
                 parts.continueTasks, returning != null, report);
+        if (returnSnapshot != null) request.addProperty("return_snapshot", returnSnapshot);
         if (returning != null && !returning.isEmpty()) {
             for (List<AgentSession.CloudFacts> group : sites.values()) {
                 for (AgentSession.CloudFacts f : group) {
                     if (!returning.containsKey(f.key) || f.returnWait == null) continue;
                     request.addProperty("require_cloud", true);
                     request.addProperty("return_wait", f.returnWait);
-                    request.addProperty("return_snapshot", returnSnapshot);
                 }
             }
         }
@@ -1225,13 +1220,15 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         if (list == null) return accepted;
         for (PendingReturn p : list) {
             boolean found = route.confirmsReturn(p.key, p.waitId, p.snapshot);
-            if (p.waitId != null) {
-                boolean stillWaiting = false;
-                for (AgentSession.CloudFacts f : session.cloudFacts()) {
-                    if (p.key.equals(f.key) && f.returning && p.waitId.equals(f.returnWait)) stillWaiting = true;
+            boolean stillWaiting = false;
+            for (AgentSession.CloudFacts f : session.cloudFacts()) {
+                if (p.key.equals(f.key) && f.returning && java.util.Objects.equals(p.waitId, f.returnWait)
+                        && f.personHasPage == (p.waitId != null)) {
+                    stillWaiting = true;
+                    break;
                 }
-                found = found && stillWaiting;
             }
+            found = found && stillWaiting;
             if (found) accepted.add(p.key);
             finishReturn(p, found ? AgentSession.ReturnOutcome.LANDED : AgentSession.ReturnOutcome.FAILED, null);
         }
@@ -2091,7 +2088,7 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
 
     /** The row's note for a commit's refused code ({@code kept_on_phone}; anything else: the cloud is unavailable). */
     static String whyNotReturned(String refused) {
-        if ("kept_on_phone".equals(refused) || "refused".equals(refused) || "cloud_full".equals(refused)
+        if ("login_required".equals(refused) || "kept_on_phone".equals(refused) || "refused".equals(refused) || "cloud_full".equals(refused)
                 || "snapshot_rate".equals(refused) || "snapshot_size".equals(refused)) return refused;
         return null;
     }
@@ -2130,18 +2127,19 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
                 note("return " + key + ": " + f.key + " on " + site + " is the person's; the page stays here");
                 return AgentSession.ReturnOutcome.NOT_RETURNED;
             }
-            if (f.fenced || views.get(f.key) == null) continue;
+            if (f.fenced || views.get(f.key) == null) return AgentSession.ReturnOutcome.NOT_RETURNED;
             list.add(f);
         }
         if (!list.contains(mine)) return AgentSession.ReturnOutcome.NOT_RETURNED;
-        if (note != null) {
-            pending.waitId = mine.returnWait;
-            if (pending.waitId != null) pending.snapshot = java.util.UUID.randomUUID().toString();
-        }
+        // An automatic return has no hand-over to end. It still has to
+        // prove a full, current capture for every page on the route.
+        if (mine.personHasPage && (note == null || mine.returnWait == null)) return AgentSession.ReturnOutcome.FAILED;
+        pending.waitId = mine.returnWait;
+        pending.snapshot = java.util.UUID.randomUUID().toString();
         siteOut[0] = site;
         CloudSync s = ensureSync();
         // The pages stay followed (warm sync) until they close: the shadow has what the person did.
-        for (AgentSession.CloudFacts f : list) s.register(f.key, site, (WebView) views.get(f.key)[0]);
+        for (AgentSession.CloudFacts f : list) s.register(f.key, site, (WebView) views.get(f.key)[0], false, cache.settings.keptOnPhone);
         s.start();
         Map<String, List<AgentSession.CloudFacts>> sites = new LinkedHashMap<String, List<AgentSession.CloudFacts>>();
         sites.put(site, list);

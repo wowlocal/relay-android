@@ -69,6 +69,9 @@ public final class CloudSync {
         WeakReference<WebView> web;
         boolean reading;
         boolean dirty = true;
+        boolean warmPaused;
+        long permissionEpoch;
+        java.util.Set<String> phoneOnly = java.util.Collections.emptySet();
         String confirmedRevision;
         long lastPoll = -1;
         long notBefore = -1;
@@ -259,7 +262,7 @@ public final class CloudSync {
         if (connected) {
             for (Entry e : pages.values()) {
                 if (e.reading || e.sync.inFlight()) continue;
-                if (e.notBefore >= 0 && now < e.notBefore) continue;
+                if (e.warmPaused || (e.notBefore >= 0 && now < e.notBefore)) continue;
                 if (e.dirty || e.lastPoll < 0 || now - e.lastPoll >= CloudPolicy.COOKIE_POLL_MS) read(e, false);
             }
         }
@@ -445,8 +448,9 @@ public final class CloudSync {
         if (e == null || !e.sync.site.equals(m.site) || (m.seq != null && m.seq != e.sync.pendingSeq)) return;
         if ("synced".equals(m.t) && m.seq != null) {
             boolean accepted = e.sync.acked(m.seq, now(), m.returnSnapshot);
+            if (accepted) e.notBefore = -1;
             release(e);
-            if (accepted && e.dirty) read(e, false);
+            if (accepted && e.dirty && !e.warmPaused && now() >= e.notBefore) read(e, false);
         } else if ("need_full".equals(m.t)) {
             e.sync.ackTimedOut();
             e.sync.needFull();
@@ -596,13 +600,20 @@ public final class CloudSync {
 
     /** Starts following a task page ({@code <bot>/<task>}) of {@code site}. Any thread. */
     public void register(final String key, final String site, final WebView webView) {
+        register(key, site, webView, false, java.util.Collections.emptySet());
+    }
+
+    public void register(final String key, final String site, final WebView webView, final boolean pauseWarm,
+                         java.util.Collection<String> excluded) {
+        final java.util.Set<String> phoneOnly = new java.util.HashSet<>(excluded);
         post(new Runnable() {
             @Override
             public void run() {
                 Entry e = pages.get(key);
                 boolean install = false;
                 if (e == null) {
-                    pages.put(key, new Entry(key, site, webView));
+                    e = new Entry(key, site, webView);
+                    pages.put(key, e);
                     note("page: " + key + " on " + site);
                     install = true;
                 } else {
@@ -617,6 +628,20 @@ public final class CloudSync {
                         e.sync.needFull();
                     }
                 }
+                if (!phoneOnly.equals(e.phoneOnly)) {
+                    e.phoneOnly = phoneOnly;
+                    e.sync.needFull();
+                    e.dirty = true;
+                    e.confirmedRevision = null;
+                    e.permissionEpoch++;
+                }
+                if (install || e.warmPaused != pauseWarm) {
+                    e.permissionEpoch++;
+                    e.confirmedRevision = null;
+                }
+                if (install || (e.warmPaused && !pauseWarm)) e.notBefore = -1;
+                if (e.warmPaused && !pauseWarm) e.sync.needFull();
+                e.warmPaused = pauseWarm;
                 // The hooks go in once per WebView (document start for later documents), not on every check.
                 if (install && !CloudWebPage.of(webView).hooksInstalled()) {
                     CloudWebPage.runOnMain(new Runnable() {
@@ -663,6 +688,7 @@ public final class CloudSync {
             public Boolean call() {
                 for (Entry e : pages.values()) {
                     if (e.web.get() == webView) {
+                        if (e.warmPaused) return false;
                         e.closing = true;
                         key[0] = e.sync.key;
                         return true;
@@ -708,7 +734,7 @@ public final class CloudSync {
         Boolean b = onState(new java.util.concurrent.Callable<Boolean>() {
             @Override
             public Boolean call() {
-                for (Entry e : pages.values()) if (e.web.get() == webView) return true;
+                for (Entry e : pages.values()) if (e.web.get() == webView && !e.warmPaused) return true;
                 return false;
             }
         });
@@ -758,7 +784,7 @@ public final class CloudSync {
         if (revision == null) return false;
         return Boolean.TRUE.equals(onState(() -> {
             Entry e = pages.get(key);
-            return e != null && e.web.get() == view && e.sync.isSynced(connected)
+            return e != null && !e.warmPaused && e.web.get() == view && e.sync.isSynced(connected)
                     && token.equals(e.sync.confirmedSnapshot) && revision.equals(e.confirmedRevision);
         }));
     }
@@ -800,15 +826,17 @@ public final class CloudSync {
             @Override
             public void run() {
                 final Entry e = pages.get(key);
-                if (e == null || !connected) {
+                if (e == null || e.warmPaused || !connected) {
                     done.countDown();
                     return;
                 }
+                final long permission = e.permissionEpoch;
                 final boolean[] fresh = { false };
                 readThen(e, storage, returnSnapshot, expires, fresh, new Runnable() {
                     @Override
                     public void run() {
-                        ok[0] = fresh[0] && pages.get(key) == e && e.sync.isSynced(connected)
+                        ok[0] = fresh[0] && pages.get(key) == e && !e.warmPaused
+                                && e.permissionEpoch == permission && e.sync.isSynced(connected)
                                 && (returnSnapshot != null ? returnSnapshot.equals(e.sync.confirmedSnapshot) : !e.sync.inFlight());
                         done.countDown();
                     }
@@ -830,7 +858,7 @@ public final class CloudSync {
     /** State thread: reads the page on the read pool, then prepares and sends on this thread; {@code then} after the ack. */
     private void readThen(final Entry e, final boolean forceStorage, final String returnSnapshot, final long expires,
                           final boolean[] fresh, final Runnable then) {
-        if (now() >= expires || pages.get(e.sync.key) != e || !connected) {
+        if (now() >= expires || e.warmPaused || pages.get(e.sync.key) != e || !connected) {
             if (then != null) then.run();
             return;
         }
@@ -851,6 +879,7 @@ public final class CloudSync {
             if (then != null) then.run();
             return;
         }
+        final long permission = e.permissionEpoch;
         if (returnSnapshot != null) e.confirmedRevision = null;
         e.reading = true;
         e.lastPoll = now();
@@ -859,6 +888,7 @@ public final class CloudSync {
         final boolean full = e.sync.needFull || returnSnapshot != null;
         final WebSocket owner = socket;
         final String site = e.sync.site;
+        final java.util.Set<String> phoneOnly = e.phoneOnly;
         final boolean bigDirty = e.sync.bigDirty;
         // The site's other followed pages: their cookies ride along (the shadow's jar is one per site).
         List<CloudSyncState.PageSync> all = new ArrayList<CloudSyncState.PageSync>();
@@ -873,13 +903,14 @@ public final class CloudSync {
                         || CloudJson.num(changes, "storage", 0) > 0 || CloudJson.num(changes, "state", 0) > 0;
                 boolean big = full || bigDirty || (changes != null && CloudJson.num(changes, "big", 0) > 0);
                 final CloudSyncState.Snapshot snapshot = page.snapshot(storage || big, big, forceStorage, siblings,
-                        returnSnapshot != null ? 7_000 : 3_500);
+                        returnSnapshot != null ? 7_000 : 3_500, phoneOnly);
                 final boolean readBig = big;
                 post(new Runnable() {
                     @Override
                     public void run() {
                         e.reading = false;
-                        if (snapshot == null || !connected || socket != owner || now() >= expires || pages.get(e.sync.key) != e
+                        if (e.warmPaused || permission != e.permissionEpoch || snapshot == null || !connected
+                                || socket != owner || now() >= expires || pages.get(e.sync.key) != e
                                 || w != e.web.get() || !site.equals(e.sync.site)) {
                             if (then != null) then.run();
                             return;
@@ -903,7 +934,8 @@ public final class CloudSync {
                         // this WebView still holds the same login and form.
                         send(e, snapshot, returnSnapshot, () -> {
                             long left = expires - now();
-                            if (left <= 0 || !connected || socket != owner || e.reading || pages.get(e.sync.key) != e
+                            if (left <= 0 || e.warmPaused || permission != e.permissionEpoch || !connected
+                                    || socket != owner || e.reading || pages.get(e.sync.key) != e
                                     || e.web.get() != w || !site.equals(e.sync.site) || !e.sync.isSynced(connected)
                                     || !returnSnapshot.equals(e.sync.confirmedSnapshot)) {
                                 then.run();
@@ -913,12 +945,13 @@ public final class CloudSync {
                             reads.execute(() -> {
                                 boolean same = false;
                                 try {
-                                    same = snapshot.sameReturnState(page.snapshot(true, true, false, siblings, Math.min(3500, left)));
+                                    same = snapshot.sameReturnState(page.snapshot(true, true, false, siblings, Math.min(3500, left), phoneOnly));
                                 } finally {
                                     final boolean matched = same;
                                     post(() -> {
                                         e.reading = false;
-                                        fresh[0] = matched && socket == owner && connected && now() < expires
+                                        fresh[0] = matched && !e.warmPaused && permission == e.permissionEpoch
+                                                && socket == owner && connected && now() < expires
                                                 && pages.get(e.sync.key) == e && e.web.get() == w && site.equals(e.sync.site);
                                         if (fresh[0]) e.confirmedRevision = snapshot.returnRevision;
                                         else note("return: page changed during confirmation");
@@ -938,7 +971,7 @@ public final class CloudSync {
         if (out.refused != null) {
             note("budget: " + e.sync.key + " " + out.refused);
             delegate.overBudget(e.sync.key, out.refused);
-            if (out.retryAfterWindow) e.notBefore = now() + CloudSyncState.Budget.WINDOW_MS + 1_000;
+            e.notBefore = now() + (out.retryAfterWindow ? CloudSyncState.Budget.WINDOW_MS + 1_000 : 30_000);
             if (then != null) then.run();
             return;
         }

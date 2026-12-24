@@ -41,6 +41,9 @@ public final class AgentStrings {
     }
     /** A task row's second line when its page runs on the phone although the cloud browser is on. */
     public String cloudFallback(String code) {
+        if ("login_required".equals(code)) return t("в облаке нужен вход · на телефоне", "sign-in needed in the cloud · on your phone");
+        if ("snapshot_size".equals(code)) return t("слишком много данных · на телефоне", "page too large · on your phone");
+        if ("snapshot_rate".equals(code)) return t("пауза синхронизации · на телефоне", "sync paused · on your phone");
         if ("refused".equals(code)) return t("сайт не работает в облаке · на телефоне", "the site won't run in the cloud · on your phone");
         if ("kept_on_phone".equals(code)) return t("оставлено на телефоне", "kept on your phone");
         if ("site_on_phone".equals(code)) return t("сайт открыт на телефоне", "the site is open on your phone");

@@ -3719,6 +3719,7 @@ public final class AgentSession implements PluginEvents.Listener {
         public String doneUrl;
         /** The page is going back to the cloud now (cloud-first). */
         public boolean returning;
+        public boolean requiresLogin;
         public String returnWait;
     }
 
@@ -3752,6 +3753,7 @@ public final class AgentSession implements PluginEvents.Listener {
                     f.page = t.browser;
                     f.doneUrl = t.handOverId != null ? t.doneUrl : null;
                     f.returning = t.returningToCloud;
+                    f.requiresLogin = "login_required".equals(t.cloudFallback);
                     f.returnWait = t.personReturnWait();
                     list.add(f);
                 }
@@ -6142,7 +6144,7 @@ public final class AgentSession implements PluginEvents.Listener {
             String mode = barMode;
             if (handOverId != null || takenOverSince >= 0) {
                 if (returningToCloud) mode = "cloud_returning";
-                else if (returnFailed) mode = "refused".equals(cloudFallback) ? "cloud_unverified"
+                else if (returnFailed) mode = ("refused".equals(cloudFallback) || "login_required".equals(cloudFallback)) ? "cloud_unverified"
                     : "snapshot_size".equals(cloudFallback) ? "cloud_size"
                     : "snapshot_rate".equals(cloudFallback) ? "cloud_rate"
                     : "local_unconfirmed".equals(cloudFallback) ? "local_unconfirmed" : "cloud_failed";
@@ -6274,7 +6276,9 @@ public final class AgentSession implements PluginEvents.Listener {
             return onSession(new Callable<Boolean>() {
                 @Override
                 public Boolean call() {
-                    if (takenOverSince >= 0 || handOverId != null || browser == null || !barShown) {
+                    // An in-flight transfer can already be accepted remotely.
+                    // Wait for ownership, then use the normal Bring back path.
+                    if (returningToCloud || cloudFenced || takenOverSince >= 0 || handOverId != null || browser == null || !barShown) {
                         return false;
                     }
                     takenOverSince = clock.elapsedMs();

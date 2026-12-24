@@ -225,6 +225,11 @@ public final class CloudWebPage {
      * read carries too (CloudSyncState.siblingScope: the shadow's jar is one per site).
      */
     public CloudSyncState.Snapshot snapshot(boolean storage, boolean big, boolean freshSignals, CloudSyncState.Scope siblings, long timeoutMs) {
+        return snapshot(storage, big, freshSignals, siblings, timeoutMs, Collections.emptySet());
+    }
+
+    CloudSyncState.Snapshot snapshot(boolean storage, boolean big, boolean freshSignals, CloudSyncState.Scope siblings,
+                                     long timeoutMs, Set<String> phoneOnly) {
         final WebView w = ref.get();
         if (w == null) return null;
         String[] urlAndHistory = onMain(new Callable<String[]>() {
@@ -252,10 +257,12 @@ public final class CloudWebPage {
         if (urlAndHistory == null || urlAndHistory[0] == null) return null;
         String url = urlAndHistory[0];
         String origin = CloudSite.origin(url);
-        if (origin == null) return null;
+        if (origin == null || !CloudSite.exportUrl(url, phoneOnly)) return null;
         CloudSyncState.Snapshot s = new CloudSyncState.Snapshot(url, origin);
         List<String> history = new ArrayList<String>();
-        for (int i = 3; i < urlAndHistory.length; i++) history.add(urlAndHistory[i]);
+        for (int i = 3; i < urlAndHistory.length; i++) {
+            if (CloudSite.exportUrl(urlAndHistory[i], phoneOnly)) history.add(urlAndHistory[i]);
+        }
         // The hosts in play: the page's site (its own host, same-site hosts of the back list and of the page's calls) plus
         // the main frame's redirect hosts (a sign-in's identity provider). Never an iframe's or another site's origin.
         Set<String> hosts = new LinkedHashSet<String>();
@@ -268,7 +275,7 @@ public final class CloudWebPage {
             knownHosts.clear();
             knownSite = site;
         }
-        hosts.addAll(redirectHosts(site));
+        for (String h : redirectHosts(site)) if (CloudSite.exportHost(h, phoneOnly)) hosts.add(h);
         for (String h : history) {
             String hh = CloudSite.httpHost(h);
             if (hh != null && site.equals(CloudSite.siteOfHost(hh))) hosts.add(hh);
@@ -296,11 +303,15 @@ public final class CloudWebPage {
             String pageURL = CloudJson.optStr(CloudJson.obj(dump, "pageState"), "url");
             if (pageURL != null && !url.equals(pageURL)) return null;
             JsonObject observed = CloudJson.obj(dump, "observed");
+            List<String> permitted = new ArrayList<>();
             for (String o : CloudJson.strings(CloudJson.arr(observed, "origins"))) {
+                if (!CloudSite.exportUrl(o, phoneOnly)) continue;
+                permitted.add(o);
                 // Same-site API hosts only (the dump also lists iframe origins: never uploaded).
                 String oh = CloudSite.httpHost(o);
                 if (oh != null && site.equals(CloudSite.siteOfHost(oh))) hosts.add(oh);
             }
+            if (observed != null && observed.has("origins")) observed.add("origins", CloudJson.array(permitted));
             s.localStorage = CloudJson.stringMap(dump.get("localStorage"));
             s.sessionStorage = CloudJson.stringMap(dump.get("sessionStorage"));
             if (big) {
@@ -347,7 +358,7 @@ public final class CloudWebPage {
                     if (site.equals(CloudSite.siteOfHost(h))) knownHosts.add(h);
                 }
                 java.util.TreeSet<String> named = new java.util.TreeSet<String>(knownHosts);
-                named.addAll(redirectHosts(site));
+                for (String h : redirectHosts(site)) if (CloudSite.exportHost(h, phoneOnly)) named.add(h);
                 s.misc.put("hosts", CloudJson.array(named));
             }
         }
@@ -355,9 +366,9 @@ public final class CloudWebPage {
         List<String> cookieUrls = history;
         if (siblings != null && (!siblings.hosts.isEmpty() || !siblings.urls.isEmpty())) {
             cookieHosts = new LinkedHashSet<String>(hosts);
-            cookieHosts.addAll(siblings.hosts);
+            for (String h : siblings.hosts) if (CloudSite.exportHost(h, phoneOnly)) cookieHosts.add(h);
             cookieUrls = new ArrayList<String>(history);
-            for (String u : siblings.urls) if (!cookieUrls.contains(u)) cookieUrls.add(u);
+            for (String u : siblings.urls) if (CloudSite.exportUrl(u, phoneOnly) && !cookieUrls.contains(u)) cookieUrls.add(u);
         }
         s.cookies.putAll(CloudCookieJar.export(cookieHosts, url, cookieUrls, System.currentTimeMillis()));
         return s;

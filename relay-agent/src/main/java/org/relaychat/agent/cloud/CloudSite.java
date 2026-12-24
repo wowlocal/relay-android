@@ -103,6 +103,15 @@ public final class CloudSite {
     }
 
     /** The site of a web page's URL; null for anything but http(s). */
+    public static boolean exportUrl(String url, Set<String> phoneOnly) {
+        String site = siteOfUrl(url);
+        return site != null && !phoneOnly.contains(site);
+    }
+
+    public static boolean exportHost(String host, Set<String> phoneOnly) {
+        return host != null && !host.isEmpty() && !phoneOnly.contains(siteOfHost(host));
+    }
+
     public static String siteOfUrl(String url) {
         String host = httpHost(url);
         return host != null ? siteOfHost(host) : null;

@@ -13,6 +13,16 @@ import static org.junit.Assert.assertTrue;
 /** The wire's site rule (docs relay-cloud-wire.md), the same cases as iOS {@code CloudSiteTests}. */
 public class CloudSiteTest {
     @Test
+    public void phoneOnlySiteCannotFollowAVisitToAnotherOrigin() {
+        java.util.Set<String> local = Collections.singleton("private.example");
+        assertFalse(CloudSite.exportHost("auth.private.example", local));
+        assertFalse(CloudSite.exportUrl("https://auth.private.example/account", local));
+        assertTrue(CloudSite.exportUrl("https://id.public.example/ok", local));
+        assertTrue(CloudSite.exportHost("id.public.example", local));
+        assertFalse(CloudSite.exportUrl("about:blank", local));
+    }
+
+    @Test
     public void registrableDomain() {
         assertEquals("github.com", CloudSite.siteOfHost("github.com"));
         assertEquals("github.com", CloudSite.siteOfHost("api.github.com"));

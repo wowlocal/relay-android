@@ -579,7 +579,7 @@ public final class CloudWire {
 
         public boolean confirmsReturn(String key, String wait, String snapshot) {
             if (state != RouteState.CLOUD) return false;
-            if (wait != null && (!"return".equals(origin) || !wait.equals(returnWait)
+            if ((wait != null || snapshot != null) && (!"return".equals(origin) || !java.util.Objects.equals(wait, returnWait)
                     || snapshot == null || !snapshot.equals(returnSnapshot))) return false;
             return hasTask(key);
         }

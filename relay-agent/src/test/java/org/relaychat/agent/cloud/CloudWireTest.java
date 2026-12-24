@@ -220,5 +220,10 @@ public class CloudWireTest {
         assertTrue(r.hasTask("bot/task"));
         assertFalse(r.hasTask("bot/other"));
         assertFalse(r.hasTask("other/task"));
+        assertFalse(r.confirmsReturn("bot/task", null, "attempt-A"));
+        r.returnWait = null;
+        assertTrue(r.confirmsReturn("bot/task", null, "attempt-A"));
+        assertFalse(r.confirmsReturn("bot/task", null, "old"));
+        assertFalse(r.confirmsReturn("bot/other", null, "attempt-A"));
     }
 }
