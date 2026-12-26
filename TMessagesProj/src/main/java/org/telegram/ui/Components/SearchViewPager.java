@@ -1663,7 +1663,9 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
             if (items.get(position).type == POSTS_TYPE) {
                 return 6;
             }
-            return items.get(position).type + position;
+            // Relay: clear of the fixed types above. Without the Channels, Apps and Posts tabs the filters sit at
+            // positions 1-3, where type + position gave those tabs' types and so their pages.
+            return 100 + position;
         }
 
         @Override
