@@ -14,7 +14,7 @@ screen and by the search the bridge was asked for (`searchGlobal kind=N`).
 bob is in the app. alice makes a private channel with bob and posts one photo, one link, one text file, one song and one voice
 message, all with the same word in the message or the file name; the channel is archived and the posts deleted at the end.
 
-Relay shows an audio file as a file, never as music, so the song belongs to Files and Music stays empty.
+An audio file that is not a voice message is a song (Telegram's rule), so it belongs to Music and not to Files.
 
   1. Every tab: opened, the word typed, its own item and none of the others'; the field cleared again (a typed word replaces
      the tabs by filter chips). The search the bridge got has the tab's own filter.
@@ -117,9 +117,9 @@ def main():
         alice.call("POST", "/posts", {"channel_id": channel, "message": "", "file_ids": [voice],
                                       "props": {"relay_voice": {"v": 1, "duration": 1, "waveform": ""}}})
         # What a page must show. A link's row reads as its site's name. A photo found by its name is drawn without any text, so there Media only must not be empty.
-        item = {"Media": [], "Links": ["Example"], "Files": [word + "-notes.txt", word + "-song"], "Music": ["No results"],
+        item = {"Media": [], "Links": ["Example"], "Files": [word + "-notes.txt"], "Music": [word + "-song"],
                 "Voice": ["Relay E2E " + word + ", 0:01"]}
-        own = {"Files": word + "-notes.txt", "Voice": "Relay E2E " + word + ", 0:01"}
+        own = {"Files": word + "-notes.txt", "Music": word + "-song", "Voice": "Relay E2E " + word + ", 0:01"}
 
         if not args.no_install:
             print(d.install().strip().splitlines()[-1])
@@ -139,10 +139,10 @@ def main():
         def look(name, when, settle=8):
             """The page on screen shows what belongs to the tab `name`."""
             wanted = item[name]
-            if when == "tapped":  # without a word the server finds documents by extension (no audio) and no links: that page says so
-                wanted = {"Media": ["Photo"], "Files": wanted[:1], "Links": ["Links from all your chats"]}.get(name, wanted)
+            if when == "tapped":  # without a word the server finds no links: that page says so
+                wanted = {"Media": ["Photo"], "Links": ["Links from all your chats"]}.get(name, wanted)
 
-            empty = name == "Music" or name == "Links" and when == "tapped"
+            empty = name == "Links" and when == "tapped"
 
             def has(texts):
                 # "Messages" heads the list of plain message results: the Chats page, or the bots' page Media used to show.

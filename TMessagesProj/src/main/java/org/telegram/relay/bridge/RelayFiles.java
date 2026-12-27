@@ -146,14 +146,17 @@ final class RelayFiles {
             }
             doc.attributes.add(video);
         }
+        if (RelayMediaProbe.isAudio(file)) {
+            doc.attributes.add(RelayMediaProbe.audioAttribute(account, file)); // a song; RelayConvert makes voice messages of marked posts
+        }
         if (file.hasPreviewImage && file.width > 0 && file.height > 0) {
             int[] thumb = thumbnailSize(file.width, file.height);
             doc.thumbs.add(size("m", thumb[0], thumb[1], 0));
             doc.flags |= TLObject.FLAG_0;
         } else if (doc.mime_type.startsWith("video/")) {
-            // Polish 1: the frame RelayVideoProbe took of a video from another client.
+            // Polish 1: the frame RelayMediaProbe took of a video from another client.
             TLRPC.DocumentAttribute video = doc.attributes.get(doc.attributes.size() - 1);
-            int[] thumb = RelayVideoProbe.thumbnailSize(account, file.id, video.w, video.h);
+            int[] thumb = RelayMediaProbe.thumbnailSize(account, file.id, video.w, video.h);
             if (thumb != null) {
                 doc.thumbs.add(size("m", thumb[0], thumb[1], 0));
                 doc.flags |= TLObject.FLAG_0;
@@ -243,7 +246,7 @@ final class RelayFiles {
             byte[] probed;
             if (location.thumb_size == null || location.thumb_size.isEmpty()) {
                 chunk = rangeChunk(fileId, offset, limit);
-            } else if ((probed = RelayVideoProbe.thumbnail(account, fileId)) != null) {
+            } else if ((probed = RelayMediaProbe.thumbnail(account, fileId)) != null) {
                 chunk = slice(probed, offset, limit); // Polish 1: a video's probed frame
             } else {
                 chunk = wholeChunk("t:" + fileId, offset, limit, () -> account.client.fileThumbnail(fileId));

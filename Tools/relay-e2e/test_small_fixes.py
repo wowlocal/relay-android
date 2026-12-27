@@ -11,6 +11,7 @@ alice is in the app. Steps (all by default, in this order):
   data_usage      Settings > Data Usage: no negative size
   username        Profile > Username changes the Mattermost username (and back)
   stickers        a request for stickers without a cached list gets an (empty) list, not "not modified"
+  music           a song is in Music of the chat's shared media, not in Files
 """
 
 import argparse
@@ -143,6 +144,31 @@ def stickers(d, check, password):
     time.sleep(4)
     check.ok("a sheet opens over the screen", d.find(text="My Gifts") is None, str(d.screen_texts())[:300])
     check.ok("the app did not crash", not d.crashes(), d.adb("logcat", "-d", "-b", "crash", check=False)[:600])
+
+
+@step
+def music(d, check, password):
+    """Audio files were converted without Telegram's audio attribute."""
+    from test_search_tabs import tone
+    alice, bob = Rest("alice", password), Rest("bob", password)
+    dm = alice.call("POST", "/channels/direct", [alice.me["id"], bob.me["id"]])["id"]
+    name = "relay-e2e-song-%d" % (int(time.time()) % 100000)
+    post = bob.post(dm, "", [bob.upload(dm, name + ".wav", tone(), "audio/x-wav")])
+    try:
+        d.force_stop()
+        d.launch()
+        time.sleep(5)
+        open_chat(d, dm, wait=4)
+        check.ok("the chat shows the song", wait_until(lambda: any(name in t for t in d.screen_texts()), timeout=10), str(d.screen_texts()[-6:]))
+        d.tap(520, 210)
+        time.sleep(3)
+        for tab, there in (("Music", True), ("Files", False)):
+            opened = tap(d, tab, wait=3)
+            shown = any(name in t for t in d.screen_texts())
+            # a chat without files has no Files tab
+            check.ok("shared media: the song is %sin %s" % ("" if there else "not ", tab), (opened and shown) if there else not (opened and shown), str(d.screen_texts()[-8:])[:300])
+    finally:
+        bob.call("DELETE", "/posts/" + post["id"])
 
 
 def main():

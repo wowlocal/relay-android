@@ -349,7 +349,7 @@ def main():
         fi_vid = upload(bob, dm_bob["id"], files["video"], "video/mp4")
         post(bob, dm_bob["id"], "video from REST %d" % t0, file_ids=[fi_vid["id"]])
         open_chat(d, dm_bob["id"], wait=3)
-        probe = d.wait_log(r"video probe %s .*: (ok .*) in \d+ ms" % fi_vid["id"], timeout=30, tags=["RelayBridge"])
+        probe = d.wait_log(r"media probe %s .*: (ok .*) in \d+ ms" % fi_vid["id"], timeout=30, tags=["RelayBridge"])
         check.ok("video: probed locally (size, duration, frame)", probe is not None and "640x360" in probe.group(1), probe.group(0) if probe else "")
         time.sleep(3)
         v_rows = [r for r in chat_dump(d) if "video from REST %d" % t0 in r["text"]]

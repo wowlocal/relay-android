@@ -708,6 +708,7 @@ final class RelayWrite {
         String mime;
         JsonObject props;
         int[] video; // w, h, duration
+        TLRPC.TL_documentAttributeAudio song;
         String existingFileId;
     }
 
@@ -767,6 +768,8 @@ final class RelayWrite {
                     name = attribute.file_name;
                 } else if (attribute instanceof TLRPC.TL_documentAttributeAudio && attribute.voice) {
                     voice = (TLRPC.TL_documentAttributeAudio) attribute;
+                } else if (attribute instanceof TLRPC.TL_documentAttributeAudio) {
+                    upload.song = (TLRPC.TL_documentAttributeAudio) attribute;
                 } else if (attribute instanceof TLRPC.TL_documentAttributeVideo && !attribute.round_message) {
                     upload.video = new int[]{attribute.w, attribute.h, (int) Math.round(attribute.duration)};
                 }
@@ -854,6 +857,9 @@ final class RelayWrite {
         RelayConfig.log(TAG, "uploaded " + upload.name + " (" + info.size + " bytes, md5 " + md5 + ") as " + info.id + " in " + (System.currentTimeMillis() - started) + " ms");
         if (upload.video != null) {
             account.db().putKv("video:" + info.id, upload.video[0] + "," + upload.video[1] + "," + upload.video[2]);
+        }
+        if (upload.song != null) {
+            RelayMediaProbe.rememberAudio(account, info.id, upload.song.duration, upload.song.title, upload.song.performer);
         }
         RelayUploads.discard(account.account, upload.uploadId);
         return info;

@@ -222,8 +222,9 @@ final class RelayConvert {
         }
         if (file != null) {
             m.media = files.media(file, date);
-            markVoice(forwarded != null ? forwarded : post, layout, file, m.media);
-            RelayVideoProbe.schedule(account, post, file); // Polish 1: size, duration, frame of other clients' videos
+            if (!markVoice(forwarded != null ? forwarded : post, layout, file, m.media)) {
+                RelayMediaProbe.schedule(account, post, file); // Polish 1: size, duration, frame of other clients' videos; songs' tags
+            }
             m.flags |= TLObject.FLAG_9;
             long grouped = layout.groupedId(part);
             if (grouped != 0) {
@@ -384,21 +385,18 @@ final class RelayConvert {
     /**
      * Relay voice messages (iOS wire format, plan V1): a post with exactly one audio file and
      * {@code props.relay_voice {v, duration, waveform}} is a voice message (Telegram's voice bubble);
-     * audio files without the marker stay files.
+     * audio files without the marker are songs ({@link RelayMediaProbe}). Returns whether it is a voice message.
      */
-    private static void markVoice(Post post, Layout layout, FileInfo file, TLRPC.MessageMedia media) {
+    private static boolean markVoice(Post post, Layout layout, FileInfo file, TLRPC.MessageMedia media) {
         if (layout.files.size() != 1 || post.props == null || !(media instanceof TLRPC.TL_messageMediaDocument) || media.document == null) {
-            return;
+            return false;
         }
         JsonElement raw = post.props.get("relay_voice");
-        if (raw == null || !raw.isJsonObject()) {
-            return;
+        if (raw == null || !raw.isJsonObject() || !RelayMediaProbe.isAudio(file)) {
+            return false;
         }
         String mime = file.mimeType == null ? "" : file.mimeType.toLowerCase(java.util.Locale.ROOT);
         String ext = file.extension == null ? "" : file.extension.toLowerCase(java.util.Locale.ROOT);
-        if (!mime.startsWith("audio/") && !java.util.Arrays.asList("m4a", "ogg", "oga", "opus", "mp3", "wav", "aac").contains(ext)) {
-            return;
-        }
         JsonObject marker = raw.getAsJsonObject();
         TLRPC.TL_documentAttributeAudio audio = new TLRPC.TL_documentAttributeAudio();
         audio.voice = true;
@@ -416,7 +414,13 @@ final class RelayConvert {
         if (mime.isEmpty() || mime.equals("application/octet-stream")) {
             media.document.mime_type = ext.equals("m4a") ? "audio/mp4" : "audio/ogg";
         }
+        for (int i = media.document.attributes.size() - 1; i >= 0; i--) {
+            if (media.document.attributes.get(i) instanceof TLRPC.TL_documentAttributeAudio) {
+                media.document.attributes.remove(i); // the song attribute of an audio file
+            }
+        }
         media.document.attributes.add(audio);
+        return true;
     }
 
     // MARK: - Text

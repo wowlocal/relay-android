@@ -48,6 +48,7 @@ public final class RelayThreadsHooks {
             RelayConfig.log(RelayConfig.TAG_BRIDGE, "collapsed reply threads " + (on ? "on" : "off") + " for account " + slot);
         }
         RelayThreads.migrateDirectChats(account, existingInstall && on);
+        RelayMediaProbe.migrateSharedMedia(account);
     }
 
     /**
