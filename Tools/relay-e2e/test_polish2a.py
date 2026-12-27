@@ -365,7 +365,7 @@ def main():
         time.sleep(1)
 
         # MARK: 8. Group message opens without "Unknown error".
-        gm = bob.call("POST", "/channels/group", [bob.me["id"], alice.me["id"], next(u["id"] for u in alice.get("/users?per_page=50") if u["username"] == "sysadmin")])
+        gm = bob.call("POST", "/channels/group", [bob.me["id"], alice.me["id"], alice.get("/users/username/sysadmin")["id"]])
         post(bob, gm["id"], "gm probe %d" % t0)
         cold_start(d, 8)
         d.logcat_clear()

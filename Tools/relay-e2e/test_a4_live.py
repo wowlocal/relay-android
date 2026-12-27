@@ -182,6 +182,7 @@ def main():
         dm_carol = carol.call("POST", "/channels/direct", [carol.me["id"], alice.me["id"]])
         # A GM with posts (one a test created and cleaned up has none, and no dialog).
         gm = next(c for c in channels.values() if c["type"] == "G" and c["display_name"].count(",") == 2
+                  and carol.me["id"] in [m["user_id"] for m in alice.get("/channels/%s/members" % c["id"])]  # carol reacts there
                   and alice.get("/channels/%s/posts?per_page=1" % c["id"])["order"])
         sandbox = next(c for c in channels.values() if c["name"] == "sandbox" and c["team_id"] == eng["id"])
         try:
