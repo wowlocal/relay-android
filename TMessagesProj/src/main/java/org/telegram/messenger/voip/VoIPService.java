@@ -1448,6 +1448,19 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		AccountInstance.getInstance(currentAccount).getNotificationCenter().postNotificationName(NotificationCenter.groupCallScreencastStateChanged);
 	}
 
+	/** Relay: the system ended the screen share. A 1:1 call turns its video off as the call screen's button does. */
+	void onScreenCaptureEnded() {
+		if (groupCall != null) {
+			stopScreenCapture();
+		} else if (isPrivateScreencast && videoState[CAPTURE_DEVICE_CAMERA] != Instance.VIDEO_STATE_INACTIVE) {
+			setVideoState(false, Instance.VIDEO_STATE_INACTIVE);
+			clearCamera();
+			for (StateListener l : new ArrayList<>(stateListeners)) {
+				l.onVideoAvailableChange(false);
+			}
+		}
+	}
+
 	public int getVideoState(boolean screencast) {
 		return videoState[screencast ? CAPTURE_DEVICE_SCREEN : CAPTURE_DEVICE_CAMERA];
 	}

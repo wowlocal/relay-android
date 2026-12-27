@@ -3,6 +3,7 @@ package org.telegram.relay.calls;
 import android.content.Context;
 import android.content.Intent;
 
+import org.telegram.messenger.voip.RelayVoIPAccess;
 import org.telegram.relay.livekit.RelayRoom;
 import org.telegram.relay.mattermost.calls.RelayMedia;
 
@@ -103,6 +104,11 @@ public final class RelayLiveKitEngine implements RelayMedia.Engine, RelayRoom.Li
         RelayMedia.DisconnectReason r = reason == RelayRoom.REASON_DUPLICATE_IDENTITY ? RelayMedia.DisconnectReason.DUPLICATE_IDENTITY
                 : reason == RelayRoom.REASON_REMOVED ? RelayMedia.DisconnectReason.REMOVED : RelayMedia.DisconnectReason.FAILED;
         listener.onDisconnect(r, message);
+    }
+
+    @Override
+    public void onScreenShareStopped() {
+        RelayVoIPAccess.screenShareStopped();
     }
 
     static RelayMedia.Snapshot convert(RelayRoom.Snapshot s) {

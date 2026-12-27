@@ -22,7 +22,8 @@ media-probe-venv Python: it publishes a 440 Hz tone and a moving test pattern, a
   5. Channel call: bob starts a call (with camera) in a channel of dave and bob; the chat's join panel shows it;
      Join → Telegram's video chat with both participants, bob's video tile; the peer sees dave join; Unmute → the
      peer receives dave's microphone; dave's camera (Share Video) and screen share (system consent dialog) reach
-     the peer; Leave → the peer sees dave leave.
+     the peer; the system's Stop turns the share off in the app too, which can then share again; Leave → the peer
+     sees dave leave.
 
 Every call is ended; screens: docs/relay/screens/a8-*.png.
 """
@@ -174,6 +175,42 @@ def share_video(d, timeout=20):
     w, h = screen_size(d)
     d.tap(w // 2, int(h * 0.857))
     return False
+
+
+def allow_entire_screen(d, timeout=10):
+    """The system's screen sharing consent: the entire screen instead of one app, then the confirming button. The
+    list's id and the button's text differ between Android versions (Android 16: screen_share_mode_options, "Next" for
+    one app, "Share screen" for the entire screen), so the list is found by its class and the button by its id.
+    Returns whether the dialog was confirmed and is gone."""
+    def dialog():
+        return [n for n in d.dump() if n.resource_id.endswith("/button1")]
+
+    if not wait_until(dialog, timeout=timeout):
+        return False
+    spinner = next((n for n in d.dump() if n.cls.endswith("Spinner")), None)
+    if spinner:
+        d.tap_node(spinner)
+        entire = wait_until(lambda: next((n for n in d.dump() if "entire screen" in n.text.lower()), None), timeout=5)
+        if entire is None:
+            return False
+        d.tap_node(entire)
+        time.sleep(1)
+    button = wait_until(lambda: next(iter(dialog()), None), timeout=5)
+    if button is None:
+        return False
+    d.tap_node(button)
+    return wait_until(lambda: not dialog(), timeout=8) is not None
+
+
+def stop_screen_from_status_bar(d):
+    """What a person does without the app: the system's screen sharing chip in the status bar, then Stop sharing."""
+    w, h = screen_size(d)
+    d.tap(w // 4, int(h * 0.028))
+    button = wait_until(lambda: next((n for n in d.dump() if n.cls.endswith("Button") and "stop" in n.text.lower()), None), timeout=8)
+    if button is None:
+        return False
+    d.tap_node(button)
+    return True
 
 
 def screen_size(d):
@@ -428,7 +465,7 @@ def main():
                      " | ".join(d.screen_texts())[:200])
 
         # MARK: 5. Channel call (video chat)
-        p5 = Peer("channel", "--user", "bob", "channel", CHANNEL_NAME, "--camera", "--duration", "150", "--report", "2")
+        p5 = Peer("channel", "--user", "bob", "channel", CHANNEL_NAME, "--camera", "--duration", "240", "--report", "2")
         peers.append(p5)
         check.ok("channel: bob's call is up", p5.wait("connected", timeout=20) is not None)
         time.sleep(3)
@@ -479,17 +516,25 @@ def main():
             d.tap_node(tabs)
             time.sleep(2)
             share_video(d, timeout=8)
-            spinner = wait_until(lambda: next((n for n in d.dump() if n.resource_id.endswith("screen_share_mode_spinner")), None), timeout=10)
-            if spinner:
-                d.tap_node(spinner)
-                time.sleep(1)
-                tap_text(d, "Entire screen", timeout=5)
-                time.sleep(1)
-            tap_text(d, "Start", timeout=8)
+            check.ok("channel: the system's consent for the entire screen", allow_entire_screen(d))
             screen_ok = p5.wait("track_subscribed", timeout=25, source="screen", user=APP_USER) is not None
         check.ok("channel: screen share → the peer receives dave's screen", screen_ok)
         if screen_ok:
             check.ok("channel: screen frames flow", p5.wait_stats(lambda s: (s.get("screen") or {}).get("frames", 0) > 3, timeout=20) is not None)
+            stopped = stop_screen_from_status_bar(d)
+            check.ok("channel: the status bar's Stop ends the screen share", stopped)
+            check.ok("channel: … the peer loses dave's screen", p5.wait("track_unsubscribed", timeout=15, source="screen", user=APP_USER) is not None)
+            check.ok("channel: … the app knows it no longer shares", wait_until(lambda: call_state(d).get("screen") == "0", timeout=10) is not None, call_state(d).get("raw", "")[:80])
+            tap_text(d, "Camera")
+            tabs = d.wait_for(text="PHONE SCREEN", timeout=8)
+            check.ok("channel: … and offers the screen again", tabs is not None)
+            if tabs:
+                d.tap_node(tabs)
+                time.sleep(2)
+                share_video(d, timeout=8)
+                allow_entire_screen(d)
+                again = wait_until(lambda: [e for e in p5.events if e.get("event") == "track_subscribed" and e.get("source") == "screen"][1:], timeout=25)
+                check.ok("channel: a second screen share in the same call reaches the peer", bool(again))
         time.sleep(2)
         leave = wait_until(lambda: d.find(text="Leave"), timeout=10)
         if leave:
