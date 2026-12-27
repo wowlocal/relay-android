@@ -227,7 +227,11 @@ final class RelayPrivateInstance extends RelayInstanceBase {
             return;
         }
         if (outgoingType == 2) {
-            setScreen(on);
+            // The call screen pauses the video when the person leaves it: the camera stops, but another app is just what
+            // they want to show. Android asks again for every new share, so a stopped one couldn't resume either.
+            if (videoState != Instance.VIDEO_STATE_PAUSED) {
+                setScreen(on);
+            }
         } else {
             session.call.setCameraEnabled(on);
         }

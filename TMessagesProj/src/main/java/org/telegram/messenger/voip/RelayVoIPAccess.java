@@ -21,4 +21,12 @@ public final class RelayVoIPAccess {
             service.setSwitchingCamera(false, front);
         }
     }
+
+    /** The system ended the screen share: the call screen turns it off too, so it can be started again. */
+    public static void screenShareStopped() {
+        VoIPService service = VoIPService.getSharedInstance();
+        if (service != null) {
+            service.onScreenCaptureEnded();
+        }
+    }
 }

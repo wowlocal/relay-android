@@ -144,6 +144,9 @@ public final class RelayVoip {
             return;
         }
         c.state = state;
+        if (c.isScreen() && state == Instance.VIDEO_STATE_PAUSED) {
+            return; // a screen share goes on while the call screen is away (RelayPrivateInstance.setVideoState)
+        }
         apply(c, state == Instance.VIDEO_STATE_ACTIVE);
     }
 

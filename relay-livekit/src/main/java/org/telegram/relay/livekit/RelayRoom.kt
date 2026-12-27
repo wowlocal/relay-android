@@ -62,6 +62,8 @@ class RelayRoom(context: Context, private val listener: Listener) {
     interface Listener {
         fun onSnapshot(snapshot: Snapshot)
         fun onDisconnected(reason: Int, message: String?)
+        /** The screen share ended without [setScreenShareEnabled]: the status bar's Stop, the phone locked, or it never began. */
+        fun onScreenShareStopped()
     }
 
     fun interface Callback {
@@ -369,14 +371,22 @@ class RelayRoom(context: Context, private val listener: Listener) {
 
     // region Screen sharing
 
+    /** The screen share wanted now, null when off (main thread). Telegram turns one share on twice (call and capturer). */
+    private var screenShare: Any? = null
+
     /** [permissionData]: the result data of MediaProjectionManager.createScreenCaptureIntent (needed to turn it on). */
     fun setScreenShareEnabled(enabled: Boolean, permissionData: Intent?, callback: Callback) {
+        val share = if (enabled) screenShare ?: Any() else null
+        screenShare = share
         scope.launch {
             try {
                 val ok = if (enabled) {
                     val data = permissionData ?: throw IllegalArgumentException("no screen capture permission")
                     room.localParticipant.setScreenShareEnabled(true, ScreenCaptureParams(data, onStop = {
-                        main.post { publishSnapshot() }
+                        main.post {
+                            publishSnapshot()
+                            screenShareEnded(share)
+                        }
                     }))
                 } else {
                     room.localParticipant.setScreenShareEnabled(false)
@@ -389,7 +399,16 @@ class RelayRoom(context: Context, private val listener: Listener) {
             } catch (e: Throwable) {
                 publishSnapshot()
                 callback.onResult(e)
+                screenShareEnded(share)
             }
+        }
+    }
+
+    /** [share] ended, or never began. One turned off or replaced meanwhile has nothing to tell. */
+    private fun screenShareEnded(share: Any?) {
+        if (share != null && share === screenShare) {
+            screenShare = null
+            listener.onScreenShareStopped()
         }
     }
 
