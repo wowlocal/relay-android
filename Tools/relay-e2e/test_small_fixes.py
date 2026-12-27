@@ -10,6 +10,7 @@ alice is in the app. Steps (all by default, in this order):
   pins            the favourite chats of a new session stay pinned (three fresh logins)
   data_usage      Settings > Data Usage: no negative size
   username        Profile > Username changes the Mattermost username (and back)
+  stickers        a request for stickers without a cached list gets an (empty) list, not "not modified"
 """
 
 import argparse
@@ -131,6 +132,17 @@ def username(d, check, password):
         check.ok("the profile shows it", d.wait_for(text="@" + new, contains=True, timeout=8) is not None, str(d.screen_texts()[:12]))
     finally:
         alice.call("PUT", "/users/me/patch", {"username": "alice"})
+
+
+@step
+def stickers(d, check, password):
+    """Change Your Color > Apply asks for preview stickers and casts the answer: it crashed the app."""
+    check.ok("Change Your Color opens", settings(d, "Chat Settings.*", "Change Your Color.*"))
+    w, h = a6.screen_size(d)
+    d.tap(w // 2, int(h * 0.938))  # "Apply Style": the button has no text in the dump
+    time.sleep(4)
+    check.ok("a sheet opens over the screen", d.find(text="My Gifts") is None, str(d.screen_texts())[:300])
+    check.ok("the app did not crash", not d.crashes(), d.adb("logcat", "-d", "-b", "crash", check=False)[:600])
 
 
 def main():

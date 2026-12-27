@@ -81,7 +81,9 @@ final class RelayStubs {
         });
         map.put(TL_account.getBirthdays.class, (req, account) -> new TL_account.contactBirthdays());
         map.put(TLRPC.TL_messages_getFavedStickers.class, (req, account) -> new TLRPC.TL_messages_favedStickersNotModified());
-        map.put(TLRPC.TL_messages_getStickers.class, (req, account) -> new TLRPC.TL_messages_stickersNotModified());
+        // "Not modified" only answers a caller that has a list (hash); one without it gets the empty list, and some cast it.
+        map.put(TLRPC.TL_messages_getStickers.class, (req, account) ->
+                ((TLRPC.TL_messages_getStickers) req).hash == 0 ? new TLRPC.TL_messages_stickers() : new TLRPC.TL_messages_stickersNotModified());
         // Errors here loop every second (MDC processLoadedFeaturedStickers with hash 0).
         Stub featured = (req, account) -> {
             TLRPC.TL_messages_featuredStickers f = new TLRPC.TL_messages_featuredStickers();
