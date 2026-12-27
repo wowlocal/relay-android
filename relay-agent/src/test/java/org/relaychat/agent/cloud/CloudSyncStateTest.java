@@ -253,11 +253,18 @@ public class CloudSyncStateTest {
         assertNull(p.confirmedSnapshot);
     }
 
+    private static JsonObject cookie(String value, double expires) {
+        JsonObject c = new JsonObject();
+        c.addProperty("value", value);
+        c.addProperty("expires", expires);
+        return c;
+    }
+
     @Test
-    public void sameUrlAccountChangedWhileWaitingForAck() {
+    public void onlyThePersonsChangesStopATransferWaitingForItsReceipt() {
         CloudSyncState.Snapshot before = snap(ls("member", "demo"));
         CloudSyncState.Snapshot current = snap(ls("member", "demo"));
-        assertFalse(before.sameReturnState(current));
+        assertEquals("input", before.returnChange(current)); // a page without the hooks proves nothing
         before.returnRevision = current.returnRevision = "doc/4";
         JsonObject live = new JsonObject();
         live.add("fields", new JsonArray());
@@ -265,23 +272,80 @@ public class CloudSyncStateTest {
         before.misc.put("pageState", live.deepCopy());
         live.addProperty("scrollY", 250);
         current.misc.put("pageState", live);
-        assertTrue(before.sameReturnState(current));
-        current.returnRevision = "doc/5";
-        assertFalse(before.sameReturnState(current));
-        current.returnRevision = "doc/4";
-        current.localStorage.put("member", "other");
-        assertFalse(before.sameReturnState(current));
-        current.localStorage.put("member", "demo");
+        assertNull(before.returnChange(current));
+        // The page's own writes: they never stop a transfer.
+        current.localStorage.put("heartbeat", "2");
+        before.sessionStorage = ls("tab", "1");
+        current.sessionStorage = ls("tab", "2");
         before.indexedDB = new JsonArray();
+        before.cacheStorage = new JsonArray();
         current.indexedDB = new JsonArray();
         current.indexedDB.add(new JsonPrimitive("new"));
-        assertFalse(before.sameReturnState(current));
-        current.indexedDB = new JsonArray();
-        assertTrue(before.sameReturnState(current));
+        assertNull(before.returnChange(current));
+        // Typing, a changed sign-in and a navigation do.
+        current.returnRevision = "doc/5";
+        assertEquals("input", before.returnChange(current));
+        current.returnRevision = "doc/4";
         live.getAsJsonArray("fields").add(new JsonPrimitive("edit"));
-        assertFalse(before.sameReturnState(current));
+        assertEquals("input", before.returnChange(current));
+        live.getAsJsonArray("fields").remove(0);
+        before.cookies.put("sid", cookie("1", 100));
+        assertEquals("cookies", before.returnChange(current));
+        current.cookies.put("sid", cookie("1", 200)); // renewed, the same sign-in
+        assertNull(before.returnChange(current));
+        current.cookies.put("sid", cookie("2", 100));
+        assertEquals("cookies", before.returnChange(current));
+        assertEquals("page", before.returnChange(null));
+        CloudSyncState.Snapshot elsewhere = new CloudSyncState.Snapshot(before.url + "/other", before.origin);
+        elsewhere.returnRevision = "doc/4";
+        assertEquals("page", before.returnChange(elsewhere));
         assertFalse(new CloudSyncState.PageSync("bot/tab", "example.com").prepare(before, 0, "return")
                 .frame.contains("doc/4"));
+    }
+
+    @Test
+    public void tabsOfOneOriginSendOneCopyOfTheirStores() {
+        CloudSyncState.ReturnStores stores = new CloudSyncState.ReturnStores();
+        CloudSyncState.Snapshot one = snap(ls("a", "1"));
+        CloudSyncState.Snapshot two = snap(ls("a", "2")); // the page wrote between the two reads
+        one.sessionStorage = ls("tab", "1");
+        two.sessionStorage = ls("tab", "2");
+        one.indexedDB = new JsonArray();
+        stores.share(one, "bot/one", "return-1");
+        stores.share(two, "bot/two", "return-1");
+        assertEquals("1", two.localStorage.get("a"));
+        assertEquals(one.indexedDB, two.indexedDB);
+        assertEquals("2", two.sessionStorage.get("tab"));
+        // Another origin has its own.
+        CloudSyncState.Snapshot other = new CloudSyncState.Snapshot("https://other.example.com/", "https://other.example.com");
+        other.localStorage = ls("a", "3");
+        stores.share(other, "bot/three", "return-1");
+        assertEquals("3", other.localStorage.get("a"));
+        // A failed tab, or a new attempt, reads everything again.
+        stores.drop("unrelated");
+        CloudSyncState.Snapshot again = snap(ls("a", "4"));
+        stores.share(again, "bot/one", "return-1");
+        assertEquals("1", again.localStorage.get("a"));
+        stores.drop("bot/two");
+        again = snap(ls("a", "4"));
+        stores.share(again, "bot/one", "return-1");
+        assertEquals("4", again.localStorage.get("a"));
+        again = snap(ls("a", "5"));
+        stores.share(again, "bot/one", "return-2");
+        assertEquals("5", again.localStorage.get("a"));
+    }
+
+    @Test
+    public void aReturnsTabsShareTheUploadLimit() {
+        assertEquals(30 * 1024 * 1024, CloudWire.Upload.storageRoom(1));
+        assertEquals(19 * 1024 * 1024, CloudWire.Upload.storageRoom(2));
+        CloudSyncState.ReturnWindow window = new CloudSyncState.ReturnWindow();
+        java.util.List<String> keys = java.util.Arrays.asList("bot/one", "bot/two");
+        assertTrue(window.reserve(keys, "return-1"));
+        assertEquals(2, window.tabs("return-1"));
+        window.forget("bot/one"); // its page closed
+        assertTrue(window.permits("bot/one", null));
+        assertEquals(1, window.tabs("return-1"));
     }
 
     @Test

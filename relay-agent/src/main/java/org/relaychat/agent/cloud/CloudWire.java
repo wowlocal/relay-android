@@ -940,6 +940,16 @@ public final class CloudWire {
     public static final class Upload {
         public static final int CHUNK = 512 * 1024;
         public static final int MAX_BYTES = 32 * 1024 * 1024;
+        /** What a page's stores may take of it: the rest is for cookies and the form. */
+        private static final int STORAGE_BYTES = 30 * 1024 * 1024;
+        /** The service takes 40 MiB for all the tabs of one return. */
+        private static final int BATCH_STORAGE_BYTES = 38 * 1024 * 1024;
+
+        /** The bytes the stores of each of {@code tabs} tabs may take: Cache Storage fills what the others leave. */
+        public static int storageRoom(int tabs) {
+            return Math.min(STORAGE_BYTES, BATCH_STORAGE_BYTES / Math.max(1, tabs));
+        }
+
         private final byte[] data;
         public final String site, page, token;
         public final int seq;

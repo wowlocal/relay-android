@@ -62,6 +62,12 @@ reloads); a site the cloud took stays a remote task until Bring back, a hand-ove
   through a slot under a random name per call.
 - **The sync hooks have no native channel** (as the prelude): they count storage/IndexedDB/Cache/scroll/input changes
   under a random name per WebView; the 2 s poll takes the counts and reads storage only when they moved.
+- **A live page moves as it is** (as iOS): a return sends one copy of the page's stores, read behind the fence. The page's
+  own writes (localStorage, IndexedDB, Cache Storage) never stop it. After the upload only the address, the site's
+  cookies (their lifetimes aside) and what was typed are compared (`Snapshot.returnChange`). Cache Storage fills what the
+  databases leave of 30 MiB (38 MiB divided between the site's tabs), the rest stays behind. Tabs of one origin send the
+  stores the first of them read (`ReturnStores`). Warm sync is off from the reservation until the return is settled
+  (`ReturnWindow`), so the merge base keeps describing the uploaded copy; a page that stays is then synced in full.
 - **The fence**: no content rule list on Android, so `shouldInterceptRequest` answers every request of a fenced WebView
   with an empty 204, and the hooks hold new fetch/XHR. WebSocket frames and service-worker fetches are not reached.
 - **The socket stays up in the background** (iOS drops it): the service keeps a working page running and its state

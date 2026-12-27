@@ -7,6 +7,8 @@
 //   origins the page talks to (fetch, XHR, WebSocket): cookies of sibling API hosts move too (__relayObs.report);
 //   Authorization headers seen: whether a token lives only in page memory (transfer.js dump's `observed`);
 //   storage / IndexedDB / Cache Storage writes, scroll and input: counted (storage, big, state);
+//   revision(): the document and what was typed into it. A transfer to the cloud stops when it changes. The page's own
+//   writes are not in it: a live page never stops writing;
 //   pause(on): new fetch/XHR wait while the page is fenced (a refresh-token rotation must not happen behind the
 //   cloud's back); the app also blocks every load in shouldInterceptRequest;
 //   inflight(): fetch/XHR calls dispatched and not finished (held ones not counted): the commit settles on it, so a
@@ -61,12 +63,12 @@
     };
   }
   var S = Storage.prototype;
-  ['setItem', 'removeItem', 'clear'].forEach(function (m) { var o = S[m]; S[m] = function () { var r = o.apply(this, arguments); counts.storage++; revision++; return r; }; });
-  if (globalThis.IDBObjectStore) ['put', 'add', 'delete', 'clear'].forEach(function (m) { var o = IDBObjectStore.prototype[m]; if (o) IDBObjectStore.prototype[m] = function () { var r = o.apply(this, arguments); counts.big++; revision++; return r; }; });
-  if (globalThis.Cache) ['put', 'add', 'addAll', 'delete'].forEach(function (m) { var o = Cache.prototype[m]; if (o) Cache.prototype[m] = function () { var p = o.apply(this, arguments); Promise.resolve(p).then(function () { counts.big++; revision++; }, function () {}); return p; }; });
+  ['setItem', 'removeItem', 'clear'].forEach(function (m) { var o = S[m]; S[m] = function () { var r = o.apply(this, arguments); counts.storage++; return r; }; });
+  if (globalThis.IDBObjectStore) ['put', 'add', 'delete', 'clear'].forEach(function (m) { var o = IDBObjectStore.prototype[m]; if (o) IDBObjectStore.prototype[m] = function () { var r = o.apply(this, arguments); counts.big++; return r; }; });
+  if (globalThis.Cache) ['put', 'add', 'addAll', 'delete'].forEach(function (m) { var o = Cache.prototype[m]; if (o) Cache.prototype[m] = function () { var p = o.apply(this, arguments); Promise.resolve(p).then(function () { counts.big++; }, function () {}); return p; }; });
   addEventListener('scroll', function () { counts.state++; }, {passive: true, capture: true});
   addEventListener('input', function () { counts.state++; revision++; }, {capture: true});
-  addEventListener('storage', function () { counts.storage++; revision++; });
+  addEventListener('storage', function () { counts.storage++; });
   var pf = globalThis.fetch;
   if (pf) globalThis.fetch = function () {
     var a = arguments, t = this;

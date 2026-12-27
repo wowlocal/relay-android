@@ -108,13 +108,32 @@ public final class CloudSync {
     // State thread.
     private final Map<String, Entry> pages = new HashMap<String, Entry>();
     private final CloudSyncState.ReturnWindow returns = new CloudSyncState.ReturnWindow();
+    private final CloudSyncState.ReturnStores returnStores = new CloudSyncState.ReturnStores();
 
     public boolean reserveReturn(List<String> keys, String token) {
         return returns.reserve(keys, token);
     }
 
-    public void releaseReturn(List<String> keys, String token) {
+    /**
+     * The return of {@code keys} is over. Until then warm sync stays off, so the mirror (the base of the take-back's merge)
+     * keeps describing the uploaded copy. A page that stays here is synced again in full: the service keeps no base from a
+     * return. Any thread.
+     */
+    public void releaseReturn(final List<String> keys, String token) {
         returns.release(keys, token);
+        post(new Runnable() {
+            @Override
+            public void run() {
+                for (String key : keys) {
+                    returnStores.drop(key);
+                    Entry e = pages.get(key);
+                    if (e == null) continue;
+                    e.confirmedRevision = null;
+                    e.sync.needFull();
+                    e.dirty = true;
+                }
+            }
+        });
     }
     /** A stop asked while a page's last state was on its way (flushBeforeClose). */
     private boolean stopAfterClose;
@@ -698,6 +717,11 @@ public final class CloudSync {
         });
     }
 
+    private void forgetReturn(String key) {
+        returns.forget(key);
+        returnStores.drop(key);
+    }
+
     public void unregister(final String key) {
         post(new Runnable() {
             @Override
@@ -709,6 +733,7 @@ public final class CloudSync {
                     return;
                 }
                 e = pages.remove(key);
+                forgetReturn(key);
                 if (e != null) {
                     release(e);
                     note("page: " + key + " no longer followed");
@@ -757,6 +782,7 @@ public final class CloudSync {
                     note("page: " + key[0] + " closing: last state " + (ok ? "acknowledged" : "not acknowledged") + " in " + ms + " ms");
                     if (e.unregisterAfterClose) {
                         pages.remove(key[0]);
+                        forgetReturn(key[0]);
                         release(e);
                         note("page: " + key[0] + " no longer followed");
                     }
@@ -955,8 +981,9 @@ public final class CloudSync {
                 boolean storage = forceStorage || full || wasDirty || changes == null
                         || CloudJson.num(changes, "storage", 0) > 0 || CloudJson.num(changes, "state", 0) > 0;
                 boolean big = full || bigDirty || (changes != null && CloudJson.num(changes, "big", 0) > 0);
-                final CloudSyncState.Snapshot snapshot = page.snapshot(storage || big, big, forceStorage, siblings,
-                        returnSnapshot != null ? 20_000 : 3_500, phoneOnly);
+                final CloudSyncState.Snapshot snapshot = returnSnapshot != null
+                        ? page.snapshotForReturn(siblings, 20_000, phoneOnly, returns.tabs(returnSnapshot))
+                        : page.snapshot(storage || big, big, forceStorage, siblings, 3_500, phoneOnly);
                 final boolean readBig = big;
                 post(new Runnable() {
                     @Override
@@ -982,11 +1009,13 @@ public final class CloudSync {
                             return;
                         }
                         if (snapshot.returnRevision == null) {
+                            note("return: input while the page was read");
                             then.run();
                             return;
                         }
-                        // A receipt confirms the frozen server copy. Verify that
-                        // this WebView still holds the same login and form.
+                        returnStores.share(snapshot, e.sync.key, returnSnapshot);
+                        // A receipt confirms the frozen server copy. Verify that this
+                        // WebView still has the same address, sign-in and form.
                         send(e, snapshot, returnSnapshot, expires, () -> {
                             long left = expires - now();
                             if (!returns.permits(e.sync.key, returnSnapshot) || left <= 0 || e.warmPaused
@@ -994,24 +1023,28 @@ public final class CloudSync {
                                     || socket != owner || e.reading || pages.get(e.sync.key) != e
                                     || e.web.get() != w || !site.equals(e.sync.site) || !e.sync.isSynced(connected)
                                     || !returnSnapshot.equals(e.sync.confirmedSnapshot)) {
+                                returnStores.drop(e.sync.key);
                                 then.run();
                                 return;
                             }
                             e.reading = true;
                             reads.execute(() -> {
-                                boolean same = false;
+                                String change = "unread";
                                 try {
-                                    same = snapshot.sameReturnState(page.snapshot(true, true, false, siblings, Math.min(20_000, left), phoneOnly, true));
+                                    change = snapshot.returnChange(page.snapshotForReturnCheck(siblings, Math.min(20_000, left), phoneOnly));
                                 } finally {
-                                    final boolean matched = same;
+                                    final String changed = change;
                                     post(() -> {
                                         e.reading = false;
-                                        fresh[0] = matched && returns.permits(e.sync.key, returnSnapshot)
+                                        fresh[0] = changed == null && returns.permits(e.sync.key, returnSnapshot)
                                                 && !e.warmPaused && permission == e.permissionEpoch
                                                 && socket == owner && connected && now() < expires
                                                 && pages.get(e.sync.key) == e && e.web.get() == w && site.equals(e.sync.site);
                                         if (fresh[0]) e.confirmedRevision = snapshot.returnRevision;
-                                        else note("return: page changed during confirmation");
+                                        else {
+                                            returnStores.drop(e.sync.key);
+                                            note("return: page changed during confirmation (" + (changed != null ? changed : "interrupted") + ")");
+                                        }
                                         then.run();
                                     });
                                 }
