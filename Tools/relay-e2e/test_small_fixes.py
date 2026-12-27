@@ -9,6 +9,7 @@ alice is in the app. Steps (all by default, in this order):
 
   pins            the favourite chats of a new session stay pinned (three fresh logins)
   data_usage      Settings > Data Usage: no negative size
+  username        Profile > Username changes the Mattermost username (and back)
 """
 
 import argparse
@@ -88,6 +89,48 @@ def data_usage(d, check, password):
         check.ok("Messages has a size", re.search(r"[1-9]", messages) is not None, messages)
     finally:
         bob.call("DELETE", "/posts/" + post["id"])
+
+
+@step
+def username(d, check, password):
+    """The screen was offered but refused to open."""
+    alice = Rest("alice", password)
+    new = "alice.e2e-" + str(int(time.time()) % 10000)
+
+    def field():
+        return next((n for n in d.dump() if n.cls.endswith("EditText")), None)
+    try:
+        d.force_stop()
+        d.launch()
+        time.sleep(5)
+        check.ok("Profile opens", tap(d, "Profile", low=2000) is not None)
+        row = next((n for n in d.dump() if "@alice" in (n.text + n.desc) and n.bounds[1] > 300), None)
+        if not check.ok("profile shows the username", row is not None, str(d.screen_texts()[:12])):
+            return
+        x, y = row.center
+        d.shell("input swipe %d %d %d %d 900" % (x, y, x, y))
+        time.sleep(1.5)
+        tap(d, "Change Username")
+        f = field()
+        if not check.ok("Username screen opens", f is not None and f.text == "alice", str(d.screen_texts()[:12])):
+            return
+        texts = " ".join(d.screen_texts())
+        check.ok("no Telegram texts", not re.search(r"Telegram|t\.me|phone number", texts), texts[:200])
+        d.clear_field(f, 12)
+        d.type_text("1x")
+        time.sleep(1.5)
+        check.ok("a name against the rules is refused", d.find(text="must start with a letter", contains=True) is not None)
+        d.clear_field(field(), 12)
+        d.type_text("bob")
+        check.ok("a taken name is refused", d.wait_for(text="already taken", contains=True, timeout=8) is not None)
+        d.clear_field(field(), 12)
+        d.type_text(new)
+        check.ok("a free name is available", d.wait_for(text="is available", contains=True, timeout=8) is not None)
+        tap(d, "Save", wait=4)
+        check.ok("the server has the new name", alice.call("GET", "/users/me")["username"] == new)
+        check.ok("the profile shows it", d.wait_for(text="@" + new, contains=True, timeout=8) is not None, str(d.screen_texts()[:12]))
+    finally:
+        alice.call("PUT", "/users/me/patch", {"username": "alice"})
 
 
 def main():

@@ -11757,6 +11757,8 @@
     <string name="RelayProfileMattermost">Mattermost profile</string>
     <string name="RelayProfileInfo">Your username is how people @mention you. The nickname and position show on your profile.</string>
     <string name="RelayUsernameTaken">This username is already taken.</string>
+    <string name="RelayUsernameHelp">People on your server can find and mention you by this username.\n\nYou can use **a–z**, **0–9**, dots, hyphens and underscores. Minimum length is **3** characters.</string>
+    <string name="RelayUsernameInvalid">A username must start with a letter and have 3 to 22 characters: a–z, 0–9, dots, hyphens and underscores.</string>
     <string name="RelayConfirmChannelTitle">Confirm sending notifications to entire channel</string>
     <string name="RelayConfirmChannel">By using @all or @channel you are about to send notifications to %1$d people in %2$d time zones. Are you sure you want to do this?</string>
     <string name="RelayConfirmChannelNoTz">By using @all or @channel you are about to send notifications to %1$d people. Are you sure you want to do this?</string>

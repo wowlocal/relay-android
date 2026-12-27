@@ -72,6 +72,8 @@ import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.tl.TL_account;
 import org.telegram.tgnet.tl.TL_bots;
 import org.telegram.ui.ActionBar.ActionBar;
+import org.telegram.relay.RelayConfig;
+import org.telegram.relay.bridge.RelayProfile;
 import org.telegram.ui.ActionBar.SimpleActionBarDoneButton;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
@@ -730,7 +732,7 @@ public class ChangeUsernameActivity extends BaseFragment {
                 }
                 text1View.setText(text);
             } else {
-                text1View.setText(AndroidUtilities.replaceTags(LocaleController.getString(R.string.UsernameHelp)));
+                text1View.setText(AndroidUtilities.replaceTags(LocaleController.getString(RelayConfig.ENABLED ? R.string.RelayUsernameHelp : R.string.UsernameHelp)));
             }
         }
 
@@ -855,12 +857,12 @@ public class ChangeUsernameActivity extends BaseFragment {
             tme.setLines(1);
             tme.setPadding(0, 0, 0, 0);
             tme.setSingleLine(true);
-            tme.setText(getMessagesController().linkPrefix + "/");
+            tme.setText(RelayConfig.ENABLED ? "@" : getMessagesController().linkPrefix + "/");
             tme.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
             ThemeBind.textColor(tme, Theme.key_windowBackgroundWhiteBlackText);
             tme.setGravity((LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP);
-            tme.setTranslationY(-dp(3));
-            content.addView(tme, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, Gravity.CENTER_VERTICAL, 21, 15, 0, 15));
+            tme.setTranslationY(-dp(1.5f));
+            content.addView(tme, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, Gravity.CENTER_VERTICAL, 21, 10, 0, 10)); // room for the tail of "@"
             content.addView(field, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 1, Gravity.CENTER_VERTICAL, 0, 15, 21, 15));
             addView(content, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP));
 
@@ -1247,7 +1249,22 @@ public class ChangeUsernameActivity extends BaseFragment {
             }
         }
         lastNameAvailable = false;
-        if (name != null) {
+        if (RelayConfig.ENABLED) {
+            // Mattermost's rules. The current name may be older than them.
+            if (!RelayProfile.isValidUsername(name) && !TextUtils.equals(name, getUser().username)) {
+                if (alert) {
+                    AlertsCreator.showSimpleAlert(this, LocaleController.getString(R.string.RelayUsernameInvalid));
+                } else if (statusTextView != null) {
+                    statusTextView.setText(LocaleController.getString(R.string.RelayUsernameInvalid));
+                    statusTextView.setTag(Theme.key_text_RedRegular);
+                    ThemeBind.textColor(statusTextView, Theme.key_text_RedRegular);
+                    if (helpCell != null) {
+                        helpCell.update();
+                    }
+                }
+                return false;
+            }
+        } else if (name != null) {
             if (name.startsWith("_") || name.endsWith("_")) {
                 if (statusTextView != null) {
                     statusTextView.setText(LocaleController.getString(R.string.UsernameInvalid));
@@ -1293,7 +1310,7 @@ public class ChangeUsernameActivity extends BaseFragment {
                 }
             }
         }
-        if (name == null || name.length() < 4) {
+        if (!RelayConfig.ENABLED && (name == null || name.length() < 4)) {
             if (alert) {
                 AlertsCreator.showSimpleAlert(this, LocaleController.getString(R.string.UsernameInvalidShort));
             } else {
@@ -1308,7 +1325,7 @@ public class ChangeUsernameActivity extends BaseFragment {
             }
             return false;
         }
-        if (name.length() > 32) {
+        if (!RelayConfig.ENABLED && name.length() > 32) {
             if (alert) {
                 AlertsCreator.showSimpleAlert(this, LocaleController.getString(R.string.UsernameInvalidLong));
             } else {

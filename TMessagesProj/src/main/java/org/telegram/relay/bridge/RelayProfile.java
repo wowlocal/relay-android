@@ -52,7 +52,7 @@ public final class RelayProfile {
         map.put(TL_account.updateUsername.class, (bridge, account, req) -> {
             TL_account.updateUsername r = (TL_account.updateUsername) req;
             JsonObject patch = new JsonObject();
-            patch.addProperty("username", r.username);
+            patch.addProperty("username", r.username.toLowerCase(java.util.Locale.ROOT));
             try {
                 User me = account.client.patchMe(patch);
                 account.rememberUser(me);
@@ -62,7 +62,7 @@ public final class RelayProfile {
             }
         });
         map.put(TL_account.checkUsername.class, (bridge, account, req) -> {
-            String name = ((TL_account.checkUsername) req).username;
+            String name = ((TL_account.checkUsername) req).username.toLowerCase(java.util.Locale.ROOT);
             try {
                 User other = account.client.userByUsername(name);
                 return other == null || account.session.userId.equals(other.id) ? new TLRPC.TL_boolTrue() : new TLRPC.TL_boolFalse();
@@ -94,6 +94,11 @@ public final class RelayProfile {
             }
             return new RelayTl.RawLongVector(ids);
         });
+    }
+
+    /** Mattermost's rules for a username (upper case is saved as lower case). */
+    public static boolean isValidUsername(String name) {
+        return name != null && name.matches("[A-Za-z][A-Za-z0-9._-]{2,21}");
     }
 
     private static TLObject usernameError(MattermostException e) {

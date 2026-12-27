@@ -76,6 +76,8 @@
     <string name="RelayProfileMattermost">Профиль Mattermost</string>
     <string name="RelayProfileInfo">По имени пользователя вас упоминают через @. Псевдоним и должность видны в вашем профиле.</string>
     <string name="RelayUsernameTaken">Это имя пользователя занято.</string>
+    <string name="RelayUsernameHelp">По этому имени Вас могут найти и упомянуть другие пользователи Вашего сервера.\n\nМожно использовать символы **a–z**, **0–9**, точки, дефисы и подчёркивания. Минимальная длина — **3** символа.</string>
+    <string name="RelayUsernameInvalid">Имя пользователя должно начинаться с буквы и содержать от 3 до 22 символов: a–z, 0–9, точки, дефисы и подчёркивания.</string>
     <string name="RelayConfirmChannelTitle">Уведомить весь канал?</string>
     <string name="RelayConfirmChannel">С @all или @channel уведомления получат %1$d чел. в %2$d часовых поясах. Отправить?</string>
     <string name="RelayConfirmChannelNoTz">С @all или @channel уведомления получат %1$d чел. Отправить?</string>

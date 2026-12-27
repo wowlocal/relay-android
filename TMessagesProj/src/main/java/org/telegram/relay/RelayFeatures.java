@@ -202,7 +202,6 @@ public final class RelayFeatures {
         "PeopleNearbyActivity",
         "LoginActivity",
         "IntroActivity",
-        "ChangeUsernameActivity",
         "QrShareActivity",
         // A6b: settings screens Relay has no backing for.
         "PrivacySettingsActivity",
@@ -236,6 +235,10 @@ public final class RelayFeatures {
         if (cls.getName().startsWith("org.telegram.ui.Business.")) {
             RelayConfig.log(TAG, "blocked " + cls.getName());
             return false;
+        }
+        if (fragment instanceof org.telegram.ui.ChangeUsernameActivity && fragment.getArguments() != null && fragment.getArguments().getLong("bot_id") != 0) {
+            RelayConfig.log(TAG, "blocked " + name + " of a bot");
+            return false; // your own username only
         }
         for (String denied : DENIED_FRAGMENTS) {
             if (denied.equals(name)) {

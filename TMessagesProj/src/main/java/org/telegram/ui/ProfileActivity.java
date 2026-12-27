@@ -3968,11 +3968,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         itemOptions.add(R.drawable.msg_copy, getString(R.string.ProfileCopyUsername), () -> {
                             AndroidUtilities.addToClipboard("@" + UserObject.getPublicUsername(user));
                         });
-                        if (org.telegram.relay.RelayFeatures.FRAGMENT) {
-                            itemOptions.add(R.drawable.msg_edit, getString(R.string.ProfileUsernameEdit), () -> {
-                                presentFragment(new ChangeUsernameActivity());
-                            });
-                        }
+                        itemOptions.add(R.drawable.msg_edit, getString(R.string.ProfileUsernameEdit), () -> {
+                            presentFragment(new ChangeUsernameActivity());
+                        });
                         itemOptions.forceBottom(true);
                         itemOptions.translate(x - dp(8), actionsView.getMeasuredHeight() - dp(16));
                         itemOptions.show();
