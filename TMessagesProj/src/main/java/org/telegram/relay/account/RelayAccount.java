@@ -62,6 +62,13 @@ public final class RelayAccount {
         this.account = account;
         this.session = session;
         this.client = newClient(session.serverUrl, session.token);
+        // Data Usage: everything but file transfers, which FileLoadOperation and FileUploadOperation count.
+        client.setTrafficListener((sent, received) -> {
+            int network = org.telegram.messenger.ApplicationLoader.getCurrentNetworkType();
+            org.telegram.messenger.StatsController stats = org.telegram.messenger.StatsController.getInstance(account);
+            stats.incrementSentBytesCount(network, org.telegram.messenger.StatsController.TYPE_TOTAL, sent);
+            stats.incrementReceivedBytesCount(network, org.telegram.messenger.StatsController.TYPE_TOTAL, received);
+        });
     }
 
     public static MattermostClient newClient(String serverUrl, String token) {

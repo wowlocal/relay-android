@@ -72,6 +72,12 @@ public class MattermostClient {
         void onUnauthorized(MattermostClient client, MattermostException error);
     }
 
+    /** Told how many body bytes every request except file transfers moved (Data Usage counts files per chunk). */
+    public interface TrafficListener {
+        /** After a request ended, on its thread; also for error answers. */
+        void onTraffic(long sentBytes, long receivedBytes);
+    }
+
     private final String serverUrl;
     private volatile String token;
     private volatile String userAgent;
@@ -80,6 +86,7 @@ public class MattermostClient {
     private volatile int uploadReadTimeoutMillis = 300_000;
     private volatile ConnectionFactory connectionFactory = ConnectionFactory.DEFAULT;
     private volatile Listener listener;
+    private volatile TrafficListener trafficListener;
     private final Map<String, String> additionalHeaders = Collections.synchronizedMap(new LinkedHashMap<String, String>());
 
     /**
@@ -141,6 +148,17 @@ public class MattermostClient {
 
     public void setListener(Listener listener) {
         this.listener = listener;
+    }
+
+    public void setTrafficListener(TrafficListener listener) {
+        this.trafficListener = listener;
+    }
+
+    private void countTraffic(Request request, byte[] received) {
+        TrafficListener current = trafficListener;
+        if (current != null) {
+            current.onTraffic(request.body != null ? request.body.length : 0, received.length);
+        }
     }
 
     /** A header sent with every request. */
@@ -975,6 +993,7 @@ public class MattermostClient {
                     throw MattermostException.transport("reading " + request.path + ": " + e.getMessage(), e);
                 }
             }
+            countTraffic(request, bytes);
             if (status == 401 && token != null) {
                 Listener current = listener;
                 if (current != null) {
@@ -1177,6 +1196,7 @@ public class MattermostClient {
             } catch (IOException e) {
                 throw MattermostException.transport("reading " + request.path + ": " + e.getMessage(), e);
             }
+            countTraffic(request, body);
             return new Response(status, body, connection.getHeaderFields());
         } finally {
             connection.disconnect();
@@ -1220,6 +1240,7 @@ public class MattermostClient {
         } catch (IOException ignored) {
             // keep the empty body
         }
+        countTraffic(request, body);
         MattermostException exception = errorFromResponse(status, body, connection.getHeaderField("Retry-After"), connection.getHeaderField("X-RateLimit-Reset"));
         if (status == 401 && request.authenticated && token != null) {
             Listener current = listener;

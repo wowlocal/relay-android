@@ -212,6 +212,23 @@ public class StatsController extends BaseController {
                 saveStats();
             }
         }
+        for (int a = 0; a < 3; a++) {
+            repairTotal(sentBytes[a]);
+            repairTotal(receivedBytes[a]);
+        }
+    }
+
+    /**
+     * Native tgnet counts every byte of the account into TYPE_TOTAL, and Messages is the total less the typed counters.
+     * Relay's traffic does not go through tgnet: the typed bytes are added here, the rest by RelayAccount.
+     */
+    private static boolean addsToTotal(int dataType) {
+        return org.telegram.relay.RelayConfig.ENABLED && dataType != TYPE_TOTAL && dataType != TYPE_CALLS;
+    }
+
+    /** Counters kept before the typed bytes were added to the total: the total is at least their sum. */
+    private static void repairTotal(long[] bytes) {
+        bytes[TYPE_TOTAL] = Math.max(bytes[TYPE_TOTAL], bytes[TYPE_FILES] + bytes[TYPE_AUDIOS] + bytes[TYPE_VIDEOS] + bytes[TYPE_PHOTOS] + bytes[TYPE_MUSIC]);
     }
 
     public void incrementReceivedItemsCount(int networkType, int dataType, int value) {
@@ -224,13 +241,19 @@ public class StatsController extends BaseController {
         saveStats();
     }
 
-    public void incrementReceivedBytesCount(int networkType, int dataType, long value) {
+    public synchronized void incrementReceivedBytesCount(int networkType, int dataType, long value) {
         receivedBytes[networkType][dataType] += value;
+        if (addsToTotal(dataType)) {
+            receivedBytes[networkType][TYPE_TOTAL] += value;
+        }
         saveStats();
     }
 
-    public void incrementSentBytesCount(int networkType, int dataType, long value) {
+    public synchronized void incrementSentBytesCount(int networkType, int dataType, long value) {
         sentBytes[networkType][dataType] += value;
+        if (addsToTotal(dataType)) {
+            sentBytes[networkType][TYPE_TOTAL] += value;
+        }
         saveStats();
     }
 

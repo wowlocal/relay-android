@@ -8,6 +8,7 @@ Run from the repo root (debug APK built, emulator up, local Mattermost on :8065)
 alice is in the app. Steps (all by default, in this order):
 
   pins            the favourite chats of a new session stay pinned (three fresh logins)
+  data_usage      Settings > Data Usage: no negative size
 """
 
 import argparse
@@ -65,6 +66,28 @@ def pins(d, check, password):
         pinned = [v["title"] for v in a3.dump_dialogs(d)[0].values() if v["pinned"]]
         check.ok("login %d: favourites are pinned" % (i + 1), wanted and len(pinned) == len(wanted), "%s of %d" % (pinned, len(wanted)))
         check.ok("login %d: no reload of every chat" % (i + 1), not switched)
+
+
+@step
+def data_usage(d, check, password):
+    """File bytes were subtracted from a total that never counted them, so Messages went below zero."""
+    alice, bob = Rest("alice", password), Rest("bob", password)
+    dm = alice.call("POST", "/channels/direct", [alice.me["id"], bob.me["id"]])["id"]
+    post = bob.post(dm, "", [bob.upload(dm, "notes.bin", os.urandom(400000), "application/octet-stream"), bob.upload(dm, "photo.png", png(1600, 1200), "image/png")])
+    try:
+        d.force_stop()
+        d.launch()
+        time.sleep(5)
+        open_chat(d, dm, wait=8)  # the photo loads by itself
+        check.ok("Data Usage opens", settings(d, "Data and Storage.*", "Data [Uu]sage.*"))
+        time.sleep(2)
+        texts = d.screen_texts()
+        sizes = [t for t in texts if re.search(r"\d\s*(B|KB|MB|GB)\b", t)]
+        messages = next((sizes_after for i, t in enumerate(texts) if t.startswith("Messages") for sizes_after in [" ".join(texts[i:i + 3])]), "")
+        check.ok("no size is negative", sizes and not any(re.search(r"[-−–]\s*\d", t) for t in sizes), str(sizes)[:300])
+        check.ok("Messages has a size", re.search(r"[1-9]", messages) is not None, messages)
+    finally:
+        bob.call("DELETE", "/posts/" + post["id"])
 
 
 def main():

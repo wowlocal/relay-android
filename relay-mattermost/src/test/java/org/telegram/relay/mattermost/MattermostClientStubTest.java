@@ -130,6 +130,32 @@ public class MattermostClientStubTest {
         }
     }
 
+    /** Data Usage: the bodies of requests and answers count, errors too; file transfers are counted by their callers. */
+    @Test
+    public void reportsTrafficExceptFileTransfers() throws Exception {
+        final long[] traffic = new long[2];
+        client.setTrafficListener(new MattermostClient.TrafficListener() {
+            @Override
+            public void onTraffic(long sentBytes, long receivedBytes) {
+                traffic[0] += sentBytes;
+                traffic[1] += receivedBytes;
+            }
+        });
+        client.login("alice", "secret");
+        assertEquals(last().body.length, traffic[0]);
+        long received = Fixtures.rest("users_login").getBytes(UTF8).length;
+        assertEquals(received, traffic[1]);
+        try {
+            client.post("zzzzzzzzzzzzzzzzzzzzzzzzzz");
+            fail("404 expected");
+        } catch (MattermostException expected) {
+            received += Fixtures.rest("error_post_not_found").getBytes(UTF8).length;
+        }
+        assertEquals(received, traffic[1]);
+        client.downloadFile("f1").close();
+        assertEquals(received, traffic[1]);
+    }
+
     @Test
     public void loginAdoptsTokenAndAuthenticatesLaterRequests() throws Exception {
         LoginResult result = client.login("alice", "secret");

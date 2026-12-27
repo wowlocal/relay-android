@@ -337,6 +337,7 @@ public final class RelayBridge {
         } else if (response instanceof TLRPC.TL_upload_file) {
             // Bytes live in a NativeByteBuffer, which SerializedData cannot carry; built fresh per chunk, never aliased.
             parsed = response;
+            parsed.networkType = ApplicationLoader.getCurrentNetworkType(); // Data Usage: which network the chunk counts for
         } else if (response != null) {
             try {
                 parsed = RelayTl.roundTrip(p.request, response);
