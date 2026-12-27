@@ -7,6 +7,7 @@ import com.google.gson.JsonObject;
 import org.telegram.relay.RelayConfig;
 import org.telegram.relay.account.RelayAccount;
 import org.telegram.relay.mattermost.agents.AgentProgressBlock;
+import org.telegram.relay.mattermost.agents.AgentVoiceTranscript;
 import org.telegram.relay.mattermost.model.FileInfo;
 import org.telegram.relay.mattermost.model.Post;
 import org.telegram.relay.mattermost.model.Reaction;
@@ -183,7 +184,10 @@ final class RelayConvert {
         // props.relay_progress is drawn from the props (one quote collapsed to the current step), not from its text.
         AgentProgressBlock.Rendered progress = part == layout.textPart && forwarded == null ? progress(post, account) : null;
         if (part == layout.textPart) {
-            FormattedText text = progress != null ? progress.text : formatWithAttachments(forwarded != null ? forwarded : post);
+            // A voice call's transcript (props.relay_voice_transcript, written by the agent's voice worker as the
+            // bot): «Call transcript · 2 min» over one collapsed quote of the lines; any other version: the markdown.
+            FormattedText transcript = progress == null && forwarded == null ? voiceTranscript(post, account) : null;
+            FormattedText text = progress != null ? progress.text : transcript != null ? transcript : formatWithAttachments(forwarded != null ? forwarded : post);
             m.message = text.getText();
             ArrayList<TLRPC.MessageEntity> entities = entities(text);
             RelayEmoji.of(account).addCustomEmojiEntities(text, entities); // A7c: custom emoji images in text
@@ -314,6 +318,21 @@ final class RelayConvert {
     static boolean isBotAuthor(Post post, RelayAccount account) {
         org.telegram.relay.mattermost.model.User user = account != null ? account.cachedUser(post.userId) : null;
         return user != null ? user.isBot : post.isFromBot();
+    }
+
+    /** A voice bot's own post with {@code props.relay_voice_transcript} v1, in the app's language; null for any other post. */
+    static FormattedText voiceTranscript(Post post, RelayAccount account) {
+        if (post == null || post.props == null || !post.props.has(AgentVoiceTranscript.PROPS_KEY) || (post.type != null && !post.type.isEmpty())) {
+            return null;
+        }
+        // Only the voice bot's own transcripts (the calls plugin's voice_bots), never another bot's that carries the props.
+        boolean voiceBot = isBotAuthor(post, account) && account != null && org.telegram.relay.calls.RelayCallManager.isVoiceBot(account.account, post.userId);
+        AgentVoiceTranscript.Props props = voiceBot ? AgentVoiceTranscript.parse(post.props.get(AgentVoiceTranscript.PROPS_KEY)) : null;
+        if (props == null) {
+            return null;
+        }
+        java.util.Locale locale = org.telegram.messenger.LocaleController.getInstance().getCurrentLocale();
+        return AgentVoiceTranscript.render(props, locale != null && "ru".equals(locale.getLanguage()) ? "ru" : "en");
     }
 
     /** Whether the person removes this (finished) progress post from the device (Settings › Agent progress). */

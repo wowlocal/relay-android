@@ -821,11 +821,15 @@ final class RelayReadPath {
             full.profile_photo = photo;
             full.flags |= TLObject.FLAG_2;
         }
-        // A8: DM users are callable over the Relay calls plugin (not bots, deactivated users or Saved Messages).
-        if (org.telegram.relay.RelayFeatures.RELAY_CALLS && mm != null && !mm.isBot && !mm.isDeactivated() && !mmId.equals(account.session.userId)) {
-            full.phone_calls_available = true;
-            full.video_calls_available = true;
-            full.phone_calls_private = false;
+        // A8: DM users are callable over the Relay calls plugin (not deactivated users or Saved Messages). Bots only
+        // when the plugin lists them as voice bots (the agent's voice worker answers), and by voice only.
+        if (org.telegram.relay.RelayFeatures.RELAY_CALLS && mm != null && !mm.isDeactivated() && !mmId.equals(account.session.userId)) {
+            boolean voiceBot = mm.isBot && org.telegram.relay.calls.RelayCallManager.isVoiceBot(account.account, mmId);
+            if (!mm.isBot || voiceBot) {
+                full.phone_calls_available = true;
+                full.video_calls_available = !mm.isBot;
+                full.phone_calls_private = false;
+            }
         }
         // Polish 2a (QA-11): Mattermost pins posts in DMs too (iOS H5): Telegram's "Pin" in a private chat.
         full.can_pin_message = dmChannel != null || mmId.equals(account.session.userId);
