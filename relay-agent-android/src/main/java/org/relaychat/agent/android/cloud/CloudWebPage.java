@@ -198,7 +198,7 @@ public final class CloudWebPage {
         return r.getAsInt();
     }
 
-    /** Monotonic within this document, independent of the warm poll resetting its dirty counts. */
+    /** The document and what was typed into it, independent of the warm poll resetting its counts. The page's writes are not in it. */
     public String returnRevision(long timeoutMs) {
         JsonElement r = evaluate("(function(){var a=window['" + hooksName + "'];return a&&a.revision?a.revision():null;})()", timeoutMs);
         return r != null && r.isJsonPrimitive() && r.getAsJsonPrimitive().isString() ? r.getAsString() : null;
@@ -230,11 +230,21 @@ public final class CloudWebPage {
 
     CloudSyncState.Snapshot snapshot(boolean storage, boolean big, boolean freshSignals, CloudSyncState.Scope siblings,
                                      long timeoutMs, Set<String> phoneOnly) {
-        return snapshot(storage, big, freshSignals, siblings, timeoutMs, phoneOnly, false);
+        return snapshot(storage, big, freshSignals, siblings, timeoutMs, phoneOnly, 0, false);
+    }
+
+    /** Everything, for a protected return that moves {@code tabs} tabs together. */
+    CloudSyncState.Snapshot snapshotForReturn(CloudSyncState.Scope siblings, long timeoutMs, Set<String> phoneOnly, int tabs) {
+        return snapshot(true, true, true, siblings, timeoutMs, phoneOnly, CloudWire.Upload.storageRoom(tabs), false);
+    }
+
+    /** After a protected upload: the address, cookies and form fields alone, for {@code Snapshot.returnChange}. */
+    CloudSyncState.Snapshot snapshotForReturnCheck(CloudSyncState.Scope siblings, long timeoutMs, Set<String> phoneOnly) {
+        return snapshot(true, false, false, siblings, timeoutMs, phoneOnly, 0, true);
     }
 
     CloudSyncState.Snapshot snapshot(boolean storage, boolean big, boolean freshSignals, CloudSyncState.Scope siblings,
-                                     long timeoutMs, Set<String> phoneOnly, boolean verificationOnly) {
+                                     long timeoutMs, Set<String> phoneOnly, int room, boolean verificationOnly) {
         final WebView w = ref.get();
         if (w == null) return null;
         String[] urlAndHistory = onMain(new Callable<String[]>() {
@@ -296,7 +306,7 @@ public final class CloudWebPage {
                     || lastDeviceProfileAt < 0 || nowProfile - lastDeviceProfileAt >= DEVICE_PROFILE_EVERY_MS;
             String body = CloudScripts.transfer()
                     + "\nconst hooks = window['" + hooksName + "']; const before = hooks && hooks.revision && hooks.revision();\n"
-                    + "const d = await __relayT.dump({idb: " + big + ", cache: " + big + "});\n"
+                    + "const d = await __relayT.dump({idb: " + big + ", cache: " + big + (room > 0 ? ", room: " + room : "") + "});\n"
                     + "if (before && before === hooks.revision()) d.returnRevision = before;\n"
                     + "try { d.signature = __relayT.pageSignature(); } catch (e) {}\n"
                     + "try { d.viewport = {width: innerWidth, height: innerHeight}; } catch (e) {}\n"

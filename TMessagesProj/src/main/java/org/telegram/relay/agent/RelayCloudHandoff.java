@@ -1194,6 +1194,8 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
 
         String waitId;
         String snapshot;
+        /** The pages that move together: no warm sync until the return is over (finishReturn). */
+        List<String> reserved;
 
         PendingReturn(String key, boolean byAgent, org.relaychat.agent.browserkit.AgentLanguage lang, AgentSession.ReturnOutcome done) {
             this.key = key;
@@ -1236,7 +1238,12 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         return accepted;
     }
 
-    private void finishReturn(PendingReturn p, int outcome, String why) {
+    private void finishReturn(final PendingReturn p, int outcome, String why) {
+        // Queued: a route that takes the page over still reads its merge base after this.
+        if (p.reserved != null) run("return released", () -> {
+            CloudSync s = sync;
+            if (s != null) s.releaseReturn(p.reserved, p.snapshot);
+        });
         returning.remove(p.key);
         if (outcome == AgentSession.ReturnOutcome.LANDED) {
             String bot = botNameOf(p.key);
@@ -2165,13 +2172,13 @@ public final class RelayCloudHandoff implements AgentSession.CloudTasks, AgentSe
         List<String> reserved = new ArrayList<>(list.size());
         for (AgentSession.CloudFacts f : list) reserved.add(f.key);
         if (!s.reserveReturn(reserved, pending.snapshot)) return AgentSession.ReturnOutcome.FAILED;
+        pending.reserved = reserved;
         s.uploadProgress = listener;
         int outcome;
         try {
             outcome = commit(sites, "return", views, notes, pending.snapshot);
         } finally {
             if (s.uploadProgress == listener) s.uploadProgress = null;
-            s.releaseReturn(reserved, pending.snapshot);
         }
         if (outcome == AgentSession.ReturnOutcome.FAILED) {
             for (AgentSession.CloudFacts f : list) {

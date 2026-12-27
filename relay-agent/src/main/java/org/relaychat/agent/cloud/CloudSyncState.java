@@ -51,6 +51,57 @@ public final class CloudSyncState {
         public synchronized void release(List<String> keys, String token) {
             for (String key : keys) if (token != null && token.equals(owners.get(key))) owners.remove(key);
         }
+
+        /** The page is gone. */
+        public synchronized void forget(String key) {
+            owners.remove(key);
+        }
+
+        /** How many tabs move together under {@code token}. */
+        public synchronized int tabs(String token) {
+            int n = 0;
+            for (String owner : owners.values()) if (owner.equals(token)) n++;
+            return n;
+        }
+    }
+
+    /**
+     * The stores of each origin as the current return read them first. Its tabs share one storage, and the service takes
+     * them together only when they agree, while a live page writes between two reads. The sync thread's.
+     */
+    public static final class ReturnStores {
+        private String token;
+        private final Set<String> pages = new HashSet<String>();
+        private final Map<String, Snapshot> origins = new HashMap<String, Snapshot>();
+
+        /** Gives {@code read} the stores another tab of {@code token} read first, or keeps its own for the others. */
+        public void share(Snapshot read, String page, String token) {
+            if (!token.equals(this.token)) {
+                clear();
+                this.token = token;
+            }
+            pages.add(page);
+            Snapshot first = origins.get(read.origin);
+            if (first == null) {
+                origins.put(read.origin, read);
+                return;
+            }
+            read.localStorage = first.localStorage;
+            read.indexedDB = first.indexedDB;
+            read.cacheStorage = first.cacheStorage;
+            read.nonExtractableKeys = first.nonExtractableKeys;
+        }
+
+        /** A tab of the attempt failed, was let go or is gone: the next one reads everything again. */
+        public void drop(String page) {
+            if (pages.contains(page)) clear();
+        }
+
+        private void clear() {
+            token = null;
+            pages.clear();
+            origins.clear();
+        }
     }
 
     /**
@@ -76,7 +127,7 @@ public final class CloudSyncState {
             this.origin = origin;
         }
 
-        // A local document/change counter. It never travels in a sync frame.
+        // The local document and input counter. It never travels in a sync frame.
         public String returnRevision;
 
         private JsonElement draft() {
@@ -84,17 +135,29 @@ public final class CloudSyncState {
             return state != null && state.isJsonObject() ? state.getAsJsonObject().get("fields") : null;
         }
 
-        /** Check again locally after the server ack, also catching writes from other tabs and workers. */
-        public boolean sameReturnState(Snapshot current) {
-            return current != null && returnRevision != null && returnRevision.equals(current.returnRevision)
-                    && url.equals(current.url) && origin.equals(current.origin) && cookies.equals(current.cookies)
-                    && java.util.Objects.equals(localStorage, current.localStorage)
-                    && java.util.Objects.equals(sessionStorage, current.sessionStorage)
-                    && java.util.Objects.equals(indexedDB, current.indexedDB)
-                    && java.util.Objects.equals(cacheStorage, current.cacheStorage)
-                    && !Boolean.TRUE.equals(current.nonExtractableKeys)
-                    && !new com.google.gson.JsonPrimitive(true).equals(current.misc.get("storageIncomplete"))
-                    && java.util.Objects.equals(draft(), current.draft());
+        /**
+         * Why the page read again after a protected upload is no longer the one that was sent (null: it still is): another
+         * address ({@code page}), other cookies ({@code cookies}) or something typed ({@code input}). The page's stores are
+         * left out on purpose: they are sent as one copy taken behind the network fence, a live page never stops writing to
+         * them, and the cloud checks the sign-in before it takes the page over (a refusal leaves the tab here).
+         */
+        public String returnChange(Snapshot current) {
+            if (current == null || !url.equals(current.url) || !origin.equals(current.origin)) return "page";
+            if (!signIn(cookies).equals(signIn(current.cookies))) return "cookies";
+            if (returnRevision == null || !returnRevision.equals(current.returnRevision)
+                    || !java.util.Objects.equals(draft(), current.draft())) return "input";
+            return null;
+        }
+
+        /** The cookies without their lifetimes: sites renew those on a timer, and the sign-in stays the same. */
+        private static Map<String, JsonObject> signIn(Map<String, JsonObject> cookies) {
+            Map<String, JsonObject> out = new HashMap<String, JsonObject>();
+            for (Map.Entry<String, JsonObject> e : cookies.entrySet()) {
+                JsonObject cookie = e.getValue().deepCopy();
+                cookie.remove("expires");
+                out.put(e.getKey(), cookie);
+            }
+            return out;
         }
 
         /** The hosts in play the snapshot named ({@code misc.hosts}). */
