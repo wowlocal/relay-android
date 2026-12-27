@@ -201,6 +201,32 @@ public final class EmojiTable {
         return result;
     }
 
+    /**
+     * Search words of the built-in emoji (lowercase): every short name, and the words of names made of several
+     * ({@code smiley_cat}: "smiley_cat", "smiley", "cat"), each with its emoji in the dataset's order.
+     */
+    public static Map<String, List<String>> keywords() {
+        Map<String, List<String>> result = new java.util.LinkedHashMap<String, List<String>>();
+        for (String[] row : data().rows) {
+            Set<String> words = new java.util.LinkedHashSet<String>();
+            for (String alias : row[0].split(" ")) {
+                words.add(alias);
+                Collections.addAll(words, alias.split("[_-]"));
+            }
+            words.remove("");
+            for (String word : words) {
+                List<String> emoji = result.get(word);
+                if (emoji == null) {
+                    result.put(word, emoji = new ArrayList<String>());
+                }
+                if (!emoji.contains(row[1])) {
+                    emoji.add(row[1]);
+                }
+            }
+        }
+        return result;
+    }
+
     public static List<Entry> search(String query) {
         return search(query, 50);
     }

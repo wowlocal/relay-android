@@ -13,6 +13,7 @@ alice is in the app. Steps (all by default, in this order):
   stickers        a request for stickers without a cached list gets an (empty) list, not "not modified"
   music           a song is in Music of the chat's shared media, not in Files
   themes          Settings > Chat Settings: colour theme previews
+  emoji           emoji search finds emoji by Mattermost's names
 """
 
 import argparse
@@ -178,6 +179,23 @@ def themes(d, check, password):
     check.ok("Chat Settings open", settings(d, "Chat Settings.*"))
     texts = d.screen_texts()
     check.ok("the built-in themes have previews", "\U0001f3e0" in texts and "\U0001f3a8" in texts, str(texts)[:300])
+
+
+@step
+def emoji(d, check, password):
+    """The search words come from the server, and Relay sent none."""
+    alice, bob = Rest("alice", password), Rest("bob", password)
+    d.force_stop()
+    d.launch()
+    time.sleep(5)
+    open_chat(d, alice.call("POST", "/channels/direct", [alice.me["id"], bob.me["id"]])["id"], wait=4)
+    tap(d, "Emoji")
+    tap(d, "Search.*", low=1000)
+    d.type_text("cat")
+    time.sleep(2)
+    d.key("KEYCODE_BACK")  # the keyboard covers the results
+    # The emoji are drawn without a text; their header is there only when something was found.
+    check.ok("'cat' finds emoji", d.wait_for(text="Search Result", timeout=8) is not None, str(d.screen_texts()[:12]))
 
 
 def main():

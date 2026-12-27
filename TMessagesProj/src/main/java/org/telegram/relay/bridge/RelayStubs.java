@@ -41,6 +41,25 @@ final class RelayStubs {
         return settings;
     }
 
+    /** Raise it when {@link org.telegram.relay.mattermost.text.EmojiTable} changes: clients with an older version get the words again. */
+    private static final int EMOJI_KEYWORDS_VERSION = 1;
+
+    private static TLObject emojiKeywords(int fromVersion) {
+        TLRPC.TL_emojiKeywordsDifference difference = new TLRPC.TL_emojiKeywordsDifference();
+        difference.lang_code = "en";
+        difference.from_version = fromVersion;
+        difference.version = EMOJI_KEYWORDS_VERSION;
+        if (fromVersion < EMOJI_KEYWORDS_VERSION) {
+            for (java.util.Map.Entry<String, java.util.List<String>> entry : org.telegram.relay.mattermost.text.EmojiTable.keywords().entrySet()) {
+                TLRPC.TL_emojiKeyword keyword = new TLRPC.TL_emojiKeyword();
+                keyword.keyword = entry.getKey();
+                keyword.emoticons.addAll(entry.getValue());
+                difference.keywords.add(keyword);
+            }
+        }
+        return difference;
+    }
+
     static void register(Map<Class<?>, Stub> map) {
         Stub boolTrue = (req, account) -> new TLRPC.TL_boolTrue();
         Stub emptyVector = (req, account) -> RelayTl.emptyVector();
@@ -134,6 +153,10 @@ final class RelayStubs {
         // No languages: listing "en" would start a remote langpack download.
         map.put(TLRPC.TL_langpack_getLanguages.class, emptyVector);
         map.put(TLRPC.TL_help_saveAppLog.class, boolTrue);
+        // Emoji search and suggestions: Mattermost's emoji names, for every keyboard language (Telegram's alias "en").
+        map.put(TLRPC.TL_messages_getEmojiKeywords.class, (req, account) -> emojiKeywords(0));
+        map.put(TLRPC.TL_messages_getEmojiKeywordsDifference.class, (req, account) ->
+                emojiKeywords(((TLRPC.TL_messages_getEmojiKeywordsDifference) req).from_version));
 
         // Account / notification settings (§3.1, stub-level for A2).
         map.put(TL_account.getNotifySettings.class, (req, account) -> notifySettings());
