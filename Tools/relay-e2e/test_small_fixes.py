@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Relay for Android: small everyday things that were broken in 1.4.11, e2e against the local Mattermost.
+
+Run from the repo root (debug APK built, emulator up, local Mattermost on :8065):
+
+    python3 Tools/relay-e2e/test_small_fixes.py [--no-install] [step …]
+
+alice is in the app. Steps (all by default, in this order):
+
+  pins            the favourite chats of a new session stay pinned (three fresh logins)
+"""
+
+import argparse
+import os
+import re
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import relaye2e as r  # noqa: E402
+import test_a3_read as a3  # noqa: E402
+import test_a6_hygiene as a6  # noqa: E402
+from test_a4_live import open_chat, wait_until  # noqa: E402
+from test_a7b_find_members import Rest, png  # noqa: E402
+
+STEPS = {}
+
+
+def step(f):
+    STEPS[f.__name__] = f
+    return f
+
+
+def tap(d, *names, low=0, high=9999, wait=2.0, scroll=0):
+    """Taps the first node whose whole text or description matches one of the patterns, scrolling down if needed."""
+    for attempt in range(scroll + 1):
+        for n in d.dump():
+            if low <= n.bounds[1] <= high and any(re.fullmatch(p, t.strip(), re.S) for p in names for t in (n.text, n.desc) if t):
+                d.tap_node(n)
+                time.sleep(wait)
+                return n
+        if attempt < scroll:
+            d.shell("input swipe 540 1700 540 900 400")
+            time.sleep(1.2)
+    return None
+
+
+def settings(d, *rows):
+    d.force_stop()
+    d.launch()
+    time.sleep(5)
+    return tap(d, "Settings") is not None and all(tap(d, row, high=2100, scroll=7) for row in rows)
+
+
+@step
+def pins(d, check, password):
+    """The first directory read of a new session was taken for a switch of collapsed threads, which reloaded every chat and
+    dropped the pins that had just arrived (every second login)."""
+    alice = Rest("alice", password)
+    wanted = [p for p in alice.call("GET", "/users/me/preferences") if p["category"] in ("favorite_channel", "favorite_direct_channel") and p["value"] == "true"]
+    for i in range(3):
+        a6.fresh_login(d, check, "alice", password)
+        time.sleep(6)
+        switched = "collapsed threads switched" in d.logcat("RelayBridge", "RelayLive")
+        pinned = [v["title"] for v in a3.dump_dialogs(d)[0].values() if v["pinned"]]
+        check.ok("login %d: favourites are pinned" % (i + 1), wanted and len(pinned) == len(wanted), "%s of %d" % (pinned, len(wanted)))
+        check.ok("login %d: no reload of every chat" % (i + 1), not switched)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--no-install", action="store_true")
+    parser.add_argument("steps", nargs="*")
+    args = parser.parse_args()
+    d = r.Device()
+    check = r.Check("small fixes")
+    password = r.mm_password()
+    if not args.no_install:
+        print(d.install().strip().splitlines()[-1])
+    check.ok("chat list after login", a6.fresh_login(d, check, "alice", password) is not None)
+    for name in args.steps or STEPS:
+        STEPS[name](d, check, password)
+    crashes = d.crashes()
+    check.ok("no crash", not crashes, d.adb("logcat", "-d", "-b", "crash", check=False)[-1500:] if crashes else "")
+    print(check.summary())
+    sys.exit(0 if check.passed else 1)
+
+
+if __name__ == "__main__":
+    main()

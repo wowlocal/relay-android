@@ -81,7 +81,13 @@ public final class RelayThreadsHooks {
             if (relayAccount == null) {
                 return false;
             }
-            value = "1".equals(relayAccount.db().kv(KV_CRT));
+            String stored = relayAccount.db().kv(KV_CRT);
+            if (stored == null) {
+                // A new session before its first directory read: not known yet, so not remembered. Remembered as "off", the first
+                // read looked like a switch, and the reload of every chat it causes dropped the pins that had just arrived.
+                return false;
+            }
+            value = "1".equals(stored);
             collapsed[account] = value;
         }
         return value;
