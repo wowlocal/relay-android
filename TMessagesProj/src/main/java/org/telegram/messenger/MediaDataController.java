@@ -9594,25 +9594,20 @@ public class MediaDataController extends BaseController {
                 if (fullTheme.items.size() >= 4) {
                     previewItems.add(new ChatThemeBottomSheet.ChatThemeItem(fullTheme));
                 }
-
-                ChatThemeController.chatThemeQueue.postRunnable(new Runnable() {
-                    @Override
-                    public void run() {
-                        for (int i = 0; i < previewItems.size(); i++) {
-                            if (previewItems.get(i) != null && previewItems.get(i).chatTheme != null) {
-                                previewItems.get(i).chatTheme.loadPreviewColors(0);
-                            }
-                        }
-                        AndroidUtilities.runOnUIThread(() -> {
-                            defaultEmojiThemes.clear();
-                            defaultEmojiThemes.addAll(previewItems);
-                        });
-                    }
-                });
             } catch (Throwable e) {
                 FileLog.e(e);
             }
         }
+        // After the loop: with no themes from the server the list still has the built-in ones (it stayed blank).
+        ChatThemeController.chatThemeQueue.postRunnable(() -> {
+            for (int i = 0; i < previewItems.size(); i++) {
+                previewItems.get(i).chatTheme.loadPreviewColors(0);
+            }
+            AndroidUtilities.runOnUIThread(() -> {
+                defaultEmojiThemes.clear();
+                defaultEmojiThemes.addAll(previewItems);
+            });
+        });
     }
 
     public void generateEmojiPreviewThemes(final ArrayList<TLRPC.TL_theme> emojiPreviewThemes, int currentAccount) {

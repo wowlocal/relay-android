@@ -12,6 +12,7 @@ alice is in the app. Steps (all by default, in this order):
   username        Profile > Username changes the Mattermost username (and back)
   stickers        a request for stickers without a cached list gets an (empty) list, not "not modified"
   music           a song is in Music of the chat's shared media, not in Files
+  themes          Settings > Chat Settings: colour theme previews
 """
 
 import argparse
@@ -169,6 +170,14 @@ def music(d, check, password):
             check.ok("shared media: the song is %sin %s" % ("" if there else "not ", tab), (opened and shown) if there else not (opened and shown), str(d.screen_texts()[-8:])[:300])
     finally:
         bob.call("DELETE", "/posts/" + post["id"])
+
+
+@step
+def themes(d, check, password):
+    """The list waited for Telegram's themes from the server; the built-in ones do not need them."""
+    check.ok("Chat Settings open", settings(d, "Chat Settings.*"))
+    texts = d.screen_texts()
+    check.ok("the built-in themes have previews", "\U0001f3e0" in texts and "\U0001f3a8" in texts, str(texts)[:300])
 
 
 def main():
